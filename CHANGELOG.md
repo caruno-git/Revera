@@ -4,6 +4,8 @@ Each release on GitHub shows its section below. The app shows it too when it off
 
 ## Unreleased
 
+- **Search crash on Android 10–12L and TV**: metadata catalogue queries now use the compatible UTF-8 URL encoder. The previous Java overload only exists on Android 13+, causing `NoSuchMethodError` when searching on older devices.
+
 - **Lossless only on Wi-Fi**: an optional playback switch in Classic and Immersive limits extension streaming to known compressed formats outside Wi-Fi, with Spotify fallback. Cached answers are checked again and the active extension stream is reopened when Wi-Fi disconnects. Local downloads are unaffected.
 
 - **Translations**: filled missing Russian interface and Wear OS strings, and translated labels for themes, wallpapers, account selection, full-screen lyrics and radio in other supported languages.

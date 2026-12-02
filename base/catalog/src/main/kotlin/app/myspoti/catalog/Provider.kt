@@ -50,4 +50,6 @@ data class ItemUri(val provider: String, val kind: String, val id: String) {
 internal fun <T> pageOf(items: List<T>, offset: Int, total: Int, asked: Int): Page<T> =
     Page(items, offset, total, (offset + asked).takeIf { items.isNotEmpty() && it < total })
 
-internal fun String.q(): String = java.net.URLEncoder.encode(this, Charsets.UTF_8)
+// The Charset overload is Android API 33+, even though this JVM module compiles on Java 17.
+// Keep the charset-name overload for phones and TVs running Android 10–12L.
+internal fun String.q(): String = java.net.URLEncoder.encode(this, "UTF-8")
