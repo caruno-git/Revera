@@ -158,6 +158,13 @@
     <string name="song_radio_failed">Couldn\'t open this song\'s radio</string>
     <string name="song_radio_name">%1$s Radio</string>
     <string name="local_files_find_hint">Find in Local Files</string>
+    <string name="local_files_view_songs">Songs</string>
+    <string name="local_files_view_albums">Albums</string>
+    <string name="local_files_view_artists">Artists</string>
+    <string name="local_files_unknown_album">Unknown album</string>
+    <string name="local_files_unknown_artist">Unknown artist</string>
+    <string name="local_files_back_to_albums">All albums</string>
+    <string name="local_files_back_to_artists">All artists</string>
     <string name="data_saver_title">Data saver</string>
     <string name="data_saver_summary">On mobile data, Revera uses no data: only downloaded songs and Local Files play</string>
     <string name="data_saver_blocked">Data saver: on mobile data, only downloaded songs and Local Files play</string>
@@ -280,6 +287,12 @@
     <string name="settings_title">Settings</string>
     <string name="settings_detail">Sound quality, downloads, data, battery and language</string>
     <string name="settings_section_playback">Playback</string>
+    <string name="settings_normalize_volume_title">Normalize volume</string>
+    <string name="settings_normalize_volume_detail">Balances volume across Spotify tracks and files with loudness tags.</string>
+    <string name="settings_volume_level_off">Off</string>
+    <string name="settings_volume_level_high">High</string>
+    <string name="settings_volume_level_medium">Medium</string>
+    <string name="settings_volume_level_low">Low</string>
     <string name="settings_section_downloads">Downloads</string>
     <string name="settings_section_data">Data and battery</string>
     <string name="settings_section_display">Display and language</string>
@@ -678,7 +691,12 @@
     <string name="lan_others">%1$d more on this network need the Spotify app to log them in first</string>
     <string name="equalizer_title">Equalizer</string>
     <string name="equalizer_settings_detail">Equalizer, speed and silence skipping for songs from extensions, downloads and local files</string>
-    <string name="equalizer_scope">For songs from extensions, downloads and local files, which the app plays itself. Spotify\'s own songs play in Spotify\'s web player, whose sound the app cannot reach: nothing on this page changes them, nor what plays on a Cast device.</string>
+    <string name="equalizer_scope">Equalizer and AutoEQ affect local files, downloads, and extensions. For Spotify, play on this phone with Native player enabled in Playback settings.</string>
+    <string name="equalizer_autoeq">AutoEQ headphone profile</string>
+    <string name="equalizer_autoeq_detail">Choose your headphones to apply their correction to local playback.</string>
+    <string name="equalizer_autoeq_import">Choose AutoEQ profile</string>
+    <string name="equalizer_autoeq_none">No profile loaded</string>
+    <string name="equalizer_autoeq_invalid">This file does not contain a readable AutoEQ GraphicEQ profile.</string>
     <string name="equalizer_enable">Use the equalizer</string>
     <string name="equalizer_enable_detail">Off, or with every band at 0 dB, the sound passes untouched (a lossless stream stays lossless).</string>
     <string name="equalizer_preset">Preset</string>
@@ -904,4 +922,7 @@
     <string name="lyrics_hide_translation">Hide translation</string>
     <string name="lyrics_show_translate_button">Show translation button</string>
     <string name="lyrics_button_detail">On the lyrics screen</string>
+    <string name="autoeq_browse">Browse headphones</string>
+    <string name="autoeq_search">Search by brand or model</string>
+    <string name="autoeq_from_file">Import a GraphicEQ file</string>
 </resources>

@@ -42,6 +42,7 @@ import com.music.spotui.ui.screens.widthText
 fun ImmersiveEqualizerScreen(navController: NavController) {
     val ctx = LocalContext.current
     val pref = EqualizerPref
+    val chooseProfile = com.music.spotui.ui.screens.rememberAutoEqChooser()
     var presets by rememberSaveable { mutableStateOf(false) }
     if (presets) {
         BackHandler { presets = false }
@@ -61,24 +62,28 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
         }
         immersiveGroup("eq", footerRes = R.string.equalizer_enable_detail) {
             row { ImmersiveSwitchRow(stringResource(R.string.equalizer_enable), checked = pref.enabled, onChecked = { pref.setEnabled(ctx, it) }) }
+            row { ImmersiveSwitchRow(stringResource(R.string.equalizer_autoeq), checked = pref.enabled && pref.autoEqEnabled,
+                onChecked = { if (it && pref.autoEqName == null) chooseProfile() else pref.setAutoEqEnabled(ctx, it) },
+                detail = stringResource(R.string.equalizer_autoeq_detail)) }
             row {
-                ImmersiveGroupRow(stringResource(R.string.equalizer_preset), value = stringResource(eqPresetLabel(pref.preset)),
-                    chevron = true, enabled = pref.enabled, onClick = { presets = true })
+                ImmersiveGroupRow(stringResource(R.string.autoeq_browse),
+                    value = pref.autoEqName ?: stringResource(R.string.equalizer_autoeq_none), chevron = true,
+                    onClick = { chooseProfile() })
+            }
+            row {
+                ImmersiveGroupRow(stringResource(R.string.equalizer_preset), value = pref.autoEqName.takeIf { pref.autoEqEnabled } ?: stringResource(eqPresetLabel(pref.preset)),
+                    chevron = true, enabled = pref.enabled && !pref.autoEqEnabled, onClick = { presets = true })
             }
         }
-        immersiveGroup("bands", headerRes = R.string.equalizer_bands, footerRes = R.string.equalizer_preamp_detail) {
-            val gains = pref.gains
-            for (band in 0 until EqBands.COUNT) row {
-                DbRow(eqBandLabel(band), gains[band], EqBands.MIN_DB, EqBands.MAX_DB, pref.enabled,
-                    onChange = { pref.setGain(ctx, band, it, save = false) }, onDone = { pref.save(ctx) })
-            }
-            row {
-                DbRow(stringResource(R.string.equalizer_preamp), pref.preamp, EqBands.PREAMP_MIN_DB, EqBands.PREAMP_MAX_DB, pref.enabled,
+        immersiveLazyGroup("bands", EqBands.COUNT + 2, R.string.equalizer_bands, R.string.equalizer_preamp_detail) { index ->
+            val editable = pref.enabled && !pref.autoEqEnabled
+            when (index) {
+                EqBands.COUNT -> DbRow(stringResource(R.string.equalizer_preamp), pref.preamp, EqBands.PREAMP_MIN_DB, EqBands.PREAMP_MAX_DB, editable,
                     onChange = { pref.setPreamp(ctx, it, save = false) }, onDone = { pref.save(ctx) })
-            }
-            row {
-                ImmersiveGroupRow(stringResource(R.string.equalizer_reset), enabled = pref.enabled,
+                EqBands.COUNT + 1 -> ImmersiveGroupRow(stringResource(R.string.equalizer_reset), enabled = editable,
                     onClick = { pref.setPreset(ctx, EqPreset.FLAT) })
+                else -> DbRow(eqBandLabel(index), pref.gains[index], EqBands.MIN_DB, EqBands.MAX_DB, editable,
+                    onChange = { pref.setGain(ctx, index, it, save = false) }, onDone = { pref.save(ctx) })
             }
         }
         immersiveGroup("spatial", headerRes = R.string.spatial_title, footerRes = R.string.spatial_detail) {
@@ -126,7 +131,7 @@ private fun DbRow(label: String, value: Float, min: Float, max: Float, enabled: 
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp)) {
         Text(label, style = Immersive.Body.copy(color = if (enabled) Immersive.Text else Immersive.TextTertiary), modifier = Modifier.width(64.dp))
         ThinSlider(
-            value = (value - min) / (max - min),
+            value = ((value - min) / (max - min)).coerceIn(0f, 1f),
             onValueChange = { if (enabled) onChange(Math.round((min + it * (max - min)) * 2) / 2f) },
             onValueChangeFinished = onDone,
             modifier = Modifier.weight(1f),

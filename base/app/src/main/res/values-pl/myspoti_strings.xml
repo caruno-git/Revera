@@ -657,7 +657,7 @@
     <string name="lan_others">Jeszcze %1$d urządzeń w tej sieci musi najpierw zostać zalogowanych przez aplikację Spotify</string>
     <string name="equalizer_title">Korektor</string>
     <string name="equalizer_settings_detail">Korektor, prędkość i pomijanie ciszy dla utworów z rozszerzeń, pobranych i lokalnych plików</string>
-    <string name="equalizer_scope">Dla utworów z rozszerzeń, pobranych i lokalnych plików, które aplikacja odtwarza sama. Własne utwory Spotify grają w odtwarzaczu internetowym Spotify, do którego dźwięku aplikacja nie ma dostępu: nic na tej stronie ich nie zmienia, podobnie jak tego, co gra na urządzeniu Cast.</string>
+    <string name="equalizer_scope">Działa z plikami lokalnymi, pobranymi utworami, rozszerzeniami i Spotify, gdy Revera używa odtwarzacza natywnego. Odtwarzacz internetowy Spotify i urządzenia zdalne korzystają z osobnych ścieżek dźwięku.</string>
     <string name="equalizer_enable">Używaj korektora</string>
     <string name="equalizer_enable_detail">Wyłączony lub z wszystkimi pasmami na 0 dB, dźwięk przechodzi nietknięty (strumień bezstratny pozostaje bezstratny).</string>
     <string name="equalizer_preset">Ustawienie wstępne</string>

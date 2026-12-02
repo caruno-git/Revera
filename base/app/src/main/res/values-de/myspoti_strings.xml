@@ -642,7 +642,7 @@
     <string name="lan_others">%1$d weitere Geräte in diesem Netzwerk müssen zuerst über die Spotify-App angemeldet werden</string>
     <string name="equalizer_title">Equalizer</string>
     <string name="equalizer_settings_detail">Equalizer, Geschwindigkeit und Überspringen von Stille für Titel aus Erweiterungen, Downloads und lokalen Dateien</string>
-    <string name="equalizer_scope">Für Titel aus Erweiterungen, Downloads und lokalen Dateien, die die App selbst abspielt. Die eigenen Titel von Spotify laufen im Web-Player von Spotify, auf dessen Klang die App keinen Zugriff hat: Nichts auf dieser Seite ändert sie, auch nicht das, was auf einem Cast-Gerät läuft.</string>
+    <string name="equalizer_scope">Funktioniert mit lokalen Dateien, Downloads, Erweiterungen und Spotify, wenn Revera den nativen Player verwendet. Der Spotify-Webplayer und externe Geräte verwenden separate Audiopfade.</string>
     <string name="equalizer_enable">Equalizer verwenden</string>
     <string name="equalizer_enable_detail">Aus oder mit allen Bändern bei 0 dB bleibt der Klang unverändert (ein verlustfreier Stream bleibt verlustfrei).</string>
     <string name="equalizer_preset">Voreinstellung</string>

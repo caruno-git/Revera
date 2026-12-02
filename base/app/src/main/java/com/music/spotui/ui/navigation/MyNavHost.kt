@@ -108,6 +108,12 @@ fun MyNavHost(
             if (isImmersive()) com.music.spotui.ui.immersive.pages.ImmersiveLocalFilesScreen(navHostController) else com.music.spotui.ui.screens.LocalFilesScreen(navHostController)
         }
 
+        page("${Routes.LocalAlbum.route}/{key}") { entry ->
+            com.music.spotui.ui.screens.LocalAlbumScreen(
+                navHostController, entry.arguments?.getString("key").orEmpty(), isImmersive(),
+            )
+        }
+
         // Live Radio (see com.music.spotui.radio): plays through LocalPlayer, as a Local Files song does.
         page(Routes.LiveRadio.route){
             if (isImmersive()) com.music.spotui.radio.ui.ImmersiveLiveRadioScreen(navHostController) else com.music.spotui.radio.ui.LiveRadioScreen(navHostController)

@@ -58,8 +58,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.myspoti.engine.R
 import kotlinx.coroutines.launch
+import com.music.spotui.di.NativeAudio
 import com.music.spotui.ui.components.DownloadQualityPicker
+import com.music.spotui.ui.components.NormalizeVolumeOptions
 import com.music.spotui.ui.components.StreamingQualityPicker
+import com.music.spotui.ui.components.normalizeVolumeChoices
 import com.music.spotui.ui.theme.AppBackground
 
 /**
@@ -74,7 +77,8 @@ fun SettingsScreen(navController: NavController) {
     var passReceive by remember { mutableStateOf(false) }
     if (passSend) com.music.spotui.pass.PassSendFlow { passSend = false }
     if (passReceive) com.music.spotui.pass.PassReceiveDialog { passReceive = false }
-    // A page inside Settings (Transitions and AutoMix's options): its own screen, back returns to the tab.
+    var normalizationLevel by remember { mutableStateOf(NativeAudio.normalizationLevel) }
+    // A page inside Settings: back returns to the tab.
     var sub by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     androidx.activity.compose.BackHandler(enabled = sub != null) { sub = null }
     // One tab per group (see below); kept up here so a search hit can open one.
@@ -87,7 +91,13 @@ fun SettingsScreen(navController: NavController) {
             IconButton(onClick = { if (sub != null) sub = null else navController.popBackStack() }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.accessibility_navigate_back), tint = AppText)
             }
-            Text(stringResource(when (sub) { SUB_TRANSITIONS -> R.string.settings_transitions_title; SUB_WALLPAPER -> R.string.wallpaper_title; SUB_THEMES -> R.string.themes_title; else -> R.string.settings_title }),
+            Text(stringResource(when (sub) {
+                SUB_TRANSITIONS -> R.string.settings_transitions_title
+                SUB_NORMALIZE_VOLUME -> R.string.settings_normalize_volume_title
+                SUB_WALLPAPER -> R.string.wallpaper_title
+                SUB_THEMES -> R.string.themes_title
+                else -> R.string.settings_title
+            }),
                 color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             if (sub == null) IconButton(onClick = { query = if (query == null) "" else null }) {
                 Icon(androidx.compose.material.icons.Icons.Default.Search, contentDescription = stringResource(R.string.settings_search), tint = AppText)
@@ -118,7 +128,10 @@ fun SettingsScreen(navController: NavController) {
                         Column(
                             Modifier.fillMaxWidth().clickable {
                                 query = null
-                                if (h.place == SUB_TRANSITIONS || h.place == SUB_WALLPAPER || h.place == SUB_THEMES) sub = h.place else tab = h.place.toInt()
+                                when (h.place) {
+                                    SUB_TRANSITIONS, SUB_NORMALIZE_VOLUME, SUB_WALLPAPER, SUB_THEMES -> sub = h.place
+                                    else -> tab = h.place.toInt()
+                                }
                             }.padding(horizontal = 20.dp, vertical = 10.dp),
                         ) {
                             Text(stringResource(h.title), color = AppText, fontSize = 16.sp)
@@ -129,9 +142,15 @@ fun SettingsScreen(navController: NavController) {
                 return@Column
             }
         }
-        if (sub == SUB_TRANSITIONS) {
+        if (sub == SUB_TRANSITIONS || sub == SUB_NORMALIZE_VOLUME) {
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding()) {
-                TransitionsRow()
+                when (sub) {
+                    SUB_TRANSITIONS -> TransitionsRow()
+                    SUB_NORMALIZE_VOLUME -> NormalizeVolumeOptions(normalizationLevel) {
+                        normalizationLevel = it
+                        NativeAudio.setNormalizationLevel(ctx, it)
+                    }
+                }
                 Spacer(Modifier.height(com.music.spotui.ui.components.bottomBarsSpace()))
             }
             return@Column
@@ -184,6 +203,12 @@ fun SettingsScreen(navController: NavController) {
                 StreamingQualityPicker(title = R.string.quality_streaming_wifi_title)
                 StreamingQualityPicker(cellular = true, title = R.string.quality_streaming_cell_title)
             }
+            PlaybackSettingsLink(
+                title = stringResource(R.string.settings_normalize_volume_title),
+                detail = stringResource(R.string.settings_normalize_volume_detail),
+                value = stringResource(normalizeVolumeChoices.getValue(normalizationLevel)),
+                onOpen = { sub = SUB_NORMALIZE_VOLUME },
+            )
             OptionRow(
                 label = stringResource(R.string.settings_autoplay_title),
                 detail = stringResource(R.string.settings_autoplay_detail),
@@ -747,6 +772,7 @@ private fun AccentRow(look: com.music.spotui.data.preferences.Look) {
  * crossfade. The default is 0: off, as before.
  */
 private const val SUB_TRANSITIONS = "transitions"
+internal const val SUB_NORMALIZE_VOLUME = "normalizeVolume"
 private const val SUB_WALLPAPER = "wallpaper"
 private const val SUB_THEMES = "themes"
 private const val TAB_SOURCES = 1
@@ -762,20 +788,28 @@ private val TAB_ORDER = listOf(TAB_ACCOUNT, TAB_SOURCES, 0, TAB_LIBRARY, TAB_LYR
 @Composable
 private fun TransitionsLink(onOpen: () -> Unit) {
     val seconds = com.music.spotui.data.preferences.CrossfadePref.seconds
+    PlaybackSettingsLink(
+        title = stringResource(R.string.settings_transitions_title),
+        detail = stringResource(R.string.settings_transitions_detail),
+        value = when (com.music.spotui.data.preferences.TransitionPref.mode) {
+            TransitionMode.AUTOMIX -> stringResource(R.string.settings_automix_title)
+            TransitionMode.CROSSFADE -> stringResource(R.string.settings_transition_crossfade_value, seconds)
+            TransitionMode.OFF -> stringResource(R.string.settings_crossfade_off)
+        },
+        valueColor = com.music.spotui.ui.theme.AppAccent,
+        onOpen = onOpen,
+    )
+}
+
+@Composable
+private fun PlaybackSettingsLink(title: String, detail: String, value: String, valueColor: Color = AppMuted, onOpen: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)) {
         Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.settings_transitions_title), color = AppText, fontSize = 16.sp)
-            Text(stringResource(R.string.settings_transitions_detail), color = AppMuted, fontSize = 12.sp)
+            Text(title, color = AppText, fontSize = 16.sp)
+            Text(detail, color = AppMuted, fontSize = 12.sp)
         }
-        Text(
-            when (com.music.spotui.data.preferences.TransitionPref.mode) {
-                TransitionMode.AUTOMIX -> stringResource(R.string.settings_automix_title)
-                TransitionMode.CROSSFADE -> stringResource(R.string.settings_transition_crossfade_value, seconds)
-                TransitionMode.OFF -> stringResource(R.string.settings_crossfade_off)
-            },
-            color = com.music.spotui.ui.theme.AppAccent, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp),
-        )
+        Text(value, color = valueColor, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp))
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = AppMuted)
     }
 }

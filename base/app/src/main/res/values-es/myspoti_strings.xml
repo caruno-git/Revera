@@ -642,7 +642,7 @@
     <string name="lan_others">%1$d dispositivos más de esta red necesitan que la app de Spotify los conecte primero</string>
     <string name="equalizer_title">Ecualizador</string>
     <string name="equalizer_settings_detail">Ecualizador, velocidad y salto de silencios para las canciones de extensiones, descargas y archivos locales</string>
-    <string name="equalizer_scope">Para las canciones de extensiones, descargas y archivos locales, que la app reproduce ella misma. Las canciones propias de Spotify suenan en el reproductor web de Spotify, cuyo sonido la app no puede alcanzar: nada de esta página las cambia, ni lo que suena en un dispositivo Cast.</string>
+    <string name="equalizer_scope">Funciona con archivos locales, descargas, extensiones y Spotify cuando Revera usa el reproductor nativo. El reproductor web de Spotify y los dispositivos remotos usan rutas de audio independientes.</string>
     <string name="equalizer_enable">Usar el ecualizador</string>
     <string name="equalizer_enable_detail">Desactivado, o con todas las bandas a 0 dB, el sonido pasa sin tocarse (un flujo sin pérdida sigue sin pérdida).</string>
     <string name="equalizer_preset">Preajuste</string>

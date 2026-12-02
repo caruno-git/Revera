@@ -1,11 +1,14 @@
 package app.myspoti.spotify.bridge
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 
 /**
@@ -53,6 +56,8 @@ object MediaManifests {
     private val byUri = object : LinkedHashMap<String, JsonObject>(MAX, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, JsonObject>?) = size > MAX
     }
+    private val _changes = MutableStateFlow(0L)
+    internal val changes: StateFlow<Long> = _changes
 
     /** Keeps the manifests of a track-playback reply's songs. */
     fun record(body: String) {
@@ -64,10 +69,23 @@ object MediaManifests {
                 val track = t as? JsonObject ?: return@forEach
                 val uri = ((track["metadata"] as? JsonObject)?.get("uri") as? JsonPrimitive)?.contentOrNull ?: return@forEach
                 val manifest = track["manifest"] as? JsonObject ?: return@forEach
-                if (uri.startsWith("spotify:track:") && manifest.isNotEmpty()) synchronized(byUri) { byUri[uri] = manifest }
+                if (uri.startsWith("spotify:track:") && manifest.isNotEmpty()) synchronized(byUri) {
+                    val old = byUri.put(uri, manifest)
+                    if (old != manifest) _changes.value += 1
+                }
             }
         }
     }
 
     fun of(trackUri: String): JsonObject? = synchronized(byUri) { byUri[trackUri] }
+
+    internal fun gainDb(trackUri: String): Double? {
+        val manifest = of(trackUri) ?: return null
+        return sequenceOf("file_ids_mp4", "file_ids_mp4_dual")
+            .flatMap { (manifest[it] as? JsonArray).orEmpty().asSequence() }
+            .mapNotNull { it as? JsonObject }
+            .filter { (it["track_type"] as? JsonPrimitive)?.contentOrNull != "VIDEO" }
+            .mapNotNull { (it["gain_db"] as? JsonPrimitive)?.doubleOrNull?.takeIf(Double::isFinite) }
+            .firstOrNull()
+    }
 }

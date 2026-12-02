@@ -103,11 +103,16 @@ import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import app.myspoti.engine.R
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.data.local.LocalMusic
+import com.music.spotui.data.local.LocalTrack
+import com.music.spotui.di.Graph
+import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.Palette
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.albumRoute
 import com.music.spotui.ui.navigation.artistRoute
+import com.music.spotui.ui.navigation.localAlbumRoute
 import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 import com.music.spotui.ui.viewmodel.confirmedTrackIdForDisplay
@@ -662,7 +667,9 @@ fun PlayerScreen(navController: NavController) {
                     onLikeClick = { playerViewModel.updateLikeState(!com.music.spotui.radio.RadioPlayer.likedOr(isLiked.value)) },
                     likeSong = { nowPlayingSong(playerViewModel) },
                     adPlaying = adPlaying,
-                    onTitleClick = { openNowPlayingAlbum(playerViewModel, songSinger, titleScope) { navController.navigate(it) } },
+                    onTitleClick = {
+                        openNowPlayingAlbum(playerViewModel, songSinger, titleScope, outgoing?.track) { navController.navigate(it) }
+                    },
                     onArtistClick = {
                         playerViewModel.goToArtist(SongPlayer.currentTrackId, songSinger) { route ->
                             navController.navigate(route)
@@ -1634,12 +1641,23 @@ fun PlayerOptionsSheet(
 
 
 /**
- * Opens the album of the track that plays, for both looks. An extension's or a download's song
- * has no album in Spotify's state: the song's own, as the options' "Go to album". A radio's
- * tracks may come without one: asked from the track, else by the album's name (the album page
- * resolves it).
+ * Opens the album of the track shown in either player. A device file uses its MediaStore album.
+ * For catalogue music, look up the album by track ID or name if the player has no album ID.
  */
-fun openNowPlayingAlbum(playerViewModel: PlayerViewModel, singer: String, scope: kotlinx.coroutines.CoroutineScope, navigate: (String) -> Unit) {
+fun openNowPlayingAlbum(
+    playerViewModel: PlayerViewModel,
+    singer: String,
+    scope: kotlinx.coroutines.CoroutineScope,
+    outgoingTrack: LocalTrack? = null,
+    navigate: (String) -> Unit,
+) {
+    val track = outgoingTrack ?: if (LocalPlayer.active.value) LocalPlayer.current()?.takeIf {
+        SongPlayer.nowPlaying.value.uri == "local:${it.id}"
+    } else null
+    if (track != null && track.uri.scheme == "content" && track.uri.authority == android.provider.MediaStore.AUTHORITY) {
+        scope.launch { navigate(indexedLocalAlbumRoute(Graph.app, track)) }
+        return
+    }
     val song = nowPlayingSong(playerViewModel)
     val albumId = song.albumId
     val albumName = playerViewModel.currentSongAlbum.value.ifBlank { song.album }
@@ -1653,6 +1671,13 @@ fun openNowPlayingAlbum(playerViewModel: PlayerViewModel, singer: String, scope:
         }
         if (resolved.isNotBlank() || albumName.isNotBlank()) navigate(albumRoute(albumName, singer, resolved))
     }
+}
+
+/** Older local playlist entries keep the file URI but may lack its indexed album fields. */
+private suspend fun indexedLocalAlbumRoute(context: android.content.Context, track: LocalTrack): String {
+    val indexed = if (track.albumId > 0) track
+    else LocalMusic.tracks(context).firstOrNull { it.uri == track.uri } ?: track
+    return localAlbumRoute(indexed)
 }
 
 /** The track that plays, as Spotify reports it (the local queue may not have it). */

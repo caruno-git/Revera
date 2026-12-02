@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
@@ -53,6 +53,7 @@ import com.music.spotui.ui.theme.tone
 fun EqualizerScreen(navController: NavController) {
     val ctx = LocalContext.current
     val pref = EqualizerPref
+    val chooseProfile = com.music.spotui.ui.screens.rememberAutoEqChooser()
     Column(Modifier.fillMaxSize().background(com.music.spotui.ui.theme.PageFill).statusBarsPadding()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(4.dp)) {
             IconButton(onClick = { navController.popBackStack() }) {
@@ -60,63 +61,91 @@ fun EqualizerScreen(navController: NavController) {
             }
             Text(stringResource(R.string.equalizer_title), color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding()) {
-            Text(stringResource(R.string.equalizer_scope), color = AppMuted, fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-            OptionRow(
-                label = stringResource(R.string.equalizer_enable),
-                detail = stringResource(R.string.equalizer_enable_detail),
-                checked = pref.enabled,
-                onChecked = { pref.setEnabled(ctx, it) },
-            )
-            Section(R.string.equalizer_preset)
-            Chips(EqPreset.entries.filter { it != EqPreset.CUSTOM || pref.preset == EqPreset.CUSTOM }, { it == pref.preset },
-                { stringResource(eqPresetLabel(it)) }, enabled = pref.enabled) { pref.setPreset(ctx, it) }
-            Section(R.string.equalizer_bands)
-            val gains = pref.gains
-            for (band in 0 until EqBands.COUNT) {
-                DbSlider(eqBandLabel(band), gains[band], EqBands.MIN_DB..EqBands.MAX_DB, pref.enabled,
+        LazyColumn(Modifier.fillMaxWidth().weight(1f).navigationBarsPadding()) {
+            item {
+                Column {
+                    Text(stringResource(R.string.equalizer_scope), color = AppMuted, fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                    OptionRow(
+                        label = stringResource(R.string.equalizer_enable),
+                        detail = stringResource(R.string.equalizer_enable_detail),
+                        checked = pref.enabled,
+                        onChecked = { pref.setEnabled(ctx, it) },
+                    )
+                    OptionRow(
+                        label = stringResource(R.string.equalizer_autoeq),
+                        detail = stringResource(R.string.equalizer_autoeq_detail),
+                        checked = pref.enabled && pref.autoEqEnabled,
+                        onChecked = { if (it && pref.autoEqName == null) chooseProfile() else pref.setAutoEqEnabled(ctx, it) },
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { chooseProfile() }
+                        .padding(horizontal = 20.dp, vertical = 8.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.autoeq_browse), color = AppAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text(pref.autoEqName ?: stringResource(R.string.equalizer_autoeq_none), color = AppMuted, fontSize = 12.sp)
+                        }
+                    }
+                    Section(R.string.equalizer_preset)
+                    Chips(EqPreset.entries.filter { it != EqPreset.CUSTOM || pref.preset == EqPreset.CUSTOM }, { !pref.autoEqEnabled && it == pref.preset },
+                        { stringResource(eqPresetLabel(it)) }, enabled = pref.enabled && !pref.autoEqEnabled) { pref.setPreset(ctx, it) }
+                    Section(R.string.equalizer_bands)
+                }
+            }
+            items(EqBands.COUNT, key = { it }) { band ->
+                DbSlider(eqBandLabel(band), pref.gains[band], EqBands.MIN_DB..EqBands.MAX_DB, pref.enabled && !pref.autoEqEnabled,
                     onChange = { pref.setGain(ctx, band, it, save = false) }, onDone = { pref.save(ctx) })
             }
-            DbSlider(stringResource(R.string.equalizer_preamp), pref.preamp, EqBands.PREAMP_MIN_DB..EqBands.PREAMP_MAX_DB, pref.enabled,
-                onChange = { pref.setPreamp(ctx, it, save = false) }, onDone = { pref.save(ctx) })
-            Text(stringResource(R.string.equalizer_preamp_detail), color = AppMuted, fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 20.dp))
-            Text(stringResource(R.string.equalizer_reset), color = if (pref.enabled) AppAccent else AppMuted, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp).clip(RoundedCornerShape(50))
-                    .clickable(enabled = pref.enabled) { pref.setPreset(ctx, EqPreset.FLAT) }.padding(horizontal = 12.dp, vertical = 8.dp))
+            item {
+                Column {
+                    DbSlider(stringResource(R.string.equalizer_preamp), pref.preamp, EqBands.PREAMP_MIN_DB..EqBands.PREAMP_MAX_DB, pref.enabled && !pref.autoEqEnabled,
+                        onChange = { pref.setPreamp(ctx, it, save = false) }, onDone = { pref.save(ctx) })
+                    Text(stringResource(R.string.equalizer_preamp_detail), color = AppMuted, fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 20.dp))
+                    Text(stringResource(R.string.equalizer_reset), color = if (pref.enabled && !pref.autoEqEnabled) AppAccent else AppMuted, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp).clip(RoundedCornerShape(50))
+                            .clickable(enabled = pref.enabled && !pref.autoEqEnabled) { pref.setPreset(ctx, EqPreset.FLAT) }.padding(horizontal = 12.dp, vertical = 8.dp))
 
-            Section(R.string.spatial_title)
-            OptionRow(
-                label = stringResource(R.string.spatial_enable),
-                detail = stringResource(R.string.spatial_detail),
-                checked = pref.spatial,
-                onChecked = { pref.setSpatial(ctx, it) },
-            )
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-                Text(stringResource(R.string.spatial_width), color = if (pref.spatial) AppText else AppMuted, fontSize = 13.sp, modifier = Modifier.width(64.dp))
-                Slider(
-                    value = pref.spatialWidth, onValueChange = { pref.setSpatialWidth(ctx, widthStep(it), save = false) },
-                    onValueChangeFinished = { pref.setSpatialWidth(ctx, pref.spatialWidth) },
-                    valueRange = Spatial.MIN_WIDTH..Spatial.MAX_WIDTH, enabled = pref.spatial, modifier = Modifier.weight(1f),
-                    colors = SliderDefaults.colors(thumbColor = AppAccent, activeTrackColor = AppAccent, inactiveTrackColor = tone(0xFF3A3A3A)),
-                )
-                Text(widthText(pref.spatialWidth), color = AppMuted, fontSize = 12.sp,
-                    modifier = Modifier.width(64.dp).padding(start = 8.dp))
+                }
             }
+            item {
+                Column {
+                    Section(R.string.spatial_title)
+                    OptionRow(
+                        label = stringResource(R.string.spatial_enable),
+                        detail = stringResource(R.string.spatial_detail),
+                        checked = pref.spatial,
+                        onChecked = { pref.setSpatial(ctx, it) },
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                        Text(stringResource(R.string.spatial_width), color = if (pref.spatial) AppText else AppMuted, fontSize = 13.sp, modifier = Modifier.width(64.dp))
+                        Slider(
+                            value = pref.spatialWidth, onValueChange = { pref.setSpatialWidth(ctx, widthStep(it), save = false) },
+                            onValueChangeFinished = { pref.setSpatialWidth(ctx, pref.spatialWidth) },
+                            valueRange = Spatial.MIN_WIDTH..Spatial.MAX_WIDTH, enabled = pref.spatial, modifier = Modifier.weight(1f),
+                            colors = SliderDefaults.colors(thumbColor = AppAccent, activeTrackColor = AppAccent, inactiveTrackColor = tone(0xFF3A3A3A)),
+                        )
+                        Text(widthText(pref.spatialWidth), color = AppMuted, fontSize = 12.sp,
+                            modifier = Modifier.width(64.dp).padding(start = 8.dp))
+                    }
 
-            Section(R.string.equalizer_section_playback)
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
-                Text(stringResource(R.string.equalizer_speed), color = AppText, fontSize = 16.sp)
-                Text(stringResource(R.string.equalizer_speed_detail), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+                }
             }
-            Chips(EqualizerPref.SPEEDS, { it == pref.speed }, { speedText(it) }) { pref.setSpeed(ctx, it) }
-            OptionRow(
-                label = stringResource(R.string.equalizer_skip_silence),
-                detail = stringResource(R.string.equalizer_skip_silence_detail),
-                checked = pref.skipSilence,
-                onChecked = { pref.setSkipSilence(ctx, it) },
-            )
+            item {
+                Column {
+                    Section(R.string.equalizer_section_playback)
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
+                        Text(stringResource(R.string.equalizer_speed), color = AppText, fontSize = 16.sp)
+                        Text(stringResource(R.string.equalizer_speed_detail), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+                    }
+                    Chips(EqualizerPref.SPEEDS, { it == pref.speed }, { speedText(it) }) { pref.setSpeed(ctx, it) }
+                    OptionRow(
+                        label = stringResource(R.string.equalizer_skip_silence),
+                        detail = stringResource(R.string.equalizer_skip_silence_detail),
+                        checked = pref.skipSilence,
+                        onChecked = { pref.setSkipSilence(ctx, it) },
+                    )
+                }
+            }
         }
     }
 }
@@ -160,7 +189,7 @@ private fun DbSlider(label: String, value: Float, range: ClosedFloatingPointRang
 
 /** "+3", "0", "-1.5": a gain as both looks show it. */
 internal fun dbText(db: Float): String {
-    val v = Math.round(db * 2) / 2f
+    val v = Math.round(db * 10) / 10f
     val s = if (v == Math.floor(v.toDouble()).toFloat()) v.toInt().toString() else String.format(java.util.Locale.getDefault(), "%.1f", v)
     return if (v > 0) "+$s" else s
 }

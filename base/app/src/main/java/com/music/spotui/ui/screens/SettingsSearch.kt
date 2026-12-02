@@ -8,7 +8,7 @@ internal class SettingsEntry(val title: Int, val detail: Int, val place: String)
 /**
  * What the search button of Settings looks through, in both looks: the rows of every page, by
  * their title and description in the app's language. A hit opens the page (Immersive: a
- * `SettingsPage` name) or the tab (Classic: its index, or `transitions`, `wallpaper` or `themes` for those pages) it is on.
+ * `SettingsPage` name) or the Classic tab index or subpage name.
  * Kept by hand with the pages: a row added to a page is added here too.
  */
 internal object SettingsSearch {
@@ -20,6 +20,7 @@ internal object SettingsSearch {
         SettingsEntry(R.string.extensions_title, R.string.extensions_row_detail, "Sources"),
         SettingsEntry(R.string.settings_autoplay_title, R.string.settings_autoplay_detail, "Playback"),
         SettingsEntry(R.string.ytm_continue_after_playlist_title, R.string.ytm_continue_after_playlist_detail, "Playback"),
+        SettingsEntry(R.string.settings_normalize_volume_title, R.string.settings_normalize_volume_detail, "NormalizeVolume"),
         SettingsEntry(R.string.settings_release_notify, R.string.settings_release_notify_detail, "Library"),
         SettingsEntry(R.string.myspoti_shuffle_title, R.string.myspoti_shuffle_detail, "Playback"),
         SettingsEntry(R.string.equalizer_title, R.string.equalizer_settings_detail, "Playback"),
@@ -99,6 +100,7 @@ internal object SettingsSearch {
     val classic: List<SettingsEntry> = listOf(
         SettingsEntry(R.string.settings_autoplay_title, R.string.settings_autoplay_detail, "0"),
         SettingsEntry(R.string.ytm_continue_after_playlist_title, R.string.ytm_continue_after_playlist_detail, "0"),
+        SettingsEntry(R.string.settings_normalize_volume_title, R.string.settings_normalize_volume_detail, SUB_NORMALIZE_VOLUME),
         SettingsEntry(R.string.settings_release_notify, R.string.settings_release_notify_detail, "7"),
         SettingsEntry(R.string.myspoti_shuffle_title, R.string.myspoti_shuffle_detail, "0"),
         SettingsEntry(R.string.settings_keep_playing_title, R.string.settings_keep_playing_detail, "0"),

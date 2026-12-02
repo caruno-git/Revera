@@ -4173,7 +4173,7 @@ object SongPlayer {
     private fun streamedTrackId(t: com.music.spotui.data.local.LocalTrack) =
         t.uri.takeIf { it.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME }?.lastPathSegment.orEmpty()
 
-    private fun localSong(t: com.music.spotui.data.local.LocalTrack, dur: Long = t.durationMs): SongsModel {
+    internal fun localSong(t: com.music.spotui.data.local.LocalTrack, dur: Long = t.durationMs): SongsModel {
         com.music.spotui.data.offline.OfflineStore.byLocalId(t.id)?.let { return com.music.spotui.data.offline.OfflineStore.toSong(it).copy(durationMs = dur.toInt()) }
         val trackId = streamedTrackId(t)
         return SongsModel(id = if (trackId.isNotBlank()) songIdFor(trackId, "") else ("local:" + t.id).hashCode() and 0x7fffffff, title = t.title, album = t.album,
@@ -4198,7 +4198,13 @@ object SongPlayer {
     }
 
     /** The song a real crossfade fades out, as the screens showed it when the fade began. */
-    data class FadingSong(val title: String, val artist: String, val coverUri: String, val durationMs: Long)
+    data class FadingSong(
+        val title: String,
+        val artist: String,
+        val coverUri: String,
+        val durationMs: Long,
+        val track: com.music.spotui.data.local.LocalTrack? = null,
+    )
 
     private val fadingOutState = mutableStateOf<FadingSong?>(null)
     /**
@@ -4208,10 +4214,10 @@ object SongPlayer {
     val fadingOut: State<FadingSong?> get() = fadingOutState
 
     /** [LocalPlayer]'s fade starts (just after its switch to the next song) or ends. */
-    fun onLocalFade(on: Boolean) {
+    fun onLocalFade(on: Boolean, track: com.music.spotui.data.local.LocalTrack? = null) {
         // The new song's state is posted: what the screens hold is still the song going out.
         fadingOutState.value = if (!on) null else boundState?.let {
-            FadingSong(it.title.value, it.singer.value, it.coverUri.value, durationMs)
+            FadingSong(it.title.value, it.singer.value, it.coverUri.value, durationMs, track)
         }
     }
     fun release() {}

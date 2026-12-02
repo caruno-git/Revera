@@ -642,7 +642,7 @@
     <string name="lan_others">%1$d ακόμη συσκευές σε αυτό το δίκτυο πρέπει πρώτα να συνδεθούν μέσω της εφαρμογής Spotify</string>
     <string name="equalizer_title">Ισοσταθμιστής</string>
     <string name="equalizer_settings_detail">Ισοσταθμιστής, ταχύτητα και παράλειψη σιωπών για κομμάτια από επεκτάσεις, λήψεις και τοπικά αρχεία</string>
-    <string name="equalizer_scope">Για κομμάτια από επεκτάσεις, λήψεις και τοπικά αρχεία, που η εφαρμογή αναπαράγει η ίδια. Τα κομμάτια του ίδιου του Spotify παίζουν στο web player του Spotify, στον ήχο του οποίου η εφαρμογή δεν έχει πρόσβαση: τίποτα σε αυτή τη σελίδα δεν τα αλλάζει, ούτε όσα παίζουν σε συσκευή Cast.</string>
+    <string name="equalizer_scope">Λειτουργεί με τοπικά αρχεία, λήψεις, επεκτάσεις και το Spotify όταν το Revera χρησιμοποιεί το εγγενές πρόγραμμα αναπαραγωγής. Το πρόγραμμα αναπαραγωγής ιστού του Spotify και οι απομακρυσμένες συσκευές χρησιμοποιούν ξεχωριστές διαδρομές ήχου.</string>
     <string name="equalizer_enable">Χρήση του ισοσταθμιστή</string>
     <string name="equalizer_enable_detail">Ανενεργός, ή με όλες τις ζώνες στα 0 dB, ο ήχος περνά ανέγγιχτος (μια ροή lossless μένει lossless).</string>
     <string name="equalizer_preset">Προεπιλογή</string>

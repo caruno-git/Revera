@@ -8,6 +8,14 @@ import com.music.spotui.di.EqBands
 import com.music.spotui.di.EqTuning
 import com.music.spotui.di.Equalizer
 import com.music.spotui.di.Spatial
+import com.music.spotui.di.LocalOffload
+
+private const val EQUALIZER_PREFS = "equalizer_prefs"
+
+/** Start Android's preference-file read ahead of the first playback or settings screen. */
+internal fun preloadEqualizerPreferences(context: Context) {
+    context.getSharedPreferences(EQUALIZER_PREFS, Context.MODE_PRIVATE)
+}
 
 /** The equalizer's ready-made curves: ten band gains and the preamp that keeps them under full scale, in dB. */
 enum class EqPreset(val gains: FloatArray, val preamp: Float) {
@@ -42,8 +50,7 @@ enum class EqPreset(val gains: FloatArray, val preamp: Float) {
  * on its own switch (the equalizer may be off).
  */
 object EqualizerPref {
-    private const val PREF = "equalizer_prefs"
-    private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+    private fun prefs(c: Context) = c.getSharedPreferences(EQUALIZER_PREFS, Context.MODE_PRIVATE)
     private val p get() = prefs(com.music.spotui.di.Graph.app)
 
     val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
@@ -54,6 +61,13 @@ object EqualizerPref {
         private set
     private var customGains by mutableStateOf(FloatArray(EqBands.COUNT) { p.getFloat("gain$it", 0f) })
     private var customPreamp by mutableStateOf(p.getFloat("preamp", 0f))
+    var autoEqName by mutableStateOf(p.getString("autoeq_name", null))
+        private set
+    var autoEqEnabled by mutableStateOf(p.getBoolean("autoeq_enabled", false) && p.getString("autoeq_name", null) != null)
+        private set
+    private var autoEqGains by mutableStateOf(FloatArray(EqBands.COUNT) { p.getFloat("autoeq_gain$it", 0f) })
+    private var autoEqPreamp by mutableStateOf(p.getFloat("autoeq_preamp", 0f))
+    private var fixedBands = p.getBoolean("autoeq_fixed_bands", false)
     var speed by mutableStateOf(p.getFloat("speed", 1f).coerceIn(0.5f, 2f))
         private set
     var skipSilence by mutableStateOf(p.getBoolean("skip_silence", false))
@@ -64,10 +78,13 @@ object EqualizerPref {
         private set
 
     /** The gains shown and heard: the preset's, or the user's own. */
-    val gains: FloatArray get() = if (preset == EqPreset.CUSTOM) customGains else preset.gains
-    val preamp: Float get() = if (preset == EqPreset.CUSTOM) customPreamp else preset.preamp
+    val gains: FloatArray get() = if (autoEqEnabled) autoEqGains else if (preset == EqPreset.CUSTOM) customGains else preset.gains
+    val preamp: Float get() = if (autoEqEnabled) autoEqPreamp else if (preset == EqPreset.CUSTOM) customPreamp else preset.preamp
 
     init { push() }
+
+    /** Apply the saved settings before a playback engine starts, including after a cold launch. */
+    fun initialize() = Unit
 
     fun setEnabled(c: Context, on: Boolean) {
         enabled = on
@@ -77,8 +94,35 @@ object EqualizerPref {
 
     fun setPreset(c: Context, value: EqPreset) {
         // Custom picked from the list: the curve last made by hand.
+        autoEqEnabled = false
         preset = value
-        prefs(c).edit().putString("preset", value.name).apply()
+        prefs(c).edit().putString("preset", value.name).putBoolean("autoeq_enabled", false).apply()
+        push()
+    }
+
+    fun setAutoEqEnabled(c: Context, on: Boolean) {
+        if (on && autoEqName == null) return
+        autoEqEnabled = on
+        if (on) enabled = true
+        prefs(c).edit().putBoolean("autoeq_enabled", on).putBoolean("enabled", enabled).apply()
+        push()
+    }
+
+    fun setAutoEqProfile(c: Context, profile: AutoEqProfile) {
+        autoEqName = profile.name
+        autoEqGains = profile.gains.copyOf(EqBands.COUNT)
+        autoEqPreamp = profile.preamp
+        fixedBands = profile.fixedBands
+        autoEqEnabled = true
+        enabled = true
+        prefs(c).edit().apply {
+            putString("autoeq_name", autoEqName)
+            putBoolean("autoeq_fixed_bands", fixedBands)
+            putBoolean("autoeq_enabled", true)
+            putBoolean("enabled", true)
+            autoEqGains.forEachIndexed { i, gain -> putFloat("autoeq_gain$i", gain) }
+            putFloat("autoeq_preamp", autoEqPreamp)
+        }.apply()
         push()
     }
 
@@ -96,6 +140,7 @@ object EqualizerPref {
         custom(c, gains.copyOf(), db.coerceIn(EqBands.PREAMP_MIN_DB, EqBands.PREAMP_MAX_DB), save)
 
     private fun custom(c: Context, g: FloatArray, pre: Float, save: Boolean) {
+        autoEqEnabled = false
         customGains = g; customPreamp = pre; preset = EqPreset.CUSTOM
         push()
         if (save) save(c)
@@ -105,6 +150,7 @@ object EqualizerPref {
     fun save(c: Context) {
         prefs(c).edit().apply {
             customGains.forEachIndexed { i, v -> putFloat("gain$i", v) }
+            putBoolean("autoeq_enabled", autoEqEnabled)
             putFloat("preamp", customPreamp); putString("preset", preset.name)
         }.apply()
     }
@@ -138,9 +184,11 @@ object EqualizerPref {
 
     /** Hands the curve and the width to the players' audio stages (read on their audio threads). */
     private fun push() {
-        Equalizer.current = if (enabled) EqTuning(gains, preamp) else null
+        val previouslyFlat = LocalOffload.flatEffects(Equalizer.current, Spatial.current)
+        Equalizer.current = if (enabled) EqTuning(gains, preamp, autoEqEnabled && fixedBands) else null
         Spatial.current = if (spatial) spatialWidth else null
-        // The audio offload is allowed only with both doing nothing.
-        com.music.spotui.di.LocalPlayer.applyOffload()
+        if (previouslyFlat != LocalOffload.flatEffects(Equalizer.current, Spatial.current)) {
+            com.music.spotui.di.LocalPlayer.applyOffload()
+        }
     }
 }

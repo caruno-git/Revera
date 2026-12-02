@@ -7,6 +7,8 @@ import app.myspoti.api.PlayerState
 import app.myspoti.api.Queue
 import app.myspoti.api.Repeat
 import app.myspoti.api.Uri
+import app.myspoti.engine.VolumeLevel
+import app.myspoti.spotify.bridge.MediaManifests
 import app.myspoti.spotify.bridge.service
 import app.myspoti.spotify.bridge.Bridge
 import kotlinx.coroutines.CoroutineScope
@@ -14,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,6 +68,11 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** The page's state, as [state] would be without the engine. */
     val pageState: StateFlow<PlayerState?> = _state
+    private val volumeNormalization = MutableStateFlow<VolumeLevel?>(null)
+
+    fun setVolumeNormalization(level: VolumeLevel?) {
+        volumeNormalization.value = level
+    }
 
     /** [state] made again from the page's last state and the engine's playback now. */
     private fun publish() {
@@ -283,6 +291,25 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     private val watchWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
     init {
+        scope.launch {
+            var applied: Pair<String, Double>? = null
+            combine(bridge.ready, pageState, adPlaying, volumeNormalization, MediaManifests.changes) { ready, state, ad, level, _ ->
+                val track = state?.item?.takeIf { it.kind == ItemKind.TRACK && !ad }
+                val gain = if (level != null && track != null) level.multiplier(MediaManifests.gainDb(track.uri)) else 1.0
+                ready to track?.takeIf { gain < 1.0 }?.let { it.uri to gain }
+            }.collect { (ready, target) ->
+                if (!ready) {
+                    applied = null
+                } else if (applied != target) {
+                    val sent = runCatching {
+                        bridge.call("media.normalization", buildJsonObject {
+                            if (target != null) { put("uri", target.first); put("gain", target.second) }
+                        }, timeoutMs = MEDIA_TIMEOUT_MS, quiet = true)
+                    }.isSuccess
+                    if (sent) applied = target
+                }
+            }
+        }
         scope.launch {
             bridge.events.collect { (type, payload) ->
                 when (type) {

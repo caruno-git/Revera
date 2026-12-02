@@ -136,6 +136,13 @@
     <string name="song_radio_failed">Não foi possível abrir o rádio desta música</string>
     <string name="song_radio_name">Rádio de %1$s</string>
     <string name="local_files_find_hint">Buscar em Arquivos locais</string>
+    <string name="local_files_view_songs">Músicas</string>
+    <string name="local_files_view_albums">Álbuns</string>
+    <string name="local_files_view_artists">Artistas</string>
+    <string name="local_files_unknown_album">Álbum desconhecido</string>
+    <string name="local_files_unknown_artist">Artista desconhecido</string>
+    <string name="local_files_back_to_albums">Todos os álbuns</string>
+    <string name="local_files_back_to_artists">Todos os artistas</string>
     <string name="data_saver_title">Economia de dados</string>
     <string name="data_saver_summary">Em dados móveis, o Revera não usa dados: só tocam as músicas baixadas e os Arquivos locais</string>
     <string name="data_saver_blocked">Economia de dados: em dados móveis, só tocam as músicas baixadas e os Arquivos locais</string>
@@ -253,6 +260,12 @@
     <string name="settings_title">Configurações</string>
     <string name="settings_detail">Qualidade do som, downloads, dados, bateria e idioma</string>
     <string name="settings_section_playback">Reprodução</string>
+    <string name="settings_normalize_volume_title">Normalizar volume</string>
+    <string name="settings_normalize_volume_detail">Equilibra o volume entre faixas do Spotify e arquivos com dados de loudness.</string>
+    <string name="settings_volume_level_off">Desativado</string>
+    <string name="settings_volume_level_high">Alto</string>
+    <string name="settings_volume_level_medium">Médio</string>
+    <string name="settings_volume_level_low">Baixo</string>
     <string name="settings_section_downloads">Downloads</string>
     <string name="settings_section_data">Dados e bateria</string>
     <string name="settings_section_display">Exibição e idioma</string>
@@ -620,7 +633,12 @@
     <string name="cast_lost">Perdeu %1$s: de volta a este celular</string>
     <string name="equalizer_title">Equalizador</string>
     <string name="equalizer_settings_detail">Equalizador, velocidade e salto de silêncios para músicas de extensões, downloads e arquivos locais</string>
-    <string name="equalizer_scope">Para músicas de extensões, downloads e arquivos locais, que o app toca por conta própria. As músicas do próprio Spotify tocam no player web do Spotify, cujo som o app não alcança: nada nesta página as altera, nem o que toca em um dispositivo Cast.</string>
+    <string name="equalizer_scope">O equalizador e o AutoEQ funcionam com arquivos locais, downloads e extensões. Para o Spotify, reproduza neste celular com o player nativo ativado nas configurações de reprodução.</string>
+    <string name="equalizer_autoeq">Perfil de fones AutoEQ</string>
+    <string name="equalizer_autoeq_detail">Escolha seus fones para aplicar a correção na reprodução local.</string>
+    <string name="equalizer_autoeq_import">Escolher perfil AutoEQ</string>
+    <string name="equalizer_autoeq_none">Nenhum perfil carregado</string>
+    <string name="equalizer_autoeq_invalid">Este arquivo não contém um perfil AutoEQ GraphicEQ válido.</string>
     <string name="equalizer_enable">Usar o equalizador</string>
     <string name="equalizer_enable_detail">Desligado, ou com todas as bandas em 0 dB, o som passa intacto (um stream lossless continua lossless).</string>
     <string name="equalizer_preset">Predefinição</string>
@@ -827,4 +845,7 @@
     <string name="lyrics_hide_translation">Ocultar tradução</string>
     <string name="lyrics_show_translate_button">Mostrar botão de tradução</string>
     <string name="lyrics_button_detail">Na tela da letra</string>
+    <string name="autoeq_browse">Escolher fones</string>
+    <string name="autoeq_search">Buscar por marca ou modelo</string>
+    <string name="autoeq_from_file">Importar arquivo GraphicEQ</string>
 </resources>
