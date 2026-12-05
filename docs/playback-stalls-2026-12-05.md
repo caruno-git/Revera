@@ -27,3 +27,13 @@ Tie now/events collectors to their engine instance and dispose them on stop, dea
 ## Native skip policy
 
 Apply the existing eight-second step budget to batched Next and Previous, watch batched Next for a missing transition, and stop draining after native is disabled or set aside. A 50-command acknowledgement regression does not reproduce long real-account sessions. Slow responses and repeated-track queues still need device review before enabling this policy in a release.
+
+This stack starts from the published origin/main. The separate local command-cancellation fix a1a7067 is absent from that base and is not included here. Review and integrate cancellation-safe command bookkeeping before considering the added timeout policy for release; the acknowledgement test does not cover that missing cancellation regression.
+
+## Legacy diagnostic digest (inactive in exports)
+
+Parse Logcat threadtime headers before classifying messages and retain the newest events per kind. This helper is currently used only by tests: it does not change diagnostic exports or remove any current export limits. Keep or drop it independently.
+
+## Validation
+
+The complete WIP stack passed 61 engine JVM tests, 13 Android-player tests and 294 Spotify API tests in this clean worktree, with no failures or skips. These are stack-level checks, not a separate test run for each intermediate commit. Builds use Java 21, in-process Kotlin compilation, no Gradle/Kotlin daemon and two physical CPU cores; launcher and test-worker affinity were checked. No APK installation or phone playback test is part of this split.

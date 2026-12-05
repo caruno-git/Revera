@@ -61,9 +61,40 @@ class DiagnosticDigestTest {
         val out = DiagnosticDigest.digest(lines, perKind = 50)
         assertEquals(50, out.lines().count { it.startsWith("10:") })
         assertTrue(out.contains("250 × relay PUT"), out.takeLast(300))
+        assertTrue("in 300 ms" in out, "the latest event of a capped kind is kept")
+        assertFalse("in 1 ms" in out, "the oldest event goes first")
         val small = DiagnosticDigest.digest((1..400).map { "10:00:00.000 event $it ${"x".repeat(100)}" }, perKind = 1000, maxBytes = 5_000)
         assertTrue(small.length <= 5_100, "size ${small.length}")
         assertTrue(small.contains("event 400 "), "the newest line is kept")
         assertTrue(small.startsWith("("), "the cut is said")
+    }
+
+    @Test fun `Android threadtime headers do not hide failures behind the Myspoti tag cap`() {
+        val lines = (1..100).map {
+            " 12-05 09:44:21.691 11512 11923 D Myspoti : native: POST state -> 200 in $it ms"
+        } + listOf(
+            "12-05 09:44:22.001 11512 11923 D Myspoti : native: event Failure(message=player: licence refused)",
+            "12-05 09:44:22.002 11512 11512 W MspPlayer: transport timed out after 15000 ms",
+            "12-05 09:44:22.003 11512 11512 D Myspoti : call #719 media.state {}",
+            "12-05 09:44:25.003 11512 11512 D Myspoti : call #719 media.state FAILED after 3000 ms: timeout",
+        )
+        val out = DiagnosticDigest.digest(lines, perKind = 2)
+        assertTrue("Failure(message=player: licence refused)" in out, out)
+        assertTrue("transport timed out" in out, out)
+        assertTrue("media.state FAILED" in out, out)
+        assertFalse("media.state {}" in out, out)
+        assertTrue("in 100 ms" in out, out)
+        assertTrue("98 × D Myspoti: native: POST state" in out, out)
+        assertTrue("12-05 09:44:22.001" in out, "the date and timestamp stay readable")
+    }
+
+    @Test fun `Android repeated events collapse across threads but not across tags`() {
+        val out = DiagnosticDigest.digest(listOf(
+            "12-05 09:44:21.691 11512 11923 D Myspoti : native: stopped",
+            "12-05 09:44:22.001 11512 11924 D Myspoti : native: stopped",
+            "12-05 09:44:22.002 11512 11924 D Other : native: stopped",
+        ))
+        assertTrue("D Myspoti: native: stopped (×2)" in out, out)
+        assertTrue("D Other: native: stopped" in out, out)
     }
 }
