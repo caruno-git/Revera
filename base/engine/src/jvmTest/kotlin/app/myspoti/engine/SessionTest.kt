@@ -774,6 +774,45 @@ class SessionTest {
     }
 
     @Test
+    fun cancelled_close_still_closes_the_socket_and_stops_keepalives() = runTest {
+        val rig = playing(this)
+        rig.http.requestGates["/track-playback/v1/devices/"] = CompletableDeferred()
+        val close = launch { rig.engine.close() }
+        runCurrent()
+        assertFalse(close.isCompleted, "the final report is still waiting for the network")
+        close.cancel()
+        close.join()
+        assertTrue(rig.sockets.socket.incoming.trySend("after close").isFailure, "the dealer socket must close on cancellation")
+        val sent = rig.sockets.socket.sent.size
+        advanceTimeBy(60_001)
+        runCurrent()
+        assertEquals(sent, rig.sockets.socket.sent.size, "the abandoned session must not keep pinging")
+    }
+
+    @Test
+    fun close_cancelled_behind_a_state_report_still_releases_the_socket() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.start()
+        rig.engine.handleDealerFrame(rig.replaceState(2, paused = false, seekTo = 0))
+        rig.engine.handlePlayerEvent(PlayerEvent.Playing(0))
+        rig.playFor(0, 29_500)
+        val stateGate = CompletableDeferred<Unit>()
+        rig.http.gates["played_threshold_reached"] = stateGate
+        rig.env.now += 500
+        val report = launch { rig.engine.handlePlayerEvent(PlayerEvent.Position(30_000)) }
+        runCurrent()
+        assertFalse(report.isCompleted)
+        val close = launch { rig.engine.close() }
+        runCurrent()
+        assertFalse(close.isCompleted, "close is waiting for the state mutex")
+        close.cancel()
+        close.join()
+        assertTrue(rig.sockets.socket.incoming.trySend("after close").isFailure, "cancellation before acquiring the state mutex must close the dealer")
+        stateGate.complete(Unit)
+        report.join()
+    }
+
+    @Test
     fun unacknowledged_skip_command_unlocks_after_timeout() = runTest {
         val rig = playing(this)
         rig.engine.skipNext()

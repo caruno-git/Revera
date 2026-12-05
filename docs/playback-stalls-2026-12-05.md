@@ -11,3 +11,7 @@ Two consecutive failed media reads and bridge pings request a fresh WebView. Pen
 ## Playback ownership after reload
 
 Do not capture or automatically restore the old page track when native playback already owns the session. Recheck ownership if native starts during the reload. Two tests cover both timings; association with the reported one-second cutoffs remains unproven.
+
+## Cancelling native close
+
+Move socket closure and background-job cancellation to finally, including cancellation before the state mutex is acquired. Two regression tests block network reporting or the state mutex. The application-level three-second close policy is introduced separately below.

@@ -287,7 +287,18 @@ class NativeEngine(
     }
 
     /** Leaves like a closing tab: finalizes the current track, then the two DELETEs of SESSION.md. */
-    suspend fun close() = lock.withLock {
+    suspend fun close() {
+        try {
+            closeSession()
+        } finally {
+            // Closing may be cancelled while a state report or deregistration waits on the network.
+            // The abandoned session must still stop its dealer reader and keep-alive jobs.
+            jobs.forEach { it.cancel() }
+            socket?.close()
+        }
+    }
+
+    private suspend fun closeSession() = lock.withLock {
         takeLookahead()
         // A report the server refuses must not keep the device registered and the socket open.
         current?.let { runCatching { finalize(it, "endplay", null) }; player.stop() }
@@ -307,8 +318,6 @@ class NativeEngine(
             )
             sp.send("DELETE", "$spclient/connect-state/v1/devices/hobs_${deviceId.take(35)}", HeaderProfile.PLAYER)
         }
-        jobs.forEach { it.cancel() }
-        socket?.close()
     }
 
     private fun dealerHeaders() = mapOf(
