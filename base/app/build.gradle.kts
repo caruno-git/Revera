@@ -158,12 +158,15 @@ android {
         }
     }
     compileOptions {
+        // NewPipe uses Java 9–11 library APIs absent on Android 10–12L (e.g. toUnmodifiableList).
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation(project(":host-android"))
     // YouTube Music as the account provider (listen sync, library read, metadata on the user's session).
     implementation(project(":api-ytmusic"))
