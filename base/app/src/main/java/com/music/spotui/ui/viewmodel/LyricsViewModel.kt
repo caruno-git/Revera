@@ -5,13 +5,17 @@ import androidx.lifecycle.viewModelScope
 import com.music.spotui.data.api.LyricTranslate
 import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.data.entity.Lyrics
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class LyricsViewModel constructor() : ViewModel() {
+class LyricsViewModel(
+    private val translateLines: (List<String>, String) -> LyricTranslate.Result? = LyricTranslate::translateLines,
+    private val translationDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : ViewModel() {
 
     sealed class State {
         object Loading : State()
@@ -34,10 +38,7 @@ class LyricsViewModel constructor() : ViewModel() {
         /** How many consecutive lines one share takes (Spotify's own card takes five). */
         const val MAX_SHARED_LINES = 6
 
-        /** Whether [source] is [target]'s language, regions apart: nothing to translate then. */
-        fun sameLanguage(source: String?, target: String): Boolean =
-            source?.substringBefore('-')
-                ?.equals(target.substringBefore('-'), ignoreCase = true) == true
+
     }
 
     private val _state = MutableStateFlow<State>(State.Loading)
@@ -200,13 +201,13 @@ class LyricsViewModel constructor() : ViewModel() {
             translating = true,
             translationRequested = showWhenDone,
         )
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(translationDispatcher) {
             val lines = cur.lyrics.lines.map { it.text }
             // The lyrics' own translation (from the source, in this language) first; the machine only fills what it lacks.
             cur.lyrics.translationsFor(targetLang)?.let { own ->
                 val missing = lines.indices.filter { own[it] == null && lines[it].isNotBlank() && lines[it].trim() != "♪" }
                 val filled: Map<Int, String> = if (missing.isEmpty()) emptyMap()
-                else LyricTranslate.translateLines(missing.map { lines[it] }, targetLang)?.lines?.let { missing.zip(it).toMap() } ?: emptyMap()
+                else translateLines(missing.map { lines[it] }, targetLang)?.lines?.let { missing.zip(it).toMap() } ?: emptyMap()
                 withContext(Dispatchers.Main) {
                     val latest = _state.value as? State.Loaded ?: return@withContext
                     if (latest.lyrics != cur.lyrics) return@withContext
@@ -222,24 +223,9 @@ class LyricsViewModel constructor() : ViewModel() {
                 }
                 return@launch
             }
-            val detectedLanguage = cur.sourceLanguage
-                ?: LyricTranslate.detectLanguage(lines, targetLang)
-            if (detectedLanguage != null) {
-                val matchesTarget = sameLanguage(detectedLanguage, targetLang)
-                withContext(Dispatchers.Main) {
-                    val latest = _state.value as? State.Loaded ?: return@withContext
-                    if (latest.lyrics == cur.lyrics) {
-                        _state.value = latest.copy(
-                            translationChecked = true,
-                            sourceLanguage = detectedLanguage,
-                            translating = !matchesTarget,
-                            translationRequested = latest.translationRequested && !matchesTarget,
-                        )
-                    }
-                }
-                if (matchesTarget) return@launch
-            }
-            val result = LyricTranslate.translateLines(lines, targetLang)
+            // A song's language describes the whole text, not every verse in a mixed-language song.
+            // Translate the complete text in one request, only when asked by the user.
+            val result = translateLines(lines, targetLang)
             withContext(Dispatchers.Main) {
                 val latest = _state.value as? State.Loaded ?: return@withContext
                 if (latest.lyrics != cur.lyrics) return@withContext
@@ -259,8 +245,7 @@ class LyricsViewModel constructor() : ViewModel() {
                 _state.value = latest.copy(
                     translating = false,
                     translationChecked = true,
-                    showTranslation = latest.translationRequested &&
-                        !sameLanguage(result.sourceLanguage, targetLang),
+                    showTranslation = latest.translationRequested,
                     translationRequested = false,
                     translations = result.lines,
                     translationLanguage = targetLang,

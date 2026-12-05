@@ -228,8 +228,6 @@ fun ImmersiveSongOptionsSheet(
             val lyrics = lyricsState as? com.music.spotui.ui.viewmodel.LyricsViewModel.State.Loaded
             val target = com.music.spotui.data.preferences.getLyricTranslateLang(context)
                 .ifBlank { java.util.Locale.getDefault().language.ifBlank { "en" } }
-            val sameLanguage = lyrics?.sourceLanguage?.substringBefore('-')
-                ?.equals(target.substringBefore('-'), ignoreCase = true) == true
             // Picks lines of the lyrics shown to send as text (a long press on a line does the same).
             if (lyrics != null) {
                 ImmersiveSheetRow(Icons.Rounded.Share, stringResource(R.string.lyrics_share)) {
@@ -237,7 +235,7 @@ fun ImmersiveSongOptionsSheet(
                     onDismiss()
                 }
             }
-            if (lyrics != null && !sameLanguage) {
+            if (lyrics != null) {
                 ImmersiveSheetRow(
                     Icons.Rounded.Translate,
                     stringResource(if (lyrics.showTranslation) R.string.lyrics_fullscreen_translate_button_enabled_readout_value else R.string.lyrics_fullscreen_context_menu_main_page_translate_lyrics_action),

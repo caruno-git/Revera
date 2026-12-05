@@ -63,10 +63,10 @@ data class Lyrics(
     /**
      * The source's translations when they are in [targetLang] (language tags compared by their
      * first part), one per line (null: this line has none), else null: then a machine translation
-     * is the way. Null too when the song is already in [targetLang].
+     * is the way. The song may contain several languages.
      */
     fun translationsFor(targetLang: String): List<String?>? {
-        if (!sameLanguage(translationLanguage, targetLang) || sameLanguage(language, targetLang)) return null
+        if (!sameLanguage(translationLanguage, targetLang)) return null
         val out = lines.map { it.translation?.trim()?.ifEmpty { null } }
         return out.takeIf { o -> o.any { it != null } }
     }

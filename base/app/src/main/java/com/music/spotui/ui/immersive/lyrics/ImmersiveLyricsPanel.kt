@@ -214,8 +214,7 @@ fun ImmersiveLyricsPanel(
                 Box(modifier) {
                     val target = com.music.spotui.ui.components.readerLanguage()
                     val canRomanize = current.lyrics.hasRomanization
-                    val canTranslate = !LyricsViewModel.sameLanguage(current.sourceLanguage, target)
-                    val showTranslateButton = com.music.spotui.data.preferences.LyricsTranslateButtonPref.on && (canTranslate || current.showTranslation)
+                    val showTranslateButton = com.music.spotui.data.preferences.LyricsTranslateButtonPref.on
                     val controlsVisible = !selecting && (onExpand != null || canRomanize || showTranslateButton)
                     // Other lyrics for the same song (the line-timed ones shown first, then the
                     // word-timed ones): each has its own list, opened on the line being sung, and the
@@ -237,7 +236,7 @@ fun ImmersiveLyricsPanel(
                     }
                     // Expand the panel, then romanization when present and the Classic screen's translation,
                     // with its language setting and its service: the lyrics are only sent when it is
-                    // tapped. Not offered for a song already in that language.
+                    // tapped, including songs with verses in several languages.
                     if (controlsVisible) {
                         val layoutDirection = LocalLayoutDirection.current
                         Column(

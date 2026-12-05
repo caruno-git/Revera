@@ -705,7 +705,6 @@ fun LyricsScreen(
                     }
                 }
                 }
-                val sameLanguage = LyricsViewModel.sameLanguage(state.sourceLanguage, targetLanguage)
                 if (selecting) LyricsSelectionBar(
                     palette = palette,
                     canShare = picked != null,
@@ -714,7 +713,7 @@ fun LyricsScreen(
                 ) else LyricsControls(
                     palette = palette,
                     position = position,
-                    showTranslate = state.translationChecked && !sameLanguage,
+                    showTranslate = true,
                     translationActive = state.showTranslation,
                     translating = state.translating && state.translationRequested,
                     onTranslate = { vm.toggleTranslation(targetLanguage) },

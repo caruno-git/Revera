@@ -4,6 +4,8 @@ Each release on GitHub shows its section below. The app shows it too when it off
 
 ## Unreleased
 
+- **Mixed-language lyrics**: translation stays available when the song’s overall language matches the target. A manual request translates the whole text in one batch, without a separate language-detection request or per-line calls. Matching translations supplied by the lyrics source remain usable.
+
 ## 1.1.0-beta.2
 
 Changes since beta1, published on December 1, 2026 at 19:44 (Krasnoyarsk time).
