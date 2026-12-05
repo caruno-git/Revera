@@ -231,6 +231,56 @@
   // and keeps playback going.
   const SILENT = 0.001;
 
+  let normalization = null;
+  let normalizationPlayer = null;
+  let normalizationTrack = null;
+  let normalizedElement = null;
+  const previousVolumes = new WeakMap();
+
+  const rawVolume = el => {
+    const bound = normalizedElement;
+    return bound && bound.el === el && el.volume === bound.output ? bound.raw : el.volume;
+  };
+
+  // Keep the SDK and app fades in their original volume scale. Only the element receives the
+  // adjusted level, so the watchdog and fades can still restore the correct user volume.
+  const writeVolume = (el, value) => {
+    const bound = normalizedElement;
+    if (!bound || bound.el !== el) { el.volume = value; return; }
+    const gain = normalization && normalization.uri === normalizationTrack ? normalization.gain : 1;
+    bound.raw = value;
+    bound.output = !window.__mspQuiet && value > SILENT ? value * gain : value;
+    if (el.volume !== bound.output) el.volume = bound.output;
+  };
+
+  const bindNormalization = player => {
+    const element = player && player._player;
+    const previous = normalizedElement;
+    if (previous && (!normalization || previous.el !== element)) {
+      const value = rawVolume(previous.el);
+      previous.el.removeEventListener('volumechange', previous.refresh);
+      previous.el.removeEventListener('playing', previous.refresh);
+      normalizedElement = null;
+      // Restore when the setting is turned off. An outgoing element stays at its last level.
+      if (!normalization) previous.el.volume = value;
+      else previousVolumes.set(previous.el, { raw: value, output: previous.el.volume });
+    }
+    if (!normalization || !(element instanceof HTMLMediaElement)) return;
+    normalizationPlayer = player;
+    if (!normalizedElement) {
+      const refresh = () => {
+        if (player._player === element) writeVolume(element, rawVolume(element));
+      };
+      const previousVolume = previousVolumes.get(element);
+      const raw = previousVolume?.output === element.volume ? previousVolume.raw : element.volume;
+      previousVolumes.delete(element);
+      normalizedElement = { el: element, refresh, raw, output: element.volume };
+      element.addEventListener('volumechange', refresh);
+      element.addEventListener('playing', refresh);
+    }
+    writeVolume(element, rawVolume(element));
+  };
+
   // Holds an element unheard while the page is quiet: the page sets its own volume again (a new
   // song, its fade-in, a Spotify Connect volume), and a one-off set left it heard until the next
   // set two seconds later. The host's document-start hook puts the
@@ -262,7 +312,7 @@
     const tick = () => {
       const k = Math.min(1, (performance.now() - t0) / ms);
       const p = fromK + (toK - fromK) * k;
-      el.volume = Math.min(1, Math.max(SILENT, ownLevel(player) * p * p * p));
+      writeVolume(el, Math.min(1, Math.max(SILENT, ownLevel(player) * p * p * p)));
       if (k < 1) fadeTimers.push(setTimeout(tick, 16));
       else if (done) done();
     };
@@ -293,26 +343,26 @@
           el = cur;
           // The fade-out is over: its last steps would land on the new song.
           fadeTimers.forEach(clearTimeout); fadeTimers = [];
-          el.volume = SILENT;
+          writeVolume(el, SILENT);
           prev = el.currentTime;
         } else { prev = t; at = wall; }
         riseTimers.push(setTimeout(tick, 16));
         return;
       }
       if (cur !== el) { el = cur; prev = el.currentTime; }
-      if (el.volume > SILENT) el.volume = SILENT;
+      if (rawVolume(el) > SILENT) writeVolume(el, SILENT);
       const t = el.currentTime, step = t - prev;
       prev = t;
       if (!el.paused && step > 0.005 && step < 0.5) { ramp(el, player, 0, 1, Math.max(1, ms))(); return; }
       riseTimers.push(setTimeout(tick, 16));
     };
-    riseTimers.push(setTimeout(() => { cancelFade(); now().volume = ownLevel(player); }, Math.max(500, Number(wait) || 3000)));
+    riseTimers.push(setTimeout(() => { cancelFade(); writeVolume(now(), ownLevel(player)); }, Math.max(500, Number(wait) || 3000)));
     tick();
   };
   // Where the element stands on that curve now.
   const curveAt = (el, player) => {
     const own = ownLevel(player);
-    return own > 0 ? Math.min(1, Math.cbrt(Math.max(0, el.volume) / own)) : 1;
+    return own > 0 ? Math.min(1, Math.cbrt(Math.max(0, rawVolume(el)) / own)) : 1;
   };
 
   // "Is this page Spotify Connect's active device": a full device-list round trip, so it is
@@ -441,7 +491,7 @@
       for (const el of els) {
         silence(el);
         el.muted = false;
-        el.volume = a.on ? SILENT : (player && el === player._player ? ownLevel(player) : 1);
+        writeVolume(el, a.on ? SILENT : (player && el === player._player ? ownLevel(player) : 1));
       }
       return els.size;
     },
@@ -458,13 +508,23 @@
       const player = await localPlayer();
       const el = player && player._player;
       if (!(el instanceof HTMLMediaElement)) return null;
+      if (normalization) bindNormalization(player);
       if (!el.__mspKeyWatch) {
         el.__mspKeyWatch = true;
         el.addEventListener('waitingforkey', () => { el.__mspKeyWaits = (el.__mspKeyWaits || 0) + 1; });
       }
       let playerVolume = null;
       try { playerVolume = await need().playback.getVolume(); } catch (e) { /* unknown */ }
-      return { paused: el.paused, muted: el.muted, volume: el.volume, level: el.volume, own: ownLevel(player), time: el.currentTime, readyState: el.readyState, networkState: el.networkState, error: el.error ? el.error.code + ':' + String(el.error.message || '').slice(0, 80) : null, keys: el.mediaKeys ? 1 : 0, keyWaits: el.__mspKeyWaits || 0, ended: el.ended, playerVolume, active: await activeDevice() };
+      return { paused: el.paused, muted: el.muted, volume: el.volume, level: rawVolume(el), own: ownLevel(player), time: el.currentTime, readyState: el.readyState, networkState: el.networkState, error: el.error ? el.error.code + ':' + String(el.error.message || '').slice(0, 80) : null, keys: el.mediaKeys ? 1 : 0, keyWaits: el.__mspKeyWaits || 0, ended: el.ended, playerVolume, active: await activeDevice() };
+    },
+    'media.normalization': async a => {
+      normalization = typeof a.uri === 'string' && Number.isFinite(a.gain) && a.gain >= 0 && a.gain < 1
+        ? { uri: a.uri, gain: a.gain } : null;
+      const item = need().player.getState()?.item;
+      normalizationTrack = item && kind(item) === 'track' ? item.uri : null;
+      bindNormalization(normalizationPlayer);
+      if (!normalization) { normalizationPlayer = null; return; }
+      bindNormalization(await localPlayer());
     },
     // The media element's volume, on this phone only: no Spotify Connect command (refused on
     // some accounts, slow on a busy network) and nothing reported to Spotify, as the player's
@@ -476,8 +536,8 @@
       if (!(el instanceof HTMLMediaElement)) return null;
       cancelFade();
       // Never 0: see SILENT.
-      el.volume = a.restore ? ownLevel(player) : Math.min(1, Math.max(SILENT, Number(a.level) || 0));
-      return el.volume;
+      writeVolume(el, a.restore ? ownLevel(player) : Math.min(1, Math.max(SILENT, Number(a.level) || 0)));
+      return rawVolume(el);
     },
 
     // A whole fade in one call: the page applies the steps itself, so the host sends the play
@@ -490,7 +550,7 @@
       if (!(el instanceof HTMLMediaElement)) return null;
       const steps = (Array.isArray(a.steps) ? a.steps : []).map(Number);
       const per = Math.max(1, Number(a.ms) || 12);
-      const set = v => { el.volume = Math.min(1, Math.max(SILENT, v)); };
+      const set = v => writeVolume(el, Math.min(1, Math.max(SILENT, v)));
       // A ramp replaces the one before it (a crossfade's up-ramp must not be pulled back down
       // by steps still pending from its down-ramp).
       cancelFade();
@@ -499,7 +559,7 @@
       const t0 = performance.now();
       const tick = () => {
         const i = Math.floor((performance.now() - t0) / per);
-        if (i >= steps.length) { if (a.restore) el.volume = ownLevel(player); else if (steps.length) set(steps[steps.length - 1]); return; }
+        if (i >= steps.length) { if (a.restore) writeVolume(el, ownLevel(player)); else if (steps.length) set(steps[steps.length - 1]); return; }
         set(steps[i]);
         fadeTimers.push(setTimeout(tick, per - ((performance.now() - t0) % per)));
       };
@@ -532,7 +592,7 @@
       cancelFade();
       // keep: from where the element is now (the end of a crossfade), not from silence.
       const from = a.keep ? curveAt(el, player) : 0;
-      if (!a.keep) el.volume = SILENT;
+      if (!a.keep) writeVolume(el, SILENT);
       const rise = ramp(el, player, from, 1, Math.max(1, Number(a.ms) || 500));
       // Moving: ahead of the last look by a little (a new song's clock starting again from 0 is
       // a jump back, not sound; a seek is a jump, not sound either).
@@ -543,7 +603,7 @@
         if (!el.paused && step > 0.005 && step < 0.5) rise();
         else fadeTimers.push(setTimeout(waitSound, 16));
       };
-      fadeTimers.push(setTimeout(() => { cancelFade(); el.volume = ownLevel(player); }, Math.max(500, Number(a.wait) || 3000)));
+      fadeTimers.push(setTimeout(() => { cancelFade(); writeVolume(el, ownLevel(player)); }, Math.max(500, Number(a.wait) || 3000)));
       waitSound();
       return true;
     },
@@ -635,6 +695,11 @@
   const pushState = () => {
     if (!services) return;
     const state = mapState(services.player.getState());
+    const trackUri = state?.track?.kind === 'track' ? state.track.uri : null;
+    if (normalizationTrack !== trackUri) {
+      normalizationTrack = trackUri;
+      if (normalization) bindNormalization(normalizationPlayer);
+    }
     const json = JSON.stringify(state);
     if (json === lastState) return;
     lastState = json;

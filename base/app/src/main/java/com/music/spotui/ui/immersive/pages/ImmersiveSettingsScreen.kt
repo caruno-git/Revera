@@ -63,12 +63,15 @@ import androidx.compose.foundation.clickable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.myspoti.engine.R
+import app.myspoti.engine.VolumeLevel
 import com.music.spotui.data.preferences.DownloadQuality
 import com.music.spotui.data.preferences.StreamingQuality
 import com.music.spotui.data.preferences.getDownloadQuality
 import com.music.spotui.data.preferences.getStreamingQuality
 import com.music.spotui.data.preferences.setDownloadQuality
 import com.music.spotui.data.preferences.setStreamingQuality
+import com.music.spotui.di.NativeAudio
+import com.music.spotui.ui.components.normalizeVolumeChoices
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.look.rememberReduceMotion
 import com.music.spotui.ui.navigation.Routes
@@ -77,7 +80,7 @@ import com.music.spotui.ui.screens.shareDiagnosticReport
 import kotlinx.coroutines.launch
 
 /** Where the Immersive Settings are: the list of categories, one category, or a choice inside it. */
-internal enum class SettingsPage { Root, Playback, Sources, Lyrics, StreamingWifi, StreamingCell, Crossfade, Downloads, DownloadQuality, Storage, Data, Display, Look, Rotation, Language, LyricsLanguage, App, Accounts, Library, Wallpaper, Themes }
+internal enum class SettingsPage { Root, Playback, Sources, Lyrics, StreamingWifi, StreamingCell, Crossfade, NormalizeVolume, Downloads, DownloadQuality, Storage, Data, Display, Look, Rotation, Language, LyricsLanguage, App, Accounts, Library, Wallpaper, Themes }
 
 private val StreamingChoices = listOf(
     Triple(StreamingQuality.AUTO, R.string.quality_streaming_auto, R.string.quality_streaming_auto_detail),
@@ -104,6 +107,8 @@ private val DownloadChoices = listOf(
  */
 @Composable
 fun ImmersiveSettingsScreen(navController: NavController) {
+    val context = LocalContext.current
+    var normalizationLevel by remember { mutableStateOf(NativeAudio.normalizationLevel) }
     // The pages pushed so far, so back pops one before it leaves Settings.
     // Saved by name, so a recreation (a language change, say) keeps the page the user is on.
     val stack = rememberSaveable(
@@ -136,12 +141,16 @@ fun ImmersiveSettingsScreen(navController: NavController) {
     ) { p ->
         when (p) {
             SettingsPage.Root -> SettingsRoot(navController, open, back)
-            SettingsPage.Playback -> PlaybackPage(navController, open, back)
+            SettingsPage.Playback -> PlaybackPage(navController, open, back, normalizationLevel)
             SettingsPage.Sources -> SourcesPage(navController, back)
             SettingsPage.Lyrics -> LyricsPage(open, back)
             SettingsPage.StreamingWifi -> StreamingPage(cellular = false, back)
             SettingsPage.StreamingCell -> StreamingPage(cellular = true, back)
             SettingsPage.Crossfade -> CrossfadePage(back)
+            SettingsPage.NormalizeVolume -> NormalizeVolumePage(normalizationLevel, back) {
+                normalizationLevel = it
+                NativeAudio.setNormalizationLevel(context, it)
+            }
             SettingsPage.Downloads -> DownloadsPage(navController, open, back)
             SettingsPage.DownloadQuality -> DownloadQualityPage(back)
             SettingsPage.Storage -> StoragePage(back)
@@ -327,7 +336,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.sourcesLink(action: a
 }
 
 @Composable
-private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> Unit, back: () -> Unit) {
+private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> Unit, back: () -> Unit, normalizationLevel: VolumeLevel?) {
     val ctx = LocalContext.current
     val wifi = getStreamingQuality(ctx, false)
     val cell = getStreamingQuality(ctx, true)
@@ -423,6 +432,14 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
                 )
             }
             row {
+                ImmersiveGroupRow(
+                    stringResource(R.string.settings_normalize_volume_title),
+                    detail = stringResource(R.string.settings_normalize_volume_detail),
+                    value = stringResource(normalizeVolumeChoices.getValue(normalizationLevel)),
+                    chevron = true, onClick = { open(SettingsPage.NormalizeVolume) },
+                )
+            }
+            row {
                 ImmersiveSwitchRow(
                     stringResource(R.string.music_during_calls_title),
                     checked = com.music.spotui.data.preferences.MusicDuringCallsPref.on,
@@ -449,7 +466,9 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
             row {
                 ImmersiveGroupRow(
                     stringResource(R.string.equalizer_title), detail = stringResource(R.string.equalizer_settings_detail),
-                    value = if (com.music.spotui.data.preferences.EqualizerPref.enabled) stringResource(com.music.spotui.ui.screens.eqPresetLabel(com.music.spotui.data.preferences.EqualizerPref.preset)) else null,
+                    value = com.music.spotui.data.preferences.EqualizerPref.takeIf { it.enabled }?.let { pref ->
+                        pref.autoEqName.takeIf { pref.autoEqEnabled } ?: stringResource(com.music.spotui.ui.screens.eqPresetLabel(pref.preset))
+                    },
                     chevron = true, onClick = { navController.navigate(Routes.Equalizer.route) },
                 )
             }
@@ -655,6 +674,19 @@ private fun StreamingPage(cellular: Boolean, back: () -> Unit) {
                 row {
                     ImmersiveChoiceRow(stringResource(label), selected = current == value, detail = stringResource(detail),
                         onClick = { current = value; setStreamingQuality(ctx, value, cellular) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NormalizeVolumePage(level: VolumeLevel?, back: () -> Unit, onSelect: (VolumeLevel?) -> Unit) {
+    ImmersivePage(title = stringResource(R.string.settings_normalize_volume_title), onBack = back) {
+        immersiveGroup("mode", footerRes = R.string.settings_normalize_volume_detail) {
+            for ((choice, label) in normalizeVolumeChoices) {
+                row {
+                    ImmersiveChoiceRow(stringResource(label), selected = level == choice, onClick = { onSelect(choice) })
                 }
             }
         }

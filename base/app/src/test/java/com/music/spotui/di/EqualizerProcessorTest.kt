@@ -29,12 +29,12 @@ class EqualizerProcessorTest {
     private fun sine(hz: Double, amplitude: Double, frames: Int, channels: Int = 2): ShortArray =
         ShortArray(frames * channels) { i -> (amplitude * 32767 * sin(2 * PI * hz * (i / channels) / rate)).roundToInt().toShort() }
 
-    /** Through the processor in buffers of 4096 frames, as the sink hands them. */
-    private fun run(p: EqualizerProcessor, input: ShortArray, channels: Int = 2): ShortArray {
+    /** Through the processor in buffers, as the sink hands them. */
+    private fun run(p: EqualizerProcessor, input: ShortArray, channels: Int = 2, chunkFrames: Int = 4096): ShortArray {
         val out = ArrayList<Short>(input.size)
         var at = 0
         while (at < input.size) {
-            val n = minOf(4096 * channels, input.size - at)
+            val n = minOf(chunkFrames * channels, input.size - at)
             val buf = ByteBuffer.allocateDirect(n * 2).order(ByteOrder.nativeOrder())
             for (i in 0 until n) buf.putShort(input[at + i])
             buf.flip()
@@ -97,6 +97,16 @@ class EqualizerProcessorTest {
         assertEquals(0.0, db(rms(kept, 2 * 4410) / rms(far, 2 * 4410)), 0.3)
     }
 
+    @Test fun catalogUsesPeakingFiltersAtBothEnds() {
+        for (band in listOf(0, EqBands.COUNT - 1)) {
+            val gains = FloatArray(EqBands.COUNT).also { it[band] = 6f }
+            val tuning = EqTuning(gains, -2f, fixedBands = true)
+            val input = sine(EqBands.FREQUENCIES[band].toDouble(), 0.1, rate)
+            val output = run(processor(tuning), input)
+            assertEquals(4.0, db(rms(output, rate) / rms(input, rate)), 0.15)
+        }
+    }
+
     @Test fun shelvesAtTheEnds() {
         val gains = FloatArray(10).also { it[0] = -6f; it[9] = 6f }
         // Below the low shelf's corner, toward its full cut; above the high one's, toward its boost.
@@ -109,6 +119,22 @@ class EqualizerProcessorTest {
         // In the middle, neither.
         val mid = sine(1000.0, 0.2, rate)
         assertEquals(0.0, db(rms(run(processor(EqTuning(gains, 0f)), mid), 2 * 4410) / rms(mid, 2 * 4410)), 0.3)
+    }
+
+    @Test fun changingFilterShapeInvalidatesSteadyCoefficientsEvenAtTheSameGain() {
+        val gains = FloatArray(10).also { it[0] = 6f }
+        var tuning = EqTuning(gains, 0f, fixedBands = true)
+        val p = EqualizerProcessor { tuning }.also {
+            it.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_PCM_16BIT))
+            it.flush()
+        }
+        val input = sine(10.0, 0.1, rate)
+        val asBell = run(p, input)
+        tuning = EqTuning(gains, 0f)
+        val asShelf = run(p, input)
+        val settled = rate
+        assertTrue(db(rms(asShelf, settled) / rms(asBell, settled)) > 4)
+        assertEquals(referenceEqDb(tuning, 10.0, rate), db(rms(asShelf, settled) / rms(input, settled)), 0.01)
     }
 
     @Test fun preampScalesEverything() {
@@ -142,15 +168,20 @@ class EqualizerProcessorTest {
         assertEquals(-6.0, db(rms(out, 4410) / rms(input, 4410)), 0.3)
     }
 
-    @Test fun turningOffGlidesThenCopies() {
-        var tuning: EqTuning? = EqTuning(FloatArray(10).also { it[5] = 6f }, -3f)
-        val p = EqualizerProcessor { tuning }.also { it.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_PCM_16BIT)); it.flush() }
-        run(p, sine(1000.0, 0.2, rate / 4))
-        tuning = null
-        val input = noise(2 * 20_000)
-        val out = run(p, input)
-        // A few milliseconds of glide, then the exact copy.
-        val tail = 2 * 10_000
-        assertArrayEquals(input.copyOfRange(tail, input.size), out.copyOfRange(tail, out.size))
+    @Test fun disablingAutoEqGlidesBackToExactCopyWithin45Ms() {
+        val frames = rate / 10
+        val input = ShortArray(2 * frames) { 8192 }
+        val tail = 2 * (rate * 45 / 1000)
+        for (chunkFrames in listOf(4096, 31)) {
+            var tuning: EqTuning? = EqTuning(FloatArray(10) { 3f }, -12f, fixedBands = true)
+            val p = EqualizerProcessor { tuning }
+            p.configure(AudioProcessor.AudioFormat(rate, 2, C.ENCODING_PCM_16BIT))
+            p.flush()
+            run(p, input)
+            tuning = null
+            val out = run(p, input, chunkFrames = chunkFrames)
+            assertTrue("the first sample is still attenuated", out.first() < 4096)
+            assertArrayEquals(input.copyOfRange(tail, input.size), out.copyOfRange(tail, out.size))
+        }
     }
 }

@@ -654,7 +654,7 @@
     <string name="lan_others">%1$d autres appareils de ce réseau doivent d’abord être connectés par l’application Spotify</string>
     <string name="equalizer_title">Égaliseur</string>
     <string name="equalizer_settings_detail">Égaliseur, vitesse et saut des silences pour les titres des extensions, des téléchargements et des fichiers locaux</string>
-    <string name="equalizer_scope">Pour les titres des extensions, des téléchargements et des fichiers locaux, que l’appli joue elle-même. Les titres de Spotify passent par le lecteur web de Spotify, dont l’appli ne peut pas atteindre le son : rien sur cette page ne les modifie, ni ce qui joue sur un appareil Cast.</string>
+    <string name="equalizer_scope">Fonctionne avec les fichiers locaux, les téléchargements, les extensions et Spotify lorsque Revera utilise son lecteur natif. Le lecteur web Spotify et les appareils distants utilisent des chemins audio distincts.</string>
     <string name="equalizer_enable">Utiliser l’égaliseur</string>
     <string name="equalizer_enable_detail">Désactivé, ou avec toutes les bandes à 0 dB, le son passe sans être touché (un flux lossless reste lossless).</string>
     <string name="equalizer_preset">Préréglage</string>

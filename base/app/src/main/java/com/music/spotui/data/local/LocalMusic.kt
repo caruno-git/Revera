@@ -35,6 +35,9 @@ data class LocalTrack(
     val speech: Boolean = false,
     /** The stream's MIME type when its address does not tell it (an HLS radio station), null otherwise. */
     val mimeType: String? = null,
+    val albumArtist: String = "",
+    val albumId: Long = 0,
+    val year: Int? = null,
 )
 
 /** The device's music files, read through MediaStore (no file access beyond audio). */
@@ -67,8 +70,8 @@ object LocalMusic {
             MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.RELATIVE_PATH, MediaStore.Audio.Media.TRACK,
-            MediaStore.Audio.Media.IS_PODCAST, MediaStore.Audio.Media.IS_AUDIOBOOK,
-        )
+            MediaStore.Audio.Media.IS_PODCAST, MediaStore.Audio.Media.IS_AUDIOBOOK, MediaStore.Audio.Media.YEAR,
+        ) + if (Build.VERSION.SDK_INT >= 30) arrayOf(MediaStore.Audio.Media.ALBUM_ARTIST) else emptyArray()
         val out = ArrayList<LocalTrack>()
         // Android's index decides what is "music": a phone full of recorded or downloaded audio can
         // come back empty while another player lists those very files (reported: 29 tracks with a
@@ -88,12 +91,14 @@ object LocalMusic {
             val iTitle = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
             val iArtist = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
             val iAlbum = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+            val iAlbumArtist = c.getColumnIndex(MediaStore.Audio.Media.ALBUM_ARTIST)
             val iDur = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
             val iAlbumId = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
             val iPath = c.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
             val iTrack = c.getColumnIndex(MediaStore.Audio.Media.TRACK)
             val iPodcast = c.getColumnIndex(MediaStore.Audio.Media.IS_PODCAST)
             val iBook = c.getColumnIndex(MediaStore.Audio.Media.IS_AUDIOBOOK)
+            val iYear = c.getColumnIndex(MediaStore.Audio.Media.YEAR)
             while (c.moveToNext()) {
                 val id = c.getLong(iId)
                 val artist = c.getString(iArtist)?.takeIf { it != MediaStore.UNKNOWN_STRING }.orEmpty()
@@ -103,6 +108,9 @@ object LocalMusic {
                     title = c.getString(iTitle).orEmpty(),
                     artist = artist,
                     album = c.getString(iAlbum).orEmpty(),
+                    albumId = c.getLong(iAlbumId),
+                    albumArtist = if (iAlbumArtist >= 0) c.getString(iAlbumArtist).orEmpty() else "",
+                    year = if (iYear >= 0) c.getInt(iYear).takeIf { it > 0 } else null,
                     durationMs = c.getLong(iDur),
                     artUri = ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), c.getLong(iAlbumId)),
                     folder = if (iPath >= 0) c.getString(iPath).orEmpty() else "",

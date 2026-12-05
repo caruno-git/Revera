@@ -60,6 +60,7 @@ import app.myspoti.api.FriendActivity
 import app.myspoti.engine.R
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.data.local.LocalMusic
+import com.music.spotui.data.local.LocalMusicCollections
 import com.music.spotui.data.local.LocalTrack
 import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.SongPlayer
@@ -84,6 +85,7 @@ import com.music.spotui.ui.immersive.components.immersiveClickable
 import com.music.spotui.ui.immersive.components.immersiveSongListSkeleton
 import com.music.spotui.ui.immersive.motion.immersiveItemPlacement
 import com.music.spotui.ui.immersive.shell.ImmersiveBarAction
+import com.music.spotui.ui.navigation.localAlbumRoute
 import com.music.spotui.ui.navigation.profileRoute
 import com.music.spotui.ui.navigation.showRoute
 import com.music.spotui.ui.screens.AddLocalToPlaylistSheet
@@ -178,7 +180,9 @@ fun ImmersiveLocalFilesScreen(navController: NavController) {
     var granted by remember { mutableStateOf(LocalMusic.hasPermission(context)) }
     var askedOnce by remember { mutableStateOf(false) }
     var tracks by remember { mutableStateOf<List<LocalTrack>?>(null) }
-    var find by remember { mutableStateOf("") }
+    var find by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var browse by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(1) }
+    var selectedArtistKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> granted = ok; askedOnce = true }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { granted = LocalMusic.hasPermission(context) }
     LaunchedEffect(granted) { if (granted) tracks = LocalMusic.tracks(context, refresh = true) }
@@ -193,13 +197,27 @@ fun ImmersiveLocalFilesScreen(navController: NavController) {
         onChanged = { scope.launch { tracks = LocalMusic.tracks(context) } },
         onDismiss = { choosingFolders = false },
     )
+    val albums = remember(tracks) { LocalMusicCollections.albums(tracks.orEmpty(), context.getString(R.string.local_files_unknown_album)) }
+    val artists = remember(tracks) { LocalMusicCollections.artists(tracks.orEmpty(), context.getString(R.string.local_files_unknown_artist)) }
+    val collections = when (browse) { 1 -> albums; 2 -> artists; else -> emptyList() }
+    val selectedCollection = selectedArtistKey?.let { key -> artists.firstOrNull { it.key == key } }
+    val queueTracks = selectedCollection?.tracks ?: tracks.orEmpty()
+    val browseKey = selectedCollection?.key ?: "local-files"
+    fun playGroup(index: Int, shuffle: Boolean = false) {
+        LocalPlayer.play(queueTracks, index, shuffle, context = selectedCollection?.name, browseKey = browseKey)
+    }
+    fun back() {
+        if (selectedCollection != null) { selectedArtistKey = null; find = "" }
+        else navController.navigateUp()
+    }
+    androidx.activity.compose.BackHandler(enabled = selectedCollection != null) { back() }
 
     val title = stringResource(R.string.local_files_title)
     val n = tracks?.size ?: 0
     ImmersivePage(
         title = title,
         subtitle = if (granted && tracks != null) pluralStringResource(R.plurals.local_files_count, n, n) else null,
-        onBack = { navController.popBackStack() },
+        onBack = { back() },
         actions = if (granted) {
             { ImmersiveBarAction(Icons.Rounded.Folder, stringResource(R.string.local_folders_button), onClick = { choosingFolders = true }) }
         } else null,
@@ -222,15 +240,25 @@ fun ImmersiveLocalFilesScreen(navController: NavController) {
             else -> {
                 item(key = "buttons") {
                     ImmersivePlayShuffleButtons(
-                        onPlay = {
-                            when {
-                                playingLocal && SongPlayer.isPlaying() -> SongPlayer.pause()
-                                playingLocal -> SongPlayer.play()
-                                else -> tracks?.let { LocalPlayer.play(it, 0) }
-                            }
-                        },
-                        onShuffle = { tracks?.let { if (it.isNotEmpty()) LocalPlayer.play(it, it.indices.random(), shuffle = true) } },
+                        onPlay = { playGroup(0) },
+                        onShuffle = { if (queueTracks.isNotEmpty()) playGroup(queueTracks.indices.random(), shuffle = true) },
                         modifier = Modifier.padding(bottom = 12.dp),
+                    )
+                }
+                if (selectedCollection != null) item(key = "collection-header") {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = Immersive.Gutter, vertical = 4.dp)) {
+                        Text(stringResource(R.string.local_files_back_to_artists),
+                            style = Immersive.Subhead.copy(color = Immersive.Accent), modifier = Modifier.clickable { back() })
+                        Text(selectedCollection.name, style = Immersive.Title, modifier = Modifier.padding(top = 6.dp))
+                        Text(pluralStringResource(R.plurals.local_files_count, queueTracks.size, queueTracks.size), style = Immersive.Caption)
+                    }
+                }
+                item(key = "browse-tabs") {
+                    ImmersiveSegmentedControl(
+                        options = listOf(stringResource(R.string.local_files_view_songs), stringResource(R.string.local_files_view_albums), stringResource(R.string.local_files_view_artists)),
+                        selectedIndex = browse,
+                        onSelect = { browse = it; selectedArtistKey = null; find = "" },
+                        modifier = Modifier.padding(horizontal = Immersive.Gutter, vertical = 8.dp),
                     )
                 }
                 item(key = "find") {
@@ -240,20 +268,45 @@ fun ImmersiveLocalFilesScreen(navController: NavController) {
                         modifier = Modifier.padding(horizontal = Immersive.Gutter, vertical = 6.dp),
                     )
                 }
-                val shown = tracks.orEmpty().filter { com.music.spotui.ui.components.matchesFind(find, it.title, it.artist, it.album) }
-                if (shown.isEmpty() && find.isNotBlank()) item(key = "find-empty") {
-                    ImmersiveMessageState(stringResource(R.string.assisted_curation_search_empty_view_no_result_title, find.trim()))
-                }
-                items(shown, key = { it.id }) { t ->
-                    val current = playingLocal && np.uri == "local:${t.id}"
-                    Column(immersiveItemPlacement()) {
-                        ImmersiveListRow(
-                            title = t.title, subtitle = t.artist.ifBlank { null }, imageUrl = t.artUri.toString(), round = false,
-                            playing = current,
-                            // The whole folder plays from this song, even when the list is filtered.
-                            onClick = { tracks?.let { all -> LocalPlayer.play(all, all.indexOf(t).coerceAtLeast(0)) } },
-                            onMore = { adding = t },
-                        )
+                if (browse != 0 && selectedCollection == null) {
+                    val matching = collections.filter { collection ->
+                        com.music.spotui.ui.components.matchesFind(find, collection.name, collection.searchArtists)
+                    }
+                    if (matching.isEmpty() && find.isNotBlank()) item(key = "find-empty") {
+                        ImmersiveMessageState(stringResource(R.string.assisted_curation_search_empty_view_no_result_title, find.trim()))
+                    }
+                    items(matching, key = { "collection:${browse}:${it.key}" }) { collection ->
+                        val artist = browse == 2
+                        val subtitle = if (artist) pluralStringResource(R.plurals.local_files_count, collection.tracks.size, collection.tracks.size)
+                            else collection.artistLabel
+                                .ifBlank { stringResource(R.string.local_files_unknown_artist) }
+                        Column(immersiveItemPlacement()) {
+                            ImmersiveListRow(
+                                title = collection.name, subtitle = subtitle,
+                                imageUrl = collection.tracks.firstOrNull()?.artUri?.toString(), round = artist,
+                                onClick = {
+                                    if (artist) { selectedArtistKey = collection.key; find = "" }
+                                    else navController.navigate(localAlbumRoute(collection.key))
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    val shown = queueTracks.filter { com.music.spotui.ui.components.matchesFind(find, it.title, it.artist, it.album) }
+                    if (shown.isEmpty() && find.isNotBlank()) item(key = "find-empty") {
+                        ImmersiveMessageState(stringResource(R.string.assisted_curation_search_empty_view_no_result_title, find.trim()))
+                    }
+                    items(shown, key = { it.id }) { t ->
+                        val current = playingLocal && np.uri == "local:${t.id}"
+                        Column(immersiveItemPlacement()) {
+                            ImmersiveListRow(
+                                title = t.title, subtitle = t.artist.ifBlank { null }, imageUrl = t.artUri.toString(), round = false,
+                                playing = current,
+                                onClick = { playGroup(queueTracks.indexOf(t)) },
+                                onMore = { adding = t },
+                                onTitleClick = { navController.navigate(localAlbumRoute(t)) },
+                            )
+                        }
                     }
                 }
             }

@@ -11,6 +11,14 @@ class LocalOffloadTest {
 
     @Test fun plainPlaybackIsOffloaded() = assertTrue(allowed())
 
+    @Test fun disablingDspKeepsTheCurrentTrackInPcmUntilPauseOrTrackChange() {
+        assertFalse(LocalOffload.enabledForTrack(true, false, true, false))
+        assertTrue(LocalOffload.enabledForTrack(true, false, false, false))
+        assertTrue(LocalOffload.enabledForTrack(true, false, true, true))
+        assertTrue(LocalOffload.enabledForTrack(true, true, true, false))
+        assertFalse(LocalOffload.enabledForTrack(false, true, true, false))
+    }
+
     @Test fun anyStageOfOursKeepsTheAudioHere() {
         assertFalse(allowed(eqFlat = false))
         assertFalse(allowed(spatial = 1.6f))

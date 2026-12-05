@@ -198,3 +198,12 @@ cards, focus look (border, scale, glow), focus restoring rows, the seek bar, the
 the tab bar's sliding indicator and gradient placeholders. Modified for Myspoti, 2026-11. Files
 holding adapted code say so at their top. Licensed under the Apache License, Version 2.0
 (https://www.apache.org/licenses/LICENSE-2.0). Neither sample ships a NOTICE file.
+
+### AutoEq headphone corrections
+
+The offline headphone catalog uses the ten-band filters and preamps from
+[AutoEq](https://github.com/jaakkopasanen/AutoEq/tree/7ae0f56d53074872b028649617a22bbb4232feb7/results).
+Each entry credits the measurement source and rig. Copyright © 2018–2022
+Jaakko Pasanen, MIT license. The license is included in the app assets under
+`autoeq/LICENSE.txt`. To regenerate the catalog from that revision, run
+`python3 tools/build-autoeq-catalog.py /path/to/AutoEq`.

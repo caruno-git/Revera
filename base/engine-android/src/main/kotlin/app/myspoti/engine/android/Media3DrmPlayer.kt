@@ -17,13 +17,17 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.ExoPlayer
@@ -48,6 +52,7 @@ import app.myspoti.engine.LicenceChannel
 import app.myspoti.engine.PlayableMedia
 import app.myspoti.engine.PlaybackMetrics
 import app.myspoti.engine.PlayerEvent
+import app.myspoti.engine.VolumeLevel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -96,6 +101,9 @@ class Media3DrmPlayer(
     looper: Looper? = null,
     /** The phone app's call-scoped policy. Read on the player thread; Wear keeps normal focus. */
     private val relaxAudioFocus: () -> Boolean = { false },
+    /** Optional stages for decoded PCM. Each player owns its processor state. */
+    private val audioProcessors: Array<AudioProcessor> = emptyArray(),
+    private val volumeLevel: () -> VolumeLevel? = { null },
 ) : DrmPlayer {
     /**
      * The player paused itself (audio focus lost for good, headphones unplugged): the caller should
@@ -197,6 +205,26 @@ class Media3DrmPlayer(
 
     /** Media3's renderers, the audio one wrapped so a muted mirror is played without being decoded. */
     private inner class Renderers : DefaultRenderersFactory(app) {
+        override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink? {
+            if (audioProcessors.isEmpty()) return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+            val sink = DefaultAudioSink.Builder(context)
+                // Media3 skips custom processors in its float-output pipeline.
+                .setEnableFloatOutput(false)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessors(audioProcessors)
+                .build()
+            return object : ForwardingAudioSink(sink) {
+                override fun supportsFormat(format: Format): Boolean = getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
+
+                override fun getFormatSupport(format: Format): Int =
+                    if (format.sampleMimeType == MimeTypes.AUDIO_RAW) super.getFormatSupport(format)
+                    else AudioSink.SINK_FORMAT_UNSUPPORTED
+
+                override fun getFormatOffloadSupport(format: Format): AudioOffloadSupport =
+                    AudioOffloadSupport.DEFAULT_UNSUPPORTED
+            }
+        }
+
         override fun buildAudioRenderers(
             context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector, enableDecoderFallback: Boolean,
             audioSink: AudioSink, eventHandler: Handler, eventListener: AudioRendererEventListener, out: ArrayList<Renderer>,
@@ -261,7 +289,7 @@ class Media3DrmPlayer(
             item.loadedAtMs = loadAtMs
             exo.setMediaSource(sources.createMediaSource(MediaItem.Builder().setUri(item.uri).setMediaId(media.fileId).build()), positionMs)
             exo.setPlaybackSpeed(playbackSpeed)
-            exo.volume = if (muted) 0f else volume
+            applyVolume()
             wantsPlay = playWhenReady
             exo.playWhenReady = playWhenReady
             exo.prepare()
@@ -327,7 +355,16 @@ class Media3DrmPlayer(
 
     override fun setVolume(volume: Int) = onPlayer {
         this.volume = volume.coerceIn(0, 65535) / 65535f
-        exo.volume = if (muted) 0f else this.volume
+        applyVolume()
+    }
+
+    private fun applyVolume() {
+        val multiplier = volumeLevel()?.multiplier(current?.media?.gainDb) ?: 1.0
+        exo.volume = if (muted) 0f else (volume * multiplier).toFloat()
+    }
+
+    fun refreshVolumeNormalization() {
+        handler.post { if (!released && ::exo.isInitialized) applyVolume() }
     }
 
     override fun setSpeed(speed: Double) = onPlayer {
@@ -346,7 +383,7 @@ class Media3DrmPlayer(
         this.muted = muted
         applyAudioFocus()
         exo.setHandleAudioBecomingNoisy(!muted)
-        exo.volume = if (muted) 0f else volume
+        applyVolume()
         audioRenderer?.let { exo.createMessage(it).setType(MirrorAudioRenderer.MSG_SET_SILENT).setPayload(muted).send() }
         log("player: ${if (muted) "silent (mirror, not decoded)" else "decoded and heard"}")
     }

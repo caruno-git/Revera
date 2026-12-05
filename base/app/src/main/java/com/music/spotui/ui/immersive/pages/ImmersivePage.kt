@@ -158,6 +158,46 @@ internal fun LazyListScope.immersiveGroup(
     }
 }
 
+/** A grouped card whose rows can be composed independently. */
+internal fun LazyListScope.immersiveLazyGroup(
+    key: String,
+    count: Int,
+    @androidx.annotation.StringRes headerRes: Int,
+    @androidx.annotation.StringRes footerRes: Int,
+    row: @Composable (Int) -> Unit,
+) {
+    item(key = "$key:header") {
+        Text(
+            androidx.compose.ui.res.stringResource(headerRes).uppercase(),
+            style = Immersive.Caption,
+            modifier = Modifier.padding(start = Immersive.Gutter + GroupSeparatorInset, top = 14.dp, bottom = 6.dp),
+        )
+    }
+    items(count, key = { "$key:$it" }, contentType = { "group-row" }) { index ->
+        val radius = Immersive.Card
+        val shape = when (index) {
+            0 -> radius.copy(bottomStart = androidx.compose.foundation.shape.ZeroCornerSize, bottomEnd = androidx.compose.foundation.shape.ZeroCornerSize)
+            count - 1 -> radius.copy(topStart = androidx.compose.foundation.shape.ZeroCornerSize, topEnd = androidx.compose.foundation.shape.ZeroCornerSize)
+            else -> androidx.compose.ui.graphics.RectangleShape
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = Immersive.Gutter)
+            .clip(if (count == 1) radius else shape).background(Immersive.Raised)) {
+            row(index)
+            if (index < count - 1) {
+                Box(Modifier.padding(start = GroupSeparatorInset).fillMaxWidth().heightIn(min = 0.5.dp, max = 0.5.dp)
+                    .background(Immersive.Separator))
+            }
+        }
+    }
+    item(key = "$key:footer") {
+        Text(
+            androidx.compose.ui.res.stringResource(footerRes),
+            style = Immersive.Caption.copy(color = Immersive.TextTertiary),
+            modifier = Modifier.padding(horizontal = Immersive.Gutter + GroupSeparatorInset).padding(top = 6.dp),
+        )
+    }
+}
+
 /** A free-standing block on the page (a message, a chart) with the page's gutters. */
 internal fun LazyListScope.immersiveBlock(key: String, content: @Composable () -> Unit) {
     item(key = "block:$key", contentType = "block") {

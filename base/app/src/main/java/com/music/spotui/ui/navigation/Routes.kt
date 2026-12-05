@@ -2,6 +2,8 @@ package com.music.spotui.ui.navigation
 
 import androidx.annotation.DrawableRes
 import app.myspoti.engine.R
+import com.music.spotui.data.local.LocalMusicCollections
+import com.music.spotui.data.local.LocalTrack
 
 sealed class Routes(
     @DrawableRes val icon : Int = 0,
@@ -14,6 +16,7 @@ sealed class Routes(
     object Search : Routes(icon = R.drawable.ic_search_big, label = "Rechercher", route = "search", labelRes = R.string.navigationbar_musicappitems_search_title)
     object Library : Routes(icon = R.drawable.ic_library_big, label = "Bibliothèque", route = "library", labelRes = R.string.navigationbar_musicappitems_yourlibrary_title)
     object Album : Routes(0, "Album", "album")
+    object LocalAlbum : Routes(0, "LocalAlbum", "local-album")
     object Player : Routes(0, "Player", "player")
     object Artist : Routes(0, "Artist", "artist")
     object ArtistReleases : Routes(0, "ArtistReleases", "artistreleases")
@@ -46,6 +49,10 @@ sealed class Routes(
     object ExtensionEntry : Routes(0, "ExtensionEntry", "extension-store")
     object Profile : Routes(0, "Profile", "profile")
 }
+
+internal fun localAlbumRoute(key: String) = "${Routes.LocalAlbum.route}/${android.net.Uri.encode(key)}"
+
+internal fun localAlbumRoute(track: LocalTrack) = localAlbumRoute(LocalMusicCollections.albumKey(track))
 
 /** A Spotify user's profile, by user id (the part after spotify:user:). */
 fun profileRoute(userId: String, name: String = ""): String =

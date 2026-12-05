@@ -66,7 +66,7 @@ object Immersive {
     val CoverSmall: Shape = RoundedCornerShape(6.dp)
     val CoverMedium: Shape = RoundedCornerShape(10.dp)
     val CoverLarge: Shape = RoundedCornerShape(14.dp)
-    val Card: Shape = RoundedCornerShape(14.dp)
+    val Card = RoundedCornerShape(14.dp)
     val Button: Shape = RoundedCornerShape(14.dp)
 
     // Type (Inter, or the phone's system font when chosen in the settings: AppFontPref).

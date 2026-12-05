@@ -1,5 +1,6 @@
 package com.music.spotui.ui.screens
 
+import com.music.spotui.ui.immersive.pages.SettingsPage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -22,10 +23,17 @@ class SettingsSearchTest {
     }
 
     @Test fun everyPlaceIsReachable() {
-        val pages = setOf("Root", "Playback", "Sources", "Lyrics", "StreamingWifi", "StreamingCell", "Crossfade", "Downloads", "DownloadQuality",
-            "Storage", "Data", "Display", "Look", "Rotation", "Language", "LyricsLanguage", "App", "Accounts", "Library", "Wallpaper", "Themes")
+        val pages = SettingsPage.entries.map { it.name }.toSet()
         assertTrue(SettingsSearch.immersive.all { it.place in pages })
-        assertTrue(SettingsSearch.classic.all { it.place == "transitions" || it.place == "wallpaper" || it.place == "themes" || it.place.toIntOrNull() in 0..7 })
+        assertTrue(SettingsSearch.classic.all {
+            it.place in setOf("transitions", "wallpaper", "themes", SUB_NORMALIZE_VOLUME) || it.place.toIntOrNull() in 0..7
+        })
+    }
+
+    @Test fun normalizeVolumeSearchOpensItsOwnPageInBothLooks() {
+        val title = app.myspoti.engine.R.string.settings_normalize_volume_title
+        assertEquals(SettingsPage.NormalizeVolume.name, SettingsSearch.immersive.single { it.title == title }.place)
+        assertEquals(SUB_NORMALIZE_VOLUME, SettingsSearch.classic.single { it.title == title }.place)
     }
 
     @Test fun musicDuringCallsIsIndexedUnderPlaybackInBothLooks() {
