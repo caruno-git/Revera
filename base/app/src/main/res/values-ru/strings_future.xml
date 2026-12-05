@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="settings_native_audio_title">Встроенный плеер (эксперимент)</string>
+    <string name="settings_native_audio_title">Нативный плеер (экспериментальный)</string>
     <string name="settings_native_audio_detail">Треки аккаунта воспроизводит собственный плеер приложения вместо скрытой веб-страницы. На стадии проверки: отсортированные списки играют в исходном порядке, некоторые кнопки могут реагировать с задержкой.</string>
     <string name="welcome_rotate_sources">из источников, которые вы выбираете.</string>
     <string name="welcome_rotate_mix">сведённая, как диджейский сет.</string>
