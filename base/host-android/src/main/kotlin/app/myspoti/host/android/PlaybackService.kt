@@ -112,6 +112,7 @@ interface PlaybackControls {
     fun playFromMediaId(mediaId: String)
     fun playFromSearch(query: String)
     fun setRemoteVolume(volume: Int)
+    fun setCastVolume(volume: Int)
     fun setShuffle(on: Boolean) {}
     /** What plays is a podcast episode. */
     val isEpisode: Boolean get() = false
@@ -168,6 +169,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
             isActive = true
         }
         sessionToken = session.sessionToken
+        applyVolumeRoute()
         createChannel()
         // The session is new: what it was given is what [update] compares with from now on.
         published = current
@@ -204,6 +206,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
     override fun onDestroy() {
         instance = null
         releaseLocks()
+        remoteVolumeProvider = null
         session.release()
         scope.cancel()
         super.onDestroy()
@@ -660,24 +663,64 @@ class PlaybackService : MediaBrowserServiceCompat() {
         }
     }
 
-    /** Playback on a Connect device: the volume keys drive that device instead of the phone. */
+    private enum class VolumeTarget { SPOTIFY, CAST }
+
+    private var spotifyVolume = 0
+    private var volumeTarget: VolumeTarget? = null
+    private var remoteVolumeProvider: VolumeProviderCompat? = null
+
+    /** Connect state also controls existing foreground/lock policy; Cast keeps its own locks. */
     private fun setRemote(remote: Boolean, volume: Int) {
         val changed = remote != playingRemote
         playingRemote = remote
-        // A remote holds no lock; the phone taking playback back takes them again.
+        spotifyVolume = volume
         if (changed) updateLocks(current)
-        if (!remote) {
+        applyVolumeRoute()
+    }
+
+    /** The default Cast receiver owns volume even when the Spotify mirror reports device changes. */
+    private fun applyVolumeRoute() {
+        val cast = castPlaybackVolume
+        val target = when {
+            cast != null -> VolumeTarget.CAST
+            playingRemote -> VolumeTarget.SPOTIFY
+            else -> null
+        }
+        val level = (cast ?: spotifyVolume).coerceIn(0, 100)
+        if (target == volumeTarget) {
+            remoteVolumeProvider?.let { if (it.currentVolume != level) it.currentVolume = level }
+            return
+        }
+        volumeTarget = target
+        if (target == null) {
+            remoteVolumeProvider = null
             session.setPlaybackToLocal(android.media.AudioManager.STREAM_MUSIC)
             return
         }
-        session.setPlaybackToRemote(object : VolumeProviderCompat(VOLUME_CONTROL_ABSOLUTE, 100, volume) {
-            override fun onSetVolumeTo(volume: Int) { currentVolume = volume; controls?.setRemoteVolume(volume) }
+        val provider = object : VolumeProviderCompat(VOLUME_CONTROL_ABSOLUTE, 100, level) {
+            override fun onSetVolumeTo(volume: Int) = dispatch { volume }
+
             override fun onAdjustVolume(direction: Int) {
-                val v = (currentVolume + direction * 5).coerceIn(0, 100)
-                currentVolume = v
-                controls?.setRemoteVolume(v)
+                if (direction == android.media.AudioManager.ADJUST_RAISE ||
+                    direction == android.media.AudioManager.ADJUST_LOWER
+                ) dispatch { currentVolume + direction * 5 }
             }
-        })
+
+            private fun dispatch(value: () -> Int) {
+                // A binder callback can arrive after this provider has been replaced or released.
+                handler.post {
+                    if (remoteVolumeProvider !== this) return@post
+                    val volume = value().coerceIn(0, 100)
+                    currentVolume = volume
+                    when (target) {
+                        VolumeTarget.CAST -> controls?.setCastVolume(volume)
+                        VolumeTarget.SPOTIFY -> controls?.setRemoteVolume(volume)
+                    }
+                }
+            }
+        }
+        remoteVolumeProvider = provider
+        session.setPlaybackToRemote(provider)
     }
 
     // Media browser (Android Auto).
@@ -954,6 +997,16 @@ class PlaybackService : MediaBrowserServiceCompat() {
                 svc.session.isActive = false
                 svc.stopSelf()
             }
+        }
+
+        /** Extension/device-file Cast volume, retained if the media service needs to be recreated. Main thread. */
+        private var castPlaybackVolume: Int? = null
+
+        /** The Default Media Receiver is active at [volume] percent; null releases its route. Main thread. */
+        fun setCastPlaybackVolume(volume: Int?) {
+            if (castPlaybackVolume == volume) return
+            castPlaybackVolume = volume
+            instance?.applyVolumeRoute()
         }
 
         /** [remote] when a Connect device plays; [volume] 0..100. */
