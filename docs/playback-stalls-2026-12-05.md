@@ -19,3 +19,7 @@ Move socket closure and background-job cancellation to finally, including cancel
 ## Media3 release
 
 Release on the player looper independently of the loading queue. Cancel pending queue work and make repeated release requests harmless. A Robolectric test blocks the service-certificate request and verifies cancellation and release. Real Widevine/decoder teardown needs device validation.
+
+## Native session lifetime
+
+Tie now/events collectors to their engine instance and dispose them on stop, dealer loss and failed start. Ignore stale-instance events. Local player release precedes a network close bounded at three seconds. This application-level lifecycle and timeout policy has compile coverage; it needs separate device testing and depends on the preceding native close and Media3 changes.
