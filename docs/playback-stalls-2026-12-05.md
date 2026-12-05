@@ -1,0 +1,9 @@
+# WIP: playback recovery experiments
+
+These changes are split for independent review on top of origin/main. They address separate failure paths; the complete set has not been validated in long playback sessions on the reporting phones. Passing host tests does not establish that all four user complaints are fixed.
+
+The current diagnostic exporter already preserves all available process Logcat lines (114dda1). DiagnosticDigest.digest() is not called by that exporter.
+
+## Frozen Web Player
+
+Two consecutive failed media reads and bridge pings request a fresh WebView. Pending bridge calls end immediately; the view wakes for recovery. Missing-DRM recovery and frozen-page recovery share the existing limit of two replacements per ten minutes. Five virtual-time tests cover transient silence, replacement, resume, user pause and ordinary reload. Android renderer recovery still needs device testing.

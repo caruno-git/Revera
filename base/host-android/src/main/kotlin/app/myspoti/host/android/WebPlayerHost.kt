@@ -601,11 +601,26 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
 
     /** The player's own URL, not the page's current one: the bridge parks the page on an empty route. */
     fun reload() = main.post {
+        wake(COMMAND_AWAKE_MS)
         // A page whose player never started is not helped by loading it again in the same renderer.
         if (pageStarts > 0 && !drmAsked && _url.value.startsWith(PLAYER_URL) && newViewAllowed()) {
             AppLog.d("reload: the player never started on this page (no DRM request): new WebView instead")
             rebuild()
         } else view.loadUrl(playerRoot())
+    }
+
+    /** A page that misses both media reads and bridge pings needs a fresh view, even after DRM started. */
+    fun recoverFrozenPage() = main.post {
+        if (_loginRequired.value || _loginLoad.value != LoginLoad.NONE || isLoginPage(_url.value)) return@post
+        if (!newViewAllowed()) {
+            AppLog.d("page not answering: new WebViews used up for now")
+            return@post
+        }
+        AppLog.d("page not answering: replacing WebView")
+        wake(COMMAND_AWAKE_MS)
+        // End pending calls immediately; waiting for onPageStarted kept them alive on the frozen view.
+        onPageStarting?.invoke()
+        rebuild()
     }
 
     /**
@@ -616,7 +631,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      */
     @Volatile private var drmAsked = false
 
-    /** Times the page was put on a new WebView because its player never started (at most 2 in 10 min). */
+    /** Replacements for missing DRM or an unresponsive page share the limit (at most 2 in 10 min). */
     private val drmRebuilds = ArrayDeque<Long>()
 
     private fun newViewAllowed(): Boolean {
