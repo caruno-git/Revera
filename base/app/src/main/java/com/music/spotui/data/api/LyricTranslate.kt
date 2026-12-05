@@ -12,30 +12,57 @@ object LyricTranslate {
 
     data class Result(val lines: List<String>, val sourceLanguage: String?)
 
-    fun translateLines(lines: List<String>, targetLang: String): Result? {
+    fun translateLines(lines: List<String>, targetLang: String): Result? =
+        translateLines(lines, targetLang, ::translateText)
+
+    internal fun translateLines(
+        lines: List<String>, targetLang: String, request: (String, String) -> Response?,
+    ): Result? {
         if (lines.isEmpty()) return Result(emptyList(), null)
-
-        val idx = ArrayList<Int>()
-        val payload = ArrayList<String>()
-        lines.forEachIndexed { i, line ->
-            val t = line.trim()
-            if (t.isNotEmpty() && t != "♪") {
-                idx.add(i)
-                payload.add(t)
+        // Google's auto detection can classify the whole song as Russian and echo its English
+        // verses unchanged. Keep Cyrillic locally and translate the other fragments in one batch.
+        if (translatorTag(targetLang) == "ru" && lines.any { CYRILLIC.containsMatchIn(it) }) {
+            val spans = lines.map { line ->
+                NON_CYRILLIC.findAll(line).mapNotNull { match ->
+                    val start = match.value.indexOfFirst { it.isLetter() }
+                    val end = match.value.indexOfLast { it.isLetter() }
+                    if (start < 0) null else (match.range.first + start)..(match.range.first + end)
+                }.toList()
             }
+            val fragments = lines.indices.flatMap { i -> spans[i].map { lines[i].substring(it) } }.distinct()
+            if (fragments.isEmpty()) return Result(lines, "ru")
+            val response = request(fragments.joinToString("\n"), targetLang) ?: return null
+            val translated = response.text.trimEnd('\r', '\n').split("\n").map { it.trim() }
+            // A response with lost boundaries cannot be safely placed under timed lyric lines.
+            if (translated.size != fragments.size || translated.any { it.isBlank() }) return null
+            val byFragment = fragments.zip(translated).toMap()
+            return Result(lines.mapIndexed { i, line ->
+                val result = StringBuilder(line)
+                for (span in spans[i].asReversed()) {
+                    result.replace(span.first, span.last + 1, byFragment.getValue(line.substring(span)))
+                }
+                result.toString()
+            }, response.sourceLanguage)
         }
-        if (payload.isEmpty()) return Result(lines.map { "" }, null)
-
-        val translated = translateText(payload.joinToString("\n"), targetLang) ?: return null
-        val parts = translated.text.split("\n")
+        val idx = lines.indices.filter { lines[it].isNotBlank() && lines[it].trim() != "♪" }
+        if (idx.isEmpty()) return Result(lines.map { "" }, null)
+        val response = request(idx.joinToString("\n") { lines[it].trim() }, targetLang) ?: return null
+        val parts = response.text.trimEnd('\r', '\n').split("\n").map { it.trim() }
+        if (parts.size != idx.size || parts.any { it.isBlank() }) return null
         val out = MutableList(lines.size) { "" }
-        idx.forEachIndexed { j, lineIdx ->
-            out[lineIdx] = parts.getOrElse(j) { payload[j] }.trim()
-        }
-        return Result(out, translated.sourceLanguage)
+        idx.forEachIndexed { j, lineIdx -> out[lineIdx] = parts[j] }
+        return Result(out, response.sourceLanguage)
     }
 
-    private data class Response(val text: String, val sourceLanguage: String?)
+    internal fun hasChanges(original: List<String>, translated: List<String>): Boolean =
+        original.size == translated.size && original.indices.any { i ->
+            original[i].trim().let { it.isNotEmpty() && it != "♪" &&
+                translated[i].isNotBlank() && it != translated[i].trim() }
+        }
+
+    private val CYRILLIC = Regex("\\p{IsCyrillic}")
+    private val NON_CYRILLIC = Regex("[^\\p{IsCyrillic}]+")
+    internal data class Response(val text: String, val sourceLanguage: String?)
 
     /**
      * The target as the translator names it: the app's languages carry regions ("pt-BR", "fr-CA",

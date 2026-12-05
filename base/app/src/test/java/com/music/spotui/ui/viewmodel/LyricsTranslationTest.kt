@@ -29,12 +29,13 @@ import org.robolectric.annotation.Config
 class LyricsTranslationTest {
     private val dispatcher = StandardTestDispatcher()
     private val store = ViewModelStore()
+    private val notices = mutableListOf<Int>()
 
     @Before fun mainDispatcher() { Dispatchers.setMain(dispatcher) }
     @After fun clear() { store.clear(); Dispatchers.resetMain() }
 
     private fun model(lyrics: Lyrics, request: (List<String>, String) -> LyricTranslate.Result?): LyricsViewModel =
-        LyricsViewModel(request, dispatcher).also {
+        LyricsViewModel(request, dispatcher, notices::add).also {
             store.put("lyrics", it)
             state(it).value = LyricsViewModel.State.Loaded(lyrics, sourceLanguage = lyrics.language)
         }
@@ -127,4 +128,41 @@ class LyricsTranslationTest {
         advanceUntilIdle()
         assertEquals(next, vm.state.value)
     }
+    @Test fun unchangedAnswerShowsAToastAndDoesNotActivateOrCacheTranslation() = runTest(dispatcher) {
+        val lines = listOf("Русский текст", "Hello world")
+        var calls = 0
+        val vm = model(Lyrics(lines.map { LyricLine(0, it) }, synced = false, language = "ru")) { _, _ ->
+            calls++
+            LyricTranslate.Result(lines, "ru")
+        }
+        vm.toggleTranslation("ru")
+        advanceUntilIdle()
+        assertFalse(loaded(vm).showTranslation)
+        assertEquals(null, loaded(vm).translationLanguage)
+        assertEquals(null, loaded(vm).translations)
+        assertEquals(listOf(app.myspoti.engine.R.string.lyrics_translation_unchanged), notices)
+        vm.toggleTranslation("ru")
+        advanceUntilIdle()
+        assertEquals(2, calls)
+        assertEquals(2, notices.size)
+    }
+
+    @Test fun failedRequestShowsTheFailureToast() = runTest(dispatcher) {
+        val vm = model(Lyrics(listOf(LyricLine(0, "Hello")), synced = false)) { _, _ -> null }
+        vm.toggleTranslation("ru")
+        advanceUntilIdle()
+        assertFalse(loaded(vm).showTranslation)
+        assertEquals(listOf(app.myspoti.engine.R.string.lyrics_translation_unavailable), notices)
+    }
+
+    @Test fun unchangedSourceTranslationAlsoShowsAToast() = runTest(dispatcher) {
+        val lyrics = Lyrics(listOf(LyricLine(0, "Hello", translation = "Hello")),
+            synced = false, language = "ru", translationLanguage = "ru")
+        val vm = model(lyrics) { _, _ -> error("No missing lines") }
+        vm.toggleTranslation("ru")
+        advanceUntilIdle()
+        assertFalse(loaded(vm).showTranslation)
+        assertEquals(listOf(app.myspoti.engine.R.string.lyrics_translation_unchanged), notices)
+    }
+
 }

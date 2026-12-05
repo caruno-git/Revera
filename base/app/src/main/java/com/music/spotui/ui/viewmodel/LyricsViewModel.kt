@@ -15,6 +15,9 @@ import kotlinx.coroutines.withContext
 class LyricsViewModel(
     private val translateLines: (List<String>, String) -> LyricTranslate.Result? = LyricTranslate::translateLines,
     private val translationDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val translationNotice: (Int) -> Unit = { message ->
+        android.widget.Toast.makeText(com.music.spotui.di.Graph.app, message, android.widget.Toast.LENGTH_LONG).show()
+    },
 ) : ViewModel() {
 
     sealed class State {
@@ -211,29 +214,31 @@ class LyricsViewModel(
                 withContext(Dispatchers.Main) {
                     val latest = _state.value as? State.Loaded ?: return@withContext
                     if (latest.lyrics != cur.lyrics) return@withContext
+                    val combined = lines.indices.map { own[it] ?: filled[it].orEmpty() }
+                    val changed = LyricTranslate.hasChanges(lines, combined)
+                    if (latest.translationRequested && !changed)
+                        translationNotice(app.myspoti.engine.R.string.lyrics_translation_unchanged)
                     _state.value = latest.copy(
                         translating = false,
                         translationChecked = true,
-                        showTranslation = latest.translationRequested,
+                        showTranslation = latest.translationRequested && changed,
                         translationRequested = false,
-                        translations = lines.indices.map { own[it] ?: filled[it].orEmpty() },
-                        translationLanguage = targetLang,
+                        translations = combined.takeIf { changed },
+                        translationLanguage = targetLang.takeIf { changed },
                         translationBySource = true,
                     )
                 }
                 return@launch
             }
             // A song's language describes the whole text, not every verse in a mixed-language song.
-            // Translate the complete text in one request, only when asked by the user.
+            // The translator batches foreign fragments when needed, only on an explicit request.
             val result = translateLines(lines, targetLang)
             withContext(Dispatchers.Main) {
                 val latest = _state.value as? State.Loaded ?: return@withContext
                 if (latest.lyrics != cur.lyrics) return@withContext
                 if (result == null) {
-                    if (latest.translationRequested) android.widget.Toast.makeText(
-                        com.music.spotui.di.Graph.app, app.myspoti.engine.R.string.lyrics_translation_unavailable,
-                        android.widget.Toast.LENGTH_LONG,
-                    ).show()
+                    if (latest.translationRequested)
+                        translationNotice(app.myspoti.engine.R.string.lyrics_translation_unavailable)
                     _state.value = latest.copy(
                         translating = false,
                         translationChecked = true,
@@ -242,13 +247,16 @@ class LyricsViewModel(
                     )
                     return@withContext
                 }
+                val changed = LyricTranslate.hasChanges(lines, result.lines)
+                if (latest.translationRequested && !changed)
+                    translationNotice(app.myspoti.engine.R.string.lyrics_translation_unchanged)
                 _state.value = latest.copy(
                     translating = false,
                     translationChecked = true,
-                    showTranslation = latest.translationRequested,
+                    showTranslation = latest.translationRequested && changed,
                     translationRequested = false,
-                    translations = result.lines,
-                    translationLanguage = targetLang,
+                    translations = result.lines.takeIf { changed },
+                    translationLanguage = targetLang.takeIf { changed },
                     translationBySource = false,
                     sourceLanguage = result.sourceLanguage,
                 )

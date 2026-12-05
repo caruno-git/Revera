@@ -1,3 +1,4 @@
 <resources>
     <string name="lyrics_translation_unavailable">Не удалось перевести текст песни. Попробуйте позже.</string>
+    <string name="lyrics_translation_unchanged">Переводчик вернул исходный текст. Перевод не применён.</string>
 </resources>

@@ -4,7 +4,7 @@ Each release on GitHub shows its section below. The app shows it too when it off
 
 ## Unreleased
 
-- **Mixed-language lyrics**: translation stays available when the song’s overall language matches the target. A manual request translates the whole text in one batch, without a separate language-detection request or per-line calls. Matching translations supplied by the lyrics source remain usable.
+- **Mixed-language lyrics**: translation stays available when the song’s overall language matches the target. For Russian translations of mixed-script songs, foreign fragments are sent in one batch and placed back into the original lines; repeated fragments are reused. Other targets use one request for the whole text. Neither path sends separate language-detection or per-line requests. Unchanged responses show a toast instead of activating the translation button. Matching translations supplied by the lyrics source remain usable.
 
 ## 1.1.0-beta.2
 
