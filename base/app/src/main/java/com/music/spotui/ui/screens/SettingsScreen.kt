@@ -189,6 +189,12 @@ fun SettingsScreen(navController: NavController) {
                 checked = com.music.spotui.di.VolumePlayback.resumeAboveZero,
                 onChecked = { com.music.spotui.di.VolumePlayback.setResume(it) },
             )
+            OptionRow(
+                label = stringResource(R.string.lossless_wifi_only_title),
+                detail = stringResource(R.string.lossless_wifi_only_detail),
+                checked = com.music.spotui.data.preferences.LosslessWifiPref.on,
+                onChecked = { com.music.spotui.data.preferences.LosslessWifiPref.set(ctx, it) },
+            )
             // An extension above Spotify: its settings, and Spotify's quality (kept, still used for what Spotify plays) leaves.
             val ext = remember(registry, session) { com.music.spotui.extensions.Extensions.sectionPlacement(app.myspoti.extensions.SettingSection.PLAYBACK) }
             ext?.let { ExtensionSectionSettings(it) }

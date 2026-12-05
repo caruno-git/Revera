@@ -52,6 +52,14 @@ object ExtStreamCache {
         }
 
         override fun open(dataSpec: DataSpec): Long {
+            extensionId = dataSpec.uri.takeIf { it.scheme == ExtensionAudio.SCHEME }?.lastPathSegment
+            if (extensionId != null && com.music.spotui.data.preferences.LosslessWifiPref.on && !com.music.spotui.data.DataSaver.wifi) {
+                // Validate before reading cached bytes: a new encoding must invalidate the old
+                // file identity before the cache supplies a FLAC header to an AAC decoder.
+                val permitted = ExtensionAudio.resolve(dataSpec.uri)
+                if (permitted == null || !com.music.spotui.data.preferences.LosslessWifiPref.allows(permitted))
+                    throw com.music.spotui.extensions.NoAudioException("No compressed source outside Wi-Fi")
+            }
             active = if (dataSpec.uri.scheme == ExtensionAudio.SCHEME)
                 (cache ?: cachedSource().also { c -> listeners.forEach(c::addTransferListener); cache = c })
             else plain
@@ -64,8 +72,13 @@ object ExtStreamCache {
 
         /** What [active] was opened for, to count a station's bytes (null: not a network stream). */
         private var opened: Uri? = null
+        private var extensionId: String? = null
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            extensionId?.let {
+                if (com.music.spotui.data.preferences.LosslessWifiPref.on && !com.music.spotui.data.DataSaver.wifi && !ExtensionAudio.allowed(it))
+                    throw com.music.spotui.extensions.NoAudioException("Lossless streaming is allowed on Wi-Fi only")
+            }
             val n = active.read(buffer, offset, length)
             opened?.let { com.music.spotui.radio.RadioStreamInfo.read(it, n) }
             return n

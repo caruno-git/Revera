@@ -148,8 +148,10 @@ object OfflineCrypto {
         private var headAt = 0
         private var transformed: java.io.InputStream? = null
         private var transformedLeft = C.LENGTH_UNSET.toLong()
+        private var extensionStream: app.myspoti.extensions.AudioStream? = null
 
         override fun open(dataSpec: DataSpec): Long {
+            extensionStream = null
             uri = dataSpec.uri
             // A song an extension gives the audio of (audio-source hook): asked here, on the
             // player's loading thread, then read from where it says with its headers. An address
@@ -164,6 +166,9 @@ object OfflineCrypto {
                     com.music.spotui.extensions.AudioRoute.openStream(
                         ask = { again -> com.music.spotui.extensions.ExtensionAudio.resolve(dataSpec.uri, again) },
                         open = { stream ->
+                            if (!com.music.spotui.data.preferences.LosslessWifiPref.allows(stream))
+                                throw com.music.spotui.extensions.NoAudioException("Lossless streaming is allowed on Wi-Fi only")
+                            extensionStream = stream
                             tried = stream
                             try {
                                 if (stream.manifest != null) openDash(dataSpec, stream) else openUrl(dataSpec, stream)
@@ -267,6 +272,10 @@ object OfflineCrypto {
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            extensionStream?.let {
+                if (!com.music.spotui.data.preferences.LosslessWifiPref.allows(it))
+                    throw com.music.spotui.extensions.NoAudioException("Lossless streaming is allowed on Wi-Fi only")
+            }
             transformed?.let { decoded ->
                 if (length == 0) return 0
                 if (transformedLeft == 0L) return C.RESULT_END_OF_INPUT

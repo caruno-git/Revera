@@ -1,0 +1,4 @@
+<resources>
+    <string name="lossless_wifi_only_title">Lossless only on Wi-Fi</string>
+    <string name="lossless_wifi_only_detail">Outside Wi-Fi, use compressed audio from extensions or Spotify. Sources with an unknown format are skipped. A lossless stream is reopened when Wi-Fi disconnects. Downloaded files are unaffected.</string>
+</resources>

@@ -298,6 +298,10 @@ object LocalPlayer {
             if (item.scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME) return
             val t = current() ?: return
             val noAudio = com.music.spotui.extensions.AudioRoute.isNoAudio(error)
+            if (noAudio && !p.playWhenReady && com.music.spotui.data.preferences.LosslessWifiPref.on && !com.music.spotui.data.DataSaver.wifi) {
+                log("${t.title}: restricted source stopped while paused; resolve on the next Play")
+                return
+            }
             // No extension had it (the data source already asked twice): Spotify, no new ask.
             val again = errors.alreadyRetried(item.toString())
             if (!noAudio && !again) {
@@ -362,13 +366,14 @@ object LocalPlayer {
             app.myspoti.host.android.PlaybackService.noteNetworkLoad()
             runCatching {
                 val s = com.music.spotui.extensions.ExtensionAudio.resolve(uri, ahead = true) ?: return@launch
+                if (!com.music.spotui.data.preferences.LosslessWifiPref.allows(s)) return@launch
                 val cheap = !com.music.spotui.data.DataSaver.metered
                 if (s.manifest != null) {
                     val live = com.music.spotui.data.offline.DashLive.open(s.manifest!!, s.headers, com.music.spotui.data.offline.OfflineDownloader.DownloadUa)
-                    if (cheap && isActive) live.warm()
+                    if (cheap && isActive && com.music.spotui.data.preferences.LosslessWifiPref.allows(s)) live.warm()
                 } else if (cheap && isActive) {
                     com.music.spotui.data.offline.StreamHead.fetch(uri.lastPathSegment.orEmpty(), s.url, s.headers,
-                        System.currentTimeMillis() + s.keepMs(HEAD_KEEP_MS)) { isActive }
+                        System.currentTimeMillis() + s.keepMs(HEAD_KEEP_MS)) { isActive && com.music.spotui.data.preferences.LosslessWifiPref.allows(s) }
                 }
                 // The whole next song (or its start, a long one) into the cache: it plays on if
                 // the network drops meanwhile, airplane mode included (reported: the song after
@@ -417,6 +422,25 @@ object LocalPlayer {
         p.seekTo(p.currentMediaItemIndex, at)
         p.prepare()
         return true
+    }
+
+    /** Re-resolve streamed audio after a network restriction changes; local downloads stay local. */
+    fun streamingPolicyChanged() {
+        val t = current() ?: return
+        if (t.uri.scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME) return
+        if (!com.music.spotui.data.preferences.LosslessWifiPref.on || com.music.spotui.data.DataSaver.wifi) return
+        ahead?.cancel()
+        if (com.music.spotui.extensions.ExtensionAudio.allowed(t.uri.lastPathSegment.orEmpty())) return
+        log("${t.title}: lossless Wi-Fi policy changed, resolving a permitted source")
+        val p = exo ?: return
+        if (!p.playWhenReady) {
+            if (outgoing != null) endFade()
+            val at = p.currentPosition
+            p.stop()
+            p.seekTo(p.currentMediaItemIndex, at)
+            return // Resume prepares the replacement; changing networks must not start music.
+        }
+        reopen()
     }
 
     /** The downloads deleted during this session, by file: the song each one is (see [downloadsDeleted]). */

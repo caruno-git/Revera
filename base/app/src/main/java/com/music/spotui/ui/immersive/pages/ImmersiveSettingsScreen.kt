@@ -373,6 +373,16 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
                 )
             }
         }
+        immersiveGroup("lossless_wifi") {
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.lossless_wifi_only_title),
+                    checked = com.music.spotui.data.preferences.LosslessWifiPref.on,
+                    onChecked = { com.music.spotui.data.preferences.LosslessWifiPref.set(ctx, it) },
+                    detail = stringResource(R.string.lossless_wifi_only_detail),
+                )
+            }
+        }
         if (ext != null && extHeader != null) extensionSectionGroup(ext, extHeader)
         if (ext?.hidesAppQuality != true) immersiveGroup("quality", footerRes = R.string.quality_streaming_detail) {
             row { ImmersiveGroupRow(stringResource(R.string.quality_streaming_wifi_title), value = stringResource(label(wifi)), chevron = true, onClick = { open(SettingsPage.StreamingWifi) }) }

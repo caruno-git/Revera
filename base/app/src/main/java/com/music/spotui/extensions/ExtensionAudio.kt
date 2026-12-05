@@ -37,6 +37,9 @@ object ExtensionAudio {
     /** Drops every remembered answer (an extension was removed: none of them may keep playing from it). */
     fun forgetAll() = known.clear()
 
+    internal fun allowed(trackId: String): Boolean = known[trackId]?.stream
+        ?.let(com.music.spotui.data.preferences.LosslessWifiPref::allows) ?: false
+
     /**
      * Drops the answers kept for every song but [playing] (the audio sources changed: the songs
      * after it are asked again, in the new order; the one playing keeps its stream for seeks).
@@ -151,7 +154,7 @@ object ExtensionAudio {
 
     internal fun hasFreshAnswer(trackId: String): Boolean {
         Saved.load()
-        return known[trackId]?.fresh == true
+        return known[trackId]?.let { it.fresh && com.music.spotui.data.preferences.LosslessWifiPref.allows(it.stream) } == true
     }
 
     internal data class Handoff(val tracks: List<LocalTrack>, val index: Int, val stream: AudioStream)
@@ -202,6 +205,7 @@ object ExtensionAudio {
                     val a = withContext(Dispatchers.IO) {
                         Extensions.audio(Extensions.trackInfo(s.spotifyTrackId, s.title, s.singer, s.album, s.durationMs.toLong(), s.coverUri), timeoutMs = Extensions.PICK_AUDIO_MS)
                     } ?: return@forEach
+                    if (!com.music.spotui.data.preferences.LosslessWifiPref.allows(a)) return@forEach
                     keep(s.spotifyTrackId, a)
                     a.manifest?.let { m ->
                         withContext(Dispatchers.IO) {
@@ -243,17 +247,19 @@ object ExtensionAudio {
             // Its address was refused: the attempt says so, the new ask is an attempt of its own.
             Extensions.noteAttempt(key) { it.copy(fallback = "asked the extensions again: its address was refused (expired or gone)") }
         }
-        known[key]?.takeIf { it.fresh }?.let { return it.stream }
+        known[key]?.takeIf { it.fresh && com.music.spotui.data.preferences.LosslessWifiPref.allows(it.stream) }?.let { return it.stream }
         // The song skipped to while its ask ahead is still out: that answer is waited for rather
         // than a second ask (which cost the source a request and the song seconds); only a miss
         // ahead is asked again, as the song now plays.
         if (!again) asking[key]?.let { pending ->
-            runCatching { pending.get(Extensions.AUDIO_MS, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()?.let { return it }
+            runCatching { pending.get(Extensions.AUDIO_MS, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()
+                ?.takeIf { com.music.spotui.data.preferences.LosslessWifiPref.allows(it) }?.let { return it }
         }
         val mine = java.util.concurrent.CompletableFuture<AudioStream?>()
         asking[key] = mine
         return try {
-            Extensions.audioBlocking(track(u), ahead)?.also { keep(key, it) }.also { mine.complete(it) }
+            Extensions.audioBlocking(track(u), ahead)?.takeIf { com.music.spotui.data.preferences.LosslessWifiPref.allows(it) }
+                ?.also { keep(key, it) }.also { mine.complete(it) }
         } catch (t: Throwable) {
             mine.complete(null); throw t
         } finally {

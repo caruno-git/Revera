@@ -977,6 +977,10 @@ object Extensions {
 
         val found = HookDispatch.audioSource(asked) { (id, rt) ->
             val a = ask(id, rt, Hook.AUDIO_SOURCE, input, timeoutMs, AudioStream::parse)
+            if (a.value?.let { !com.music.spotui.data.preferences.LosslessWifiPref.allows(it) } == true) {
+                answers[id] = PlayAttempt.Ask(id, Outcome.Skipped().key, a.ms, "lossless or unknown format outside Wi-Fi")
+                return@audioSource null
+            }
             answers[id] = PlayAttempt.Ask(id, a.outcome.key, a.ms, detail = a.outcome.detail)
             a.value
         }
@@ -1014,7 +1018,7 @@ object Extensions {
         }
         val a = ask(id, rt, Hook.AUDIO_SOURCE, AudioQuery.toJson(withIsrc(track), false), AUDIO_MS, AudioStream::parse)
         val asked = listOf(PlayAttempt.Ask(id, a.outcome.key, a.ms, detail = listOfNotNull(picked, a.outcome.detail).joinToString("; ")))
-        val found = a.value ?: run {
+        val found = a.value?.takeIf { com.music.spotui.data.preferences.LosslessWifiPref.allows(it) } ?: run {
             AppLog.d("audio: $id had no ${track.title} (${a.ms} ms), it goes on where it played")
             attempts.update(attempt) { it.copy(asked = asked, fallback = "the song goes on where it played") }
             return null
@@ -1040,6 +1044,8 @@ object Extensions {
 
     /** No extension had [trackId] under a minute ago, when it was to start: it is not asked again. */
     fun missedLately(trackId: String): Boolean = misses.skips(trackId, ahead = false)
+
+    fun streamingPolicyChanged() = misses.clear()
 
     private val isrcs = java.util.concurrent.ConcurrentHashMap<String, String>()
 

@@ -1,0 +1,4 @@
+<resources>
+    <string name="lossless_wifi_only_title">Lossless только по Wi-Fi</string>
+    <string name="lossless_wifi_only_detail">Вне Wi-Fi — сжатый звук из расширений или Spotify. Источники с неизвестным форматом пропускаются. При отключении Wi-Fi lossless-поток открывается заново. Скачанных файлов ограничение не касается.</string>
+</resources>

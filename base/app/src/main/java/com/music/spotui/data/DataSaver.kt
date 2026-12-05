@@ -25,6 +25,9 @@ object DataSaver {
     /** The current network costs data (mobile data, a hotspot). */
     var metered by mutableStateOf(false)
         private set
+    /** Actual default-network transport, separate from whether Wi-Fi is metered. */
+    var wifi by mutableStateOf(false)
+        private set
     private var context: Context? = null
     private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     @Volatile private var wasActive = false
@@ -61,22 +64,30 @@ object DataSaver {
         enabled = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false)
         val cm = app.getSystemService(ConnectivityManager::class.java) ?: return
         metered = cm.isActiveNetworkMetered
+        wifi = cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         wasActive = active
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    val hadWifi = wifi
+                    wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
                     val was = metered
                     metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                     if (was && !metered) com.music.spotui.data.offline.OfflineCollections.onUnmetered(app)
                     // Wi-Fi and mobile data each have their own streaming level.
                     if (was != metered) { com.music.spotui.data.preferences.applyStreamingQuality(app); com.music.spotui.extensions.Extensions.networkChanged() }
                     changed()
+                    if (hadWifi != wifi) com.music.spotui.data.preferences.LosslessWifiPref.networkChanged()
                 }
                 override fun onLost(network: Network) {
+                    val hadWifi = wifi
+                    val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+                    wifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true && !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
                     val was = metered
                     metered = cm.isActiveNetworkMetered
                     if (was != metered) { com.music.spotui.data.preferences.applyStreamingQuality(app); com.music.spotui.extensions.Extensions.networkChanged() }
                     changed()
+                    if (hadWifi != wifi) com.music.spotui.data.preferences.LosslessWifiPref.networkChanged()
                 }
             })
         }
