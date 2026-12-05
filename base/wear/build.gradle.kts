@@ -21,12 +21,12 @@ android {
     namespace = "app.myspoti.wear"
     compileSdk = 37
 
-    val version = (findProperty("appVersionName") as String?) ?: "1.0.10"
+    val version = rootProject.extra["reveraVersionName"] as String
     defaultConfig {
         applicationId = if (automixLab) "app.revera.automixlab" else "app.revera.dev"
         minSdk = 30
         targetSdk = 36
-        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 100010
+        versionCode = rootProject.extra["reveraVersionCode"] as Int
         versionName = version
     }
     signingConfigs {
@@ -60,6 +60,9 @@ android {
         }
     }
     buildTypes {
+        debug {
+            versionNameSuffix = "+${rootProject.extra["reveraGitCommit"]}"
+        }
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

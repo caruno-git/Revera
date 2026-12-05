@@ -48,6 +48,15 @@ class UpdateCheckerTest {
         assertTrue(UpdateChecker.isNewer("2.1.0-beta.1", "2.0.9"))
         assertTrue(UpdateChecker.isNewer("2.0.2-beta.1", "2.0.1-beta.9"))
     }
+    @Test fun commitMetadataDoesNotChangeVersionOrdering() {
+        assertFalse(UpdateChecker.isNewer("1.1.0-beta.2", "1.1.0-beta.2+1234567"))
+        assertFalse(UpdateChecker.isNewer("1.1.0-beta.2+abcdef9", "1.1.0-beta.2+1234567"))
+        assertTrue(UpdateChecker.isNewer("1.1.0-beta.3", "1.1.0-beta.2+abcdef9"))
+        assertFalse(UpdateChecker.isNewer("1.1.0-beta.1", "1.1.0-beta.2+abcdef9"))
+        assertTrue(UpdateChecker.isNewer("1.1.0", "1.1.0-beta.2+1234567"))
+        assertFalse(UpdateChecker.isNewer("1.1.0+1234567", "1.1.0+abcdef9"))
+        assertTrue(UpdateChecker.isNewer("1.1.1", "1.1.0+abcdef9"))
+    }
     @Test fun notesKeepTheChangelogSectionAsPlainLines() {
         val body = "- **Local Files**: a folder\n  - nested [link](https://x.y)\n\n**Full Changelog**: https://github.com/a/b/compare/v1...v2"
         assertEquals("• Local Files: a folder\n  • nested link", UpdateChecker.cleanNotes(body))
@@ -85,6 +94,7 @@ class UpdateCheckerTest {
     @Test fun onlyAVersionTagIsARelease() {
         assertTrue(UpdateChecker.isVersionTag("v2.4.0"))
         assertTrue(UpdateChecker.isVersionTag("2.5.0-beta.1"))
+        assertTrue(UpdateChecker.isVersionTag("v1.1.0-beta.2+abcdef9"))
         assertFalse(UpdateChecker.isVersionTag("automix2-build205"))
         assertFalse(UpdateChecker.isVersionTag("mixlab-3150-private"))
         assertFalse(UpdateChecker.isVersionTag(""))

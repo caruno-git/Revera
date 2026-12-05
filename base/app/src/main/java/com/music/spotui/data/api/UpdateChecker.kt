@@ -157,7 +157,7 @@ object UpdateChecker {
     internal val RELEASE_ABIS = mapOf("arm64-v8a" to "ARMv8", "armeabi-v7a" to "ARMv7")
 
     /** "v2.4.0", "2.5.0-beta.1": a version of the app, not some other tag ("automix2-build205"). */
-    internal fun isVersionTag(tag: String): Boolean = Regex("v?\\d+(\\.\\d+)+(-[0-9A-Za-z.]+)?").matches(tag)
+    internal fun isVersionTag(tag: String): Boolean = Regex("v?\\d+(\\.\\d+)+(-[0-9A-Za-z.]+)?(\\+[0-9A-Za-z.-]+)?").matches(tag)
 
     /**
      * The release's APK download link for this app's channel and this phone. A release carries
@@ -208,6 +208,9 @@ object UpdateChecker {
      * betas compare by number ("2.0.0-beta.2" > "2.0.0-beta.1").
      */
     fun isNewer(candidate: String, current: String): Boolean {
+        // A debug build's commit identifies its source, without changing version ordering.
+        val candidate = candidate.substringBefore('+')
+        val current = current.substringBefore('+')
         fun parts(v: String) = v.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
         val a = parts(candidate); val b = parts(current)
         for (i in 0 until maxOf(a.size, b.size)) {

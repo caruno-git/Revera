@@ -45,7 +45,7 @@ android {
     // signed with the first key, as "Orpheon Beta"; releases are "app.orpheon",
     // signed with their own key, as "Orpheon". (Provisional ids: the rename from Myspoti.)
     // Local builds (no version given) are on the beta side, like the phone test builds.
-    val version = (findProperty("appVersionName") as String?) ?: "1.0.10"
+    val version = rootProject.extra["reveraVersionName"] as String
     // "-beta" as in UpdateChecker.isBeta, one predicate for the app id, the label and the log stripping.
     val beta = findProperty("appVersionName") == null || version.contains("-beta")
     defaultConfig {
@@ -56,7 +56,7 @@ android {
         minSdk = 29
         targetSdk = 36
         // CI release builds pass the tag's version (-PappVersionName / -PappVersionCode).
-        versionCode = (findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 100010
+        versionCode = rootProject.extra["reveraVersionCode"] as Int
         versionName = version
         buildConfigField("String", "UPDATE_BASE_URL", "\"${if (automixLab) "" else "https://dl.caruno.wtf:8443"}\"")
         buildConfigField("String", "PROJECT_URL", "\"$projectUrl\"")
@@ -116,7 +116,8 @@ android {
 
     buildTypes {
         debug {
-            // Installs next to the release apps (own data, own sign-in).
+            // Same package and signing lineage as released betas, so updates keep their data.
+            versionNameSuffix = "+${rootProject.extra["reveraGitCommit"]}"
             manifestPlaceholders["appLabel"] = if (automixLab) "Revera Mix Lab" else "Revera dev"
             manifestPlaceholders["cliEnabled"] = "true"
         }
@@ -260,95 +261,98 @@ dependencies {
 
 
 }
-/**
- * `./gradlew :app:collectApks` after assembleRelease: the APKs under clear names in
- * build/release-apks/: Orpheon-2.4.0-ARMv8.apk (64-bit phones, almost all of them),
- * Orpheon-2.4.0-ARMv7.apk (32-bit), Orpheon-2.4.0-universal.apk (both) and Orpheon-2.4.0-TV.apk
- * (Android TV: the universal APK, since many TVs run 32-bit apps on a 64-bit chip). Betas are
- * Orpheon-Beta-..., the optimised dev builds Orpheon-dev-...
- */
-tasks.register("collectApks") {
-    mustRunAfter("assembleRelease")
-    val version = (findProperty("appVersionName") as String?) ?: "1.0.10"
-    val beta = version.contains("-beta")
-    val app = when { findProperty("overDev") != null -> "$APK_NAME-dev"; beta -> "$APK_NAME-Beta"; else -> APK_NAME }
-    // Copies: the configuration cache cannot keep a reference to the script's own values.
-    val abis = RELEASE_ABIS.toList()
-    val abiNames = ABI_NAMES.toMap()
-    val from = layout.buildDirectory.dir("outputs/apk/release")
-    val into = layout.buildDirectory.dir("release-apks")
-    doLast {
-        val src = from.get().asFile
-        val dst = into.get().asFile.apply { deleteRecursively(); mkdirs() }
-        fun copy(name: String, to: String) {
-            val f = src.resolve(name)
-            if (!f.exists()) throw GradleException("$name missing: run assembleRelease without -Pabis first")
-            f.copyTo(dst.resolve(to), overwrite = true)
-        }
-        abis.forEach { abi ->
-            copy("app-$abi-release.apk", "$app-$version-${abiNames.getValue(abi)}.apk")
-        }
-        copy("app-universal-release.apk", "$app-$version-universal.apk")
-        copy("app-universal-release.apk", "$app-$version-TV.apk")
-        dst.listFiles()?.sorted()?.forEach { println("${it.name}  ${it.length() / 1024 / 1024} MB") }
-    }
-}
-
-// AGP has no SigningConfig option for APK Signature Scheme v3 proof-of-rotation.
-// Release APKs therefore receive the lineage in one final apksigner pass.
-val signReleaseApksWithLineage = tasks.register("signReleaseApksWithLineage") {
-    val hasProps = keystorePropertiesFile.exists() && lineageFile.isFile
-    val sdkDirProvider = androidComponents.sdkComponents.sdkDirectory
-    val debugKs = debugKeystoreFile
-    val lineage = lineageFile
-    val storeName = keystoreProperties.getProperty("storeFile", "")
-    val storeFile = if (storeName.isNotBlank()) rootProject.file("keystore/$storeName") else null
-    val keyAlias = keystoreProperties.getProperty("keyAlias", "")
-    val storePass = keystoreProperties.getProperty("storePassword", "")
-    val keyPass = keystoreProperties.getProperty("keyPassword", "")
-    val outputDirectory = layout.buildDirectory.dir("outputs/apk/release")
-    onlyIf { hasProps && storeFile != null }
-    doLast {
-        val signerName = if (System.getProperty("os.name").lowercase().contains("win")) "apksigner.bat" else "apksigner"
-        val apksigner = sdkDirProvider.get().asFile.resolve("build-tools").listFiles()
-            ?.sortedBy { it.name }
-            ?.lastOrNull()
-            ?.resolve(signerName)
-            ?: throw GradleException("Android SDK build-tools with $signerName is required for release signing.")
-        val relStore = storeFile ?: throw GradleException("Release storeFile missing.")
-        outputDirectory.get().asFile.walkTopDown().filter { it.extension == "apk" }.forEach { apk ->
-            val signedApk = apk.resolveSibling("${apk.nameWithoutExtension}.lineage.apk")
-            val signer = ProcessBuilder(
-                apksigner.absolutePath,
-                "sign",
-                "--ks", debugKs.absolutePath,
-                "--ks-key-alias", "androiddebugkey",
-                "--ks-pass", "env:REVERA_DEBUG_KEY_PASSWORD",
-                "--key-pass", "env:REVERA_DEBUG_KEY_PASSWORD",
-                "--lineage", lineage.absolutePath,
-                "--next-signer",
-                "--ks", relStore.absolutePath,
-                "--ks-key-alias", keyAlias,
-                "--ks-pass", "env:REVERA_KEYSTORE_PASSWORD",
-                "--key-pass", "env:REVERA_KEY_PASSWORD",
-                "--v1-signing-enabled", "false",
-                "--v2-signing-enabled", "true",
-                "--v3-signing-enabled", "true",
-                "--v4-signing-enabled", "false",
-                "--out", signedApk.absolutePath,
-                apk.absolutePath,
-            ).inheritIO()
-            signer.environment()["REVERA_DEBUG_KEY_PASSWORD"] = "android"
-            signer.environment()["REVERA_KEYSTORE_PASSWORD"] = storePass
-            signer.environment()["REVERA_KEY_PASSWORD"] = keyPass
-            check(signer.start().waitFor() == 0) { "Could not apply signing lineage to ${apk.name}." }
-            check(apk.delete()) { "Could not replace ${apk.name} with its lineage-signed APK." }
-            check(signedApk.renameTo(apk)) { "Could not restore ${apk.name} after signing." }
+/** Both collectors produce ARMv8, ARMv7, universal and TV APKs with identical version/signing. */
+listOf("debug", "release").forEach { buildType ->
+    val variant = buildType.replaceFirstChar { it.uppercase() }
+    // AGP has no SigningConfig option for APK Signature Scheme v3 proof-of-rotation.
+    // Debug and release APKs receive the same lineage in a final apksigner pass.
+    val signApksWithLineage = tasks.register("sign${variant}ApksWithLineage") {
+        val hasProps = keystorePropertiesFile.exists() && lineageFile.isFile
+        val sdkDirProvider = androidComponents.sdkComponents.sdkDirectory
+        val debugKs = debugKeystoreFile
+        val lineage = lineageFile
+        val storeName = keystoreProperties.getProperty("storeFile", "")
+        val storeFile = if (storeName.isNotBlank()) rootProject.file("keystore/$storeName") else null
+        val keyAlias = keystoreProperties.getProperty("keyAlias", "")
+        val storePass = keystoreProperties.getProperty("storePassword", "")
+        val keyPass = keystoreProperties.getProperty("keyPassword", "")
+        val outputDirectory = layout.buildDirectory.dir("outputs/apk/$buildType")
+        mustRunAfter("assemble$variant")
+        onlyIf { hasProps && storeFile != null }
+        doLast {
+            val signerName = if (System.getProperty("os.name").lowercase().contains("win")) "apksigner.bat" else "apksigner"
+            val apksigner = sdkDirProvider.get().asFile.resolve("build-tools").listFiles()
+                ?.sortedBy { it.name }
+                ?.lastOrNull()
+                ?.resolve(signerName)
+                ?: throw GradleException("Android SDK build-tools with $signerName is required for APK signing.")
+            val relStore = storeFile ?: throw GradleException("Release storeFile missing.")
+            outputDirectory.get().asFile.walkTopDown().filter { it.extension == "apk" && !it.name.endsWith(".lineage.apk") }.forEach { apk ->
+                val signedApk = apk.resolveSibling("${apk.nameWithoutExtension}.lineage.apk")
+                val signer = ProcessBuilder(
+                    apksigner.absolutePath,
+                    "sign",
+                    "--ks", debugKs.absolutePath,
+                    "--ks-key-alias", "androiddebugkey",
+                    "--ks-pass", "env:REVERA_DEBUG_KEY_PASSWORD",
+                    "--key-pass", "env:REVERA_DEBUG_KEY_PASSWORD",
+                    "--lineage", lineage.absolutePath,
+                    "--next-signer",
+                    "--ks", relStore.absolutePath,
+                    "--ks-key-alias", keyAlias,
+                    "--ks-pass", "env:REVERA_KEYSTORE_PASSWORD",
+                    "--key-pass", "env:REVERA_KEY_PASSWORD",
+                    "--rotation-min-sdk-version", "33",
+                    "--debuggable-apk-permitted", "true",
+                    "--v1-signing-enabled", "false",
+                    "--v2-signing-enabled", "true",
+                    "--v3-signing-enabled", "true",
+                    "--v4-signing-enabled", "false",
+                    "--out", signedApk.absolutePath,
+                    apk.absolutePath,
+                ).inheritIO()
+                signer.environment()["REVERA_DEBUG_KEY_PASSWORD"] = "android"
+                signer.environment()["REVERA_KEYSTORE_PASSWORD"] = storePass
+                signer.environment()["REVERA_KEY_PASSWORD"] = keyPass
+                check(signer.start().waitFor() == 0) { "Could not apply signing lineage to ${apk.name}." }
+                check(apk.delete()) { "Could not replace ${apk.name} with its lineage-signed APK." }
+                check(signedApk.renameTo(apk)) { "Could not restore ${apk.name} after signing." }
+            }
         }
     }
-}
 
-tasks.configureEach {
-    if (name == "assembleRelease") finalizedBy(signReleaseApksWithLineage)
+    tasks.register(if (buildType == "debug") "collectDebugApks" else "collectApks") {
+        if (buildType == "debug") dependsOn("assembleDebug")
+        dependsOn(signApksWithLineage)
+        mustRunAfter("assemble$variant")
+        val version = (rootProject.extra["reveraVersionName"] as String) +
+            if (buildType == "debug") "+${rootProject.extra["reveraGitCommit"]}" else ""
+        val beta = version.contains("-beta")
+        val app = when { findProperty("overDev") != null -> "$APK_NAME-dev"; beta -> "$APK_NAME-Beta"; else -> APK_NAME }
+        // Copies: the configuration cache cannot keep a reference to the script's own values.
+        val abis = RELEASE_ABIS.toList()
+        val abiNames = ABI_NAMES.toMap()
+        val from = layout.buildDirectory.dir("outputs/apk/$buildType")
+        val into = layout.buildDirectory.dir("$buildType-apks")
+        doLast {
+            val src = from.get().asFile
+            val dst = into.get().asFile.apply { deleteRecursively(); mkdirs() }
+            fun copy(name: String, to: String) {
+                val f = src.resolve(name)
+                if (!f.exists()) throw GradleException("$name missing: run assemble$variant without -Pabis first")
+                f.copyTo(dst.resolve(to), overwrite = true)
+            }
+            abis.forEach { abi ->
+                copy("app-$abi-$buildType.apk", "$app-$version-${abiNames.getValue(abi)}.apk")
+            }
+            copy("app-universal-$buildType.apk", "$app-$version-universal.apk")
+            copy("app-universal-$buildType.apk", "$app-$version-TV.apk")
+            dst.listFiles()?.sorted()?.forEach { println("${it.name}  ${it.length() / 1024 / 1024} MB") }
+        }
+    }
+
+
+    tasks.configureEach {
+        if (name == "assemble$variant") finalizedBy(signApksWithLineage)
+    }
 }
-tasks.named("collectApks") { dependsOn(signReleaseApksWithLineage) }

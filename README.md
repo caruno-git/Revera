@@ -176,6 +176,12 @@ cd base
 ./gradlew testDebugUnitTest
 ```
 
+To collect the ARMv8, ARMv7, universal and TV debug APKs, run `./gradlew :app:collectDebugApks`
+without `-Pabis`. Outputs are in `base/app/build/debug-apks/`. Debug versions append the current
+Git commit automatically (`1.1.0-beta.2+<hash>`); `-PappVersionName` and `-PappVersionCode`
+override the base version and code. With the canonical keys and `lineage.bin` in `base/keystore/`,
+the app's debug assembly applies the same Android Debug → Caruno rotation as release assembly.
+
 Live API tests (desktop Chrome with a signed-in Web Player):
 
 ```bash
