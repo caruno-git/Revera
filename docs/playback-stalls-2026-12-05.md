@@ -15,3 +15,7 @@ Do not capture or automatically restore the old page track when native playback 
 ## Cancelling native close
 
 Move socket closure and background-job cancellation to finally, including cancellation before the state mutex is acquired. Two regression tests block network reporting or the state mutex. The application-level three-second close policy is introduced separately below.
+
+## Media3 release
+
+Release on the player looper independently of the loading queue. Cancel pending queue work and make repeated release requests harmless. A Robolectric test blocks the service-certificate request and verifies cancellation and release. Real Widevine/decoder teardown needs device validation.

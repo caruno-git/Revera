@@ -135,6 +135,7 @@ class Media3DrmPlayer(
     private var playbackSpeed = 1f
     private var muted = false
     private var released = false
+    private val releaseRequested = java.util.concurrent.atomic.AtomicBoolean(false)
     private val managesAudioFocus: Boolean get() = !muted && !relaxAudioFocus()
     /** The audio renderer, decoding or silent (see [MirrorAudioRenderer]); set when the player is built. */
     private var audioRenderer: MirrorAudioRenderer? = null
@@ -223,7 +224,7 @@ class Media3DrmPlayer(
             .onFailure { log("widevine: application certificate unavailable, privacy mode off: ${it.message}") }
     }
 
-    private fun enqueue(block: suspend () -> Unit) { commands.trySend(block) }
+    private fun enqueue(block: suspend () -> Unit) { if (!releaseRequested.get()) commands.trySend(block) }
     private fun onPlayer(block: () -> Unit) = enqueue { withContext(appDispatcher) { block() } }
     /**
      * Loads asked for and not yet given to the player (a load waits for the certificate and the
@@ -375,17 +376,28 @@ class Media3DrmPlayer(
     }
 
     /** Frees the player and its thread; the object is unusable afterwards. */
-    fun release() = enqueue {
-        withContext(appDispatcher) {
-            preloads.values.forEach(::releaseOnPlayback)
-            preloads.clear()
-            if (drmHeld) Handler(exo.playbackLooper).post { drm.release() }
-            released = true
-            exo.release()
-        }
-        thread?.quitSafely()
-        commands.close()
+    fun release() {
+        if (!releaseRequested.compareAndSet(false, true)) return
+        // A load can be waiting for network/DRM work. Releasing behind it in commands left the
+        // old decoder, focus and thread alive while the replacement player was already starting.
+        wantsPlay = false
+        listener = {}
+        onPlayerPause = null
+        commands.cancel()
         scope.cancel()
+        handler.post {
+            try {
+                preloads.values.forEach(::releaseOnPlayback)
+                preloads.clear()
+                if (drmHeld) Handler(exo.playbackLooper).post { drm.release() }
+                released = true
+                exo.release()
+                items.clear()
+                log("player: released")
+            } finally {
+                thread?.quitSafely()
+            }
+        }
     }
 
     private fun uriOf(media: PlayableMedia) = "myspoti-cdn://audio/${media.fileId}"
