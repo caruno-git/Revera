@@ -18,6 +18,7 @@ class RemoteConnectControlTest {
         override val messages = MutableSharedFlow<String>(extraBufferCapacity = 64)
         val calls = CopyOnWriteArrayList<String>()
         var pagePlaying = false
+        var remotePlaying = false
 
         override suspend fun evaluate(script: String) {
             val m = Regex("""Myspoti\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
@@ -25,7 +26,7 @@ class RemoteConnectControlTest {
             calls += method
             if (method == "player.pause") pagePlaying = false
             val value = if (method == "media.state") {
-                """{"paused":${!pagePlaying},"muted":false,"level":1,"own":1,"time":0,"active":$pagePlaying}"""
+                """{"paused":${!pagePlaying},"muted":false,"level":1,"own":1,"time":0,"active":$pagePlaying,"remote":$remotePlaying}"""
             } else "null"
             messages.emit("""{"type":"result","id":${m.groupValues[1]},"ok":true,"value":$value}""")
         }
@@ -130,5 +131,35 @@ class RemoteConnectControlTest {
 
         assertEquals(listOf("next", "pause", "resume", "seek", "previous"), audio.localCalls)
         assertEquals(0, host.calls.count { it.startsWith("player.") })
+    }
+
+    @Test
+    fun `resume after native disconnect with no Connect devices returns to native`() = time.test {
+        audio.holdsPlayback = true
+        readyWithTrack(paused = true)
+        time.waitFor("paused web element sampled", 60_000) { "media.state" in host.calls }
+        delay(20)
+        // The dealer disconnects. The page still has a paused element, but no Connect session.
+        audio.holdsPlayback = false
+        host.post("""{"type":"state","state":null}""")
+        time.waitFor("lost page session", 1_000) { player.pageState.value == null }
+
+        player.resume()
+
+        assertEquals(listOf("resume"), audio.localCalls)
+        assertEquals(0, host.calls.count { it == "player.resume" }, "an empty device list must not send Resume to the orphaned page")
+        assertEquals(false, player.remoteActive)
+    }
+
+    @Test
+    fun `an active remote device still receives resume when native does not hold playback`() = time.test {
+        host.remotePlaying = true
+        readyWithTrack(paused = true)
+        time.waitFor("remote device sampled", 60_000) { player.remoteActive }
+
+        player.resume()
+
+        assertEquals(emptyList<String>(), audio.localCalls)
+        assertEquals(1, host.calls.count { it == "player.resume" })
     }
 }

@@ -318,13 +318,17 @@
   // "Is this page Spotify Connect's active device": a full device-list round trip, so it is
   // read at most once every ACTIVE_CACHE_MS and reused (a transfer happens minutes apart).
   const ACTIVE_CACHE_MS = 6000;
-  let activeValue = null, activeAt = 0;
+  let activeValue = null, remoteValue = null, activeAt = 0;
   const activeDevice = async () => {
     const now = Date.now();
     if (activeValue !== null && now - activeAt < ACTIVE_CACHE_MS) return activeValue;
     try {
-      const me = (await need().resolve('ConnectDevicesAPI').getDevices()).find(d => d.isLocal);
+      const devices = await need().resolve('ConnectDevicesAPI').getDevices();
+      const me = devices.find(d => d.isLocal);
       activeValue = !!(me && me.isActive);
+      // No device/session is not remote playback. In particular, a disconnected native
+      // session must not make every later Resume target an empty Web Player instead.
+      remoteValue = devices.some(d => !d.isLocal && d.isActive);
       activeAt = now;
     } catch (e) { /* unknown: the caller keeps the last answer */ }
     return activeValue;
@@ -447,13 +451,14 @@
     },
 
     // The page player's own media element now: what is really heard, whatever the state says.
-    // active: this page is Spotify Connect's active device (else the state is another device's).
+    // active: this page is Spotify Connect's active device; remote: a non-local device is active.
+    // Both are false when no device is active (e.g. after losing a playback session).
     // level: the element's volume (0..1), which local fades move; own: the level the page
     // player itself wants there. playerVolume: what the page player itself is set to, read
     // here too so the host's periodic volume check costs no second call.
     // keyWaits: how many times the element stopped for a decryption key it did not have
     // ("waitingforkey": a licence refused, B4), counted from the first read of it.
-    // -> {paused, muted, volume, level, own, time, readyState, networkState, error, keys, keyWaits, ended, playerVolume, active} | null (no element yet)
+    // -> {paused, muted, volume, level, own, time, readyState, networkState, error, keys, keyWaits, ended, playerVolume, active, remote} | null (no element yet)
     'media.state': async () => {
       const player = await localPlayer();
       const el = player && player._player;
@@ -464,7 +469,7 @@
       }
       let playerVolume = null;
       try { playerVolume = await need().playback.getVolume(); } catch (e) { /* unknown */ }
-      return { paused: el.paused, muted: el.muted, volume: el.volume, level: el.volume, own: ownLevel(player), time: el.currentTime, readyState: el.readyState, networkState: el.networkState, error: el.error ? el.error.code + ':' + String(el.error.message || '').slice(0, 80) : null, keys: el.mediaKeys ? 1 : 0, keyWaits: el.__mspKeyWaits || 0, ended: el.ended, playerVolume, active: await activeDevice() };
+      return { paused: el.paused, muted: el.muted, volume: el.volume, level: el.volume, own: ownLevel(player), time: el.currentTime, readyState: el.readyState, networkState: el.networkState, error: el.error ? el.error.code + ':' + String(el.error.message || '').slice(0, 80) : null, keys: el.mediaKeys ? 1 : 0, keyWaits: el.__mspKeyWaits || 0, ended: el.ended, playerVolume, active: await activeDevice(), remote: remoteValue };
     },
     // The media element's volume, on this phone only: no Spotify Connect command (refused on
     // some accounts, slow on a busy network) and nothing reported to Spotify, as the player's

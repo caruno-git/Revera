@@ -4,6 +4,8 @@ Each release on GitHub shows its section below. The app shows it too when it off
 
 ## Unreleased
 
+- **Resume after a lost Spotify session**: an empty Connect device list no longer counts as remote playback. When native playback is enabled, Play can return to it instead of repeatedly resuming an empty Web Player session until the command times out.
+
 - **Android 10–12L compatibility**: package compatible Java library APIs for NewPipe and app dependencies, including immutable stream collectors used by music-video lookup. This prevents missing-method errors on older phones and TVs without changing the extractor's collection behavior.
 
 - **Search crash on Android 10–12L and TV**: metadata catalogue queries now use the compatible UTF-8 URL encoder. The previous Java overload only exists on Android 13+, causing `NoSuchMethodError` when searching on older devices.
