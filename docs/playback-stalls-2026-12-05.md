@@ -7,3 +7,7 @@ The current diagnostic exporter already preserves all available process Logcat l
 ## Frozen Web Player
 
 Two consecutive failed media reads and bridge pings request a fresh WebView. Pending bridge calls end immediately; the view wakes for recovery. Missing-DRM recovery and frozen-page recovery share the existing limit of two replacements per ten minutes. Five virtual-time tests cover transient silence, replacement, resume, user pause and ordinary reload. Android renderer recovery still needs device testing.
+
+## Playback ownership after reload
+
+Do not capture or automatically restore the old page track when native playback already owns the session. Recheck ownership if native starts during the reload. Two tests cover both timings; association with the reported one-second cutoffs remains unproven.
