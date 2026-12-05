@@ -15,6 +15,7 @@ import app.myspoti.api.Repeat
 import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.host.android.NowPlayingInfo
 import app.myspoti.host.android.PlaybackService
+import com.music.spotui.cast.CastPlayback
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.LocalFileMatch.isDeviceFile
 import com.music.spotui.data.local.LocalFileMatch.isUnmatchedLocal
@@ -456,6 +457,7 @@ object SongPlayer {
         override fun playFromMediaId(mediaId: String) = AutoBrowser.play(mediaId)
         override fun playFromSearch(query: String) { scope.launch { AutoBrowser.playFromSearch(query) } }
         override fun setRemoteVolume(volume: Int) = SongPlayer.setRemoteVolume(volume)
+        override fun setCastVolume(volume: Int) = CastPlayback.setVolume(volume / 100f)
         override fun setShuffle(on: Boolean) = SongPlayer.setShuffle(on)
         override val isEpisode: Boolean get() = SongPlayer.isEpisode
         override fun skipBy(deltaMs: Long) {

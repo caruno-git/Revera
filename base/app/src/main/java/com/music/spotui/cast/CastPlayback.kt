@@ -1,5 +1,6 @@
 package com.music.spotui.cast
 import app.myspoti.host.android.AppLog
+import app.myspoti.host.android.PlaybackService
 
 import android.content.Context
 import android.net.Uri
@@ -13,6 +14,7 @@ import com.music.spotui.di.LocalPlayer
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 
 /**
  * Myspoti's own player on a Cast device: the songs [LocalPlayer] plays (extension streams,
@@ -91,6 +93,7 @@ object CastPlayback {
         val gen = ++generation
         device.value = d
         connecting.value = true
+        PlaybackService.setCastPlaybackVolume(null)
         hold(true)
         log("connecting to a ${d.model.ifBlank { "Cast device" }}")
         worker.execute { connect(gen, d, Phase.LAUNCHING) }
@@ -106,6 +109,7 @@ object CastPlayback {
         val playing = wantPlaying
         val gen = ++generation
         active = false
+        PlaybackService.setCastPlaybackVolume(null)
         device.value = null
         connecting.value = false
         track = null
@@ -155,8 +159,19 @@ object CastPlayback {
     }
 
     fun setVolume(level: Float) {
-        volume.floatValue = level.coerceIn(0f, 1f)
-        worker.execute { if (phase == Phase.READY) send(CastProtocol.NS_RECEIVER, CastProtocol.setVolume(++requestId, level.toDouble()), CastProtocol.RECEIVER) }
+        if (!active || connecting.value) return
+        val clamped = level.coerceIn(0f, 1f)
+        val gen = generation
+        updateVolume(clamped)
+        worker.execute {
+            if (gen == generation && phase == Phase.READY)
+                send(CastProtocol.NS_RECEIVER, CastProtocol.setVolume(++requestId, clamped.toDouble()), CastProtocol.RECEIVER)
+        }
+    }
+
+    private fun updateVolume(level: Float) {
+        volume.floatValue = level
+        if (active && !connecting.value) PlaybackService.setCastPlaybackVolume((level * 100).roundToInt())
     }
 
     fun position(): Long = if (playerState == "PLAYING") posMs + (now() - posAt) else posMs
@@ -215,7 +230,7 @@ object CastPlayback {
     }
 
     private fun receiverStatus(gen: Int, r: CastProtocol.Receiver, request: Int) {
-        r.volume?.let { v -> main.post { if (gen == generation) volume.floatValue = v.toFloat() } }
+        r.volume?.let { v -> main.post { if (gen == generation) updateVolume(v.toFloat()) } }
         when (phase) {
             Phase.LAUNCHING -> {
                 // The answer to the launch (a receiver another phone had running may show before it).
@@ -268,6 +283,12 @@ object CastPlayback {
     private fun ready(gen: Int, reload: Boolean) {
         schedulePoll(gen)
         if (reload) {
+            main.post {
+                if (gen == generation && active) {
+                    connecting.value = false
+                    updateVolume(volume.floatValue)
+                }
+            }
             loaded = null
             val t = track ?: return
             startMs = position()
@@ -278,6 +299,7 @@ object CastPlayback {
             if (gen != generation) return@post
             active = true
             connecting.value = false
+            updateVolume(volume.floatValue)
             log("casting")
             LocalPlayer.castStarted()
         }
