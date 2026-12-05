@@ -813,6 +813,22 @@ class SessionTest {
     }
 
     @Test
+    fun fifty_acknowledged_skips_do_not_hold_the_command_queue() = runTest {
+        val rig = playing(this)
+        repeat(50) { step ->
+            val skip = launch { rig.engine.skipNext() }
+            runCurrent()
+            assertTrue(skip.isCompleted, "skip ${step + 1} must reach Spotify")
+            val index = if (step % 2 == 0) rig.advanceOf(2) else 2
+            rig.engine.handleDealerFrame(rig.replaceState(index, paused = false, seekTo = 0, machineId = "skip-$step"))
+            rig.engine.handlePlayerEvent(PlayerEvent.Loaded(153_889))
+            rig.engine.handlePlayerEvent(PlayerEvent.Playing(0))
+            runCurrent()
+        }
+        assertEquals(50, rig.http.requests.count { "/player/command/" in it.url })
+    }
+
+    @Test
     fun unacknowledged_skip_command_unlocks_after_timeout() = runTest {
         val rig = playing(this)
         rig.engine.skipNext()

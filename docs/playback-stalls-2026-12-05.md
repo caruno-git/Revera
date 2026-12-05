@@ -23,3 +23,7 @@ Release on the player looper independently of the loading queue. Cancel pending 
 ## Native session lifetime
 
 Tie now/events collectors to their engine instance and dispose them on stop, dealer loss and failed start. Ignore stale-instance events. Local player release precedes a network close bounded at three seconds. This application-level lifecycle and timeout policy has compile coverage; it needs separate device testing and depends on the preceding native close and Media3 changes.
+
+## Native skip policy
+
+Apply the existing eight-second step budget to batched Next and Previous, watch batched Next for a missing transition, and stop draining after native is disabled or set aside. A 50-command acknowledgement regression does not reproduce long real-account sessions. Slow responses and repeated-track queues still need device review before enabling this policy in a release.

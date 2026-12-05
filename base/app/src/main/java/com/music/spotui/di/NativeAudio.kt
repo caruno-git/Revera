@@ -311,30 +311,37 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                 // taps in the same burst would each ask for another transfer and wait for it,
                 // keeping the screen on the last song while nothing moved (reported 1.0.9/1.0.10).
                 var coldStep = false
-                while (!coldStep) {
+                while (on && !coldStep) {
                     val delta = collectSteps()
                     if (delta == 0) break
                     if (delta > 0) {
+                        val from = engine?.now?.value?.uri
                         if (delta > 1) {
                             val jumped = try {
-                                foreground()
-                                val e = ready()
-                                val player = MyspotiRuntime.spotify.player
-                                val sent = e.now.value != null && (
-                                    e.jumpForward(delta) { forwardQueue(player.queue.value) } ||
-                                        run {
-                                            val queue = try {
-                                                kotlinx.coroutines.withTimeoutOrNull(800L) { player.readQueue() }
-                                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                                throw e
-                                            } catch (_: Exception) {
-                                                null
+                                withTimeout(STEP_TIMEOUT_MS) {
+                                    foreground()
+                                    val e = ready()
+                                    val player = MyspotiRuntime.spotify.player
+                                    val sent = e.now.value != null && (
+                                        e.jumpForward(delta) { forwardQueue(player.queue.value) } ||
+                                            run {
+                                                val queue = try {
+                                                    kotlinx.coroutines.withTimeoutOrNull(800L) { player.readQueue() }
+                                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                                    throw e
+                                                } catch (_: Exception) {
+                                                    null
+                                                }
+                                                queue != null && engine === e && e.jumpForward(delta) { forwardQueue(queue) }
                                             }
-                                            queue != null && engine === e && e.jumpForward(delta) { forwardQueue(queue) }
-                                        }
-                                    )
-                                if (sent) log("next burst: sent one jump for $delta steps")
-                                sent
+                                        )
+                                    if (sent) log("next burst: sent one jump for $delta steps")
+                                    sent
+                                }
+                            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                                log("next burst timed out: ${e.message}")
+                                // It may already have reached Spotify; do not send the same burst twice.
+                                true
                             } catch (e: kotlinx.coroutines.CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -342,12 +349,14 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                                 log("next burst failed: ${e.message}")
                                 true
                             }
-                            if (jumped) continue
+                            if (jumped) {
+                                watchSkip(from, commandAtMs)
+                                continue
+                            }
                             log("next burst: no verified target for $delta steps, using normal Next")
                         }
-                        val from = engine?.now?.value?.uri
                         repeat(delta) {
-                            if (coldStep) return@repeat
+                            if (coldStep || !on) return@repeat
                             commandAtMs = System.currentTimeMillis()
                             // A step that never answers (the engine hung, a lock held) used to keep
                             // this drain "running" for ever, so every later tap only queued: a skip
@@ -366,20 +375,22 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                         if (!coldStep) watchSkip(from, commandAtMs)
                     } else {
                         repeat(-delta) {
-                            if (coldStep) return@repeat
+                            if (coldStep || !on) return@repeat
                             commandAtMs = System.currentTimeMillis()
                             runCatching {
-                                foreground()
-                                val e = ready()
-                                if (ensureActiveSession(e)) e.previous() else {
-                                    SongPlayer.playColdStepFromNative(forward = false)
-                                    coldStep = true
+                                withTimeout(STEP_TIMEOUT_MS) {
+                                    foreground()
+                                    val e = ready()
+                                    if (ensureActiveSession(e)) e.previous() else {
+                                        SongPlayer.playColdStepFromNative(forward = false)
+                                        coldStep = true
+                                    }
                                 }
                             }.onFailure { log("previous failed: ${it.message}") }
                         }
                     }
                 }
-                if (coldStep) queuedSteps.set(0)
+                if (coldStep || !on) queuedSteps.set(0)
             } finally {
                 drainingSteps.set(false)
                 if (queuedSteps.get() != 0) drainSteps()
@@ -421,7 +432,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     }
 
     private fun skipStuck(from: String, at: Long): Boolean {
-        if (commandAtMs != at || skipInFlight || lastPauseAt > at || mirrors) return false
+        if (!on || commandAtMs != at || skipInFlight || lastPauseAt > at || mirrors) return false
         val now = engine?.now?.value ?: return true
         return now.uri == from
     }
