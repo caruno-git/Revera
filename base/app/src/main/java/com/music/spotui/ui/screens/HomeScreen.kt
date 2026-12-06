@@ -160,8 +160,15 @@ fun HomeFeedContent(navController: NavController, feed: HomeFeedModel, facet: St
         val all = feed.sections.withoutPodcastShows()
         if (hideDj && feed.provider == "spotify") all.withoutDj() else all
     }
+    
     val gridSection = remember(sections) { sections.firstOrNull()?.takeIf { it.title.isBlank() && !it.speedDial } }
-    val carousels = remember(sections, gridSection) { if (gridSection != null) sections.drop(1) else sections }
+    
+    // Removes shelves with less than one item.
+    val carousels = remember(sections, gridSection) {
+        val list = if (gridSection != null) sections.drop(1) else sections
+        list.filter { it.items.size > 1 }
+    }
+    
     val carouselKeys = remember(carousels) { uniqueKeys(carousels.map { it.title }) }
     // Liked Songs leads the shortcuts when Spotify's grid does not carry it.
     val likedName = stringResource(R.string.collection_liked_songs_title)
