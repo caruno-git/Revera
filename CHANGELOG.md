@@ -4,6 +4,8 @@ Each release on GitHub shows its section below. The app shows it too when it off
 
 ## Unreleased
 
+- **Your Library cut short**: a library longer than one page of Spotify's answer could stop after its first page when that page held rows the app does not show, so playlists were missing from the list and from By me. Every page is now read. Liked Songs could stop early the same way.
+
 - **Lossless only on Wi-Fi**: an optional playback switch in Classic and Immersive limits extension streaming to known compressed formats outside Wi-Fi, with Spotify fallback. Cached answers are checked again and the active extension stream is reopened when Wi-Fi disconnects. Local downloads are unaffected.
 
 - **Translations**: filled missing Russian interface and Wear OS strings, and translated labels for themes, wallpapers, account selection, full-screen lyrics and radio in other supported languages.
