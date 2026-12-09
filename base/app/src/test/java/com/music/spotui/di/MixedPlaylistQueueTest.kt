@@ -42,6 +42,82 @@ class MixedPlaylistQueueTest {
         playable = false,
     )
 
+    @Test fun sourceHandoffsKeepTheCatalogIdentityDespiteDecoratedPlayKeys() {
+        val song = spotifySong(1, "saved").copy(url = "spotify:track:saved|Song|Artist")
+        val plan = MixedQueuePlan("list", "List", listOf(song), 0)
+        assertEquals("spotify:track:saved", plan.currentUri())
+        assertTrue(plan.owns(song.copy(url = "spotify:track:saved")))
+        assertFalse(plan.owns(spotifySong(2, "another")))
+        val ytm = song.copy(spotifyTrackId = "", url = "catalog:ytmusic:track:vidAAAAAAA1")
+        assertEquals("ytmusic:track:vidAAAAAAA1", MixedQueuePlan("list", "List", listOf(ytm), 0).currentUri())
+    }
+
+    @Test fun streamingDoesNotPreloadPastTheCurrentSongInADownloadPriorityQueue() {
+        val saved = spotifySong(1, "saved")
+        val a = spotifySong(2, "a")
+        val b = spotifySong(3, "b")
+        val plan = MixedQueuePlan("list", "List", listOf(saved, a, b), 1) { it == saved }
+        assertEquals(listOf(a), plan.spotifyRunFrom())
+        assertTrue(plan.isLastInSpotifyRun())
+        assertFalse(plan.syncToSpotifyTrackId("b"))
+        assertEquals(b, plan.stepForward(0))
+        assertTrue(plan.isLastInSpotifyRun())
+    }
+
+    @Test fun queuedDuplicatesKeepTheirIdentityAcrossMovesRemovalAndClear() {
+        val a = spotifySong(1, "a")
+        val b = spotifySong(2, "b")
+        val c = spotifySong(3, "c")
+        val plan = MixedQueuePlan("list", "List", listOf(a, b, c), 0) { it == b }
+        val originalB = plan.uidAt(1)!!
+        plan.enqueue(listOf(b, b), next = true)
+        val queuedB = plan.uidAt(1)!!
+        val otherB = plan.uidAt(2)!!
+        assertTrue(plan.queued(1))
+        assertTrue(plan.move(otherB, queuedB, after = false, intoQueue = false))
+        assertEquals(otherB, plan.uidAt(1))
+        assertTrue(plan.remove(queuedB))
+        assertTrue(plan.indexOfUid(originalB) > 0)
+        plan.clearQueued()
+        assertEquals(listOf(a, b, c), plan.entries)
+        assertEquals(originalB, plan.uidAt(1))
+        assertEquals(0, plan.index)
+    }
+
+    @Test fun downloadedRecordingBreaksTheStreamingRunAndKeepsTheRestOfTheList() {
+        val a = spotifySong(1, "a")
+        val b = spotifySong(2, "b")
+        val c = spotifySong(3, "c")
+        val plan = MixedQueuePlan("list", "List", listOf(a, b, c), 0) { it.spotifyTrackId == "b" }
+        assertEquals(listOf(a), plan.spotifyRunFrom())
+        assertTrue(plan.isLastInSpotifyRun())
+        assertFalse(plan.syncToSpotifyTrackId("c"))
+        assertEquals(b, plan.stepForward(0))
+        assertTrue(plan.isLocal(b))
+        assertEquals(emptyList<SongsModel>(), plan.spotifyRunFrom())
+        assertEquals(c, plan.stepForward(0))
+        assertEquals(listOf(c), plan.spotifyRunFrom())
+        assertEquals(b, plan.stepBackward(0))
+        assertEquals(listOf(c), plan.upcoming())
+    }
+
+    @Test fun losingInternetSkipsOnlyUnsavedEntriesWithoutLosingRepeatOrOrder() {
+        val a = spotifySong(1, "a")
+        val b = spotifySong(2, "b")
+        val c = spotifySong(3, "c")
+        val plan = MixedQueuePlan("list", "List", listOf(a, b, c), 0) { it != b }
+        assertEquals(c, plan.stepForward(0) { plan.isLocal(it) })
+        assertNull(plan.stepForward(0) { plan.isLocal(it) })
+        assertEquals(a, plan.stepForward(1) { plan.isLocal(it) })
+        assertEquals(c, plan.stepBackward(1) { plan.isLocal(it) })
+    }
+
+    @Test fun aDownloadedUnplayableCatalogEntryAndYtmEntriesRemainInTheQueue() {
+        val saved = spotifySong(1, "saved", playable = false)
+        val ytm = saved.copy(id = 2, spotifyTrackId = "", url = "ytmusic:track:vidAAAAAAA1", playable = true)
+        assertEquals(listOf(saved, ytm), MixedQueuePlan.playableEntries(listOf(saved, ytm)) { it == saved })
+    }
+
     @Test
     fun detectsMixedPlaylistsAccurately() {
         val sp1 = spotifySong(1, "4cOdK2wGLETKBW3PvgPWqT")

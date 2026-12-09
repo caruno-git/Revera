@@ -13,13 +13,61 @@ import kotlinx.coroutines.withContext
 internal class MixedQueuePlan(
     val contextUri: String,
     val contextName: String,
-    val entries: List<SongsModel>,
+    entries: List<SongsModel>,
     initialIndex: Int,
+    private val downloaded: (SongsModel) -> Boolean = { false },
 ) {
+    var entries: List<SongsModel> = entries
+        private set
+    private var uids = entries.map { java.util.UUID.randomUUID().toString() }
+    private val manual = mutableSetOf<String>()
+    val downloadPriority = entries.any(downloaded)
+    fun uidAt(at: Int): String? = uids.getOrNull(at)
+    fun indexOfUid(uid: String): Int = uids.indexOf(uid)
+    fun queued(at: Int): Boolean = uids.getOrNull(at) in manual
+
+    fun enqueue(songs: List<SongsModel>, next: Boolean): Int {
+        val at = if (next) index + 1 else (index + 1 until entries.size).firstOrNull { !queued(it) } ?: entries.size
+        val added = songs.map { java.util.UUID.randomUUID().toString() }
+        entries = entries.toMutableList().apply { addAll(at, songs) }
+        uids = uids.toMutableList().apply { addAll(at, added) }
+        manual += added
+        return songs.size
+    }
+
+    fun remove(uid: String): Boolean {
+        val at = indexOfUid(uid)
+        if (at <= index) return false
+        entries = entries.toMutableList().apply { removeAt(at) }
+        uids = uids.toMutableList().apply { removeAt(at) }
+        manual -= uid
+        return true
+    }
+
+    fun clearQueued() { uids.drop(index + 1).filter { it in manual }.forEach(::remove) }
+
+    fun move(uid: String, target: String?, after: Boolean, intoQueue: Boolean): Boolean {
+        val from = indexOfUid(uid)
+        if (from <= index || target == uid) return false
+        if (target != null && indexOfUid(target) <= index) return false
+        val song = entries[from]
+        entries = entries.toMutableList().apply { removeAt(from) }
+        uids = uids.toMutableList().apply { removeAt(from) }
+        val at = if (target == null) index + 1 else indexOfUid(target) + if (after) 1 else 0
+        entries = entries.toMutableList().apply { add(at, song) }
+        uids = uids.toMutableList().apply { add(at, uid) }
+        if (intoQueue) manual += uid
+        return true
+    }
+
     var index: Int = initialIndex.coerceIn(0, (entries.size - 1).coerceAtLeast(0))
         private set
 
+    fun isLocal(song: SongsModel): Boolean = song.isDeviceFile || downloaded(song)
+
     fun current(): SongsModel? = entries.getOrNull(index)
+    fun owns(song: SongsModel): Boolean = current()?.let { uri(it) == uri(song) } == true
+    fun currentUri(): String? = current()?.let(::uri)
 
     fun upcoming(): List<SongsModel> =
         if (index + 1 < entries.size) entries.subList(index + 1, entries.size) else emptyList()
@@ -28,33 +76,32 @@ internal class MixedQueuePlan(
         if (startIndex !in entries.indices) return emptyList()
         val out = ArrayList<SongsModel>()
         var i = startIndex
-        while (i < entries.size && !entries[i].isDeviceFile && entries[i].spotifyTrackId.isNotBlank()) {
+        while (i < entries.size && !isLocal(entries[i]) && entries[i].spotifyTrackId.isNotBlank() && (out.isEmpty() || !downloadPriority)) {
             out += entries[i]
             i++
         }
         return out
     }
 
-    fun stepForward(repeatMode: Int): SongsModel? {
-        if (entries.isEmpty()) return null
-        val next = when {
-            index + 1 < entries.size -> index + 1
-            repeatMode == 1 -> 0
-            else -> return null
-        }
-        index = next
-        return entries[index]
-    }
+    fun stepForward(repeatMode: Int, canPlay: (SongsModel) -> Boolean = { true }): SongsModel? = step(1, repeatMode, canPlay)
 
-    fun stepBackward(repeatMode: Int): SongsModel? {
+    fun stepBackward(repeatMode: Int, canPlay: (SongsModel) -> Boolean = { true }): SongsModel? = step(-1, repeatMode, canPlay)
+
+    private fun step(direction: Int, repeatMode: Int, canPlay: (SongsModel) -> Boolean): SongsModel? {
         if (entries.isEmpty()) return null
-        val prev = when {
-            index > 0 -> index - 1
-            repeatMode == 1 -> entries.lastIndex
-            else -> return null
+        var candidate = index
+        repeat(entries.size) {
+            candidate += direction
+            if (candidate !in entries.indices) {
+                if (repeatMode != 1) return null
+                candidate = if (direction > 0) 0 else entries.lastIndex
+            }
+            if (canPlay(entries[candidate])) {
+                index = candidate
+                return entries[index]
+            }
         }
-        index = prev
-        return entries[index]
+        return null
     }
 
     fun jumpTo(targetIndex: Int): SongsModel? {
@@ -66,10 +113,10 @@ internal class MixedQueuePlan(
     fun syncToSpotifyTrackId(trackId: String): Boolean {
         if (trackId.isBlank()) return false
         val cur = current()
-        if (cur != null && !cur.isDeviceFile && cur.spotifyTrackId == trackId) return true
+        if (cur != null && !isLocal(cur) && cur.spotifyTrackId == trackId) return true
         val runEnd = runEndIndex()
         for (i in index..runEnd) {
-            if (!entries[i].isDeviceFile && entries[i].spotifyTrackId == trackId) {
+            if (!isLocal(entries[i]) && entries[i].spotifyTrackId == trackId) {
                 index = i
                 return true
             }
@@ -79,19 +126,22 @@ internal class MixedQueuePlan(
 
     fun isLastInSpotifyRun(): Boolean {
         val cur = current() ?: return false
-        if (cur.isDeviceFile) return false
+        if (isLocal(cur) || cur.spotifyTrackId.isBlank()) return false
         return index == runEndIndex()
     }
 
     private fun runEndIndex(): Int {
         var i = index
-        while (i + 1 < entries.size && !entries[i + 1].isDeviceFile && entries[i + 1].spotifyTrackId.isNotBlank()) {
+        if (downloadPriority || entries.getOrNull(i)?.let(::isLocal) != false) return i
+        while (i + 1 < entries.size && !isLocal(entries[i + 1]) && entries[i + 1].spotifyTrackId.isNotBlank()) {
             i++
         }
         return i
     }
 
     companion object {
+        fun uri(song: SongsModel): String = if (song.spotifyTrackId.isNotBlank()) "spotify:track:${song.spotifyTrackId}"
+            else song.url.removePrefix("catalog:").substringBefore('|')
         fun isMixed(tracks: List<SongsModel>): Boolean {
             var hasLocal = false
             var hasSpotify = false
@@ -104,12 +154,14 @@ internal class MixedQueuePlan(
             return false
         }
 
-        fun playableEntries(tracks: List<SongsModel>): List<SongsModel> =
-            tracks.filter { !it.isUnmatchedLocal && (it.isDeviceFile || (it.spotifyTrackId.isNotBlank() && it.playable)) }
+        fun playableEntries(tracks: List<SongsModel>, downloaded: (SongsModel) -> Boolean = { false }): List<SongsModel> =
+            tracks.filter { !it.isUnmatchedLocal && (it.isDeviceFile || downloaded(it) ||
+                ((it.spotifyTrackId.isNotBlank() || it.url.removePrefix("catalog:").startsWith("ytmusic:track:")) && it.playable)) }
     }
 }
 
 object MixedPlaylistQueue {
+    @Volatile private var version = 0L
     @Volatile private var plan: MixedQueuePlan? = null
     @Volatile private var deviceFiles: Map<String, LocalTrack> = emptyMap()
     @Volatile internal var dispatching: Boolean = false
@@ -117,7 +169,16 @@ object MixedPlaylistQueue {
     @Volatile private var sawPlayingCurrentSpotify: Boolean = false
     @Volatile private var lastAdvancedKey: String = ""
 
+    private fun saved(song: SongsModel): Boolean = com.music.spotui.data.offline.OfflineStore.isDownloaded(
+        com.music.spotui.data.offline.OfflineSongKey.of(song))
+
+    fun hasDownloads(tracks: List<SongsModel>): Boolean = tracks.any(::saved)
+
+    private fun canPlay(song: SongsModel): Boolean = saved(song) || song.isDeviceFile ||
+        com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)
+
     val active: Boolean get() = plan != null
+    fun owns(song: SongsModel): Boolean = plan?.owns(song) == true
 
     fun isMixed(tracks: List<SongsModel>): Boolean = MixedQueuePlan.isMixed(tracks)
 
@@ -127,8 +188,15 @@ object MixedPlaylistQueue {
         shuffle: Boolean,
         contextName: String,
         contextUri: String,
+        startMs: Long = 0L,
     ) {
-        val playable = MixedQueuePlan.playableEntries(tracks)
+        val mine = ++version
+        val online = com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)
+        val playable = MixedQueuePlan.playableEntries(tracks, ::saved).filter { online || it.isDeviceFile || saved(it) }
+        if (picked !in playable) {
+            if (!online) android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.no_internet_connection, android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
         if (playable.isEmpty()) return
         val ordered = if (shuffle) {
             val rest = playable.filterNot { it.id == picked.id && it.rowUid == picked.rowUid && it.url == picked.url }.shuffled()
@@ -139,20 +207,36 @@ object MixedPlaylistQueue {
         val startIndex = ordered.indexOfFirst { it.id == picked.id && it.rowUid == picked.rowUid && it.url == picked.url }.coerceAtLeast(0)
         app.myspoti.host.android.MyspotiRuntime.scope.launch {
             val files = withContext(Dispatchers.IO) {
-                runCatching { LocalMusic.tracks(Graph.app) }.getOrDefault(emptyList()).associateBy { LocalFileMatch.key(it) }
+                if (ordered.none { it.isDeviceFile }) emptyMap()
+                else runCatching { LocalMusic.tracks(Graph.app) }.getOrDefault(emptyList()).associateBy { LocalFileMatch.key(it) }
             }
             withContext(Dispatchers.Main) {
+                if (mine != version) return@withContext
                 deviceFiles = files
-                val nextPlan = MixedQueuePlan(contextUri, contextName, ordered, startIndex)
+                if (ordered.all { it.isDeviceFile || saved(it) }) {
+                    // A wholly local list stays in the existing player: gapless playback, crossfade,
+                    // shuffle and repeat work over its full queue, with no web handoffs.
+                    val store = com.music.spotui.data.offline.OfflineStore
+                    val local = ordered.mapNotNull { song ->
+                        if (song.isDeviceFile) files[song.url]
+                        else store.tracks[com.music.spotui.data.offline.OfflineSongKey.of(song)]?.takeIf { saved(song) }?.let(store::toLocalTrack)
+                    }
+                    plan = null
+                    val at = local.indexOfFirst { it.id == (if (picked.isDeviceFile) files[picked.url]?.id else store.localIdOf(com.music.spotui.data.offline.OfflineSongKey.of(picked))) }.coerceAtLeast(0)
+                    LocalPlayer.play(local, at, shuffle = shuffle, context = contextName, contextUri = contextUri, startMs = startMs)
+                    return@withContext
+                }
+                val nextPlan = MixedQueuePlan(contextUri, contextName, ordered, startIndex, ::saved)
                 plan = nextPlan
                 lastAdvancedKey = ""
-                playCurrent(nextPlan)
+                playCurrent(nextPlan, startMs)
             }
         }
     }
 
     fun clear() {
         if (dispatching) return
+        version++
         plan = null
         spotifyRunUris = emptySet()
         sawPlayingCurrentSpotify = false
@@ -162,17 +246,34 @@ object MixedPlaylistQueue {
     fun toEngineQueue(): SongPlayer.EngineQueue? {
         val p = plan ?: return null
         val cur = p.current() ?: return null
-        val nextItems = p.upcoming().mapIndexed { offset, s ->
-            val uri = if (s.isDeviceFile) s.url else "spotify:track:${s.spotifyTrackId}"
-            SongPlayer.QueueItem(s, uri, "mixed:${p.index + 1 + offset}", "")
+        val nextItems = (p.index + 1 until p.entries.size).map { at ->
+            val song = p.entries[at]
+            val uri = if (song.spotifyTrackId.isNotBlank()) "spotify:track:${song.spotifyTrackId}" else song.url.removePrefix("catalog:")
+            SongPlayer.QueueItem(song, uri, "mixed:${p.uidAt(at)}", "mixed") to p.queued(at)
         }
-        return SongPlayer.EngineQueue(current = cur, queued = emptyList(), nextUp = nextItems)
+        return SongPlayer.EngineQueue(current = cur, queued = nextItems.filter { it.second }.map { it.first },
+            nextUp = nextItems.filterNot { it.second }.map { it.first })
+    }
+
+    fun enqueue(songs: List<SongsModel>, next: Boolean): Int {
+        val p = plan ?: return 0
+        val rows = MixedQueuePlan.playableEntries(songs, ::saved).filter(::canPlay)
+        val count = p.enqueue(rows, next)
+        SongPlayer.publishMixedQueue()
+        return count
+    }
+
+    fun clearQueued() { plan?.clearQueued(); SongPlayer.publishMixedQueue() }
+    fun remove(uid: String) { plan?.remove(uid.removePrefix("mixed:")); SongPlayer.publishMixedQueue() }
+    fun move(uid: String, target: String?, after: Boolean, intoQueue: Boolean = false) {
+        plan?.move(uid.removePrefix("mixed:"), target?.removePrefix("mixed:"), after, intoQueue)
+        SongPlayer.publishMixedQueue()
     }
 
     fun step(forward: Boolean): Boolean {
         val p = plan ?: return false
         val repeatMode = SongPlayer.repeatMode.value
-        val next = if (forward) p.stepForward(repeatMode) else p.stepBackward(repeatMode)
+        val next = if (forward) p.stepForward(repeatMode, ::canPlay) else p.stepBackward(repeatMode, ::canPlay)
         if (next == null) {
             if (!forward) {
                 SongPlayer.seekTo(0L)
@@ -189,7 +290,7 @@ object MixedPlaylistQueue {
     fun jumpToQueueItem(uid: String): Boolean {
         val p = plan ?: return false
         if (!uid.startsWith("mixed:")) return false
-        val target = uid.removePrefix("mixed:").toIntOrNull() ?: return false
+        val target = p.indexOfUid(uid.removePrefix("mixed:"))
         if (p.jumpTo(target) == null) return false
         lastAdvancedKey = ""
         playCurrent(p)
@@ -199,8 +300,9 @@ object MixedPlaylistQueue {
     fun onLocalEnded(): Boolean {
         val p = plan ?: return false
         val cur = p.current() ?: return false
-        if (!cur.isDeviceFile) return false
-        val next = p.stepForward(SongPlayer.repeatMode.value)
+        if (!p.isLocal(cur) && !(p.downloadPriority && LocalPlayer.current()?.id ==
+                com.music.spotui.data.offline.OfflineStore.localIdOf(com.music.spotui.data.offline.OfflineSongKey.of(cur)))) return false
+        val next = p.stepForward(SongPlayer.repeatMode.value, ::canPlay)
         if (next == null) {
             clear()
             return false
@@ -221,9 +323,10 @@ object MixedPlaylistQueue {
         durationMs: Long,
     ) {
         val p = plan ?: return
+        if (SongPlayer.repeatMode.value in 2..3) return
         if (dispatching || LocalPlayer.active.value) return
         val cur = p.current() ?: return
-        if (cur.isDeviceFile) return
+        if (p.isLocal(cur)) return
 
         val inRun = trackId.isNotBlank() && ("spotify:track:$trackId" in spotifyRunUris)
         if (inRun) {
@@ -255,7 +358,7 @@ object MixedPlaylistQueue {
     private fun advanceFromSpotify(p: MixedQueuePlan, key: String) {
         if (lastAdvancedKey == key) return
         lastAdvancedKey = key
-        val next = p.stepForward(SongPlayer.repeatMode.value)
+        val next = p.stepForward(SongPlayer.repeatMode.value, ::canPlay)
         if (next == null) {
             clear()
             return
@@ -263,15 +366,28 @@ object MixedPlaylistQueue {
         playCurrent(p)
     }
 
-    private fun playCurrent(p: MixedQueuePlan) {
+    /** The web YTM run contains one recording; its end advances the same mixed queue. */
+    fun onYtmEnded(uri: String): Boolean {
+        val p = plan ?: return false
+        if (p.currentUri() != uri) return false
+        if (SongPlayer.repeatMode.value in 2..3) return false
+        val next = p.stepForward(SongPlayer.repeatMode.value, ::canPlay)
+        if (next == null) { clear(); return false }
+        playCurrent(p)
+        return true
+    }
+
+    private fun playCurrent(p: MixedQueuePlan, startMs: Long = 0L) {
         val entry = p.current() ?: return
         SongPlayer.registerContextName(p.contextUri, p.contextName)
         dispatching = true
         try {
-            if (entry.isDeviceFile) {
+            if (p.isLocal(entry)) {
                 spotifyRunUris = emptySet()
                 sawPlayingCurrentSpotify = false
-                val localTrack = deviceFiles[entry.url]
+                val store = com.music.spotui.data.offline.OfflineStore
+                val localTrack = if (entry.isDeviceFile) deviceFiles[entry.url]
+                    else store.tracks[com.music.spotui.data.offline.OfflineSongKey.of(entry)]?.takeIf { saved(entry) }?.let(store::toLocalTrack)
                 if (localTrack == null) {
                     dispatching = false
                     if (!step(forward = true)) clear()
@@ -283,7 +399,11 @@ object MixedPlaylistQueue {
                     shuffle = false,
                     context = p.contextName,
                     contextUri = p.contextUri,
+                    startMs = startMs,
                 )
+            } else if (entry.url.removePrefix("catalog:").startsWith("ytmusic:track:")) {
+                spotifyRunUris = emptySet()
+                YtmWebPlayback.start(entry.url, listOf(entry), p.contextUri, p.contextName, startMs)
             } else {
                 val run = p.spotifyRunFrom(p.index)
                 val uris = run.map { "spotify:track:${it.spotifyTrackId}" }
@@ -293,7 +413,9 @@ object MixedPlaylistQueue {
                     entry.url,
                     contextUri = p.contextUri,
                     order = uris,
-                    askExtensions = false,
+                    askExtensions = p.downloadPriority,
+                    songs = if (p.downloadPriority) listOf(entry) else null,
+                    positionMs = startMs,
                 )
             }
             SongPlayer.publishMixedQueue()

@@ -41,6 +41,7 @@ object LyricsApi {
         val album: String,
         val durationMs: Long,
         val coverUrl: String = "",
+        val offlineKey: String = trackId,
     ) {
         val key: String get() = trackId.ifBlank {
             listOf(title, artist, album).joinToString(prefix = "metadata:", postfix = ":$durationMs") {
@@ -181,7 +182,10 @@ object LyricsApi {
         when (val c = cache[track.key]) {
             is Lyrics -> return c
             is Partial -> if (System.currentTimeMillis() - c.at < MISS_RETRY_MS) return c.lyrics
-            is Miss -> if (System.currentTimeMillis() - c.at < MISS_RETRY_MS) return null
+            is Miss -> {
+                kept(track)?.let { return it }
+                if (online() && System.currentTimeMillis() - c.at < MISS_RETRY_MS) return null
+            }
         }
         // One request per track even when the card and the full screen ask together.
         val job = synchronized(inFlight) {
@@ -189,9 +193,11 @@ object LyricsApi {
                 // Read on an earlier run: from storage, not asked for again. A downloaded song's own
                 // (see [keepForOffline]) when there is no connection, or when nothing else had any.
                 (LyricsDisk.read(track.key)?.also { cache[track.key] = it }
-                    ?: (if (online()) null else kept(track))
-                    ?: resolve(track)
-                    ?: kept(track))?.also { romanizeLater(track, it) }
+                    ?: kept(track)
+                    ?: if (com.music.spotui.data.NetworkStatus.awaitOnline()) try {
+                        com.music.spotui.data.NetworkStatus.read { resolve(track) }
+                    } catch (_: com.music.spotui.data.NoInternetConnection) { null } else null)
+                    ?.also { if (online()) romanizeLater(track, it) }
             }.also { created ->
                 inFlight[track.key] = created
                 created.invokeOnCompletion {
@@ -254,6 +260,7 @@ object LyricsApi {
      * replaces the song's lyrics in memory and storage; null (nothing changes) when it has none.
      */
     suspend fun fetchFrom(track: Track, sourceId: String): Lyrics? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        if (!com.music.spotui.data.NetworkStatus.awaitOnline()) return@withContext kept(track) ?: cached(track)
         val asked = track.title.trim()
         val title = cleanTitle(track.title)
         val artist = track.artist.substringBefore(",").trim()
@@ -346,7 +353,11 @@ object LyricsApi {
             pending -> Partial(result)
             else -> result
         }
-        if (!pending) result?.let { LyricsDisk.write(track.key, it); keepIfDownloaded(track, it) }
+        result?.let {
+            // A slow extension must not prevent usable complete lines from surviving a restart.
+            LyricsDisk.write(track.key, it)
+            keepIfDownloaded(track, it)
+        }
         Log.d("LyricsApi", "${track.title}: ${result?.let { "${it.lines.size} lines from ${it.provider}, synced=${it.synced}, words=${it.wordSynced}" } ?: "none"}" +
             if (pending) " (the extensions did not answer in time)" else "")
         result
@@ -356,8 +367,8 @@ object LyricsApi {
 
     /**
      * The lyrics of the last [MAX_FILES] tracks, one file each in private storage, so a song heard
-     * before is not looked up again after a restart. Only line- or word-synced lyrics are kept (a
-     * plain text or a Free-cap preview may just be a fallback of the moment), for [MAX_AGE_MS].
+     * before is not looked up again after a restart. Complete plain or synced lyrics are kept
+     * for [MAX_AGE_MS]; a Free account preview is never persisted.
      * The oldest file by last use goes first. Every call copes with there being no app (unit tests).
      */
     private object LyricsDisk {
@@ -388,7 +399,7 @@ object LyricsApi {
         }.onFailure { Log.w("LyricsApi", "unreadable lyrics file: ${it.javaClass.simpleName}") }.getOrNull()
 
         fun write(key: String, lyrics: Lyrics) {
-            if (!lyrics.synced || !lyrics.uncapped || lyrics.isEmpty) return
+            if (!keepable(lyrics)) return
             runCatching {
                 val f = file(key) ?: return
                 val o = encode(lyrics).put("key", key).put("at", System.currentTimeMillis())
@@ -451,7 +462,7 @@ object LyricsApi {
      * Shown as a [Partial]: the song is looked up again a while later, when there may be a connection.
      */
     private fun kept(track: Track): Lyrics? = runCatching {
-        val f = com.music.spotui.data.offline.OfflineStore.lyricsFile(track.trackId)?.takeIf { it.isFile } ?: return null
+        val f = com.music.spotui.data.offline.OfflineStore.lyricsFile(track.offlineKey)?.takeIf { it.isFile } ?: return null
         LyricsDisk.decode(JSONObject(f.readText()))
     }.getOrNull()?.takeUnless { it.isEmpty }?.also {
         cache[track.key] = Partial(it)
@@ -464,7 +475,7 @@ object LyricsApi {
     private fun keep(track: Track, lyrics: Lyrics) {
         if (!keepable(lyrics)) return
         runCatching {
-            val f = com.music.spotui.data.offline.OfflineStore.lyricsFile(track.trackId) ?: return
+            val f = com.music.spotui.data.offline.OfflineStore.lyricsFile(track.offlineKey) ?: return
             f.parentFile?.mkdirs()
             com.music.spotui.data.writeTextSafely(f, LyricsDisk.encode(lyrics).toString(), sync = false)
         }.onFailure { Log.w("LyricsApi", "could not keep lyrics with the download: ${it.javaClass.simpleName}") }
@@ -473,7 +484,7 @@ object LyricsApi {
     /** Lyrics found for a downloaded song replace the ones kept with it (the setting on). */
     private fun keepIfDownloaded(track: Track, lyrics: Lyrics) {
         if (!runCatching { com.music.spotui.data.preferences.LyricsOfflinePref.on &&
-                com.music.spotui.data.offline.OfflineStore.isDownloaded(track.trackId) }.getOrDefault(false)) return
+                com.music.spotui.data.offline.OfflineStore.isDownloaded(track.offlineKey) }.getOrDefault(false)) return
         keep(track, lyrics)
     }
 
@@ -485,7 +496,7 @@ object LyricsApi {
      * way ([fetch], the lyrics extensions included) and kept with the download, for playing offline.
      */
     fun keepForOffline(track: Track) {
-        if (track.trackId.isBlank()) return
+        if (track.offlineKey.isBlank()) return
         scope.launch {
             keeping.lock()
             try {

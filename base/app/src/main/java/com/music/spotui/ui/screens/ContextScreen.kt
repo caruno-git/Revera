@@ -272,19 +272,21 @@ class ContextViewModel(
         val pending = inflight[key]
         viewModelScope.launch(Dispatchers.IO) {
             // Touched a moment ago: join that look-up instead of sending a second one.
-            if (pending != null && _page.value !is Response.Success) {
-                runCatching { pending.await() }
-                recent[key]?.let { _page.value = it }
-            }
             // Fetched ahead (PagePrefetch) or opened before, on storage: shown whole at once.
             var fromDisk = false
             // A list downloaded as a whole opens offline: its kept page, the network refreshing it behind.
             val youtubeMusic = id.startsWith("ytmusic:") || (type == "liked" && com.music.spotui.di.YtmRuntime.chosen)
-            val offlineUri = if (youtubeMusic) null else when (type) { "album", "playlist" -> "spotify:$type:$id"; "liked" -> "spotify:collection:tracks"; else -> null }
+            val offlineUri = if (youtubeMusic) {
+                if (type == "liked") com.music.spotui.data.api.YtmScreens.LIKED_MUSIC_URI else id
+            } else when (type) { "album", "playlist" -> "spotify:$type:$id"; "liked" -> "spotify:collection:tracks"; else -> null }
             if (_page.value !is Response.Success && offlineUri != null)
                 com.music.spotui.data.offline.OfflineCollections.offlinePage(offlineUri)?.let { fromDisk = true; _page.value = Response.Success(it) }
             if (!youtubeMusic && _page.value !is Response.Success && type == "playlist")
                 com.music.spotui.data.api.ScreenCache.page(id).read()?.let { fromDisk = true; _page.value = Response.Success(it) }
+            if (pending != null && _page.value !is Response.Success && com.music.spotui.data.NetworkStatus.awaitOnline()) {
+                runCatching { pending.await() }
+                recent[key]?.let { _page.value = it }
+            }
             val force = fresh.also { fresh = false }
             val flow = when (type) {
                 "album" -> api.getAlbumPage(id)
@@ -529,6 +531,11 @@ class ContextViewModel(
         val limited = com.music.spotui.data.DataSaver.active || !store.isOnline(app)
         if (!limited && SongPlayer.activeDevice.value != null && !com.music.spotui.data.local.LocalFileMatch.run { song.isDeviceFile || song.isUnmatchedLocal }) {
             playOnSpotify(p, song, sort, forceOrder)
+            return
+        }
+        val orderedDownloads = sort.apply(p.tracks)
+        if (SongPlayer.activeDevice.value == null && com.music.spotui.di.MixedPlaylistQueue.hasDownloads(orderedDownloads)) {
+            com.music.spotui.di.MixedPlaylistQueue.start(orderedDownloads, song, state.shuffle.value, p.name, p.uri)
             return
         }
         with(com.music.spotui.data.local.LocalFileMatch) {

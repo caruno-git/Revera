@@ -15,6 +15,7 @@ object Graph {
         app = application
         // The data saver first: on a metered network with it on, nothing may go out, not even the page.
         com.music.spotui.data.DataSaver.init(application)
+        com.music.spotui.data.NetworkStatus.init(application)
         // The Spotify session: hidden Web Player + API (operation hashes refresh themselves). The page
         // loads now only with Spotify as the music account; else at its first use (an episode, a
         // Spotify page opened), and never while the data saver holds the network.

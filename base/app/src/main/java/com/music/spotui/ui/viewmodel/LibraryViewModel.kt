@@ -54,6 +54,9 @@ class LibraryViewModel constructor(
     private var ytmChanges: kotlinx.coroutines.Job? = null
 
     init {
+        viewModelScope.launch {
+            com.music.spotui.data.NetworkStatus.available.drop(1).collect { online -> if (online == true) load() }
+        }
         // Seed UI with the last-seen library immediately so it's visible offline.
         val cached = getCachedLibraryEntries(context)
         if (cached.isNotEmpty()) { server = cached; show() }

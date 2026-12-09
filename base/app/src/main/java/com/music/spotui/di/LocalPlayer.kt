@@ -534,8 +534,8 @@ object LocalPlayer {
      * queue, it goes on after its last song as Spotify's does (see continueIfLast). [paused]: the song
      * is put there paused (another source picked for it while it was paused), the user's play starts it.
      */
-    fun play(list: List<LocalTrack>, index: Int, shuffle: Boolean = false, context: String? = null, contextUri: String = "", startMs: Long = 0L, continues: Boolean = false, paused: Boolean = false) {
-        MixedPlaylistQueue.clear()
+    fun play(list: List<LocalTrack>, index: Int, shuffle: Boolean = false, context: String? = null, contextUri: String = "", startMs: Long = 0L, continues: Boolean = false, paused: Boolean = false, keepMixedQueue: Boolean = false) {
+        if (!keepMixedQueue) MixedPlaylistQueue.clear()
         if (list.isEmpty()) return
         // Another song picked: repeat once was for the song left.
         val shown = SongPlayer.nowPlaying.value.uri.substringAfterLast(':')
@@ -551,7 +551,9 @@ object LocalPlayer {
         val isStation = list.singleOrNull()?.isRadio == true
         radioRetries = 0; handler.removeCallbacks(radioSteady)
         // Spotify's queued songs (the account's: maybe queued on another device or install) play first.
-        val (all, fromSpotify) = if (isStation) list to emptyList<LocalTrack>() else AccountSync.withRemoteQueue(list, index.coerceIn(0, list.lastIndex))
+        val (all, fromSpotify) = if (isStation || MixedPlaylistQueue.active ||
+            !com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) list to emptyList<LocalTrack>()
+        else AccountSync.withRemoteQueue(list, index.coerceIn(0, list.lastIndex))
         tracks.clear(); tracks.addAll(all); unshuffled = null
         // An index kept from fading belonged to the list before: this one fades from its first song.
         noFadeFor = -1
@@ -2061,7 +2063,7 @@ object LocalPlayer {
 
     /** The current song plays again at its end (repeat once still to replay it, a one-song queue repeated). */
     fun repeatsCurrent(): Boolean = exo?.let { p ->
-        active.value && !CastPlayback.active && LocalRepeat.atEnd(repeat, p.mediaItemCount, replayedNow()) == LocalRepeat.End.REPLAY
+        active.value && !CastPlayback.active && LocalRepeat.atEnd(if (MixedPlaylistQueue.active && repeat == 1) 0 else repeat, p.mediaItemCount, replayedNow()) == LocalRepeat.End.REPLAY
     } == true
 
     private fun replayedNow(): Boolean = replaying != null && replaying === current()
@@ -2088,7 +2090,7 @@ object LocalPlayer {
     private fun wentPastRepeat(p: ExoPlayer, left: Int): Boolean {
         val t = tracks.getOrNull(left) ?: return false
         if (CastPlayback.active || !active.value || left == p.currentMediaItemIndex) return false
-        when (LocalRepeat.atEnd(repeat, p.mediaItemCount, replaying === t)) {
+        when (LocalRepeat.atEnd(if (MixedPlaylistQueue.active && repeat == 1) 0 else repeat, p.mediaItemCount, replaying === t)) {
             LocalRepeat.End.NEXT -> return false
             LocalRepeat.End.ONCE_DONE -> { log("repeat once: ${t.title} replayed, back to off"); replaying = null; SongPlayer.setRepeatMode(LocalRepeat.OFF); return false }
             LocalRepeat.End.REPLAY -> {}
@@ -2105,8 +2107,8 @@ object LocalPlayer {
     private fun applyRepeat(p: ExoPlayer) {
         // A station never loops: its stream ending is a drop, reconnected with its tries (see reconnectRadio).
         val mode = if (current()?.isRadio == true) LocalRepeat.OFF else repeat
-        p.repeatMode = LocalRepeat.playerMode(mode, p.mediaItemCount)
-        p.pauseAtEndOfMediaItems = LocalRepeat.loopsSong(mode, p.mediaItemCount)
+        p.repeatMode = LocalRepeat.playerMode(if (MixedPlaylistQueue.active && mode == 1) 0 else mode, p.mediaItemCount)
+        p.pauseAtEndOfMediaItems = LocalRepeat.loopsSong(if (MixedPlaylistQueue.active && mode == 1) 0 else mode, p.mediaItemCount)
     }
 
     /**
@@ -2115,7 +2117,7 @@ object LocalPlayer {
      */
     private fun playAgain(p: ExoPlayer, seekAt: Long? = null): Boolean {
         if (CastPlayback.active || !active.value) return false
-        val end = LocalRepeat.atEnd(repeat, p.mediaItemCount, replayedNow())
+        val end = LocalRepeat.atEnd(if (MixedPlaylistQueue.active && repeat == 1) 0 else repeat, p.mediaItemCount, replayedNow())
         if (end == LocalRepeat.End.NEXT) return false
         // Already played again: the pause at the end and the end of the last song come together.
         if (seekAt == null && p.playWhenReady && p.playbackState != Player.STATE_ENDED) return true
@@ -2343,7 +2345,7 @@ object LocalPlayer {
     /** The Cast device finished the song: the next one, as this player's own end would. */
     internal fun castFinished() {
         val p = exo ?: return
-        val end = LocalRepeat.atEnd(repeat, p.mediaItemCount, replayedNow())
+        val end = LocalRepeat.atEnd(if (MixedPlaylistQueue.active && repeat == 1) 0 else repeat, p.mediaItemCount, replayedNow())
         if (end == LocalRepeat.End.ONCE_DONE) onceDone()
         when {
             end == LocalRepeat.End.REPLAY -> { if (repeat == LocalRepeat.ONCE) replaying = current(); CastPlayback.replay() }

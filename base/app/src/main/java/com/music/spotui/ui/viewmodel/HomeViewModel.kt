@@ -48,6 +48,11 @@ class HomeViewModel constructor(private val repository: AppRepository = Graph.re
                 } else null
             }
         }
+        viewModelScope.launch {
+            com.music.spotui.data.NetworkStatus.available.collect { online ->
+                if (online == true && _home.value is Response.Error) fetchHome()
+            }
+        }
         // A Home that failed (player still signing in, network back) loads again by itself:
         // when the player is ready again, then a few times with growing pauses.
         viewModelScope.launch {

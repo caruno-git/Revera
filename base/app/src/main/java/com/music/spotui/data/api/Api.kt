@@ -53,8 +53,8 @@ class Api constructor(
 ) {
     private val api: MyspotiApi get() = MyspotiRuntime.api
     private val ytmChosen get() = com.music.spotui.di.YtmRuntime.chosen
-    private suspend fun catalogReady(uri: String) = if (uri.startsWith("ytmusic:"))
-        com.music.spotui.di.YtmRuntime.account.refreshSignIn() else ready()
+    private suspend fun catalogReady(uri: String) = com.music.spotui.data.NetworkStatus.awaitOnline() &&
+        (if (uri.startsWith("ytmusic:")) com.music.spotui.di.YtmRuntime.account.refreshSignIn() else ready())
 
     private fun stableId(key: String): Int = key.hashCode() and 0x7fffffff
 
@@ -156,19 +156,22 @@ class Api constructor(
 
     /** True once the Web Player is signed in and ready (waits up to 30 s at startup). */
     private suspend fun ready(): Boolean =
-        withTimeoutOrNull(30_000) { api.ready.first { it } } != null
+        try {
+            if (!com.music.spotui.data.NetworkStatus.awaitOnline()) false else
+                com.music.spotui.data.NetworkStatus.read { withTimeoutOrNull(30_000) { api.ready.first { it } } != null }
+        } catch (_: com.music.spotui.data.NoInternetConnection) { false }
 
     /**
      * For reads that go straight to Spotify over HTTP (search): ready as soon as a token is in hand,
      * the one kept from the last launch included, without waiting for the page to load.
      */
     private suspend fun readyToRead(): Boolean =
-        api.ready.value || runCatching { app.myspoti.host.android.MyspotiRuntime.spotify.http.hasToken() }.getOrDefault(false) || ready()
+        com.music.spotui.data.NetworkStatus.awaitOnline() && (api.ready.value || runCatching { app.myspoti.host.android.MyspotiRuntime.spotify.http.hasToken() }.getOrDefault(false) || ready())
 
     private suspend fun diskHome(): HomeFeedModel? =
         withContext(Dispatchers.IO) { ScreenCache.home.read() }?.also { HomeCache.home = it }
 
-    private fun notSignedIn() = context.getString(R.string.not_signed_in)
+    private fun notSignedIn() = context.getString(if (com.music.spotui.data.NetworkStatus.isOnline(context)) R.string.not_signed_in else R.string.no_internet_connection)
 
     // ── Mapping ──
 
@@ -429,7 +432,7 @@ class Api constructor(
         cached?.let { emit(Response.Success(it)) } ?: emit(Response.Loading())
         if (!ready()) { if (cached == null) emit(Response.Error(notSignedIn())); return@flow }
         // Any facet Spotify offers: a top chip, or one opened beside it (Music > Following).
-        runCatching { api.home.feed(facet, itemsPerShelf = 20) }.fold(
+        runCatching { com.music.spotui.data.NetworkStatus.read { api.home.feed(facet, itemsPerShelf = 20) } }.fold(
             onSuccess = { feed ->
                 com.music.spotui.data.entity.HomeSubChips.learn(feed.chips)
                 val sections = feed.shelves.mapNotNull { shelf ->

@@ -317,16 +317,7 @@ object OfflineStore {
     fun totalBytes(): Long = tracks.values.sumOf { it.bytes }
 
     /** A working internet connection (else downloaded songs play from the phone). */
-    fun isOnline(context: Context): Boolean {
-        // The data saver on mobile data: the app behaves as offline.
-        if (com.music.spotui.data.DataSaver.active) return false
-        val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return true
-        val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) } ?: return false
-        // Not "validated" is not offline: some VPNs, private DNS and Wi-Fi networks never pass
-        // Android's check, and treating them as offline played only the downloaded songs of a
-        // list, skipping all the others (issue #10).
-        return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    }
+    fun isOnline(context: Context): Boolean = com.music.spotui.data.NetworkStatus.isOnline(context)
 
     /** Downloaded songs, newest first. */
     fun list(): List<OfflineTrack> = tracks.values.sortedByDescending { it.addedAt }

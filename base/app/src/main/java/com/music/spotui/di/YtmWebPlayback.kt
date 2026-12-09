@@ -67,8 +67,20 @@ object YtmWebPlayback {
 
     fun start(key: String, songs: List<SongsModel>? = null, contextUri: String = "", contextName: String = "", positionMs: Long = 0L, shuffle: Boolean = false, queueIndex: Int? = null, source: Boolean = false, paused: Boolean = false) {
         if (!YtmRuntime.chosen && !(source && com.music.spotui.data.preferences.YtmAudioSourcePref.on)) return
+        if (!source && !paused && !MixedPlaylistQueue.dispatching && songs != null && MixedPlaylistQueue.hasDownloads(songs)) {
+            val target = key.removePrefix("catalog:").substringBefore('|')
+            val picked = songs.firstOrNull { it.url.removePrefix("catalog:").substringBefore('|') == target }
+            if (picked != null) {
+                MixedPlaylistQueue.start(songs, picked, shuffle, contextName, contextUri, positionMs)
+                return
+            }
+        }
         if (com.music.spotui.data.DataSaver.active) {
             Toast.makeText(Graph.app, app.myspoti.engine.R.string.data_saver_blocked, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!com.music.spotui.data.NetworkStatus.isOnline(Graph.app)) {
+            Toast.makeText(Graph.app, app.myspoti.engine.R.string.no_internet_connection, Toast.LENGTH_SHORT).show()
             return
         }
         val takingOwnership = !active
@@ -103,36 +115,38 @@ object YtmWebPlayback {
         observe()
         job = scope.launch {
             try {
-                cleanup?.join()
-                AccountSync.listen.stop("YouTube Music is the audible account player")
-                AccountSync.listen.awaitEnded()
-                // Queue steps do not wake or command Spotify's WebView again.
-                if (takingOwnership && MyspotiRuntime.spotify.ready.value) withTimeoutOrNull(3_000) {
-                    try { MyspotiRuntime.spotify.player.pause() }
-                    catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { /* The previous account may already be disconnected. */ }
+                com.music.spotui.data.NetworkStatus.read {
+                    cleanup?.join()
+                    AccountSync.listen.stop("YouTube Music is the audible account player")
+                    AccountSync.listen.awaitEnded()
+                    // Queue steps do not wake or command Spotify's WebView again.
+                    if (takingOwnership && MyspotiRuntime.spotify.ready.value) withTimeoutOrNull(3_000) {
+                        try { MyspotiRuntime.spotify.player.pause() }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { /* The previous account may already be disconnected. */ }
+                    }
+                    val song = knownSong ?: Graph.api.songOf(YtmRuntime.account.metadata.track(target))
+                    if (mine != generation) return@read
+                    if (queueIndex == null && knownSong == null) selectQueue(song, songs.orEmpty())
+                    publish(lastState, loading = true)
+                    prefetchRadio()
+                    SongPlayer.requestSaved(target)
+                    if (sourceMode && id(song).isBlank()) error("YouTube Music match missing")
+                    if (!YtmRuntime.account.refreshSignIn()) error("YouTube Music is signed out")
+                    if (!page.ready.value) {
+                        YtmRuntime.account.open()
+                        withTimeout(30_000) { page.ready.first { it } }
+                    }
+                    if (mine != generation) return@read
+                    page.setAudible(intended)
+                    page.play(id(song)) { positionMs }
+                    if (mine != generation) return@read
+                    page.setAudible(intended)
+                    if (mine != generation) return@read
+                    readyForState = true
+                    if (!intended) page.pause()
+                    page.state.value?.let(::onState)
                 }
-                val song = knownSong ?: Graph.api.songOf(YtmRuntime.account.metadata.track(target))
-                if (mine != generation) return@launch
-                if (queueIndex == null && knownSong == null) selectQueue(song, songs.orEmpty())
-                publish(lastState, loading = true)
-                prefetchRadio()
-                SongPlayer.requestSaved(target)
-                if (sourceMode && id(song).isBlank()) error("YouTube Music match missing")
-                if (!YtmRuntime.account.refreshSignIn()) error("YouTube Music is signed out")
-                if (!page.ready.value) {
-                    YtmRuntime.account.open()
-                    withTimeout(30_000) { page.ready.first { it } }
-                }
-                if (mine != generation) return@launch
-                page.setAudible(intended)
-                page.play(id(song)) { positionMs }
-                if (mine != generation) return@launch
-                page.setAudible(intended)
-                if (mine != generation) return@launch
-                readyForState = true
-                if (!intended) page.pause()
-                page.state.value?.let(::onState)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (mine == generation) {
@@ -239,6 +253,7 @@ object YtmWebPlayback {
         if (state.trackId != id(song)) return
         lastState = state
         if (state.ended) {
+            if (intended && pendingPaused != true && MixedPlaylistQueue.onYtmEnded(uri(song))) return
             if (!radioEnabled()) dropRadioTail()
             readyForState = false
             when (ytmQueueEnd(intended && pendingPaused != true, index < list.lastIndex, repeat,

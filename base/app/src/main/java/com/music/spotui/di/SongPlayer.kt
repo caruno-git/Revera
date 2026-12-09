@@ -1387,6 +1387,38 @@ object SongPlayer {
     ) {
         userActed()
         webSpotifyDue = null; webSpotifyFallback = false
+        if (!MixedPlaylistQueue.dispatching && _activeDevice.value == null) {
+            val key = song.removePrefix("catalog:").substringBefore('|')
+            val store = com.music.spotui.data.offline.OfflineStore
+            val savedKey = if (key.startsWith("ytmusic:track:")) com.music.spotui.data.offline.OfflineSongKey.ytmKey(key)
+                else spotifyTrackIdForPlayback(song).orEmpty()
+            val rows = songs ?: store.tracks[savedKey]?.takeIf { store.isDownloaded(savedKey) }?.let { listOf(store.toSong(it)) }
+            val picked = rows?.firstOrNull { it.url.removePrefix("catalog:").substringBefore('|') == key ||
+                (savedKey.isNotBlank() && com.music.spotui.data.offline.OfflineSongKey.of(it) == savedKey) }
+            if (rows != null && picked != null && MixedPlaylistQueue.hasDownloads(rows)) {
+                MixedPlaylistQueue.start(rows, picked, isShuffleOn(), knownContextName(contextUri.orEmpty()), contextUri.orEmpty(), positionMs ?: 0L)
+                return
+            }
+        }
+        if (_activeDevice.value == null && com.music.spotui.data.NetworkStatus.checking) {
+            val keepMixedQueue = MixedPlaylistQueue.dispatching
+            waitingForNetwork = scope.launch {
+                val online = com.music.spotui.data.NetworkStatus.awaitOnline()
+                waitingForNetwork = null
+                if (online) {
+                    val previousDispatch = MixedPlaylistQueue.dispatching
+                    MixedPlaylistQueue.dispatching = keepMixedQueue
+                    try { playSong(song, context, contextUri, order, positionMs, songs, askExtensions, alone, spotifyFirst) }
+                    finally { MixedPlaylistQueue.dispatching = previousDispatch }
+                } else if (keepMixedQueue) MixedPlaylistQueue.step(forward = true)
+                else android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.no_internet_connection, android.widget.Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        if (_activeDevice.value == null && !com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) {
+            android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.no_internet_connection, android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
         MixedPlaylistQueue.clear()
         val ytmKey = song.removePrefix(com.music.spotui.data.catalog.CatalogRuntime.PLAY_PREFIX)
         if (YtmRuntime.chosen && ytmKey.startsWith("ytmusic:track:")) {
@@ -1866,7 +1898,9 @@ object SongPlayer {
 
     /** When the user last skipped, went back, paused, played or picked a song (elapsedRealtime). */
     @Volatile private var userActedAt = 0L
+    private var waitingForNetwork: kotlinx.coroutines.Job? = null
     private fun userActed() {
+        waitingForNetwork?.cancel(); waitingForNetwork = null
         VolumePlayback.cancelResume()
         userActedAt = android.os.SystemClock.elapsedRealtime()
         if (MyspotiRuntime.isStarted) runCatching { MyspotiRuntime.spotify.player.noteUserAction() }
@@ -2266,7 +2300,7 @@ object SongPlayer {
         bufferingState.value = loading
         _nowPlaying.value = NowPlaying(context, name, "ytmusic", uri, song.explicit, song.albumId, previous, next)
         val ytmQueue = YtmWebPlayback.queueItems()
-        _queue.value = EngineQueue(song, queued = ytmQueue.first, nextUp = ytmQueue.second,
+        _queue.value = MixedPlaylistQueue.toEngineQueue() ?: EngineQueue(song, queued = ytmQueue.first, nextUp = ytmQueue.second,
             nextUpLabel = YtmWebPlayback.radioSeedTitle.takeIf { it.isNotBlank() }?.let { Graph.app.getString(app.myspoti.engine.R.string.next_from, it) }.orEmpty(),
             loadingMore = YtmWebPlayback.loadingRadio, recommendationsFailed = YtmWebPlayback.failedRadio)
         boundState?.let { st ->
@@ -2486,9 +2520,9 @@ object SongPlayer {
         AppLog.d("next asked by $by")
         userActed()
         Haptics.click()
+        if (MixedPlaylistQueue.active) { MixedPlaylistQueue.step(forward = true); return }
         if (YtmWebPlayback.active || (!LocalPlayer.active.value && YtmRuntime.chosen && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) { YtmWebPlayback.step(true); return }
         if (stepWhileRoutingOrCold(forward = true)) return
-        if (MixedPlaylistQueue.active) { MixedPlaylistQueue.step(forward = true); return }
         if (LocalPlayer.active.value) { LocalPlayer.next(); return }
         cancelRepeatOnce("next")
         com.music.spotui.extensions.Extensions.skipAsked("forward")
@@ -2728,12 +2762,12 @@ object SongPlayer {
         AppLog.d("previous asked by $by")
         userActed()
         Haptics.click()
-        if (YtmWebPlayback.active || (!LocalPlayer.active.value && YtmRuntime.chosen && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) { YtmWebPlayback.step(false); return }
-        if (stepWhileRoutingOrCold(forward = false)) return
         if (MixedPlaylistQueue.active) {
             if (getCurrentPosition() > 3_000L) seekTo(0L) else MixedPlaylistQueue.step(forward = false)
             return
         }
+        if (YtmWebPlayback.active || (!LocalPlayer.active.value && YtmRuntime.chosen && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) { YtmWebPlayback.step(false); return }
+        if (stepWhileRoutingOrCold(forward = false)) return
         if (LocalPlayer.active.value) { LocalPlayer.previous(); return }
         cancelRepeatOnce("previous")
         if (getCurrentPosition() <= 3_000) com.music.spotui.extensions.Extensions.skipAsked("backward")
@@ -2985,6 +3019,7 @@ object SongPlayer {
     fun lyricsTrack(s: SongsModel) = com.music.spotui.data.api.LyricsApi.Track(
         trackId = s.spotifyTrackId, title = s.title, artist = s.singer, album = s.album,
         durationMs = s.durationMs.toLong().takeIf { it > 0 } ?: durationMs, coverUrl = s.coverUri,
+        offlineKey = com.music.spotui.data.offline.OfflineSongKey.of(s),
     )
 
     /** The lyrics request for what is playing now. */
@@ -2995,6 +3030,9 @@ object SongPlayer {
         return com.music.spotui.data.api.LyricsApi.Track(
             trackId = currentTrackId, title = title, artist = st.singer.value, album = st.album.value,
             durationMs = durationMs, coverUrl = st.coverUri.value,
+            offlineKey = LocalPlayer.current()?.takeIf { LocalPlayer.active.value }
+                ?.let { com.music.spotui.data.offline.OfflineStore.byLocalId(it.id)?.trackId }
+                ?: com.music.spotui.data.offline.OfflineSongKey.ytmKey(_nowPlaying.value.uri).ifBlank { currentTrackId },
         )
     }
 
@@ -3839,6 +3877,7 @@ object SongPlayer {
     fun playNext(trackId: String) {
         if (trackId.isBlank()) return
         Haptics.confirm()
+        if (MixedPlaylistQueue.active) { mixedQueue(trackId, next = true); return }
         if (LocalPlayer.active.value) { localQueue(trackId, next = true); return }
         command { api.player.playNext(listOf(SPOTIFY_TRACK_PREFIX + trackId)) }
     }
@@ -3846,6 +3885,7 @@ object SongPlayer {
     fun addToQueue(trackId: String) {
         if (trackId.isBlank()) return
         Haptics.confirm()
+        if (MixedPlaylistQueue.active) { mixedQueue(trackId, next = false); return }
         if (LocalPlayer.active.value) { localQueue(trackId, next = false); return }
         command { api.player.addToQueue(listOf(SPOTIFY_TRACK_PREFIX + trackId)) }
     }
@@ -3854,6 +3894,22 @@ object SongPlayer {
      * While the local player plays, the paused engine's queue would never be heard: the song goes
      * into the local queue, and only one neither a download nor an extension has goes to Spotify.
      */
+    private fun mixedQueue(trackId: String, next: Boolean) {
+        scope.launch {
+            val store = com.music.spotui.data.offline.OfflineStore
+            val song = store.tracks[trackId]?.let(store::toSong) ?: try {
+                com.music.spotui.data.NetworkStatus.read {
+                    kotlinx.coroutines.withTimeoutOrNull(10_000) {
+                        api.ready.first { it }
+                        Graph.api.songOf(api.catalog.track(SPOTIFY_TRACK_PREFIX + trackId))
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { null }
+            if (song != null && MixedPlaylistQueue.active) MixedPlaylistQueue.enqueue(listOf(song), next)
+        }
+    }
+
     private fun localQueue(trackId: String, next: Boolean) {
         scope.launch {
             if (com.music.spotui.extensions.ExtensionAudio.enqueue(trackId, next)) return@launch
@@ -3875,6 +3931,7 @@ object SongPlayer {
      * are separate, so a mixed list is split between them, each part in order.
      */
     fun queueSongs(songs: List<SongsModel>, next: Boolean, done: (Int) -> Unit) {
+        if (MixedPlaylistQueue.active) { main.post { done(MixedPlaylistQueue.enqueue(songs, next)) }; return }
         if (YtmRuntime.chosen || YtmWebPlayback.active) { main.post { done(YtmWebPlayback.enqueue(songs, next)) }; return }
         Haptics.confirm()
         scope.launch {
@@ -3935,6 +3992,7 @@ object SongPlayer {
 
     /** "Clear queue": drops the tracks the user queued (not the context's next ones). */
     fun clearQueue() {
+        if (MixedPlaylistQueue.active) { MixedPlaylistQueue.clearQueued(); return }
         if (YtmWebPlayback.active) { YtmWebPlayback.clearQueued(); return }
         if (LocalPlayer.active.value) { LocalPlayer.clearQueued(); return }
         _queue.value = _queue.value.copy(queued = emptyList())
@@ -4026,6 +4084,7 @@ object SongPlayer {
 
     /** Move [item] just before / after [target]; a Spotify row stays in its section (see [moveIntoQueue]), a local one goes into [target]'s. */
     fun reorder(item: QueueItem, target: QueueItem, after: Boolean) {
+        if (item.provider == "mixed") { MixedPlaylistQueue.move(item.uid, target.uid, after); return }
         if (item.provider == YtmDownloadRadio.PROVIDER) { YtmDownloadRadio.move(item.uid, target.uid, after); return }
         if (item.provider == "ytmusic") { YtmWebPlayback.move(item.uid, target.uid, after); return }
         if (probeQueue) { probeMove(item, target, after, intoQueue = false); return }
@@ -4054,6 +4113,7 @@ object SongPlayer {
      * other (both at once left it in both places), then placed where it was dropped.
      */
     fun moveIntoQueue(item: QueueItem, target: QueueItem?, after: Boolean) {
+        if (item.provider == "mixed") { MixedPlaylistQueue.move(item.uid, target?.uid, after, intoQueue = true); return }
         if (item.provider == YtmDownloadRadio.PROVIDER) { YtmDownloadRadio.move(item.uid, target?.uid, after); return }
         if (item.provider == "ytmusic") { YtmWebPlayback.move(item.uid, target?.uid, after, intoQueue = true); return }
         if (probeQueue) { probeMove(item, target, after, intoQueue = true); return }
@@ -4080,6 +4140,7 @@ object SongPlayer {
     }
 
     fun removeFromQueue(item: QueueItem) {
+        if (item.provider == "mixed") { MixedPlaylistQueue.remove(item.uid); return }
         if (item.provider == YtmDownloadRadio.PROVIDER) { YtmDownloadRadio.remove(item.uid); return }
         if (item.provider == "ytmusic") { YtmWebPlayback.remove(item.uid); return }
         // Found now, as for skipTo: with the index the row was reported with, a swipe right after a

@@ -30,6 +30,9 @@ object ScreenCache {
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val dir: File by lazy { File(Graph.app.filesDir, DIR).also { it.mkdirs() } }
 
+    val ytmHome = Entry("ytm_home", HomeFeedModel.serializer())
+    val ytmLibrary = Entry("ytm_library", ListSerializer(LibraryEntry.serializer()))
+
     val home = Entry("home", HomeFeedModel.serializer())
     val libraryRoot = Entry("library_root", ListSerializer(LibraryEntry.serializer()))
     val liked = Entry("liked", ListSerializer(SongsModel.serializer()))

@@ -25,8 +25,10 @@ internal object YtmScreens {
     private fun <T> read(block: suspend () -> T): Flow<Response<T>> = flow {
         emit(Response.Loading())
         val result = try {
-            if (!account.refreshSignIn()) throw SignedOut("ytmusic")
-            block()
+            com.music.spotui.data.NetworkStatus.read {
+                if (!account.refreshSignIn()) throw SignedOut("ytmusic")
+                block()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -36,9 +38,24 @@ internal object YtmScreens {
         emit(Response.Success(result))
     }
 
-    fun home(facet: String = "", continuation: String? = null): Flow<Response<HomeFeedModel>> = read {
+    private fun <T> cachedRead(entry: ScreenCache.Entry<T>, block: suspend () -> T): Flow<Response<T>> = flow {
+        val cached = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { entry.read() }
+        cached?.let { emit(Response.Success(it)) }
+        read(block).collect { result ->
+            when (result) {
+                is Response.Success -> { entry.write(result.data); emit(result) }
+                else -> if (cached == null) emit(result)
+            }
+        }
+    }
+
+    fun home(facet: String = "", continuation: String? = null): Flow<Response<HomeFeedModel>> =
+        if (facet.isEmpty() && continuation == null) cachedRead(ScreenCache.ytmHome) { homePage(facet, continuation) }
+        else read { homePage(facet, continuation) }
+
+    private suspend fun homePage(facet: String, continuation: String?): HomeFeedModel {
         val page = account.home.page(facet, continuation)
-        homeFeed(page.shelves, Graph.api::songOf).copy(
+        return homeFeed(page.shelves, Graph.api::songOf).copy(
             facets = page.chips.map { com.music.spotui.data.entity.HomeFacet(it.browse.key, it.title, it.selected) },
             continuation = page.continuation,
         )
@@ -79,7 +96,7 @@ internal object YtmScreens {
                 uri = playlist.uri, pinned = pinned(playlist.uri))
         }
 
-    fun library(): Flow<Response<List<LibraryEntry>>> = read {
+    fun library(): Flow<Response<List<LibraryEntry>>> = cachedRead(ScreenCache.ytmLibrary) {
         libraryEntries(account.library.playlists()) { account.home.cachedActions(it)?.pinned == true }
     }
 
@@ -105,6 +122,7 @@ internal object YtmScreens {
         emit(Response.Loading())
         var shown = false
         try {
+            if (!com.music.spotui.data.NetworkStatus.awaitOnline()) throw com.music.spotui.data.NoInternetConnection()
             if (!account.refreshSignIn()) throw SignedOut("ytmusic")
             account.library.playlistPages(uri) { first, tracks, complete ->
                 val header = YtmParse.header(first)

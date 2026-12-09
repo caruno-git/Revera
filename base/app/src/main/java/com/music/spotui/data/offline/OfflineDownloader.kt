@@ -286,7 +286,7 @@ object OfflineDownloader {
                 DownloadNotifier.changed()
                 // Its lyrics kept with it, for playing offline (looked up behind, one song at a time).
                 if (com.music.spotui.data.preferences.LyricsOfflinePref.on) com.music.spotui.data.api.LyricsApi.keepForOffline(
-                    com.music.spotui.data.api.LyricsApi.Track(r.trackId, r.title, r.artist, r.album, r.durationMs, r.coverUrl))
+                    com.music.spotui.data.api.LyricsApi.Track(r.trackId.takeUnless { OfflineSongKey.ytmUri(it) != null }.orEmpty(), r.title, r.artist, r.album, r.durationMs, r.coverUrl, offlineKey = r.trackId))
                 null
             } catch (e: CancellationException) {
                 throw e
@@ -400,7 +400,7 @@ object OfflineDownloader {
         var lyrics: com.music.spotui.data.entity.Lyrics? = null
         if (com.music.spotui.data.preferences.LyricsOfflinePref.on) {
             val track = com.music.spotui.data.api.LyricsApi.Track(
-                r.trackId, meta.title, meta.artist, meta.album, meta.durationMs, meta.coverUrl)
+                r.trackId.takeUnless { OfflineSongKey.ytmUri(it) != null }.orEmpty(), meta.title, meta.artist, meta.album, meta.durationMs, meta.coverUrl, offlineKey = r.trackId)
             lyrics = withTimeoutOrNull(LYRICS_WAIT_MS) {
                 runCatching { com.music.spotui.data.api.LyricsApi.fetch(track) }.getOrNull()
             }?.takeIf { com.music.spotui.data.api.LyricsApi.keepable(it) }

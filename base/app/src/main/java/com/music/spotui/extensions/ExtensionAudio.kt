@@ -337,8 +337,11 @@ object ExtensionAudio {
             if (isLatest()) {
                 com.music.spotui.di.YtmWebPlayback.stop()
                 com.music.spotui.di.YtmWebPlayback.awaitStopped()
-                if (isLatest()) LocalPlayer.play(tracks, at, shuffle = shuffle, context = context,
-                    contextUri = contextUri, startMs = startMs, continues = true)
+                if (isLatest()) {
+                    val keepMixed = list.size == 1 && com.music.spotui.di.MixedPlaylistQueue.owns(picked)
+                    LocalPlayer.play(tracks, at, shuffle = shuffle, context = context,
+                        contextUri = contextUri, startMs = startMs, continues = !keepMixed, keepMixedQueue = keepMixed)
+                }
             } else AppLog.d("audio: ${picked.title} answered after a newer pick, not played")
             true
         }
