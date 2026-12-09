@@ -30,6 +30,10 @@ class YtmPageTest {
         var paused = true
         var emitStateOnLoad = true
         var reloadOnResume = false
+        var reloadOnAudio = false
+        var announceReady = true
+        var audioError: String? = null
+        val audioModes = ArrayList<Boolean>()
         var resumeDelayMs = 0L
         var ignoreResumeCount = 0
         var pos = 0L
@@ -42,6 +46,7 @@ class YtmPageTest {
         override suspend fun evaluate(script: String) {
             if (script.startsWith("window.__mspPageGen = ")) {
                 gen = script.removePrefix("window.__mspPageGen = ").substringBefore(';').toInt()
+                if (!announceReady) return
                 post("""{"type":"ready","page":$gen,"signedIn":$signedIn,"clientVersion":"1.2.3"}""")
                 if (video != null && emitStateOnLoad) state()
                 return
@@ -51,6 +56,18 @@ class YtmPageTest {
             val args = Json.parseToJsonElement(rawArgs).jsonObject
             calls += method + (args["ms"]?.jsonPrimitive?.longOrNull?.let { " $it" } ?: args["videoId"]?.jsonPrimitive?.content?.let { " $it" } ?: "")
             when (method) {
+                "audio" -> {
+                    audioModes += args["audible"]!!.jsonPrimitive.content == "true"
+                    if (reloadOnAudio) {
+                        reloadOnAudio = false
+                        scope.launch { loads.emit(Ytm.HOME_URL) }
+                        return
+                    }
+                    audioError?.let {
+                        post("""{"type":"result","id":$id,"ok":false,"error":"$it"}""")
+                        return
+                    }
+                }
                 "state" -> {
                     post("""{"type":"result","id":$id,"ok":true,"value":{"trackId":${video?.let { "\"$it\"" } ?: "null"},"paused":$paused,"buffering":false,"positionMs":$pos,"durationMs":200000,"ad":false,"at":${now()}}}""")
                     return
@@ -160,6 +177,68 @@ class YtmPageTest {
         page.play("vidAAAAAAA1") { 42_000 }
         assertEquals(listOf("state", "want vidAAAAAAA1", "resume"), host.calls)
         assertEquals("vidAAAAAAA1", page.state.value?.trackId)
+    }
+    @Test fun `audio ownership survives navigation before and after a queue track starts`() = runTest {
+        val host = FakePage(backgroundScope, { testScheduler.currentTime }, inApp = true)
+        val page = YtmPage(host, app.myspoti.web.PageBridge(host, YtmPage.SCRIPT, backgroundScope), backgroundScope,
+            wallClock = { testScheduler.currentTime })
+        runCurrent()
+        host.loads.emit(Ytm.HOME_URL); runCurrent()
+        val played = async {
+            host.reloadOnAudio = true
+            page.setAudible(true)
+            page.play("vidAAAAAAA1") { 0 }
+            host.reloadOnAudio = true
+            page.setAudible(true)
+        }
+        runCurrent(); advanceTimeBy(2_000); runCurrent()
+        played.await()
+        assertEquals("vidAAAAAAA1", page.state.value?.trackId)
+        assertFalse(page.state.value!!.paused)
+        assertEquals(1, host.calls.count { it.startsWith("open") }, "no duplicate queue transition")
+        assertTrue(host.calls.count { it == "audio" } >= 4)
+    }
+
+    @Test fun `audio ownership recovery is bounded when the page never returns`() = runTest {
+        val host = FakePage(backgroundScope, { testScheduler.currentTime })
+        val page = YtmPage(host, app.myspoti.web.PageBridge(host, YtmPage.SCRIPT, backgroundScope), backgroundScope)
+        runCurrent()
+        host.loads.emit(Ytm.HOME_URL); runCurrent()
+        host.announceReady = false
+        host.reloadOnAudio = true
+        val result = async { runCatching { page.setAudible(true) }.exceptionOrNull() }
+        runCurrent(); advanceTimeBy(30_001); runCurrent()
+        assertTrue(result.await() is app.myspoti.web.PageException)
+        assertEquals("audio: page did not recover in 30 s", result.await()?.message)
+    }
+
+    @Test fun `audio errors on a current document are reported without retry`() = runTest {
+        val host = FakePage(backgroundScope, { testScheduler.currentTime })
+        val page = YtmPage(host, app.myspoti.web.PageBridge(host, YtmPage.SCRIPT, backgroundScope), backgroundScope)
+        runCurrent()
+        host.loads.emit(Ytm.HOME_URL); runCurrent()
+        host.audioError = "audio rejected"
+        val failure = runCatching { page.setAudible(true) }.exceptionOrNull()
+        assertEquals("audio rejected", failure?.message)
+        assertEquals(listOf("audio"), host.calls)
+    }
+
+    @Test fun `a handoff during audio recovery does not restore stale audible ownership`() = runTest {
+        val host = FakePage(backgroundScope, { testScheduler.currentTime })
+        val page = YtmPage(host, app.myspoti.web.PageBridge(host, YtmPage.SCRIPT, backgroundScope), backgroundScope)
+        runCurrent()
+        host.loads.emit(Ytm.HOME_URL); runCurrent()
+        host.announceReady = false
+        host.reloadOnAudio = true
+        val result = async { page.setAudible(true) }
+        runCurrent()
+        assertFalse(result.isCompleted)
+        page.setAudible(false)
+        host.announceReady = true
+        host.loads.emit(Ytm.HOME_URL); runCurrent()
+        advanceTimeBy(101); runCurrent()
+        result.await()
+        assertEquals(listOf(true, false), host.audioModes)
     }
     @Test fun `a resume superseded by navigation retries on the ready document`() = runTest {
         val host = FakePage(backgroundScope, { testScheduler.currentTime }, inApp = true)

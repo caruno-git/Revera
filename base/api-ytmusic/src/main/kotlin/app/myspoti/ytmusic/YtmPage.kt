@@ -77,7 +77,28 @@ class YtmPage(
     /** Audible account playback and unheard listen mirroring share one page, never concurrently. */
     suspend fun setAudible(on: Boolean) {
         audible = on
-        if (bridge.ready.value) call("audio", buildJsonObject { put("audible", on) })
+        if (!bridge.ready.value) return // The ready collector applies the latest ownership later.
+        // A queue transition may reannounce the document while audio is being acknowledged.
+        // Losing that acknowledgement does not mean playback failed: the web player may already
+        // be audible. Keep ownership and retry on the current document before returning to the
+        // queue controller, which otherwise publishes a false pause and stops observing its end.
+        val completed = withTimeoutOrNull(30_000) {
+            var applied = false
+            while (!applied) {
+                bridge.ready.first { it }
+                val gen = bridge.generation
+                try {
+                    // A pause or handoff may have changed ownership while we waited.
+                    call("audio", buildJsonObject { put("audible", audible) })
+                    applied = true
+                } catch (e: PageException) {
+                    if (bridge.generation == gen && bridge.ready.value) throw e
+                    delay(100)
+                }
+            }
+            true
+        }
+        if (completed != true) throw PageException("audio: page did not recover in 30 s")
     }
 
     override suspend fun play(trackId: String, positionMs: () -> Long) {
