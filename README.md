@@ -8,7 +8,7 @@ Download this fork from [our releases](https://revera.caruno.wtf/carunodev/Rever
 
 [![Download latest](https://img.shields.io/badge/Revera-download_latest-blue)](https://revera.caruno.wtf/carunodev/Revera/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/github/license/caruno-git/Revera)](LICENSE)
-[![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/TtxSAvhUc)
+[![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/BkXrRARCMf)
 
 **A music player for Android, Android TV and Wear OS.** Use Spotify, or choose YouTube Music in the Android app for its Home, library and web playback. Offline downloads come from extensions you install; service-specific features depend on the selected account.
 
@@ -152,7 +152,7 @@ Not affiliated with or endorsed by Spotify. Spotify is a trademark of Spotify AB
 
 ## Support
 
-Join the [Revera Discord](https://discord.gg/TtxSAvhUc). Bugs and requests: [Revera issues](https://github.com/caruno-git/Revera/issues).
+Join the [Revera Discord](https://discord.gg/BkXrRARCMf). Bugs and requests: [Revera issues](https://github.com/caruno-git/Revera/issues).
 
 ## For developers
 
