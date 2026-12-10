@@ -8,6 +8,8 @@ Release notes for Revera and the original Myspoti project. The app and release p
 
 Changes since beta 2, published on December 6, 2026 at 00:40 (Krasnoyarsk time).
 
+- **Switching music accounts**: stop the previous player and clear its current track, queue, saved playback session and notification. Late Spotify updates cannot restore the old session before a new play.
+
 - **Offline playback and lyrics**: prefer downloaded audio and keep cached lyrics available offline.
 - **Download quality**: choose whether to require or prefer the selected level. Requiring CD or Hi-Res checks the downloaded FLAC parameters and rejects files below that level. Prefer mode permits a fallback and marks it in Downloads. Both layouts show actual file formats and a library format summary. Existing downloads are unchanged.
 - **Playback recovery**: detect silent Spotify dealer connections, recover playback control sessions and handle lost native devices. YouTube Music recovery also handles audio ownership across page transitions. These recovery paths remain under testing.

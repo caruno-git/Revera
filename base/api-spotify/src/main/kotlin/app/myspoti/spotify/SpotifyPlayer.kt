@@ -56,6 +56,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     /** The page's state, as it reports it: what the repairs below judge. */
     private val _state = MutableStateFlow<PlayerState?>(null)
     private val _shown = MutableStateFlow<PlayerState?>(null)
+    @Volatile private var playbackReset = false
+    private var resetPause: Job? = null
     /**
      * The state the app shows: the page's, with the native engine's own playback laid over it while
      * the engine plays the account's songs ([EngineStates.overlay]): the page only relays that one,
@@ -68,7 +70,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** [state] made again from the page's last state and the engine's playback now. */
     private fun publish() {
-        _shown.value = EngineStates.overlay(_state.value, audio?.takeIf { engineHolds() && !it.mirrors }?.now?.value)
+        _shown.value = if (playbackReset) null else EngineStates.overlay(_state.value, audio?.takeIf { engineHolds() && !it.mirrors }?.now?.value)
     }
 
     /** The page reported (or the player made) [s]: the page's state, and what is shown. */
@@ -299,6 +301,10 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** The user plays (a pick, a skip, play): repairs may run again. */
     private fun userPlays() {
+        playbackReset = false
+        resetPause?.cancel()
+        resetPause = null
+        watchWake.trySend(Unit)
         if (!licenceRefusedHold) return
         licenceRefusedHold = false
         bridge.logger?.invoke("played after the licences were refused: repairs back on")
@@ -317,7 +323,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             bridge.events.collect { (type, payload) ->
                 when (type) {
                     "state" -> onState(playerState(payload))
-                    "queue" -> queue(payload)?.let { q -> _queue.value = q.copy(nextUp = q.nextUp.filter { it.kind != ItemKind.AD }) }
+                    "queue" -> if (!playbackReset) queue(payload)?.let { q -> _queue.value = q.copy(nextUp = q.nextUp.filter { it.kind != ItemKind.AD }) }
                     "refused" -> onRefused(
                         late = ((payload as? JsonObject)?.get("late") as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull == true,
                         kind = ((payload as? JsonObject)?.get("kind") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull,
@@ -791,6 +797,10 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         var dueAt = 0L
         fun notStalled() { stillSince = 0L; _stalled.value = false }
         while (true) {
+            if (playbackReset) {
+                withTimeoutOrNull(WATCH_IDLE_TICK_MS) { watchWake.receive() }
+                continue
+            }
             // A song plays here (or an ad is on): the watcher looks every [WATCH_TICK_MS] to hear a
             // stall in seconds. Nothing plays, or another device of the account does (the phone a
             // remote): nothing here to repair, so it looks rarely, and at once when the page
@@ -815,6 +825,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 // Woken: the element is given a moment to start, so the look sees it move.
                 if (withTimeoutOrNull(lookIn) { watchWake.receive() } != null) delay(WAKE_SETTLE_MS)
             } else delay(lookIn)
+            if (playbackReset) continue
             tick++
             // Repairs held (a sign-in page open, playback limited): nothing is judged, not even a
             // silent page, which is what a sign-in page looks like from here.
@@ -1340,6 +1351,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     }
 
     private fun onState(s: PlayerState?) {
+        if (playbackReset) return
         stateSeq++
         // The watcher, waiting long while nothing plays here, looks at once (see [watchStalls]).
         watchWake.trySend(Unit)
@@ -1781,6 +1793,29 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             publish()
         }
     private var audioWatch: Job? = null
+
+    /** Forget the old provider's session; late page/engine events stay hidden until a new play. */
+    fun resetPlayback() {
+        val pausePage = bridge.ready.value && _state.value?.isPaused == false && !remoteControl && !remoteActive
+        playbackReset = true
+        pausedByUser = true
+        lastPlay = null; lastOrder = null; lastIndex = null; lastPlayRefusable = false
+        pickBeforeAd = null; pickAfterPause = null; pickAfterReload = null
+        intent = null; playingAtLoss = null; lastSong = null; lastTrackState = null
+        authStalePending = false
+        lastMedia = null
+        disarmCrossfade()
+        crossfadeTimer?.cancel(); crossfadeTimer = null
+        fadeBack?.cancel(); fadeBack = null
+        _adPlaying.value = false; _stalled.value = false
+        _state.value = null; _queue.value = null
+        publish()
+        resetPause?.cancel()
+        // Do not call pause(): its AccountAudio route may now belong to the next provider.
+        resetPause = if (pausePage) scope.launch {
+            runCatching { bridge.call("player.pause", timeoutMs = 3_000) }
+        } else null
+    }
 
     /** True while the user is controlling another Spotify Connect device (e.g. PC): commands go to the page, not local AccountAudio. */
     @Volatile var remoteControl: Boolean = false
@@ -2406,10 +2441,15 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     }
 
     /** Read only the page queue, without reconciling playback from the page's player state. */
-    suspend fun readQueue(): Queue? = queue(bridge.call("player.queue", quiet = true))
+    suspend fun readQueue(): Queue? {
+        if (playbackReset) return null
+        val result = queue(bridge.call("player.queue", quiet = true))
+        return result.takeUnless { playbackReset }
+    }
 
     /** Pulls the state once, e.g. right after the bridge is ready. */
     suspend fun refresh() {
+        if (playbackReset) return
         onState(playerState(bridge.call("player.state") as? JsonObject))
         _queue.value = readQueue()
     }
@@ -2419,9 +2459,10 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * device plays): the queue is the heavy half, tens of KB of JSON read for nothing every time.
      */
     suspend fun refreshState() {
+        if (playbackReset) return
         val before = _state.value?.item?.uri
         onState(playerState(bridge.call("player.state", quiet = true) as? JsonObject))
-        if (_state.value?.item?.uri != before) _queue.value = queue(bridge.call("player.queue", quiet = true))
+        if (_state.value?.item?.uri != before) _queue.value = readQueue()
     }
 
     companion object {

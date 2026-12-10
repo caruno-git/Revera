@@ -577,6 +577,30 @@ object SongPlayer {
     private fun acceptsSessionUpdates() = !YtmRuntime.chosen && !YtmWebPlayback.active && Graph.app.getSharedPreferences("myspoti_prefs", Context.MODE_PRIVATE)
         .getBoolean("LoggedIn", false)
 
+    /** Switching the music account starts with no current song, queue or resumable session. */
+    fun resetForAccountChange() {
+        userActed()
+        if (MyspotiRuntime.isStarted) MyspotiRuntime.spotify.player.resetPlayback()
+        MixedPlaylistQueue.clear()
+        YtmWebPlayback.stop()
+        LocalPlayer.stop()
+        NativeAudio.resetPlayback()
+        clearSession()
+        AppShuffle.forget()
+        plainOrderDue = null
+        fallbackRest = null; webSpotifyDue = null; webSpotifyFallback = false
+        fallbackWatch?.cancel(); fallbackWatch = null
+        pendingSkip = 0; pendingSkips = 0; skipShownSeq++
+        carQueue = emptyList()
+        soundStalled = false
+        _repeatMode.value = LocalRepeat.OFF
+        boundState?.let { it.shuffle.value = false; it.repeat.value = false }
+        SpeakerKeepAlive.set(false)
+        PlaybackService.end()
+        main.postDelayed(savePosition, POSITION_SAVE_MS)
+        AppLog.d("music account changed: playback and queue reset")
+    }
+
     /** Call on the main thread before navigating to logout. */
     fun clearSession() {
         main.removeCallbacksAndMessages(null)
@@ -683,6 +707,10 @@ object SongPlayer {
         // buffering), so the notification and the widget say an ad is on instead of that song.
         val ad = adState.value
         val title = if (ad) Graph.app.getString(app.myspoti.engine.R.string.ad_playing) else song?.title ?: st?.title?.value.orEmpty()
+        if (title.isBlank() && _nowPlaying.value.uri.isBlank() && !routing) {
+            PlaybackService.end()
+            return
+        }
         val artist = if (ad) "" else song?.singer ?: st?.singer?.value.orEmpty()
         val cover = if (ad) null else song?.coverUri ?: st?.coverUri?.value
         PlaybackService.update(Graph.app, NowPlayingInfo(

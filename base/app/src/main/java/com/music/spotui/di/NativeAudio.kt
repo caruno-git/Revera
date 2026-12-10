@@ -203,7 +203,23 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     }
 
     /** The engine, started and registered first if it was not (the account's player, or the listen mirror's device). */
-    override suspend fun ready(): NativeEngine = started(Graph.app, forceL3 = false)
+    override suspend fun ready(): NativeEngine {
+        accountReset?.join()
+        return started(Graph.app, forceL3 = false)
+    }
+
+    @Volatile private var accountReset: Job? = null
+
+    /** A provider change drops this session without changing the native-player preference. */
+    fun resetPlayback() {
+        queuedSteps.set(0)
+        skipWatch?.cancel()
+        lastPlay = null
+        mirrorHolds = false
+        engineObservers?.cancel()
+        player?.release()
+        accountReset = scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { stop() }
+    }
 
     private val _current = kotlinx.coroutines.flow.MutableStateFlow<NativeEngine?>(null)
     /** The engine registered on the account now, or null. */

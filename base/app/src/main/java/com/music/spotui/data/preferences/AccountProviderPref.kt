@@ -25,7 +25,7 @@ object AccountProviderPref {
         val v = AccountProviders.normalized(value)
         if (v == id) return
         com.music.spotui.ui.screens.ContextViewModel.clearCache()
-        com.music.spotui.di.YtmWebPlayback.stop()
+        com.music.spotui.di.SongPlayer.resetForAccountChange()
         id = v
         prefs(c).edit().putString(KEY, v).apply()
         com.music.spotui.di.AccountSync.providerChanged()
