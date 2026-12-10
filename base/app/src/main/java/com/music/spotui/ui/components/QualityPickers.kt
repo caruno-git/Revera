@@ -5,6 +5,8 @@ import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppAccent
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
@@ -76,18 +78,38 @@ fun StreamingQualityPicker(modifier: Modifier = Modifier, cellular: Boolean = fa
 fun DownloadQualityPicker(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     var current by remember { mutableStateOf(getDownloadQuality(ctx)) }
+    Column(modifier) {
+        QualityGroup(
+            title = stringResource(R.string.quality_download_title),
+            detail = stringResource(R.string.quality_download_detail),
+            options = listOf(
+                Option(DownloadQuality.OFF, R.string.quality_download_off, R.string.quality_download_off_detail),
+                Option(DownloadQuality.SMALL, R.string.quality_download_small, R.string.quality_download_small_detail),
+                Option(DownloadQuality.CD, R.string.quality_download_cd, R.string.quality_download_cd_detail),
+                Option(DownloadQuality.HI_RES, R.string.quality_download_hires, R.string.quality_download_hires_detail),
+                Option(DownloadQuality.ASK, R.string.quality_download_ask, R.string.quality_download_ask_detail),
+            ),
+            selected = current,
+            onSelect = { current = it; setDownloadQuality(ctx, it) },
+            modifier = Modifier,
+        )
+        if (current != DownloadQuality.OFF) DownloadQualityModePicker()
+    }
+}
+
+@Composable
+fun DownloadQualityModePicker(modifier: Modifier = Modifier) {
+    val ctx = LocalContext.current
+    var current by remember { mutableStateOf(com.music.spotui.data.preferences.getDownloadQualityMode(ctx)) }
     QualityGroup(
-        title = stringResource(R.string.quality_download_title),
-        detail = stringResource(R.string.quality_download_detail),
+        title = stringResource(R.string.download_quality_mode),
+        detail = stringResource(R.string.download_quality_mode_detail),
         options = listOf(
-            Option(DownloadQuality.OFF, R.string.quality_download_off, R.string.quality_download_off_detail),
-            Option(DownloadQuality.SMALL, R.string.quality_download_small, R.string.quality_download_small_detail),
-            Option(DownloadQuality.CD, R.string.quality_download_cd, R.string.quality_download_cd_detail),
-            Option(DownloadQuality.HI_RES, R.string.quality_download_hires, R.string.quality_download_hires_detail),
-            Option(DownloadQuality.ASK, R.string.quality_download_ask, R.string.quality_download_ask_detail),
+            Option(com.music.spotui.data.preferences.DownloadQualityMode.REQUIRE, R.string.download_quality_require, R.string.download_quality_require_detail),
+            Option(com.music.spotui.data.preferences.DownloadQualityMode.PREFER, R.string.download_quality_prefer, R.string.download_quality_prefer_detail),
         ),
         selected = current,
-        onSelect = { current = it; setDownloadQuality(ctx, it) },
+        onSelect = { current = it; com.music.spotui.data.preferences.setDownloadQualityMode(ctx, it) },
         modifier = modifier,
     )
 }
@@ -176,7 +198,8 @@ fun DownloadAskHost() {
         containerColor = tone(0xFF282828),
         title = { Text(stringResource(R.string.quality_download_title), color = AppText) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                DownloadQualityModePicker()
                 for (o in choices) {
                     Column(
                         Modifier.fillMaxWidth().heightIn(min = 52.dp)

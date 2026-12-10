@@ -97,12 +97,13 @@ fun ImmersiveSongRow(
     liked: Boolean = false,
     offline: OfflineStatus? = null,
     trailing: (@Composable () -> Unit)? = null,
+    subtitleOverride: String? = null,
 ) {
     val titleColor by animateColorAsState(
         targetValue = if (current) Immersive.Accent else Immersive.Text,
         label = "immersive song row title",
     )
-    val subtitle = if (showAlbum && song.album.isNotBlank() && song.singer.isNotBlank()) {
+    val subtitle = subtitleOverride ?: if (showAlbum && song.album.isNotBlank() && song.singer.isNotBlank()) {
         "${song.singer} · ${song.album}"
     } else {
         song.singer.ifBlank { song.album }

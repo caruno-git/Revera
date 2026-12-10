@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="download_quality_mode">Выбор качества</string>
+    <string name="download_quality_mode_detail">Применяется к файлам всех источников загрузки. Уже скачанные файлы не меняются.</string>
+    <string name="download_quality_require">Требовать выбранное качество</string>
+    <string name="download_quality_require_detail">FLAC CD: не ниже 16 бит / 44,1 кГц. Hi-Res: не ниже 24 бит / 44,1 кГц. Если нет — загрузка завершится ошибкой.</string>
+    <string name="download_quality_prefer">Предпочитать выбранное качество</string>
+    <string name="download_quality_prefer_detail">Разрешить файл ниже качеством, если нужный недоступен. В загрузках будут видны фактический формат и понижение качества.</string>
+    <string name="download_quality_unavailable">Источники не предоставили %1$s. Для повтора измените качество или режим выбора.</string>
+    <string name="download_quality_fallback">Ниже выбранного качества: %1$s</string>
+    <string name="download_quality_fallback_count">Ниже выбранного качества: %1$d</string>
+</resources>

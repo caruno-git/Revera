@@ -847,7 +847,8 @@ private fun DownloadsPage(navController: NavController, open: (SettingsPage) -> 
         if (ext?.hidesAppQuality != true) immersiveGroup("quality", footerRes = R.string.quality_download_detail) {
             row {
                 ImmersiveGroupRow(stringResource(R.string.quality_download_title),
-                    value = stringResource(DownloadChoices.first { it.first == quality }.second), chevron = true,
+                    value = stringResource(DownloadChoices.first { it.first == quality }.second) + " · " +
+                        stringResource(if (com.music.spotui.data.preferences.getDownloadQualityMode(ctx) == com.music.spotui.data.preferences.DownloadQualityMode.REQUIRE) R.string.download_quality_require else R.string.download_quality_prefer), chevron = true,
                     onClick = { open(SettingsPage.DownloadQuality) })
             }
         }
@@ -992,6 +993,7 @@ private fun DownloadQualityPage(back: () -> Unit) {
                 }
             }
         }
+        item(key = "quality-mode") { com.music.spotui.ui.components.DownloadQualityModePicker() }
     }
 }
 

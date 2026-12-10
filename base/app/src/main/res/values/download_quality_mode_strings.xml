@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="download_quality_mode">Quality selection</string>
+    <string name="download_quality_mode_detail">Applies to files offered by every download source. Existing downloads stay as they are.</string>
+    <string name="download_quality_require">Require selected quality</string>
+    <string name="download_quality_require_detail">FLAC CD: at least 16-bit / 44.1 kHz. Hi-Res: at least 24-bit / 44.1 kHz. Fail the download if unavailable.</string>
+    <string name="download_quality_prefer">Prefer selected quality</string>
+    <string name="download_quality_prefer_detail">Allow a lower-quality file if the preferred one is unavailable. The Downloads list shows the actual format and any downgrade.</string>
+    <string name="download_quality_unavailable">No source delivered %1$s. Change the quality or selection mode to retry.</string>
+    <string name="download_quality_fallback">Below selected quality: %1$s</string>
+    <string name="download_quality_fallback_count">Below selected quality: %1$d</string>
+</resources>

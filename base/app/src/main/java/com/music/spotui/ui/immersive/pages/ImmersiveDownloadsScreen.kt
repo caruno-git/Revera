@@ -147,6 +147,11 @@ fun ImmersiveDownloadsScreen(navController: NavController) {
                         modifier = Modifier.padding(horizontal = Immersive.Gutter).padding(bottom = 14.dp),
                     )
                 }
+                if (tracks.isNotEmpty()) item(key = "downloads:quality") {
+                    Text(com.music.spotui.data.offline.DownloadQualityText.summary(context, tracks),
+                        style = Immersive.Caption,
+                        modifier = Modifier.padding(horizontal = Immersive.Gutter).padding(bottom = 10.dp))
+                }
                 if (tracks.isNotEmpty()) item(key = "downloads:buttons") {
                     ImmersivePlayShuffleButtons(
                         onPlay = {
@@ -190,7 +195,8 @@ fun ImmersiveDownloadsScreen(navController: NavController) {
                     val line = when (status) {
                         OfflineStatus.Unavailable -> stringResource(R.string.download_unavailable)
                         OfflineStatus.Failed ->
-                            (OfflineStore.notAnswering[r.trackId]?.let { stringResource(R.string.download_source_not_answering, it) }
+                            (OfflineStore.qualityFailures[r.trackId]?.let { stringResource(R.string.download_quality_unavailable, stringResource(com.music.spotui.data.offline.DownloadQualityText.name(it))) }
+                                ?: OfflineStore.notAnswering[r.trackId]?.let { stringResource(R.string.download_source_not_answering, it) }
                                 ?: stringResource(R.string.download_badge_error_content_description)) + " · " + stringResource(R.string.download_retry)
                         else -> stringResource(R.string.download_notification_downloading)
                     }
@@ -234,6 +240,7 @@ fun ImmersiveDownloadsScreen(navController: NavController) {
                         }) {
                             ImmersiveSongRow(
                                 song = song,
+                                subtitleOverride = com.music.spotui.data.offline.DownloadQualityText.details(context, t),
                                 playing = current && SongPlayer.isPlaying(),
                                 current = current,
                                 // The whole list plays from this song, even when it is filtered.

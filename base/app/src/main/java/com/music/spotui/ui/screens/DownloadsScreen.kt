@@ -144,6 +144,8 @@ fun DownloadsScreen(navController: NavController) {
                     Text(pluralStringResource(R.plurals.local_files_count, n, n) + " · " + stringResource(R.string.downloads_size, size),
                         color = AppMuted, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
                     Text(stringResource(R.string.downloads_source), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                    if (tracks.isNotEmpty()) Text(com.music.spotui.data.offline.DownloadQualityText.summary(context, tracks),
+                        color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
                     Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Spacer(Modifier.weight(1f))
                         Icon(painterResource(R.drawable.ic_player_shuffle), stringResource(R.string.play_mode_item_shuffle_title), tint = AppText,
@@ -215,11 +217,12 @@ fun DownloadsScreen(navController: NavController) {
                         Text(r.title, color = AppText.copy(alpha = 0.6f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val line = when (status) {
                             OfflineStatus.Unavailable -> stringResource(R.string.download_unavailable)
-                            OfflineStatus.Failed -> (OfflineStore.notAnswering[r.trackId]?.let { stringResource(R.string.download_source_not_answering, it) }
+                            OfflineStatus.Failed -> (OfflineStore.qualityFailures[r.trackId]?.let { stringResource(R.string.download_quality_unavailable, stringResource(com.music.spotui.data.offline.DownloadQualityText.name(it))) }
+                                ?: OfflineStore.notAnswering[r.trackId]?.let { stringResource(R.string.download_source_not_answering, it) }
                                 ?: stringResource(R.string.download_badge_error_content_description)) + " · " + stringResource(R.string.download_retry)
                             else -> stringResource(R.string.download_notification_downloading)
                         }
-                        Text(line, color = if (problem) AppDestructive else AppMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(line, color = if (problem) AppDestructive else AppMuted, fontSize = 13.sp, maxLines = if (problem) 2 else 1, overflow = TextOverflow.Ellipsis)
                     }
                     DownloadBadge(status, size = 20.dp)
                     Spacer(Modifier.width(16.dp))
@@ -284,7 +287,7 @@ fun DownloadsScreen(navController: NavController) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             DownloadBadge(OfflineStatus.Done, size = 14.dp)
                             Spacer(Modifier.width(6.dp))
-                            Text(t.artist, color = AppMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(com.music.spotui.data.offline.DownloadQualityText.details(context, t), color = AppMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Icon(Icons.Default.MoreVert, stringResource(R.string.content_description_context_menu), tint = AppText.copy(alpha = 0.7f),
