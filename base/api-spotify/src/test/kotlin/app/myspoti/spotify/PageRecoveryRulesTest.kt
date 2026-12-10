@@ -1,5 +1,8 @@
 package app.myspoti.spotify
 
+import app.myspoti.api.ItemKind
+import app.myspoti.api.NowPlaying
+import app.myspoti.api.Queue
 import app.myspoti.spotify.PageRecoveryRules.PageBack
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -40,6 +43,29 @@ class PageRecoveryRulesTest {
         // What the new page lists already is not added twice.
         assertEquals(listOf("t:c"), PageRecoveryRules.requeued(q, playing = "t:a", has = setOf("t:b")))
         assertEquals(emptyList<String>(), PageRecoveryRules.requeued(q, playing = "t:c", has = emptySet()))
+    }
+
+    @Test fun aJustLoadedPageReportsABlankQueue() {
+        fun track(uri: String) = NowPlaying(ItemKind.TRACK, uri, null, uri, emptyList(), null, null, 0)
+        assertTrue(PageRecoveryRules.isBlankQueue(Queue(null, emptyList(), emptyList())))
+        assertFalse(PageRecoveryRules.isBlankQueue(Queue(track("t:a"), emptyList(), emptyList())))
+        assertFalse(PageRecoveryRules.isBlankQueue(Queue(null, listOf(track("t:a")), emptyList())))
+        assertFalse(PageRecoveryRules.isBlankQueue(Queue(null, emptyList(), listOf(track("t:a")))))
+    }
+
+    @Test fun aQueuedOnwardSongPlaysFromTheRestoredQueue() {
+        val queued = listOf("t:b", "t:c")
+        
+        // the song after the stuck one is the users queued song, played from the restored queue
+        assertTrue(PageRecoveryRules.playsQueuedOnward(queued, onward = "t:b", repeatTrack = false, pickHeld = false))
+        
+        // a song of the list itself (or none) plays as before
+        assertFalse(PageRecoveryRules.playsQueuedOnward(queued, onward = "t:x", repeatTrack = false, pickHeld = false))
+        assertFalse(PageRecoveryRules.playsQueuedOnward(queued, onward = null, repeatTrack = false, pickHeld = false))
+        
+        // repeat one and a pick made during the ad decide instead
+        assertFalse(PageRecoveryRules.playsQueuedOnward(queued, onward = "t:b", repeatTrack = true, pickHeld = false))
+        assertFalse(PageRecoveryRules.playsQueuedOnward(queued, onward = "t:b", repeatTrack = false, pickHeld = true))
     }
 
     @Test fun aRestoredOccurrenceDoesNotRemoveEveryDuplicateFromTheQueue() {

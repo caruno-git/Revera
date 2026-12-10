@@ -60,6 +60,16 @@ object AudioRoute {
     fun continues(fromExtensions: Boolean, lastId: String?, repeatAll: Boolean, autoplay: Boolean): Boolean =
         fromExtensions && !repeatAll && autoplay && !lastId.isNullOrBlank()
 
+    /**
+     * The queued songs [queued] that come after [target]: the ones a cold step to [target] on
+     * Spotify (a play of its list, which resets the page's queue) must add again after it, so
+     * they still follow. [target] not queued: all of them (they follow the played song).
+     */
+    fun queuedAfter(queued: List<String>, target: String): List<String> {
+        val at = queued.indexOf(target)
+        return if (at >= 0) queued.drop(at + 1) else queued
+    }
+
     /** The songs the queue goes on with: [radio]'s playable ones with an id, once each, none of [queued] again. */
     fun continuation(radio: List<SongsModel>, queued: Collection<String>): List<SongsModel> =
         radio.filter { it.spotifyTrackId.isNotBlank() && it.playable && it.spotifyTrackId !in queued }.distinctBy { it.spotifyTrackId }

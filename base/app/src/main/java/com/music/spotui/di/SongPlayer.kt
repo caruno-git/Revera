@@ -1861,13 +1861,54 @@ object SongPlayer {
                 }
                 np.prev ?: q.current
             }
+            // The user's queued songs: playing the target as a track of its list (below) resets
+            // the page's queue, so the ones after it are added again once it plays there.
+            // Without them the queue was lost at a stalled native engine's handoff to the page.
+            val queuedUris = q.queued.map { it.uri }.filter {
+                it.startsWith(SPOTIFY_TRACK_PREFIX) || it.startsWith("spotify:episode:") || it.startsWith("spotify:chapter:")
+            }
             if (target != null) {
                 val key = target.url.takeIf { it.startsWith("spotify:") || it.startsWith("episode:") || it.startsWith("chapter:") }
                     ?: (if (target.spotifyTrackId.isNotBlank()) SPOTIFY_TRACK_PREFIX + target.spotifyTrackId else return@post)
+                val targetUri = when {
+                    target.spotifyTrackId.isNotBlank() -> SPOTIFY_TRACK_PREFIX + target.spotifyTrackId
+                    key.startsWith("spotify:") -> key
+                    else -> "spotify:$key"
+                }
                 playSong(key, contextUri = np.contextUri.ifBlank { null }, songs = upcomingSongs(target), askExtensions = false)
+                if (forward)
+                    restoreQueuedAfterColdStep(targetUri, queuedUris)
             } else if (np.uri.isNotBlank()) {
                 val key = if (np.uri.startsWith("spotify:episode:") || np.uri.startsWith("spotify:chapter:")) np.uri.removePrefix("spotify:") else np.uri
                 playSong(key, contextUri = np.contextUri.ifBlank { null }, askExtensions = false)
+                if (forward)
+                    restoreQueuedAfterColdStep(np.uri, queuedUris)
+            }
+        }
+    }
+
+    /** How long a cold step's queued songs wait for the played song to show on the page. */
+    private const val COLD_STEP_RESTORE_WAIT_MS = 8_000L
+
+    /**
+     * Adds the queued songs after [targetUri] (see [AudioRoute.queuedAfter]) to the page's queue
+     * once [targetUri] plays there: the cold step's play of its list reset that queue. Nothing
+     * when the user moved on meanwhile.
+     */
+    private fun restoreQueuedAfterColdStep(targetUri: String, queuedUris: List<String>) {
+        val remaining = com.music.spotui.extensions.AudioRoute.queuedAfter(queuedUris, targetUri)
+        if (remaining.isEmpty()) return
+        scope.launch {
+            val landed = kotlinx.coroutines.withTimeoutOrNull(COLD_STEP_RESTORE_WAIT_MS) {
+                api.player.state.first { s -> s?.item?.uri == targetUri }
+            }
+            if (landed == null || _nowPlaying.value.uri != targetUri || LocalPlayer.active.value)
+                return@launch
+            AppLog.d("cold step: ${remaining.size} queued songs added to the page queue again")
+            runCatching {
+                api.player.addToQueue(remaining)
+            }.onFailure {
+                AppLog.d("cold step: queued songs not added again (${it.message})")
             }
         }
     }

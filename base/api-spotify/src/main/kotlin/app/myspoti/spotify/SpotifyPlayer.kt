@@ -323,7 +323,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             bridge.events.collect { (type, payload) ->
                 when (type) {
                     "state" -> onState(playerState(payload))
-                    "queue" -> if (!playbackReset) queue(payload)?.let { q -> _queue.value = q.copy(nextUp = q.nextUp.filter { it.kind != ItemKind.AD }) }
+                    "queue" -> if (!playbackReset) publishQueue(queue(payload))
                     "refused" -> onRefused(
                         late = ((payload as? JsonObject)?.get("late") as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull == true,
                         kind = ((payload as? JsonObject)?.get("kind") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull,
@@ -414,6 +414,15 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             ?.let { _queue.value?.nextUp }
         // The songs the user queued: the new page has no queue, they are added to it again (#144).
         val queued = _queue.value?.queued.orEmpty().filter { it.kind == ItemKind.TRACK || it.kind == ItemKind.EPISODE }
+        
+        // the song played on to, when it is one of the queued songs it is played from the queue restored on the new page ([playQueuedOnNewPage]), not as a track of its list.
+        val onward = if (next) s?.let { onwardItem(it, nextUp ?: _queue.value?.nextUp.orEmpty()) } else null
+        val queuedOnward = PageRecoveryRules.playsQueuedOnward(
+            queued.map { it.uri }, onward?.uri,
+            repeatTrack = wantedRepeat == Repeat.TRACK && s?.item?.let { it.kind != ItemKind.AD } == true,
+            pickHeld = pickBeforeAd?.takeIf { clock() - it.at < PICK_REPLAY_MS } != null,
+        )
+        var playedFromQueue = false
         ownReload = true
         try {
             runCatching {
@@ -435,7 +444,17 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                     bridge.logger?.invoke("page back after a reload: played or picked meanwhile, ${s.item?.name} not played on")
                     return@runCatching
                 }
-                if (next) playOnNewPage { playOn(s, nextUp) } else {
+                if (next) playOnNewPage {
+                    /*
+                        A queued song played on to: restore the queue first and skip to it there.
+                        Playing it as a track of the list it was queued in (as [playOn] does)
+                        resets the new page's queue, and the songs queued after it do not follow
+                    */
+                    if (!queuedOnward || onward == null || !playQueuedOnNewPage(onward.uri, queued).also {
+                        playedFromQueue = it
+                    })
+                        playOn(s, nextUp)
+                } else {
                     val sent = clock()
                     val movedAt = userMoveAt
                     val joined = awaitDeviceJoined()
@@ -444,7 +463,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                     if (!joined) lastPlay?.takeIf { it.third >= sent }?.let { p -> scope.launch { playWhenJoined(p, movedAt) } }
                 }
             }
-            if (queued.isNotEmpty() && PageRecoveryRules.playsAfterOwnReload(mirroring)) runCatching { requeue(queued) }
+            if (!playedFromQueue && queued.isNotEmpty() && PageRecoveryRules.playsAfterOwnReload(mirroring)) runCatching { requeue(queued) }
                 .onFailure { bridge.logger?.invoke("page back after a reload: the queue was not added again (${it.message})") }
         } finally {
             ownReload = false
@@ -623,6 +642,22 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         if (missing.isEmpty()) return
         bridge.logger?.invoke("page back after a reload: ${missing.size} queued songs added to the queue again")
         addToQueue(missing)
+    }
+
+    /**
+     * [targetUri] (one of [queued], the user's songs before our reload) played on the new page
+     * from within its queue: the queue is added again first, then skipped to there, so the songs
+     * after it stay the ones queued. False: [playOn] plays it instead (not in the restored queue,
+     * or the user asked for another song meanwhile).
+     */
+    private suspend fun playQueuedOnNewPage(targetUri: Uri, queued: List<NowPlaying>): Boolean {
+        requeue(queued)
+        if (liveIntent() != null) return false
+        val q = readQueue() ?: _queue.value ?: return false
+        publishQueue(q)
+        val item = (q.queued + q.nextUp).firstOrNull { it.uri == targetUri } ?: return false
+        bridge.logger?.invoke("page back after a reload: ${item.name} played from the restored queue")
+        return runCatching { command("queue.skipTo", ref(item), timeoutMs = PLAY_TIMEOUT_MS) }.isSuccess
     }
 
     /**
@@ -2447,11 +2482,22 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         return result.takeUnless { playbackReset }
     }
 
+    /**
+     * Publishes [q] as the page's queue (ads out of the next ones). While our own reload runs
+     * ([reloadAndPlayOn]) the new page's blank queue is not published: it would wipe the queue
+     * on screen to zero until the recovery's re-added queue is reported again. The last queue stays meanwhile.
+     */
+    private fun publishQueue(q: Queue?) {
+        val clean = q?.copy(nextUp = q.nextUp.filter { it.kind != ItemKind.AD }) ?: return
+        if (ownReload && PageRecoveryRules.isBlankQueue(clean)) return
+        _queue.value = clean
+    }
+
     /** Pulls the state once, e.g. right after the bridge is ready. */
     suspend fun refresh() {
         if (playbackReset) return
         onState(playerState(bridge.call("player.state") as? JsonObject))
-        _queue.value = readQueue()
+        publishQueue(readQueue())
     }
 
     /**
@@ -2462,7 +2508,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         if (playbackReset) return
         val before = _state.value?.item?.uri
         onState(playerState(bridge.call("player.state", quiet = true) as? JsonObject))
-        if (_state.value?.item?.uri != before) _queue.value = readQueue()
+        if (_state.value?.item?.uri != before) publishQueue(readQueue())
     }
 
     companion object {

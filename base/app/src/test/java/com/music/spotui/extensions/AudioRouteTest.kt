@@ -141,6 +141,19 @@ class AudioRouteTest {
         assertTrue(AudioRoute.continuation(listOf(song("a")), listOf("a")).isEmpty())
     }
 
+    @Test fun theQueuedSongsAfterAColdStepsTargetAreAddedAgain() {
+        val queued = listOf("t:a", "t:b", "t:c")
+
+        // onward to the head of the queue, all the rest follow it
+        assertEquals(listOf("t:b", "t:c"), AudioRoute.queuedAfter(queued, "t:a"))
+        assertEquals(listOf("t:c"), AudioRoute.queuedAfter(queued, "t:b"))
+        assertEquals(emptyList<String>(), AudioRoute.queuedAfter(queued, "t:c"))
+        
+        // a song of the list itself, the queued songs all follow it
+        assertEquals(queued, AudioRoute.queuedAfter(queued, "t:x"))
+        assertEquals(emptyList<String>(), AudioRoute.queuedAfter(emptyList(), "t:a"))
+    }
+
     @Test fun backFromAFallbackTheLocalQueueGoesOnFromTheSongMovedTo() {
         val rest = listOf(song("q"), song("b"), song("r"))
         assertEquals(listOf("q", "b", "r"), AudioRoute.resumeList(rest, "q")!!.map { it.spotifyTrackId })
