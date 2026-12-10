@@ -21,6 +21,8 @@ Changes since beta 2, published on December 6, 2026 at 00:40 (Krasnoyarsk time).
 
 - **Mixed-language lyrics**: translation stays available when the song’s overall language matches the target. For Russian translations of mixed-script songs, foreign fragments are sent in one batch and placed back into the original lines; repeated fragments are reused. Other targets use one request for the whole text. Neither path sends separate language-detection or per-line requests. Unchanged responses show a toast instead of activating the translation button. Matching translations supplied by the lyrics source remain usable.
 
+- **Your Library cut short**: a library longer than one page of Spotify's answer could stop after its first page when that page held rows the app does not show, so playlists were missing from the list and from By me. Every page is now read. Liked Songs could stop early the same way.
+
 ## 1.1.0-beta.2
 
 Changes since beta1, published on December 1, 2026 at 19:44 (Krasnoyarsk time).
