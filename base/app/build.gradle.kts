@@ -118,7 +118,7 @@ android {
 
     buildTypes {
         debug {
-            // Same package and signing lineage as released betas, so updates keep their data.
+            applicationIdSuffix = ".debug"
             versionNameSuffix = "+${rootProject.extra["reveraGitCommit"]}"
             manifestPlaceholders["appLabel"] = if (automixLab) "Revera Mix Lab" else "Revera dev"
             manifestPlaceholders["cliEnabled"] = "true"

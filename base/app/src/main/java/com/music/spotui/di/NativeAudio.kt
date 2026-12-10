@@ -584,7 +584,11 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                 // songs after it: it takes over now, and plays the next song.
                 if (ev is EngineEvent.Failure && ev.message.startsWith("ad stalled")) {
                     setAside(ev.message)
-                    scope.launch { kotlinx.coroutines.delay(800); SongPlayer.playColdStepFromNative(forward = true) }
+                    if (adStallAdvances(mirrors, LocalPlayer.active.value)) {
+                        scope.launch { kotlinx.coroutines.delay(800); SongPlayer.playColdStepFromNative(forward = true) }
+                    } else {
+                        log("ad stalled on the unheard mirror: the local song goes on, the mirror moves to the page")
+                    }
                 }
                 // The dealer closed: no command reaches the engine any more. Register a fresh one
                 // and resume the song from where it stopped; otherwise the app sat on the last
@@ -768,3 +772,11 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         }
     }
 }
+
+/**
+ * Whether an "ad stalled" engine failure (see [NativeAudio]) should advance to the next song on
+ * Spotify: only when the engine is the heard player. While the mirror holds it ([mirrors]) or the
+ * local player has a queue ([localActive]), the heard song is the local player's and goes on;
+ * the engine is left aside and the mirror moves to the page.
+ */
+internal fun adStallAdvances(mirrors: Boolean, localActive: Boolean): Boolean = !mirrors && !localActive
