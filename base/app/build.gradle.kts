@@ -1,4 +1,6 @@
 import java.util.Properties
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 plugins {
     alias(libs.plugins.android.application)
@@ -277,15 +279,18 @@ listOf("debug", "release").forEach { buildType ->
         val storePass = keystoreProperties.getProperty("storePassword", "")
         val keyPass = keystoreProperties.getProperty("keyPassword", "")
         val outputDirectory = layout.buildDirectory.dir("outputs/apk/$buildType")
+        val sha256Signer = rootProject.file("tools/Sha256ApkSigner.java")
+        val signingProperties = keystorePropertiesFile
+        val javaExecutable = File(System.getProperty("java.home"), "bin/java").absolutePath
         mustRunAfter("assemble$variant")
         onlyIf { hasProps && storeFile != null }
         doLast {
             val signerName = if (System.getProperty("os.name").lowercase().contains("win")) "apksigner.bat" else "apksigner"
-            val apksigner = sdkDirProvider.get().asFile.resolve("build-tools").listFiles()
-                ?.sortedBy { it.name }
-                ?.lastOrNull()
-                ?.resolve(signerName)
-                ?: throw GradleException("Android SDK build-tools with $signerName is required for APK signing.")
+            // The SHA-256 helper uses this version's internal apksig API.
+            val buildTools = sdkDirProvider.get().asFile.resolve("build-tools/37.0.0")
+            val apksigner = buildTools.resolve(signerName)
+            val apksigJar = buildTools.resolve("lib/apksigner.jar")
+            check(apksigner.isFile && apksigJar.isFile) { "Android SDK build-tools 37.0.0 is required for APK signing." }
             val relStore = storeFile ?: throw GradleException("Release storeFile missing.")
             outputDirectory.get().asFile.walkTopDown().filter { it.extension == "apk" && !it.name.endsWith(".lineage.apk") }.forEach { apk ->
                 val signedApk = apk.resolveSibling("${apk.nameWithoutExtension}.lineage.apk")
@@ -317,8 +322,16 @@ listOf("debug", "release").forEach { buildType ->
                 signer.environment()["REVERA_KEYSTORE_PASSWORD"] = storePass
                 signer.environment()["REVERA_KEY_PASSWORD"] = keyPass
                 check(signer.start().waitFor() == 0) { "Could not apply signing lineage to ${apk.name}." }
-                check(apk.delete()) { "Could not replace ${apk.name} with its lineage-signed APK." }
-                check(signedApk.renameTo(apk)) { "Could not restore ${apk.name} after signing." }
+                // Keep the RSA-4096 key and rotation proof, but avoid the SHA-512 content
+                // digest rejected by affected devices. Verify before replacing AGP's APK.
+                val sha256 = ProcessBuilder(
+                    javaExecutable, "-Xmx256m", "-XX:ActiveProcessorCount=2",
+                    "--class-path", apksigJar.absolutePath, sha256Signer.absolutePath,
+                    signedApk.absolutePath, signingProperties.absolutePath, lineage.absolutePath,
+                ).inheritIO()
+                check(sha256.start().waitFor() == 0) { "Could not apply SHA-256 signature to ${apk.name}." }
+                Files.move(signedApk.toPath(), apk.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             }
         }
     }
