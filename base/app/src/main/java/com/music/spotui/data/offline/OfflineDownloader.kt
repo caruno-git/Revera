@@ -205,6 +205,7 @@ object OfflineDownloader {
         synchronized(pending) { if (pending.remove(trackId) != null) savePending() }
         running.remove(trackId)?.cancel()
         OfflineStore.status.remove(trackId)
+        OfflineStore.qualityFailures.remove(trackId)
         requests.remove(trackId)
         DownloadNotifier.changed()
     }
@@ -231,7 +232,7 @@ object OfflineDownloader {
     /** Tries a failed song again. */
     fun retry(trackId: String) {
         val r = requests[trackId] ?: return
-        enqueueAll(listOf(r))
+        enqueueAll(listOf(if (OfflineStore.qualityFailures.containsKey(trackId)) r.copy(quality = "") else r))
     }
 
     /** Removes the song: the file if downloaded, else its download. */
@@ -261,6 +262,7 @@ object OfflineDownloader {
 
     /** [by]: the download sources a failure waits for (Extensions.NotAnswering), shown on its row. */
     private suspend fun setStatus(id: String, s: OfflineStatus?, by: List<String> = emptyList()) = withContext(Dispatchers.Main) {
+        if (s != OfflineStatus.Failed) OfflineStore.qualityFailures.remove(id)
         if (by.isEmpty()) OfflineStore.notAnswering.remove(id) else OfflineStore.notAnswering[id] = by.joinToString(", ")
         if (s == null) OfflineStore.status.remove(id) else OfflineStore.status[id] = s
         if (s !is OfflineStatus.Downloading) DownloadNotifier.changed()
@@ -276,6 +278,7 @@ object OfflineDownloader {
         }
         val job = scope.launch {
             var by = emptyList<String>()
+            var requiredQuality: String? = null
             val outcome: OfflineStatus? = try {
                 setStatus(r.trackId, OfflineStatus.Downloading(-1f))
                 DownloadNotifier.changed()
@@ -290,6 +293,10 @@ object OfflineDownloader {
                 null
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: QualityUnavailable) {
+                requiredQuality = e.quality
+                Log.i(TAG, "${r.title}: ${e.message}")
+                OfflineStatus.Failed
             } catch (e: Unavailable) {
                 Log.i(TAG, "${r.title}: ${e.message}")
                 OfflineStatus.Unavailable
@@ -305,6 +312,7 @@ object OfflineDownloader {
             }
             synchronized(pending) { pending.remove(r.trackId); savePending() }
             if (outcome != null) setStatus(r.trackId, outcome, by)
+            requiredQuality?.let { q -> withContext(Dispatchers.Main) { OfflineStore.qualityFailures[r.trackId] = q } }
         }
         running[r.trackId] = job
         job.join()
@@ -380,6 +388,7 @@ object OfflineDownloader {
                     bytes = out.length(), addedAt = System.currentTimeMillis(), providerId = file.extensionId,
                     extensionQuality = com.music.spotui.extensions.Extensions.qualityLine(file.extensionId, app.myspoti.extensions.SettingSection.DOWNLOADS),
                     public = public,
+                    qualityFallback = quality.name.takeIf { file.qualityFallback },
                 )
             }
         } finally {
@@ -411,6 +420,8 @@ object OfflineDownloader {
             .onFailure { Log.w(TAG, "${meta.title}: metadata/lyrics/cover not embedded: ${it.message}") }
     }
 
+    private class QualityUnavailable(val quality: String) : IOException("no source delivered the required $quality quality")
+
     private class Fetched(
         val provider: String,
         val isrcMatched: Boolean,
@@ -420,6 +431,7 @@ object OfflineDownloader {
         val lossy: String? = null,
         /** Source name before the measured quality is appended (encoding may change it). */
         val providerName: String = provider,
+        val qualityFallback: Boolean = false,
     )
 
     /** This download's quality: the one chosen when it started, else Settings (CD when Settings says "ask"). */
@@ -445,6 +457,8 @@ object OfflineDownloader {
     private suspend fun resolveAndFetch(r: Request, meta: Meta, out: File, quality: com.music.spotui.data.preferences.DownloadQuality): Fetched {
         val track = com.music.spotui.extensions.Extensions.trackInfo(meta.lookupId ?: r.trackId, meta.title, meta.artist, meta.album, meta.durationMs, meta.coverUrl, uri = meta.lookupUri)
             .copy(isrc = meta.isrc)
+        val required = com.music.spotui.data.preferences.getDownloadQualityMode(Graph.app) == com.music.spotui.data.preferences.DownloadQualityMode.REQUIRE
+        var qualityRejected = false
         val seen = mutableListOf<String>()
         var tried = 0
         // The last error of a file that could not be fetched (not refused or failed a check): the song is then
@@ -460,8 +474,13 @@ object OfflineDownloader {
             val files = downloadOrder(quality, offers.map { it.files })
             Log.i(TAG, "${meta.title}: trying ${files.size} files from ${offers.joinToString { it.name }}")
             files.firstNotNullOfOrNull { (i, file) ->
+                if (required && !DownloadQualityPolicy.matches(quality.name, file.lossless, file.bitDepth, file.sampleRate, allowUnknown = true)) {
+                    qualityRejected = true
+                    return@firstNotNullOfOrNull null
+                }
                 tried++
-                fetchOne(r, meta, out, file, offers[i].extensionId, offers[i].name) { fetchError = it }
+                fetchOne(r, meta, out, file, offers[i].extensionId, offers[i].name, quality, required,
+                    onQualityRejected = { qualityRejected = true }, onFetchError = { fetchError = it })
             }
         }
         if (fetched != null) {
@@ -470,6 +489,7 @@ object OfflineDownloader {
         }
         if (seen.isEmpty()) throw Unavailable("no download source has this song")
         fetchError?.let { throw IOException("none of the $tried files from ${seen.joinToString()} could be fetched: ${it.message}", it) }
+        if (required && qualityRejected) throw QualityUnavailable(quality.name)
         throw Unavailable("none of the $tried files from ${seen.joinToString()} could be used")
     }
 
@@ -479,7 +499,8 @@ object OfflineDownloader {
      */
     private suspend fun fetchOne(
         r: Request, meta: Meta, out: File, file: app.myspoti.extensions.DownloadFile, extensionId: String, extension: String,
-        onFetchError: (Exception) -> Unit,
+        quality: com.music.spotui.data.preferences.DownloadQuality, required: Boolean,
+        onQualityRejected: () -> Unit, onFetchError: (Exception) -> Unit,
     ): Fetched? {
         currentCoroutineContext().ensureActive()
         setStatus(r.trackId, OfflineStatus.Downloading(-1f))
@@ -512,21 +533,33 @@ object OfflineDownloader {
             false
         }
         if (!ok) return null
+        var matchesQuality = false
         val refused = runCatching {
             if (file.lossless) {
                 val actual = checkFlacHeader(out, meta)
                 label = downloadSourceLabel(provider, actual)
+                matchesQuality = DownloadQualityPolicy.matches(quality.name, true, actual.bitDepth, actual.sampleRate)
                 if (file.bitDepth != null && file.bitDepth != actual.bitDepth)
                     Log.i(TAG, "${meta.title}: source labelled ${file.bitDepth}-bit, file is ${actual.bitDepth}-bit")
-            } else checkAudio(out, meta)
+            } else {
+                checkAudio(out, meta)
+                label = "${providerWithoutQuality(provider)} ${file.format.uppercase()}"
+                matchesQuality = DownloadQualityPolicy.matches(quality.name, false, null, null)
+            }
         }.exceptionOrNull()
         if (refused != null) { Log.i(TAG, "${meta.title}: $label: ${refused.message}"); return null }
+        if (required && !matchesQuality) {
+            onQualityRejected()
+            out.delete()
+            Log.i(TAG, "${meta.title}: rejected $label, required ${quality.name}")
+            return null
+        }
         if (!file.lossless) {
             Log.i(TAG, "${meta.title}: saved $label ${file.format}")
-            return Fetched(label, file.isrcMatched, extensionId, lossy = file.format)
+            return Fetched(label, file.isrcMatched, extensionId, lossy = file.format, qualityFallback = !matchesQuality)
         }
         Log.i(TAG, "${meta.title}: saved FLAC from $label")
-        return Fetched(label, file.isrcMatched, extensionId, providerName = provider)
+        return Fetched(label, file.isrcMatched, extensionId, providerName = provider, qualityFallback = !matchesQuality)
     }
 
     /**

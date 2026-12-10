@@ -52,6 +52,8 @@ data class OfflineTrack(
      * downloaded while "visible files" was on. Older entries are private (false).
      */
     val public: Boolean = false,
+    /** Requested level when an explicitly permitted fallback was saved. */
+    val qualityFallback: String? = null,
 ) {
     val isEpisode: Boolean get() = kind == KIND_PODCAST
 
@@ -61,6 +63,7 @@ data class OfflineTrack(
         .put("file", file).put("cover", cover).put("source", source).put("verified", verified)
         .put("bytes", bytes).put("added", addedAt).put("kind", kind)
         .put("public", public)
+        .apply { qualityFallback?.let { put("qualityFallback", it) } }
         .apply { providerId?.let { put("providerId", it) } }
         .apply { extensionQuality?.let { put("extQuality", it) } }
 
@@ -81,6 +84,7 @@ data class OfflineTrack(
             extensionQuality = o.optString("extQuality").ifBlank { null },
             // Absent in an index written before visible files: those entries are all private.
             public = o.optBoolean("public"),
+            qualityFallback = o.optString("qualityFallback").ifBlank { null },
         )
     }
 }
@@ -148,6 +152,7 @@ object OfflineStore {
     val status: SnapshotStateMap<String, OfflineStatus> = mutableStateMapOf()
     /** The download sources a [OfflineStatus.Failed] song waits for (not answering, inactive, still starting), by track id. */
     val notAnswering: SnapshotStateMap<String, String> = mutableStateMapOf()
+    val qualityFailures: SnapshotStateMap<String, String> = mutableStateMapOf()
 
     fun init(context: Context) {
         if (::root.isInitialized) return

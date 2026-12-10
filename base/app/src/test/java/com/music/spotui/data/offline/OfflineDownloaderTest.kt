@@ -18,6 +18,19 @@ class OfflineDownloaderTest {
         return head
     }
 
+    @Test fun strictQualityUsesMeasuredFlacRatherThanTheSourcesClaim() {
+        val actual = OfflineDownloader.flacStreamInfo(flacHeader(44_100, 16))!!
+        assertTrue(DownloadQualityPolicy.matches("CD", true, actual.bitDepth, actual.sampleRate))
+        org.junit.Assert.assertFalse(DownloadQualityPolicy.matches("HI_RES", true, actual.bitDepth, actual.sampleRate))
+    }
+
+    @Test fun fallbackMarkerSurvivesIndexReloadAndOldEntriesHaveNone() {
+        val json = org.json.JSONObject().put("id", "a").put("file", "a.m4a")
+        val old = OfflineTrack.fromJson(json)
+        assertNull(old.qualityFallback)
+        assertEquals("CD", OfflineTrack.fromJson(old.copy(qualityFallback = "CD").toJson()).qualityFallback)
+    }
+
     @Test fun flacQualityComesFromStreamInfo() {
         val cd = OfflineDownloader.flacStreamInfo(flacHeader())!!
         assertEquals(44_100, cd.sampleRate)

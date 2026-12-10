@@ -48,3 +48,14 @@ fun isPublicDownloads(context: Context): Boolean = ProfilePrefs.getBoolean(prefs
 fun setPublicDownloads(context: Context, on: Boolean) = prefs(context).edit().putBoolean(ProfilePrefs.key(KEY_PUBLIC), on).apply()
 
 private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+
+/** Prefer permits a visible fallback. Require never stores audio below the selected FLAC level. */
+enum class DownloadQualityMode { PREFER, REQUIRE }
+
+fun getDownloadQualityMode(context: Context): DownloadQualityMode =
+    ProfilePrefs.getString(prefs(context), "quality_mode", null)?.let { raw ->
+        DownloadQualityMode.entries.firstOrNull { it.name == raw }
+    } ?: DownloadQualityMode.REQUIRE
+
+fun setDownloadQualityMode(context: Context, mode: DownloadQualityMode) =
+    prefs(context).edit().putString(ProfilePrefs.key("quality_mode"), mode.name).apply()

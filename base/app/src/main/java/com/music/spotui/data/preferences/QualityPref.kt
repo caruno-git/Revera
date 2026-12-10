@@ -29,8 +29,8 @@ enum class StreamingQuality(val level: String) {
 }
 
 /**
- * How a downloaded song is saved: not at all, small (AAC re-encoded from the checked FLAC),
- * FLAC 16-bit (CD), or FLAC 24-bit when it exists.
+ * Desired download level: off, small (a source file or AAC encoded from checked FLAC),
+ * FLAC at least CD quality, or 24-bit FLAC. DownloadQualityMode decides whether fallback is allowed.
  */
 enum class DownloadQuality {
     OFF, SMALL, CD, HI_RES,
