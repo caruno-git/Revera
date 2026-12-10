@@ -4,6 +4,17 @@ Release notes for Revera and the original Myspoti project. The app and release p
 
 ## Unreleased
 
+## 1.1.0-beta.3
+
+Changes since beta 2, published on December 6, 2026 at 00:40 (Krasnoyarsk time).
+
+- **Offline playback and lyrics**: prefer downloaded audio and keep cached lyrics available offline.
+- **Download quality**: choose whether to require or prefer the selected level. Requiring CD or Hi-Res checks the downloaded FLAC parameters and rejects files below that level. Prefer mode permits a fallback and marks it in Downloads. Both layouts show actual file formats and a library format summary. Existing downloads are unchanged.
+- **Playback recovery**: detect silent Spotify dealer connections, recover playback control sessions and handle lost native devices. YouTube Music recovery also handles audio ownership across page transitions. These recovery paths remain under testing.
+- **Secondary audio and artwork**: add signed-in YouTube Music as an audio source alongside a Spotify account, separate heading fonts, and extension-provided artist/album artwork. Signed-in secondary-source playback still needs device validation.
+- **APK installation**: preserve the existing package and signing lineage while using SHA-256 for the rotated signature, addressing the installation digest error reported by affected testers.
+- **Player and settings**: use the launcher mark in player notifications, keep streaming quality controls visible in Immersive, and update the Discord invite.
+
 - **Playback diagnostics**: exported reports include native engine state, pending skips and its last 400 in-memory log entries, passed through the report's existing masking.
 
 - **Native playback command freeze**: cancelling or timing out a command while a playback state report was in progress could leave the command queue locked permanently. Failed commands now release the queue even after cancellation.
