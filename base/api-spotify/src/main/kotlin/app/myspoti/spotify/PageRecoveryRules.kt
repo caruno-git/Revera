@@ -1,5 +1,6 @@
 package app.myspoti.spotify
 
+import app.myspoti.api.NowPlaying
 import app.myspoti.api.Queue
 import app.myspoti.api.Uri
 
@@ -83,4 +84,12 @@ object PageRecoveryRules {
      * then do not follow). Not when repeat-one or a pick made during the ad decides what plays.
      */
     fun playsQueuedOnward(queued: List<Uri>, onward: Uri?, repeatTrack: Boolean, pickHeld: Boolean): Boolean = onward != null && onward in queued && !repeatTrack && !pickHeld
+
+    /**
+     * The item songs restored at the head of the queue play after: the first queued one, or (none
+     * queued) the first of the list's own. Inserting before it (not adding at the queue's tail,
+     * which plays only once the whole list is done) is what makes restored songs follow the
+     * current one.
+     */
+    fun queueHead(queued: List<NowPlaying>, nextUp: List<NowPlaying>): NowPlaying? = queued.firstOrNull() ?: nextUp.firstOrNull()
 }

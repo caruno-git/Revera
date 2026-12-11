@@ -1891,9 +1891,10 @@ object SongPlayer {
     private const val COLD_STEP_RESTORE_WAIT_MS = 8_000L
 
     /**
-     * Adds the queued songs after [targetUri] (see [AudioRoute.queuedAfter]) to the page's queue
-     * once [targetUri] plays there: the cold step's play of its list reset that queue. Nothing
-     * when the user moved on meanwhile.
+     * Adds the queued songs after [targetUri] (see [AudioRoute.queuedAfter]) at the head of the
+     * page's queue once [targetUri] plays there: the cold step's play of its list reset that
+     * queue, and adding at its tail (as a plain queue-add does) would play them only once the
+     * whole list is done. Nothing when the user moved on meanwhile.
      */
     private fun restoreQueuedAfterColdStep(targetUri: String, queuedUris: List<String>) {
         val remaining = com.music.spotui.extensions.AudioRoute.queuedAfter(queuedUris, targetUri)
@@ -1904,9 +1905,16 @@ object SongPlayer {
             }
             if (landed == null || _nowPlaying.value.uri != targetUri || LocalPlayer.active.value)
                 return@launch
+            
+            // The queue the page reports with the new song: the head it inserts before is read
+            // from it (a stale one still names the previous song and its queue).
+            kotlinx.coroutines.withTimeoutOrNull(COLD_STEP_RESTORE_WAIT_MS) { api.player.queue.first { q -> q?.current?.uri == targetUri } }
+            
+            if (_nowPlaying.value.uri != targetUri || LocalPlayer.active.value)
+                return@launch
             AppLog.d("cold step: ${remaining.size} queued songs added to the page queue again")
             runCatching {
-                api.player.addToQueue(remaining)
+                api.player.playNext(remaining)
             }.onFailure {
                 AppLog.d("cold step: queued songs not added again (${it.message})")
             }

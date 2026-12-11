@@ -53,6 +53,19 @@ class PageRecoveryRulesTest {
         assertFalse(PageRecoveryRules.isBlankQueue(Queue(null, emptyList(), listOf(track("t:a")))))
     }
 
+    @Test fun restoredSongsGoBeforeTheListsOwnNextSong() {
+        fun track(uri: String) = NowPlaying(ItemKind.TRACK, uri, null, uri, emptyList(), null, null, 0)
+        val queued = listOf(track("t:q1"), track("t:q2"))
+        val nextUp = listOf(track("t:n1"), track("t:n2"))
+        
+        // still queued songs, restored ones play after the current song, before them
+        assertEquals("t:q1", PageRecoveryRules.queueHead(queued, nextUp)?.uri)
+        
+        // none queued (a play just reset the queue), before the list's own next song, not the tail
+        assertEquals("t:n1", PageRecoveryRules.queueHead(emptyList(), nextUp)?.uri)
+        assertEquals(null, PageRecoveryRules.queueHead(emptyList(), emptyList())?.uri)
+    }
+
     @Test fun aQueuedOnwardSongPlaysFromTheRestoredQueue() {
         val queued = listOf("t:b", "t:c")
         

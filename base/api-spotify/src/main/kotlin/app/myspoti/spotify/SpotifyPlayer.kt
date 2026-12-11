@@ -641,7 +641,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         val missing = PageRecoveryRules.requeued(queued.map { it.uri }, playing, has)
         if (missing.isEmpty()) return
         bridge.logger?.invoke("page back after a reload: ${missing.size} queued songs added to the queue again")
-        addToQueue(missing)
+        
+        // At the head of the queue (not its tail), added at the tail they would play only once the played list is done.
+        playNext(missing)
     }
 
     /**
@@ -2392,7 +2394,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     }
 
     override suspend fun playNext(uris: List<Uri>) {
-        val first = _queue.value?.queued?.firstOrNull()
+        // Before the first queued song, or (none queued) before the list's own next one:
+        // adding at the tail would play them only once the whole list is done.
+        val first = PageRecoveryRules.queueHead(_queue.value?.queued.orEmpty(), _queue.value?.nextUp.orEmpty())
         if (first == null) { addToQueue(uris); return }
         insertInQueue(uris, first)
     }

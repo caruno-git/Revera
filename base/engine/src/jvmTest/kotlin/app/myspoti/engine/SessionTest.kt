@@ -580,6 +580,55 @@ class SessionTest {
     }
 
     @Test
+    fun an_ad_with_no_music_after_it_stalls_only_after_the_retry() = runTest {
+        val rig = Rig(backgroundScope)
+        val events = ArrayList<EngineEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.events.collect { events += it } }
+        rig.start()
+        
+        // a machine with no music at all after the ad (rapid skips outran the lookahead)
+        val adOnly = rig.replaceState(2, paused = false).replace("\"content_type\":\"TRACK\"", "\"content_type\":\"AD\"")
+        repeat(3) { rig.engine.handleDealerFrame(adOnly); runCurrent() }
+        assertEquals(null, rig.player.loaded)
+        assertFalse(events.any { it is EngineEvent.Failure && "ad stalled" in it.message })
+        
+        // the first retry on the same machine finds nothing either, still no stall reported
+        advanceTimeBy(2_001); runCurrent()
+        assertFalse(events.any { it is EngineEvent.Failure && "ad stalled" in it.message })
+        
+        // no fresh machine names a song after the ad, the stall is reported after the retries
+        advanceTimeBy(4_001); runCurrent()
+        assertTrue(events.any { it is EngineEvent.Failure && "ad stalled" in it.message })
+    }
+
+    @Test
+    fun music_arriving_before_the_retry_recovers_without_stalling() = runTest {
+        val rig = Rig(backgroundScope)
+        val events = ArrayList<EngineEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.events.collect { events += it } }
+        rig.start()
+        val raw = EngineJson.parseToJsonElement(rig.replaceState(2, paused = false)).jsonObject
+        val payload = raw["payloads"]!!.jsonArray[0].jsonObject
+        val sm = payload["state_machine"]!!.jsonObject
+        val index = rig.states[2].jsonObject["track"]!!.jsonPrimitive.content.toInt()
+        val tracks = sm["tracks"]!!.jsonArray.mapIndexed { i, t ->
+            if (i == index) kotlinx.serialization.json.JsonObject(t.jsonObject + ("content_type" to kotlinx.serialization.json.JsonPrimitive("AD"))) else t
+        }
+        val patched = kotlinx.serialization.json.JsonObject(sm + ("tracks" to kotlinx.serialization.json.JsonArray(tracks)))
+        val frame = kotlinx.serialization.json.JsonObject(raw + ("payloads" to kotlinx.serialization.json.JsonArray(listOf(
+            kotlinx.serialization.json.JsonObject(payload + ("state_machine" to patched))
+        )))).toString()
+        // First machine: no music after the ad (the retry is scheduled). Then the fresh machine.
+        val adOnly = rig.replaceState(2, paused = false).replace("\"content_type\":\"TRACK\"", "\"content_type\":\"AD\"")
+        repeat(2) { rig.engine.handleDealerFrame(adOnly); runCurrent() }
+        rig.engine.handleDealerFrame(frame); runCurrent()
+        advanceTimeBy(2_001); runCurrent()
+        assertFalse(events.any { it is EngineEvent.Failure && "ad stalled" in it.message })
+        assertTrue(rig.player.loaded?.trackUri != null)
+        assertTrue(rig.player.loaded?.trackUri != rig.trackUriOf(2))
+    }
+
+    @Test
     fun rotating_ad_ids_do_not_restart_the_recovery_budget() = runTest {
         val rig = Rig(backgroundScope)
         rig.start()

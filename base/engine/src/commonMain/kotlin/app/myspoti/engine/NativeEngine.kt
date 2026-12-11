@@ -705,6 +705,9 @@ class NativeEngine(
     /** [track] comes from the same state machine as [state]: a PUT answer in between may renumber tracks. */
     private var blockedAdUri: String? = null
     private var adStallReported = false
+    
+    // waits before the post-ad search is retried on the next machines, then the engine stalls
+    private val AD_RETRY_WAITS = longArrayOf(2_000L, 4_000L)
 
     private suspend fun load(
         state: SmState,
@@ -731,39 +734,30 @@ class NativeEngine(
                 finalizeOutgoing(outgoing, state.id)
             }
             if (blockedAdUri != null) {
-                val sm = machine
-                val visited = HashSet<String>()
-                var next = state
-                var target: SmTrack? = null
-                while (sm != null && visited.add(next.id)) {
-                    val ref = next.transitions.skipNext ?: next.transitions.advance ?: break
-                    next = sm.states.getOrNull(ref.stateIndex ?: break) ?: break
-                    val candidate = sm.tracks.getOrNull(next.track) ?: break
-                    if (candidate.contentType != "AD" && (candidate.metadata.uri.startsWith("spotify:track:") || candidate.metadata.uri.startsWith("spotify:episode:"))) {
-                        target = candidate
-                        break
-                    }
-                }
-                if (target == null && sm != null) {
-                    val curIdx = sm.states.indexOfFirst { it.id == state.id }.coerceAtLeast(0)
-                    val ordered = sm.states.drop(curIdx + 1) + sm.states.take(curIdx)
-                    for (st in ordered) {
-                        val candidate = sm.tracks.getOrNull(st.track) ?: continue
-                        if (candidate.contentType != "AD" && (candidate.metadata.uri.startsWith("spotify:track:") || candidate.metadata.uri.startsWith("spotify:episode:"))) {
-                            next = st
-                            target = candidate
-                            break
+                if (loadMusicAfterAd(state, track.metadata.uri, paused, previousPosition))
+                    return
+                if (!adStallReported) {
+                    adStallReported = true
+                    val adUri = blockedAdUri ?: track.metadata.uri
+                    scope.launch {
+                        var recovered = false
+                        for (wait in AD_RETRY_WAITS) {
+                            delay(wait)
+                            recovered = lock.withLock {
+                                if (blockedAdUri == null || current != null) true
+                                else try { loadMusicAfterAd(state, adUri, paused, previousPosition) }
+                                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch (e: Exception) { false }
+                            }
+                            if (recovered)
+                                break
+                        }
+                        if (!recovered) lock.withLock {
+                            if (blockedAdUri != null && current == null) {
+                                emit(EngineEvent.Failure("ad stalled: no music transition in server queue"))
+                            }
                         }
                     }
-                }
-                val uri = target?.metadata?.uri
-                if (uri != null && sm != null) {
-                    stateIndex = sm.states.indexOfFirst { it.id == next.id }
-                    load(next, target, 0, paused, "remote", previousPosition)
-                    blockedAdUri = track.metadata.uri
-                } else if (!adStallReported) {
-                    adStallReported = true
-                    emit(EngineEvent.Failure("ad stalled: no music transition in server queue"))
                 }
                 return
             }
@@ -813,6 +807,54 @@ class NativeEngine(
         putState(p, "before_track_load", position, previousPosition, speed = 0)
         melody(listOf(Bodies.melodyMessage("jssdk_playback_start", Reports.playbackStart(p, sessionId))), "harmony:${config.sdkVersion}")
         timeline.opened(p, volume)
+    }
+
+    /**
+     * Loads the first music after the ad at [state] in the current machine: through its
+     * transitions, else the first music state the machine lists. [adUri] finds the ad's state
+     * again when [machine] was replaced since ([state] is another machine's then). True when
+     * a song loaded (the ad stays blocked until a song plays, as before).
+     */
+    private suspend fun loadMusicAfterAd(state: SmState, adUri: String, paused: Boolean, previousPosition: Long?): Boolean {
+        val sm = machine ?: return false
+        fun music(t: SmTrack?): Boolean = t != null && t.contentType != "AD" && (t.metadata.uri.startsWith("spotify:track:") || t.metadata.uri.startsWith("spotify:episode:"))
+        fun isAd(st: SmState, uri: String?): Boolean = sm.tracks.getOrNull(st.track)?.let { it.contentType == "AD" && (uri == null || it.metadata.uri == uri) } == true
+
+        val start = sm.states.firstOrNull { it.id == state.id } ?: sm.states.firstOrNull { isAd(it, adUri) } ?: sm.states.firstOrNull { isAd(it, null) }
+        var next: SmState? = start
+        var target: SmTrack? = null
+        if (start != null) {
+            val visited = HashSet<String>()
+            while (visited.add(next!!.id)) {
+                val ref = next!!.transitions.skipNext ?: next!!.transitions.advance ?: break
+                next = sm.states.getOrNull(ref.stateIndex ?: break) ?: break
+                val candidate = sm.tracks.getOrNull(next!!.track) ?: break
+                if (music(candidate)) {
+                    target = candidate
+                    break
+                }
+            }
+        }
+        if (target == null) {
+            val ordered = if (start != null) {
+                val curIdx = sm.states.indexOfFirst { it.id == start.id }.coerceAtLeast(0)
+                sm.states.drop(curIdx + 1) + sm.states.take(curIdx)
+            } else sm.states
+            for (st in ordered) {
+                val candidate = sm.tracks.getOrNull(st.track) ?: continue
+                if (music(candidate)) {
+                    next = st
+                    target = candidate
+                    break
+                }
+            }
+        }
+        val found = target ?: return false
+        val foundState = next ?: return false
+        stateIndex = sm.states.indexOfFirst { it.id == foundState.id }
+        load(foundState, found, 0, paused, "remote", previousPosition)
+        blockedAdUri = adUri
+        return true
     }
 
     private suspend fun finalizeOutgoing(outgoing: OutgoingPlayback?, nextStateId: String) {
