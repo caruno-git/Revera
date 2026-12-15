@@ -806,7 +806,9 @@ class NativeEngine(
             finalizeOutgoing(outgoing, state.id)
         }
         putState(p, "before_track_load", p.startPosition, previousPosition, speed = 0)
-        melody(listOf(Bodies.melodyMessage("jssdk_playback_start", Reports.playbackStart(p, sessionId))), "harmony:${config.sdkVersion}")
+        runCatching {
+            melody(listOf(Bodies.melodyMessage("jssdk_playback_start", Reports.playbackStart(p, sessionId))), "harmony:${config.sdkVersion}")
+        }
         timeline.opened(p, volume)
     }
 
@@ -890,18 +892,22 @@ class NativeEngine(
         licenceLatencyMs: Long = licences.lastLicenceLatencyMs,
     ) {
         timeline.position(p, p.lastPosition, if (reasonEnd == "trackdone") 5 else 6)
-        melody(
-            listOf(
-                Bodies.melodyMessage("track_stream_verification", Reports.streamVerification(p, sessionId, nextPlaybackId)),
-                Bodies.melodyMessage("jssdk_playback_stats", Reports.playbackStats(p, metrics, sessionId, reasonEnd, licenceLatencyMs, now, config.playbackStrategy)),
-            ),
-            "harmony:${config.sdkVersion}",
-        )
-        putState(
-            p, "track_data_finalized", putPosition, putPosition,
-            stats = Reports.finalizedStats(p, metrics, licenceLatencyMs, now, config.playbackStrategy),
-            duration = p.fileDurationMs, applyAnswer = !keepMachine, machineId = machineId,
-        )
+        runCatching {
+            melody(
+                listOf(
+                    Bodies.melodyMessage("track_stream_verification", Reports.streamVerification(p, sessionId, nextPlaybackId)),
+                    Bodies.melodyMessage("jssdk_playback_stats", Reports.playbackStats(p, metrics, sessionId, reasonEnd, licenceLatencyMs, now, config.playbackStrategy)),
+                ),
+                "harmony:${config.sdkVersion}",
+            )
+        }.onFailure { emit(EngineEvent.Failure("melody finalize: ${it.message}")) }
+        runCatching {
+            putState(
+                p, "track_data_finalized", putPosition, putPosition,
+                stats = Reports.finalizedStats(p, metrics, licenceLatencyMs, now, config.playbackStrategy),
+                duration = p.fileDurationMs, applyAnswer = !keepMachine, machineId = machineId,
+            )
+        }.onFailure { emit(EngineEvent.Failure("state finalize: ${it.message}")) }
     }
 
     // ---------------------------------------------------------------- player input
@@ -1055,13 +1061,22 @@ class NativeEngine(
         val next = resolved?.first
         val nextState = resolved?.second
         val nextTrack = resolved?.third
-        finalize(p, "trackdone", nextState?.id, shownPosition, keepMachine = true)
+        val endMetrics = player.metrics()
+        val endNow = env.nowMs()
+        val endLicMs = licences.lastLicenceLatencyMs
+        val endMachineId = machine?.id
         current = null
         if (next == null || nextState == null || nextTrack == null) {
+            finalize(p, "trackdone", null, shownPosition, keepMachine = true, machineId = endMachineId, metrics = endMetrics, now = endNow, licenceLatencyMs = endLicMs)
             takeLookahead()
             player.stop()
             emit(EngineEvent.ContextEnded(p.track.metadata.uri, p.track.metadata.contextUri))
             return
+        }
+        // Send end-of-track telemetry in the background so a slow or stalled melody/finalize
+        // request never blocks advancing to the already-preloaded next track.
+        scope.launch {
+            finalize(p, "trackdone", nextState.id, shownPosition, keepMachine = true, machineId = endMachineId, metrics = endMetrics, now = endNow, licenceLatencyMs = endLicMs)
         }
         stateIndex = machine?.states?.indexOfFirst { it.id == nextState.id } ?: -1
         if (state?.options?.repeatingTrack != true && nextState.trackProvider != "queue" && isDuplicateRelease(p.track, nextTrack)) {
@@ -1169,7 +1184,9 @@ class NativeEngine(
 
     private suspend fun flushTimeline() {
         val msg = timeline.drain() ?: return
-        melody(listOf(Bodies.melodyMessage("media_playback_event_v2", msg)), config.harmonyVersion)
+        runCatching {
+            melody(listOf(Bodies.melodyMessage("media_playback_event_v2", msg)), config.harmonyVersion)
+        }
     }
 
     internal val currentMachineId get() = machine?.id

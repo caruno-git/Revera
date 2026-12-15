@@ -65,19 +65,31 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
         val altFlags = GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS or GeckoWebExecutor.FETCH_FLAGS_PRIVATE
         val startPrivate = usePrivatePool[host] == true
 
-        val attemptTimeouts = longArrayOf(minOf(timeoutMs, 5_000L), minOf(timeoutMs, 12_000L))
+        val isMelody = request.url.contains("/melody/v1/msg/batch", ignoreCase = true)
+        val attemptTimeouts = if (isMelody) {
+            longArrayOf(minOf(timeoutMs, 3_000L), minOf(timeoutMs, 5_000L))
+        } else {
+            longArrayOf(minOf(timeoutMs, 5_000L), minOf(timeoutMs, 12_000L))
+        }
         var lastError: Throwable? = null
         var response: WebResponse? = null
+        val contentType = headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value.orEmpty()
+        val isTextBody = contentType.startsWith("text/", ignoreCase = true) ||
+            contentType.startsWith("application/json", ignoreCase = true)
         for (attempt in 1..2) {
             val builder = WebRequest.Builder(request.url)
                 .method(request.method)
                 .cacheMode(WebRequest.CACHE_MODE_NO_STORE)
             headers.forEach { (k, v) -> builder.addHeader(k, v) }
             request.body?.let { bytes ->
-                val buf = ByteBuffer.allocateDirect(bytes.size)
-                buf.put(bytes)
-                buf.flip()
-                builder.body(buf)
+                if (isTextBody) {
+                    builder.body(String(bytes, Charsets.UTF_8))
+                } else {
+                    val buf = ByteBuffer.allocateDirect(bytes.size)
+                    buf.put(bytes)
+                    buf.flip()
+                    builder.body(buf)
+                }
             }
             val webRequest = builder.build()
             val useAlt = if (attempt == 1) startPrivate else !startPrivate
