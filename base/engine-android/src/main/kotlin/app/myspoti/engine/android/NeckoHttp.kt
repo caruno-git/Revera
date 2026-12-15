@@ -67,9 +67,9 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
 
         val isMelody = request.url.contains("/melody/v1/msg/batch", ignoreCase = true)
         val attemptTimeouts = if (isMelody) {
-            longArrayOf(minOf(timeoutMs, 2_500L), minOf(timeoutMs, 3_500L))
+            longArrayOf(minOf(timeoutMs, 5_000L), minOf(timeoutMs, 5_000L))
         } else {
-            longArrayOf(minOf(timeoutMs, 2_500L), minOf(timeoutMs, 3_000L), minOf(timeoutMs, 6_000L))
+            longArrayOf(minOf(timeoutMs, 10_000L), minOf(timeoutMs, 10_000L))
         }
         val maxAttempts = attemptTimeouts.size
         var lastError: Throwable? = null
@@ -104,9 +104,6 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
                         val startFetch = Runnable {
                             if (!cont.isActive) return@Runnable
                             try {
-                                // Only reset Necko's network manager after BOTH pools (normal + private)
-                                // failed, meaning the underlying VPN/LTE HTTP/2 sockets are wedged.
-                                if (attempt == 3) GeckoRuntimeHolder.resetNetwork(app)
                                 val result = exec.fetch(webRequest, flags)
                                 resultRef = result
                                 result.accept(
