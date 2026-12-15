@@ -70,16 +70,17 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
             GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS
         }
 
-        // Mobile carrier NAT / VPN drops idle sockets (~45-55s between end-of-track requests).
-        // Use a short per-attempt timeout (6s) and retry once immediately with a fresh request/body
-        // so a dead socket never hangs for 30s and aborts auto-advance to the next track.
-        val attemptTimeoutMs = minOf(timeoutMs, 6_000L)
+        // Mobile carrier NAT / VPN drops idle sockets (~45-55s between end-of-track requests)
+        // and occasionally spikes to 4-7s. Use a 12s per-attempt timeout with 1 retry and
+        // CACHE_MODE_NO_STORE so a retry never blocks on Necko's disk-cache entry lock
+        // (seektables are already cached lock-free in RAM via seektableCache).
+        val attemptTimeoutMs = minOf(timeoutMs, 12_000L)
         var lastError: Throwable? = null
         var response: WebResponse? = null
         for (attempt in 1..2) {
             val builder = WebRequest.Builder(request.url)
                 .method(request.method)
-                .cacheMode(if (isSeektable) WebRequest.CACHE_MODE_DEFAULT else WebRequest.CACHE_MODE_NO_STORE)
+                .cacheMode(WebRequest.CACHE_MODE_NO_STORE)
             headers.forEach { (k, v) -> builder.addHeader(k, v) }
             request.body?.let { bytes ->
                 val buf = ByteBuffer.allocateDirect(bytes.size)
