@@ -61,6 +61,9 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
     val view: GeckoView
 
     @Volatile private var bridgePort: WebExtension.Port? = null
+    @Volatile private var bgPort: WebExtension.Port? = null
+    @Volatile private var extensionReady: Boolean = false
+    @Volatile private var pendingLoadUrl: String? = null
     private val pendingScripts = ConcurrentLinkedQueue<String>()
     private val nextEvalId = AtomicInteger(1)
     private val pendingValues = ConcurrentHashMap<Int, CompletableDeferred<String?>>()
@@ -152,9 +155,9 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
             }
         }
 
-        installBridgeExtension()
         session.open(runtime)
         view.setSession(session)
+        installBridgeExtension()
     }
 
     private fun installBridgeExtension() {
@@ -162,16 +165,49 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
             .ensureBuiltIn("resource://android/assets/gecko-bridge/", "revera-bridge@revera.app")
             .accept(
                 { ext ->
-                    if (ext == null) return@accept
+                    if (ext == null) {
+                        markExtensionReady()
+                        return@accept
+                    }
                     ext.setMessageDelegate(
                         object : WebExtension.MessageDelegate {
                             override fun onConnect(port: WebExtension.Port) {
-                                AppLog.d("gecko: revera-bridge port connected")
+                                AppLog.d("gecko: bg port connected")
+                                bgPort = port
+                                port.setDelegate(object : WebExtension.PortDelegate {
+                                    override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                                        val obj = message as? JSONObject ?: return
+                                        if (obj.optString("type") == "cookies_seeded") {
+                                            val count = obj.optInt("count", 0)
+                                            AppLog.d("gecko: migrated $count Spotify cookies from WebView")
+                                            if (count > 0) {
+                                                app.getSharedPreferences("gecko_migration", Context.MODE_PRIVATE)
+                                                    .edit().putBoolean("cookies_v1", true).apply()
+                                                main.post { session.loadUri("https://open.spotify.com/") }
+                                            }
+                                        }
+                                    }
+
+                                    override fun onDisconnect(port: WebExtension.Port) {
+                                        if (bgPort === port) bgPort = null
+                                    }
+                                })
+                                migrateLegacyCookiesIfNeeded(port)
+                            }
+                        },
+                        "revera_bridge",
+                    )
+                    session.webExtensionController.setMessageDelegate(
+                        ext,
+                        object : WebExtension.MessageDelegate {
+                            override fun onConnect(port: WebExtension.Port) {
+                                AppLog.d("gecko: content port connected")
                                 bridgePort = port
                                 port.setDelegate(object : WebExtension.PortDelegate {
                                     override fun onPortMessage(message: Any, port: WebExtension.Port) {
                                         val obj = message as? JSONObject ?: return
                                         when (obj.optString("type")) {
+                                            "debug" -> AppLog.d("gecko: ${obj.optString("msg")}")
                                             "host_msg" -> {
                                                 val payload = obj.optString("payload")
                                                 if (payload.isNotEmpty()) _messages.tryEmit(payload)
@@ -181,15 +217,6 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
                                                 val value = obj.optString("value", "null")
                                                 pendingValues.remove(id)?.complete(value)
                                             }
-                                            "cookies_seeded" -> {
-                                                val count = obj.optInt("count", 0)
-                                                AppLog.d("gecko: migrated $count Spotify cookies from WebView")
-                                                if (count > 0) {
-                                                    app.getSharedPreferences("gecko_migration", Context.MODE_PRIVATE)
-                                                        .edit().putBoolean("cookies_v1", true).apply()
-                                                    main.post { session.loadUri("https://open.spotify.com/") }
-                                                }
-                                            }
                                         }
                                     }
 
@@ -197,18 +224,28 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
                                         if (bridgePort === port) bridgePort = null
                                     }
                                 })
-                                migrateLegacyCookiesIfNeeded(port)
                                 flushPendingScripts()
                             }
                         },
-                        "revera_bridge",
+                        "revera_bridge_content",
                     )
                     AppLog.d("gecko: revera-bridge WebExtension ready")
+                    markExtensionReady()
                 },
                 { err ->
                     AppLog.d("gecko: revera-bridge install failed: ${err?.message}")
+                    markExtensionReady()
                 },
             )
+    }
+
+    private fun markExtensionReady() {
+        extensionReady = true
+        val url = pendingLoadUrl
+        if (url != null) {
+            pendingLoadUrl = null
+            main.post { session.loadUri(url) }
+        }
     }
 
     private fun migrateLegacyCookiesIfNeeded(port: WebExtension.Port) {
@@ -338,6 +375,10 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
     fun veil(on: Boolean) = main.post { view.alpha = if (on) 0f else 1f }
 
     fun load(url: String = "https://open.spotify.com/") {
+        if (!extensionReady) {
+            pendingLoadUrl = url
+            return
+        }
         main.post { session.loadUri(url) }
     }
 
@@ -345,7 +386,11 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
         main.post {
             _loginRequired.value = true
             _loginLoad.value = LoginLoad.LOADING
-            session.loadUri(loginUrl)
+            if (!extensionReady) {
+                pendingLoadUrl = loginUrl
+            } else {
+                session.loadUri(loginUrl)
+            }
         }
     }
 
