@@ -16,35 +16,56 @@ import org.mozilla.geckoview.WebRequest
 import org.mozilla.geckoview.WebResponse
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
  * The native playback engine's [Http] backed by Mozilla's **Necko** networking stack
- * ([GeckoWebExecutor] inside GeckoView), presenting Firefox/Gecko's native TLS, HTTP/2 and
- * HTTP/3 fingerprint instead of Chromium/Cronet or OkHttp.
+ * ([GeckoWebExecutor] inside GeckoView), presenting Firefox/Gecko's native TLS and HTTP/2
+ * fingerprint instead of Chromium/Cronet or OkHttp.
  */
 class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
+    private val seektableCache = ConcurrentHashMap<String, HttpResponse>()
+    private val seektableOrder = ConcurrentLinkedQueue<String>()
+    private val warmedOrigins = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile var status: String = "starting"
         private set
 
     private fun executor(): GeckoWebExecutor {
         return try {
-            GeckoRuntimeHolder.executor(app).also { status = "Necko (GeckoView)" }
+            GeckoRuntimeHolder.executor(app).also { exec ->
+                status = "Necko (GeckoView)"
+                prewarm(exec, "https://seektables.spotifycdn.com/")
+                prewarm(exec, "https://apresolve.spotify.com/")
+            }
         } catch (t: Throwable) {
             status = "unavailable: ${t.message ?: t.javaClass.simpleName}"
             throw IOException("Necko HTTP stack $status", t)
         }
     }
 
+    private fun prewarm(exec: GeckoWebExecutor, origin: String) {
+        if (!warmedOrigins.add(origin)) return
+        main.post { runCatching { exec.speculativeConnect(origin) } }
+    }
+
     override suspend fun request(request: HttpRequest): HttpResponse {
+        val isSeektable = request.method.equals("GET", true) && request.url.contains("seektables.spotifycdn.com")
+        if (isSeektable) {
+            seektableCache[request.url]?.let { return it }
+        }
+
         val exec = executor()
+        originOf(request.url)?.let { prewarm(exec, it) }
+
         val builder = WebRequest.Builder(request.url)
             .method(request.method)
-            .cacheMode(WebRequest.CACHE_MODE_NO_STORE)
+            .cacheMode(if (isSeektable) WebRequest.CACHE_MODE_DEFAULT else WebRequest.CACHE_MODE_NO_STORE)
 
         val headers = uploadHeaders(request)
         headers.forEach { (k, v) -> builder.addHeader(k, v) }
@@ -56,6 +77,12 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
             builder.body(buf)
         }
 
+        val fetchFlags = if (isCookieFreeHost(request.url)) {
+            GeckoWebExecutor.FETCH_FLAGS_NONE
+        } else {
+            GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS
+        }
+
         val webRequest = builder.build()
         val response = withTimeout(timeoutMs) {
             suspendCancellableCoroutine<WebResponse> { cont ->
@@ -64,7 +91,7 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
                 val startFetch = Runnable {
                     if (!cont.isActive) return@Runnable
                     try {
-                        val result = exec.fetch(webRequest, GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS)
+                        val result = exec.fetch(webRequest, fetchFlags)
                         resultRef = result
                         result.accept(
                             { resp ->
@@ -98,7 +125,27 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
         for ((k, v) in response.headers) {
             lowerHeaders[k.lowercase()] = v
         }
-        return HttpResponse(response.statusCode, lowerHeaders, bodyBytes)
+        val out = HttpResponse(response.statusCode, lowerHeaders, bodyBytes)
+        if (isSeektable && out.status == 200 && bodyBytes.isNotEmpty()) {
+            if (seektableCache.putIfAbsent(request.url, out) == null) {
+                seektableOrder.add(request.url)
+                while (seektableCache.size > 256) {
+                    seektableOrder.poll()?.let { seektableCache.remove(it) } ?: break
+                }
+            }
+        }
+        return out
+    }
+
+    private fun isCookieFreeHost(url: String): Boolean =
+        url.contains("spotifycdn.com", ignoreCase = true) ||
+            url.contains("apresolve.spotify.com", ignoreCase = true)
+
+    private fun originOf(url: String): String? {
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd <= 0) return null
+        val pathStart = url.indexOf('/', schemeEnd + 3)
+        return if (pathStart > 0) url.substring(0, pathStart + 1) else "$url/"
     }
 
     private fun uploadHeaders(r: HttpRequest): Map<String, String> {
