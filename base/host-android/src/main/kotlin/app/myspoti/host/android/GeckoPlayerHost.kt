@@ -70,7 +70,6 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
         val settings = GeckoSessionSettings.Builder()
             .usePrivateMode(false)
             .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
-            .userAgentOverride(FIREFOX_DESKTOP_UA)
             .build()
         session = GeckoSession(settings)
         view = GeckoView(app)
@@ -315,7 +314,7 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
 
     companion object {
         const val FIREFOX_DESKTOP_UA =
-            "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
+            "Mozilla/5.0 (X11; Linux x86_64; rv:148.0) Gecko/20100101 Firefox/148.0"
 
         private fun isLoginUrl(url: String): Boolean =
             url.contains("accounts.spotify.com", ignoreCase = true) ||

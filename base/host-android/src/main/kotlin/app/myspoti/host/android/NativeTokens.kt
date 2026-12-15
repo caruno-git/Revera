@@ -37,7 +37,7 @@ class NativeTokens(private val http: SpotifyHttp) : TokenSource {
             return EngineConfig(
                 appVersion = http.credentials().appVersion,
                 browserName = "Firefox",
-                browserVersion = "140.0",
+                browserVersion = "148.0",
                 os = "linux",
                 userAgent = GeckoPlayerHost.FIREFOX_DESKTOP_UA,
                 acceptLanguage = language,
