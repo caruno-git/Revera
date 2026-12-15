@@ -66,6 +66,7 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
     private val pendingValues = ConcurrentHashMap<Int, CompletableDeferred<String?>>()
     private var attachedContainer: ViewGroup? = null
     private var lastVisible: Boolean = false
+    @Volatile private var topUrl: String = ""
 
     init {
         val settings = GeckoSessionSettings.Builder()
@@ -83,6 +84,10 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
                 hasUserGesture: Boolean,
             ) {
                 val next = url.orEmpty()
+                // Ignore subframe/iframe location changes (reCAPTCHA, about:blank, analytics)
+                // so they never clobber the top-level Spotify URL before onPageStop.
+                if (!isTopLevelSpotifyUrl(next)) return
+                topUrl = next
                 _url.value = next
                 val login = isLoginUrl(next)
                 _loginRequired.value = login
@@ -105,7 +110,10 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
-                _url.value = url
+                if (url.isNotBlank() && url != "about:blank") {
+                    topUrl = url
+                    _url.value = url
+                }
                 val login = isLoginUrl(url)
                 _loginRequired.value = login
                 if (url.startsWith("https://open.spotify.com")) {
@@ -115,12 +123,14 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
-                val current = _url.value
+                val current = topUrl.ifBlank { _url.value }
                 if (isLoginUrl(current)) {
                     _loginLoad.value = if (success) LoginLoad.SHOWN else LoginLoad.FAILED
                     if (success) main.post { view.alpha = 1f }
                 } else if (success && current.startsWith("https://open.spotify.com")) {
+                    _loginRequired.value = false
                     _loginLoad.value = LoginLoad.NONE
+                    AppLog.d("gecko: open.spotify.com loaded -> injecting bridge ($current)")
                     onPageLoaded?.invoke()
                 }
             }
@@ -372,5 +382,9 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
         private fun isLoginUrl(url: String): Boolean =
             url.contains("accounts.spotify.com", ignoreCase = true) ||
                 url.contains("challenge.spotify.com", ignoreCase = true)
+
+        private fun isTopLevelSpotifyUrl(url: String): Boolean =
+            url.startsWith("https://open.spotify.com", ignoreCase = true) ||
+                isLoginUrl(url)
     }
 }
