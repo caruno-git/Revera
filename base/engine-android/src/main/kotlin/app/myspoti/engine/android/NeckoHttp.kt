@@ -9,7 +9,7 @@ import app.myspoti.engine.HttpResponse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoWebExecutor
 import org.mozilla.geckoview.WebRequest
@@ -31,27 +31,17 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
     private val main = Handler(Looper.getMainLooper())
     private val seektableCache = ConcurrentHashMap<String, HttpResponse>()
     private val seektableOrder = ConcurrentLinkedQueue<String>()
-    private val warmedOrigins = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile var status: String = "starting"
         private set
 
     private fun executor(): GeckoWebExecutor {
         return try {
-            GeckoRuntimeHolder.executor(app).also { exec ->
-                status = "Necko (GeckoView)"
-                prewarm(exec, "https://seektables.spotifycdn.com/")
-                prewarm(exec, "https://apresolve.spotify.com/")
-            }
+            GeckoRuntimeHolder.executor(app).also { status = "Necko (GeckoView)" }
         } catch (t: Throwable) {
             status = "unavailable: ${t.message ?: t.javaClass.simpleName}"
             throw IOException("Necko HTTP stack $status", t)
         }
-    }
-
-    private fun prewarm(exec: GeckoWebExecutor, origin: String) {
-        if (!warmedOrigins.add(origin)) return
-        main.post { runCatching { exec.speculativeConnect(origin) } }
     }
 
     override suspend fun request(request: HttpRequest): HttpResponse {
@@ -61,20 +51,17 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
         }
 
         val exec = executor()
-        originOf(request.url)?.let { prewarm(exec, it) }
-
         val headers = uploadHeaders(request)
-        val fetchFlags = if (isCookieFreeHost(request.url)) {
+        val primaryFlags = if (isCookieFreeHost(request.url)) {
             GeckoWebExecutor.FETCH_FLAGS_NONE
         } else {
             GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS
         }
+        // On retry, switch to an isolated private+anonymous partition so Necko is guaranteed
+        // to open a brand-new TCP/TLS socket instead of reusing a dead NAT/VPN connection.
+        val retryFlags = GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS or GeckoWebExecutor.FETCH_FLAGS_PRIVATE
 
-        // Mobile carrier NAT / VPN drops idle sockets (~45-55s between end-of-track requests)
-        // and occasionally spikes to 4-7s. Use a 12s per-attempt timeout with 1 retry and
-        // CACHE_MODE_NO_STORE so a retry never blocks on Necko's disk-cache entry lock
-        // (seektables are already cached lock-free in RAM via seektableCache).
-        val attemptTimeoutMs = minOf(timeoutMs, 12_000L)
+        val attemptTimeouts = longArrayOf(minOf(timeoutMs, 5_000L), minOf(timeoutMs, 10_000L))
         var lastError: Throwable? = null
         var response: WebResponse? = null
         for (attempt in 1..2) {
@@ -89,21 +76,23 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
                 builder.body(buf)
             }
             val webRequest = builder.build()
+            val flags = if (attempt == 1) primaryFlags else retryFlags
+            val attemptTimeoutMs = attemptTimeouts[attempt - 1]
             try {
-                response = withTimeout(attemptTimeoutMs) {
+                val resp = withTimeoutOrNull(attemptTimeoutMs) {
                     suspendCancellableCoroutine<WebResponse> { cont ->
                         var resultRef: GeckoResult<WebResponse>? = null
                         cont.invokeOnCancellation { main.post { runCatching { resultRef?.cancel() } } }
                         val startFetch = Runnable {
                             if (!cont.isActive) return@Runnable
                             try {
-                                val result = exec.fetch(webRequest, fetchFlags)
+                                val result = exec.fetch(webRequest, flags)
                                 resultRef = result
                                 result.accept(
-                                    { resp ->
+                                    { r ->
                                         if (!cont.isActive) return@accept
-                                        if (resp == null) cont.resumeWithException(IOException("Necko returned null response"))
-                                        else cont.resume(resp)
+                                        if (r == null) cont.resumeWithException(IOException("Necko returned null response"))
+                                        else cont.resume(r)
                                     },
                                     { err ->
                                         if (!cont.isActive) return@accept
@@ -123,9 +112,11 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
                         if (Looper.myLooper() == Looper.getMainLooper()) startFetch.run() else main.post(startFetch)
                     }
                 }
-                break
-            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                lastError = IOException("Necko timeout (${attemptTimeoutMs}ms, attempt $attempt)", e)
+                if (resp != null) {
+                    response = resp
+                    break
+                }
+                lastError = IOException("Necko timeout (${attemptTimeoutMs}ms, attempt $attempt)")
                 if (attempt == 2) throw lastError
             } catch (e: IOException) {
                 lastError = e
@@ -156,13 +147,6 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
     private fun isCookieFreeHost(url: String): Boolean =
         url.contains("spotifycdn.com", ignoreCase = true) ||
             url.contains("apresolve.spotify.com", ignoreCase = true)
-
-    private fun originOf(url: String): String? {
-        val schemeEnd = url.indexOf("://")
-        if (schemeEnd <= 0) return null
-        val pathStart = url.indexOf('/', schemeEnd + 3)
-        return if (pathStart > 0) url.substring(0, pathStart + 1) else "$url/"
-    }
 
     private fun uploadHeaders(r: HttpRequest): Map<String, String> {
         val h = r.headers.filterKeys { !it.equals("accept-encoding", true) }
