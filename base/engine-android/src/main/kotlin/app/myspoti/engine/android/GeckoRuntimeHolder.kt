@@ -25,11 +25,24 @@ object GeckoRuntimeHolder {
             instance?.let { return it }
             val app = context.applicationContext
             val debuggable = (app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-            val settings = GeckoRuntimeSettings.Builder()
+            val cfgFile = java.io.File(app.filesDir, "gecko-necko-config.yaml")
+            runCatching {
+                cfgFile.writeText(
+                    """
+                    prefs:
+                      network.http.http3.enable: false
+                      network.dns.disableIPv6: true
+                      network.http.max-persistent-connections-per-server: 12
+                      network.http.speculative-parallel-limit: 12
+                    """.trimIndent() + "\n",
+                )
+            }
+            val builder = GeckoRuntimeSettings.Builder()
                 .consoleOutput(debuggable)
                 .remoteDebuggingEnabled(debuggable)
                 .aboutConfigEnabled(debuggable)
-                .build()
+            if (cfgFile.isFile) builder.configFilePath(cfgFile.absolutePath)
+            val settings = builder.build()
             val rt = if (Looper.myLooper() == Looper.getMainLooper()) {
                 GeckoRuntime.create(app, settings)
             } else {

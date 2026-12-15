@@ -94,3 +94,8 @@
 # fields by name over JNI (OnnxTensor, TensorInfo, OnnxJavaType, OrtException...). Renamed by R8,
 # the first analysis aborted the process (native crash, dev 3135, the first minified build with it).
 -keep class ai.onnxruntime.** { *; }
+
+# GeckoView DebugConfig YAML loader (SnakeYAML reads Package.getName() in static init)
+-keep class org.yaml.snakeyaml.** { *; }
+-keep class org.mozilla.gecko.util.DebugConfig { *; }
+-keep class org.mozilla.gecko.util.DebugConfig$* { *; }
