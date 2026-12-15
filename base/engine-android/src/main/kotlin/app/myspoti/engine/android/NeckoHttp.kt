@@ -67,16 +67,17 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
 
         val isMelody = request.url.contains("/melody/v1/msg/batch", ignoreCase = true)
         val attemptTimeouts = if (isMelody) {
-            longArrayOf(minOf(timeoutMs, 3_000L), minOf(timeoutMs, 5_000L))
+            longArrayOf(minOf(timeoutMs, 3_000L), minOf(timeoutMs, 4_000L))
         } else {
-            longArrayOf(minOf(timeoutMs, 5_000L), minOf(timeoutMs, 12_000L))
+            longArrayOf(minOf(timeoutMs, 5_000L), minOf(timeoutMs, 6_000L), minOf(timeoutMs, 8_000L))
         }
+        val maxAttempts = attemptTimeouts.size
         var lastError: Throwable? = null
         var response: WebResponse? = null
         val contentType = headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value.orEmpty()
         val isTextBody = contentType.startsWith("text/", ignoreCase = true) ||
             contentType.startsWith("application/json", ignoreCase = true)
-        for (attempt in 1..2) {
+        for (attempt in 1..maxAttempts) {
             val builder = WebRequest.Builder(request.url)
                 .method(request.method)
                 .cacheMode(WebRequest.CACHE_MODE_NO_STORE)
@@ -92,7 +93,7 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
                 }
             }
             val webRequest = builder.build()
-            val useAlt = if (attempt == 1) startPrivate else !startPrivate
+            val useAlt = if (attempt % 2 == 1) startPrivate else !startPrivate
             val flags = if (useAlt) altFlags else baseFlags
             val attemptTimeoutMs = attemptTimeouts[attempt - 1]
             try {
@@ -103,6 +104,9 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
                         val startFetch = Runnable {
                             if (!cont.isActive) return@Runnable
                             try {
+                                // Only reset Necko's network manager after BOTH pools (normal + private)
+                                // failed, meaning the underlying VPN/LTE HTTP/2 sockets are wedged.
+                                if (attempt == 3) GeckoRuntimeHolder.resetNetwork(app)
                                 val result = exec.fetch(webRequest, flags)
                                 resultRef = result
                                 result.accept(
@@ -130,15 +134,15 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
                     }
                 }
                 if (resp != null) {
-                    if (attempt == 2) usePrivatePool[host] = useAlt
+                    if (attempt >= 2) usePrivatePool[host] = useAlt
                     response = resp
                     break
                 }
                 lastError = IOException("Necko timeout (${attemptTimeoutMs}ms, attempt $attempt)")
-                if (attempt == 2) throw lastError
+                if (attempt == maxAttempts) throw lastError
             } catch (e: IOException) {
                 lastError = e
-                if (attempt == 2) throw e
+                if (attempt == maxAttempts) throw e
             }
         }
         val finalResponse = response ?: throw (lastError ?: IOException("Necko fetch failed"))

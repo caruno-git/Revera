@@ -42,6 +42,10 @@ object GeckoRuntimeHolder {
                       network.http.keep-alive.timeout: 115
                       network.http.max-persistent-connections-per-server: 12
                       network.http.speculative-parallel-limit: 12
+                      network.http.http2.coalescing-enabled: false
+                      network.http.http2.ping-threshold: 15
+                      network.http.http2.ping-timeout: 5
+                      network.http.response.timeout: 15
                     """.trimIndent() + "\n",
                 )
             }
@@ -125,7 +129,7 @@ object GeckoRuntimeHolder {
      */
     fun resetNetwork(context: Context) {
         val now = System.currentTimeMillis()
-        if (now - lastNetResetAt < 5_000L) return
+        if (now - lastNetResetAt < 10_000L) return
         lastNetResetAt = now
         val app = context.applicationContext
         runCatching { GeckoThread.onResume() }
