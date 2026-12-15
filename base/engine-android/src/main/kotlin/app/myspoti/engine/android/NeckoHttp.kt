@@ -63,69 +63,84 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
         val exec = executor()
         originOf(request.url)?.let { prewarm(exec, it) }
 
-        val builder = WebRequest.Builder(request.url)
-            .method(request.method)
-            .cacheMode(if (isSeektable) WebRequest.CACHE_MODE_DEFAULT else WebRequest.CACHE_MODE_NO_STORE)
-
         val headers = uploadHeaders(request)
-        headers.forEach { (k, v) -> builder.addHeader(k, v) }
-
-        request.body?.let { bytes ->
-            val buf = ByteBuffer.allocateDirect(bytes.size)
-            buf.put(bytes)
-            buf.flip()
-            builder.body(buf)
-        }
-
         val fetchFlags = if (isCookieFreeHost(request.url)) {
             GeckoWebExecutor.FETCH_FLAGS_NONE
         } else {
             GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS
         }
 
-        val webRequest = builder.build()
-        val response = withTimeout(timeoutMs) {
-            suspendCancellableCoroutine<WebResponse> { cont ->
-                var resultRef: GeckoResult<WebResponse>? = null
-                cont.invokeOnCancellation { main.post { runCatching { resultRef?.cancel() } } }
-                val startFetch = Runnable {
-                    if (!cont.isActive) return@Runnable
-                    try {
-                        val result = exec.fetch(webRequest, fetchFlags)
-                        resultRef = result
-                        result.accept(
-                            { resp ->
-                                if (!cont.isActive) return@accept
-                                if (resp == null) cont.resumeWithException(IOException("Necko returned null response"))
-                                else cont.resume(resp)
-                            },
-                            { err ->
-                                if (!cont.isActive) return@accept
-                                cont.resumeWithException(
-                                    (err as? IOException) ?: IOException(err?.message ?: "Necko fetch failed", err),
+        // Mobile carrier NAT / VPN drops idle sockets (~45-55s between end-of-track requests).
+        // Use a short per-attempt timeout (6s) and retry once immediately with a fresh request/body
+        // so a dead socket never hangs for 30s and aborts auto-advance to the next track.
+        val attemptTimeoutMs = minOf(timeoutMs, 6_000L)
+        var lastError: Throwable? = null
+        var response: WebResponse? = null
+        for (attempt in 1..2) {
+            val builder = WebRequest.Builder(request.url)
+                .method(request.method)
+                .cacheMode(if (isSeektable) WebRequest.CACHE_MODE_DEFAULT else WebRequest.CACHE_MODE_NO_STORE)
+            headers.forEach { (k, v) -> builder.addHeader(k, v) }
+            request.body?.let { bytes ->
+                val buf = ByteBuffer.allocateDirect(bytes.size)
+                buf.put(bytes)
+                buf.flip()
+                builder.body(buf)
+            }
+            val webRequest = builder.build()
+            try {
+                response = withTimeout(attemptTimeoutMs) {
+                    suspendCancellableCoroutine<WebResponse> { cont ->
+                        var resultRef: GeckoResult<WebResponse>? = null
+                        cont.invokeOnCancellation { main.post { runCatching { resultRef?.cancel() } } }
+                        val startFetch = Runnable {
+                            if (!cont.isActive) return@Runnable
+                            try {
+                                val result = exec.fetch(webRequest, fetchFlags)
+                                resultRef = result
+                                result.accept(
+                                    { resp ->
+                                        if (!cont.isActive) return@accept
+                                        if (resp == null) cont.resumeWithException(IOException("Necko returned null response"))
+                                        else cont.resume(resp)
+                                    },
+                                    { err ->
+                                        if (!cont.isActive) return@accept
+                                        cont.resumeWithException(
+                                            (err as? IOException) ?: IOException(err?.message ?: "Necko fetch failed", err),
+                                        )
+                                    },
                                 )
-                            },
-                        )
-                    } catch (t: Throwable) {
-                        if (cont.isActive) {
-                            cont.resumeWithException(
-                                (t as? IOException) ?: IOException(t.message ?: "Necko fetch error", t),
-                            )
+                            } catch (t: Throwable) {
+                                if (cont.isActive) {
+                                    cont.resumeWithException(
+                                        (t as? IOException) ?: IOException(t.message ?: "Necko fetch error", t),
+                                    )
+                                }
+                            }
                         }
+                        if (Looper.myLooper() == Looper.getMainLooper()) startFetch.run() else main.post(startFetch)
                     }
                 }
-                if (Looper.myLooper() == Looper.getMainLooper()) startFetch.run() else main.post(startFetch)
+                break
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                lastError = IOException("Necko timeout (${attemptTimeoutMs}ms, attempt $attempt)", e)
+                if (attempt == 2) throw lastError
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt == 2) throw e
             }
         }
+        val finalResponse = response ?: throw (lastError ?: IOException("Necko fetch failed"))
 
         val bodyBytes = withContext(Dispatchers.IO) {
-            response.body?.use { it.readBytes() } ?: ByteArray(0)
+            finalResponse.body?.use { it.readBytes() } ?: ByteArray(0)
         }
-        val lowerHeaders = LinkedHashMap<String, String>(response.headers.size)
-        for ((k, v) in response.headers) {
+        val lowerHeaders = LinkedHashMap<String, String>(finalResponse.headers.size)
+        for ((k, v) in finalResponse.headers) {
             lowerHeaders[k.lowercase()] = v
         }
-        val out = HttpResponse(response.statusCode, lowerHeaders, bodyBytes)
+        val out = HttpResponse(finalResponse.statusCode, lowerHeaders, bodyBytes)
         if (isSeektable && out.status == 200 && bodyBytes.isNotEmpty()) {
             if (seektableCache.putIfAbsent(request.url, out) == null) {
                 seektableOrder.add(request.url)
