@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -170,6 +171,15 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
                                                 val value = obj.optString("value", "null")
                                                 pendingValues.remove(id)?.complete(value)
                                             }
+                                            "cookies_seeded" -> {
+                                                val count = obj.optInt("count", 0)
+                                                AppLog.d("gecko: migrated $count Spotify cookies from WebView")
+                                                if (count > 0) {
+                                                    app.getSharedPreferences("gecko_migration", Context.MODE_PRIVATE)
+                                                        .edit().putBoolean("cookies_v1", true).apply()
+                                                    main.post { session.loadUri("https://open.spotify.com/") }
+                                                }
+                                            }
                                         }
                                     }
 
@@ -177,6 +187,7 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
                                         if (bridgePort === port) bridgePort = null
                                     }
                                 })
+                                migrateLegacyCookiesIfNeeded(port)
                                 flushPendingScripts()
                             }
                         },
@@ -188,6 +199,48 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
                     AppLog.d("gecko: revera-bridge install failed: ${err?.message}")
                 },
             )
+    }
+
+    private fun migrateLegacyCookiesIfNeeded(port: WebExtension.Port) {
+        val prefs = app.getSharedPreferences("gecko_migration", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("cookies_v1", false)) return
+        val raw = runCatching {
+            val cm = android.webkit.CookieManager.getInstance()
+            listOf("https://open.spotify.com", "https://accounts.spotify.com")
+                .mapNotNull { cm.getCookie(it) }
+                .joinToString("; ")
+        }.getOrNull().orEmpty()
+        if (raw.isBlank()) {
+            prefs.edit().putBoolean("cookies_v1", true).apply()
+            return
+        }
+        val wanted = setOf("sp_dc", "sp_key", "sp_t", "sp_landing", "sp_m")
+        val seen = LinkedHashMap<String, String>()
+        for (part in raw.split(';')) {
+            val idx = part.indexOf('=')
+            if (idx <= 0) continue
+            val name = part.substring(0, idx).trim()
+            val value = part.substring(idx + 1).trim()
+            if (name in wanted && value.isNotEmpty()) seen[name] = value
+        }
+        if ("sp_dc" !in seen) {
+            prefs.edit().putBoolean("cookies_v1", true).apply()
+            return
+        }
+        val arr = JSONArray()
+        for ((name, value) in seen) {
+            arr.put(
+                JSONObject()
+                    .put("name", name)
+                    .put("value", value)
+                    .put("domain", ".spotify.com")
+                    .put("path", "/")
+                    .put("url", "https://open.spotify.com/"),
+            )
+        }
+        runCatching {
+            port.postMessage(JSONObject().put("type", "seed_cookies").put("cookies", arr))
+        }
     }
 
     private fun flushPendingScripts() {
