@@ -111,7 +111,10 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
                                 resultRef = result
                                 result.accept(
                                     { r ->
-                                        if (!cont.isActive) return@accept
+                                        if (!cont.isActive) {
+                                            runCatching { r?.body?.close() }
+                                            return@accept
+                                        }
                                         if (r == null) cont.resumeWithException(IOException("Necko returned null response"))
                                         else cont.resume(r)
                                     },

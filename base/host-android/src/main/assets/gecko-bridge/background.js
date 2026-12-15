@@ -49,7 +49,7 @@ if (browser.webRequest && browser.webRequest.onHeadersReceived) {
     },
     {
       urls: ["https://*.spotify.com/*", "https://*.spotifycdn.com/*", "https://*.scdn.co/*"],
-      types: ["xmlhttprequest", "image", "other"]
+      types: ["xmlhttprequest"]
     },
     ["blocking", "responseHeaders"]
   );
