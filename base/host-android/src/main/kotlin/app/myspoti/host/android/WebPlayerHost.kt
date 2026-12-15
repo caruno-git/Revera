@@ -576,11 +576,10 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     }
 
     /**
-     * Where Spotify sends "/" for this account's language (`…/intl-fr/`), loaded directly: the
-     * redirect cost a whole navigation, about 0.5 s, on every start and reload (measured on the
-     * test phone). Learnt from the last load; a language where "/" is final keeps [PLAYER_URL].
+     * Load the lightweight `/preferences` route directly instead of the heavy home page
+     * (~260 DOM nodes vs ~7000 nodes and ~190 images). The bridge parks here anyway.
      */
-    private fun playerRoot(): String = roots.getString(ROOT_KEY, null)?.takeIf { PLAYER_ROOT.matches(it) } ?: PLAYER_URL
+    private fun playerRoot(): String = "https://open.spotify.com/preferences"
 
     /** The player's own URL, not the page's current one: the bridge parks the page on an empty route. */
     fun reload() = main.post {
@@ -997,9 +996,9 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     }
 
     private fun applyAwake() {
-        // GeckoSession runs in its own content process and does not need Chromium WebView renderer policy hacks.
-        val awake = useful || android.os.SystemClock.uptimeMillis() < awakeUntil
-        gecko.session.setActive(awake)
+        // Keep the GeckoSession active at all times: calling setActive(false) suspends the
+        // content tab and causes bridge RPCs (queue.skipTo, library.contains, gql.query) to time out.
+        gecko.session.setActive(true)
     }
 
     /** Frees the page (data saver, low memory). [load] brings it back. */

@@ -65,7 +65,7 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
         val altFlags = GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS or GeckoWebExecutor.FETCH_FLAGS_PRIVATE
         val startPrivate = usePrivatePool[host] == true
 
-        val attemptTimeouts = longArrayOf(minOf(timeoutMs, 3_500L), minOf(timeoutMs, 10_000L))
+        val attemptTimeouts = longArrayOf(minOf(timeoutMs, 5_000L), minOf(timeoutMs, 12_000L))
         var lastError: Throwable? = null
         var response: WebResponse? = null
         for (attempt in 1..2) {
@@ -91,7 +91,6 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
                         val startFetch = Runnable {
                             if (!cont.isActive) return@Runnable
                             try {
-                                if (attempt == 2) GeckoRuntimeHolder.resetNetwork(app)
                                 val result = exec.fetch(webRequest, flags)
                                 resultRef = result
                                 result.accept(

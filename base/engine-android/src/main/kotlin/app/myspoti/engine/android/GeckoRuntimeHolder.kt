@@ -37,6 +37,9 @@ object GeckoRuntimeHolder {
                     prefs:
                       network.http.http3.enable: false
                       network.dns.disableIPv6: true
+                      network.dns.cacheEntries: 800
+                      network.dns.cacheExpiration: 3600
+                      network.http.keep-alive.timeout: 115
                       network.http.max-persistent-connections-per-server: 12
                       network.http.speculative-parallel-limit: 12
                     """.trimIndent() + "\n",

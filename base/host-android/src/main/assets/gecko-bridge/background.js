@@ -53,6 +53,23 @@ if (browser.webRequest && browser.webRequest.onHeadersReceived) {
     },
     ["blocking", "responseHeaders"]
   );
+  // Listener 3: drop non-essential visual/beacon assets inside the hidden open.spotify.com
+  // player tab only (never touches accounts.spotify.com login or NeckoHttp tabId=-1 requests).
+  if (browser.webRequest.onBeforeRequest) {
+    browser.webRequest.onBeforeRequest.addListener(
+      (details) => {
+        if (details.tabId < 0) return {};
+        const doc = details.documentUrl || details.originUrl || "";
+        if (!doc.startsWith("https://open.spotify.com/")) return {};
+        return { cancel: true };
+      },
+      {
+        urls: ["https://*.scdn.co/*", "https://*.spotifycdn.com/*", "https://*.spotify.com/*"],
+        types: ["image", "font", "beacon"]
+      },
+      ["blocking"]
+    );
+  }
 }
 
 async function seedCookies(cookies) {

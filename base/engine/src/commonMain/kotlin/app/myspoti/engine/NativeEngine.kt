@@ -793,18 +793,19 @@ class NativeEngine(
             val media = resolver.cached(file.fileId)
                 ?: pending?.await()?.takeIf(resolver::isFresh)?.also(resolver::remember)
                 ?: resolver.resolve(track, file)
-            val playback = Playback(state.id, track, file, media, position, paused, reasonStart, t0, env.nowMs() - t0)
+            val startPos = if (media.durationMs > 0 && position >= media.durationMs - 1_500L) 0L else position.coerceAtLeast(0L)
+            val playback = Playback(state.id, track, file, media, startPos, paused, reasonStart, t0, env.nowMs() - t0)
             current = playback
-            publishNow(playback, position, false, buffering = !paused)
+            publishNow(playback, startPos, false, buffering = !paused)
             applySpeedFor(track.metadata.uri, track.contentType)
-            player.load(media, position, !paused, licences.channel())
+            player.load(media, startPos, !paused, licences.channel())
             playback
         } finally {
             pending?.cancel()
             if (acknowledgeAtMs != null) ackCommand(acknowledgeAtMs)
             finalizeOutgoing(outgoing, state.id)
         }
-        putState(p, "before_track_load", position, previousPosition, speed = 0)
+        putState(p, "before_track_load", p.startPosition, previousPosition, speed = 0)
         melody(listOf(Bodies.melodyMessage("jssdk_playback_start", Reports.playbackStart(p, sessionId))), "harmony:${config.sdkVersion}")
         timeline.opened(p, volume)
     }
