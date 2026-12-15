@@ -31,6 +31,10 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
     private val main = Handler(Looper.getMainLooper())
     private val seektableCache = ConcurrentHashMap<String, HttpResponse>()
     private val seektableOrder = ConcurrentLinkedQueue<String>()
+    // Tracks hosts whose primary Necko HTTP/2 pool has a dead/stalled socket; flips to the
+    // alternate isolated pool so subsequent requests go straight to the healthy socket (~250ms)
+    // instead of hitting the same dead HTTP/2 connection repeatedly.
+    private val usePrivatePool = ConcurrentHashMap<String, Boolean>()
 
     @Volatile var status: String = "starting"
         private set
@@ -52,16 +56,16 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
 
         val exec = executor()
         val headers = uploadHeaders(request)
-        val primaryFlags = if (isCookieFreeHost(request.url)) {
+        val host = hostOf(request.url)
+        val baseFlags = if (isCookieFreeHost(request.url)) {
             GeckoWebExecutor.FETCH_FLAGS_NONE
         } else {
             GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS
         }
-        // On retry, switch to an isolated private+anonymous partition so Necko is guaranteed
-        // to open a brand-new TCP/TLS socket instead of reusing a dead NAT/VPN connection.
-        val retryFlags = GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS or GeckoWebExecutor.FETCH_FLAGS_PRIVATE
+        val altFlags = GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS or GeckoWebExecutor.FETCH_FLAGS_PRIVATE
+        val startPrivate = usePrivatePool[host] == true
 
-        val attemptTimeouts = longArrayOf(minOf(timeoutMs, 5_000L), minOf(timeoutMs, 10_000L))
+        val attemptTimeouts = longArrayOf(minOf(timeoutMs, 3_500L), minOf(timeoutMs, 10_000L))
         var lastError: Throwable? = null
         var response: WebResponse? = null
         for (attempt in 1..2) {
@@ -76,7 +80,8 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
                 builder.body(buf)
             }
             val webRequest = builder.build()
-            val flags = if (attempt == 1) primaryFlags else retryFlags
+            val useAlt = if (attempt == 1) startPrivate else !startPrivate
+            val flags = if (useAlt) altFlags else baseFlags
             val attemptTimeoutMs = attemptTimeouts[attempt - 1]
             try {
                 val resp = withTimeoutOrNull(attemptTimeoutMs) {
@@ -86,7 +91,7 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
                         val startFetch = Runnable {
                             if (!cont.isActive) return@Runnable
                             try {
-                                GeckoRuntimeHolder.ensureAwake(app)
+                                if (attempt == 2) GeckoRuntimeHolder.ensureAwake(app)
                                 val result = exec.fetch(webRequest, flags)
                                 resultRef = result
                                 result.accept(
@@ -114,6 +119,7 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
                     }
                 }
                 if (resp != null) {
+                    if (attempt == 2) usePrivatePool[host] = useAlt
                     response = resp
                     break
                 }
@@ -143,6 +149,12 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
             }
         }
         return out
+    }
+
+    private fun hostOf(url: String): String {
+        val start = url.indexOf("://").let { if (it < 0) 0 else it + 3 }
+        val end = url.indexOf('/', start).let { if (it < 0) url.length else it }
+        return url.substring(start, end).lowercase()
     }
 
     private fun isCookieFreeHost(url: String): Boolean =
