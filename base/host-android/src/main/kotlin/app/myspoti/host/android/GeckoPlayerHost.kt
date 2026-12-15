@@ -156,6 +156,7 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
                     ext.setMessageDelegate(
                         object : WebExtension.MessageDelegate {
                             override fun onConnect(port: WebExtension.Port) {
+                                AppLog.d("gecko: revera-bridge port connected")
                                 bridgePort = port
                                 port.setDelegate(object : WebExtension.PortDelegate {
                                     override fun onPortMessage(message: Any, port: WebExtension.Port) {

@@ -56,4 +56,6 @@
       window.dispatchEvent(new CustomEvent(HOST_EVENT, { detail: { script: msg.script, reqId: msg.reqId } }));
     }
   });
+
+  browser.runtime.sendMessage({ type: "content_ready", url: location.href }).catch(() => {});
 })();
