@@ -1,9 +1,14 @@
 package app.myspoti.engine.android
 
+import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import org.mozilla.gecko.GeckoNetworkManager
+import org.mozilla.gecko.GeckoThread
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoWebExecutor
@@ -44,14 +49,14 @@ object GeckoRuntimeHolder {
             if (cfgFile.isFile) builder.configFilePath(cfgFile.absolutePath)
             val settings = builder.build()
             val rt = if (Looper.myLooper() == Looper.getMainLooper()) {
-                GeckoRuntime.create(app, settings)
+                GeckoRuntime.create(app, settings).also { keepNeckoAliveInBackground(app) }
             } else {
                 var created: GeckoRuntime? = null
                 var err: Throwable? = null
                 val latch = CountDownLatch(1)
                 Handler(Looper.getMainLooper()).post {
                     try {
-                        created = GeckoRuntime.create(app, settings)
+                        created = GeckoRuntime.create(app, settings).also { keepNeckoAliveInBackground(app) }
                     } catch (t: Throwable) {
                         err = t
                     } finally {
@@ -67,6 +72,45 @@ object GeckoRuntimeHolder {
             instance = rt
             return rt
         }
+    }
+
+    /**
+     * GeckoRuntime registers a ProcessLifecycleOwner observer that calls
+     * `GeckoNetworkManager.stop()` + `GeckoThread.onPause()` 700ms after the last Activity
+     * pauses/stops (screen lock or switching apps). For a music player, that freezes Necko HTTP
+     * requests (`POST melody`, `PUT state`, `storage-resolve`, `seektables`) at the end of a track.
+     *
+     * Listen to ActivityLifecycleCallbacks and resume GeckoThread + GeckoNetworkManager right
+     * after ProcessLifecycleOwner's 700ms timeout, and also expose [ensureAwake] for [NeckoHttp].
+     */
+    private fun keepNeckoAliveInBackground(app: Context) {
+        val application = app.applicationContext as? Application ?: return
+        val main = Handler(Looper.getMainLooper())
+        val wake = Runnable { ensureAwake(app) }
+        application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityPaused(activity: Activity) {
+                main.postDelayed(wake, 150L)
+                main.postDelayed(wake, 850L)
+            }
+
+            override fun onActivityStopped(activity: Activity) {
+                main.postDelayed(wake, 150L)
+                main.postDelayed(wake, 850L)
+            }
+
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
+    }
+
+    /** Ensures GeckoThread and GeckoNetworkManager are running (safe/idempotent on main thread). */
+    fun ensureAwake(context: Context) {
+        val app = context.applicationContext
+        runCatching { GeckoThread.onResume() }
+        runCatching { GeckoNetworkManager.getInstance().start(app) }
     }
 
     /** Shared Mozilla Necko HTTP/2 + HTTP/3 + QUIC executor backed by [runtime]. */

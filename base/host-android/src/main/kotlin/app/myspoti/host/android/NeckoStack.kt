@@ -16,6 +16,7 @@ import java.util.concurrent.Executors
  */
 internal object NeckoStack {
     @Volatile private var executor: GeckoWebExecutor? = null
+    @Volatile private var appContext: Context? = null
     @Volatile private var started = false
 
     @Volatile var status: String = "not started"
@@ -31,6 +32,7 @@ internal object NeckoStack {
         started = true
         status = "starting"
         val app = context.applicationContext
+        appContext = app
         io.execute {
             runCatching {
                 executor = GeckoRuntimeHolder.executor(app)
@@ -69,6 +71,7 @@ internal object NeckoStack {
             val req = builder.build()
             main.post {
                 runCatching {
+                    appContext?.let { GeckoRuntimeHolder.ensureAwake(it) }
                     exec.fetch(req, GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS).accept(
                         { resp ->
                             if (resp == null) {
