@@ -22,6 +22,9 @@ import kotlinx.coroutines.launch
 class MyspotiApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        // GeckoView runs content (:tab*) and GPU (:gpu) services in child processes;
+        // never bootstrap the app runtime, GeckoRuntime, or caches outside the main process.
+        if (getProcessName() != packageName) return
         // A crash or a freeze of the last run, back in this run's diagnostic report.
         app.myspoti.host.android.LastExit.install(this)
         app.myspoti.power.EnergySettings.init(this)
