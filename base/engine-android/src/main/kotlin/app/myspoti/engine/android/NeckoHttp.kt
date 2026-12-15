@@ -67,9 +67,9 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
 
         val isMelody = request.url.contains("/melody/v1/msg/batch", ignoreCase = true)
         val attemptTimeouts = if (isMelody) {
-            longArrayOf(minOf(timeoutMs, 3_000L), minOf(timeoutMs, 4_000L))
+            longArrayOf(minOf(timeoutMs, 2_500L), minOf(timeoutMs, 3_500L))
         } else {
-            longArrayOf(minOf(timeoutMs, 5_000L), minOf(timeoutMs, 6_000L), minOf(timeoutMs, 8_000L))
+            longArrayOf(minOf(timeoutMs, 2_500L), minOf(timeoutMs, 3_000L), minOf(timeoutMs, 6_000L))
         }
         val maxAttempts = attemptTimeouts.size
         var lastError: Throwable? = null
