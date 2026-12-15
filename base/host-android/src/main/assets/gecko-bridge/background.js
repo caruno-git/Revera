@@ -1,29 +1,36 @@
 // Background script:
-// 1. Strips Spotify CSP on main/sub frames so the MAIN-world bridge & eval run cleanly.
-// 2. Patches Access-Control-Allow-Headers on Spotify / SpotifyCDN responses to allow
-//    'user-agent' (works around GeckoView desktop-mode CORS preflight rejection).
+// 1. Strips Spotify CSP on main/sub frames ONLY (zero overhead on scripts/styles/API).
+// 2. Patches Access-Control-Allow-Headers on CORS preflight OPTIONS responses for
+//    *.spotify.com, *.spotifycdn.com, and *.scdn.co to allow 'user-agent'.
 // 3. Seeds migrated Spotify cookies via browser.cookies.set on first GeckoView boot.
 
 let nativePort = null;
 let reconnectTimer = null;
 
 if (browser.webRequest && browser.webRequest.onHeadersReceived) {
+  // Listener 1: strip CSP only on HTML documents (1-2 requests per load).
   browser.webRequest.onHeadersReceived.addListener(
     (details) => {
       if (!details.responseHeaders) return {};
-      const isFrame = details.type === "main_frame" || details.type === "sub_frame";
+      const out = details.responseHeaders.filter((h) => {
+        const lower = (h.name || "").toLowerCase();
+        return lower !== "content-security-policy" && lower !== "content-security-policy-report-only";
+      });
+      return { responseHeaders: out };
+    },
+    { urls: ["https://*.spotify.com/*"], types: ["main_frame", "sub_frame"] },
+    ["blocking", "responseHeaders"]
+  );
+
+  // Listener 2: patch CORS preflight OPTIONS responses only (never blocks normal GET/POST/JS/CSS).
+  browser.webRequest.onHeadersReceived.addListener(
+    (details) => {
+      if (details.method !== "OPTIONS" || !details.responseHeaders) return {};
       let hasAcah = false;
-      let hasAcao = false;
       const out = [];
       for (const h of details.responseHeaders) {
         const lower = (h.name || "").toLowerCase();
-        if (isFrame && (lower === "content-security-policy" || lower === "content-security-policy-report-only")) {
-          continue;
-        }
-        if (lower === "access-control-allow-origin") {
-          hasAcao = true;
-          out.push(h);
-        } else if (lower === "access-control-allow-headers") {
+        if (lower === "access-control-allow-headers") {
           hasAcah = true;
           const val = h.value || "";
           if (val !== "*" && !/\buser-agent\b/i.test(val)) {
@@ -35,12 +42,15 @@ if (browser.webRequest && browser.webRequest.onHeadersReceived) {
           out.push(h);
         }
       }
-      if (!hasAcah && (hasAcao || details.method === "OPTIONS")) {
+      if (!hasAcah) {
         out.push({ name: "Access-Control-Allow-Headers", value: "user-agent" });
       }
       return { responseHeaders: out };
     },
-    { urls: ["https://*.spotify.com/*", "https://*.spotifycdn.com/*"] },
+    {
+      urls: ["https://*.spotify.com/*", "https://*.spotifycdn.com/*", "https://*.scdn.co/*"],
+      types: ["xmlhttprequest", "image", "other"]
+    },
     ["blocking", "responseHeaders"]
   );
 }
