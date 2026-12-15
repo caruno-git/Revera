@@ -59,7 +59,8 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
 
     fun install() {
         NetworkReport.logOnce(view.context.applicationContext)
-        // Before Android 14: Cronet from Play services, ready before any refusal needs it.
+        // Prepare Mozilla Necko network stack (GeckoWebExecutor) alongside Cronet fallback.
+        NeckoStack.prepare(view.context)
         CronetStack.prepare(view.context)
         channel = view.exposeToPlayer("MyspotiNet", ::onMessage)
         val documentStart = androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)
@@ -280,8 +281,14 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
             return
         }
         if (route == RelayRoute.CRONET) {
-            CronetStack.fetch(url, method, headers, sent) { code, heads, text, protocol, error ->
-                done(if (error == null) Answer(code, heads, text, protocol, null, null) else null, error)
+            if (NeckoStack.available) {
+                NeckoStack.fetch(url, method, headers, sent) { code, heads, text, protocol, error ->
+                    done(if (error == null) Answer(code, heads, text, protocol, null, null) else null, error)
+                }
+            } else {
+                CronetStack.fetch(url, method, headers, sent) { code, heads, text, protocol, error ->
+                    done(if (error == null) Answer(code, heads, text, protocol, null, null) else null, error)
+                }
             }
             return
         }
@@ -559,6 +566,7 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
          */
         private val ROUTES = RelayRoutes {
             when {
+                NeckoStack.available -> RelayRoute.CRONET
                 android.os.Build.VERSION.SDK_INT >= 34 -> RelayRoute.HTTP_ENGINE
                 CronetStack.available -> RelayRoute.CRONET
                 else -> null

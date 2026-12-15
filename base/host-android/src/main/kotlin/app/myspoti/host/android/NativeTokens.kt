@@ -28,26 +28,20 @@ class NativeTokens(private val http: SpotifyHttp) : TokenSource {
 
     companion object {
         /**
-         * The engine's browser identity, the one this install already shows Spotify: the WebView's
-         * Chrome user agent and client hints ([Fingerprint], as the relay sends them) and the page's
-         * `clientVersion`. A Chrome identity also matches what the Chromium HTTP stack looks like on
-         * the wire, where a Firefox user agent would not.
+         * The engine's browser identity: aligned with Mozilla GeckoView + Necko (Firefox 140
+         * desktop on Linux, empty Chrome `sec-ch-ua` client hints) so the TLS/HTTP2/HTTP3
+         * fingerprint and HTTP headers match 100% on the wire.
          */
         suspend fun config(http: SpotifyHttp): EngineConfig {
-            val f = MyspotiRuntime.host.fingerprint
             val language = Fingerprint.acceptLanguage(android.os.LocaleList.getDefault().toLanguageTags().split(','))
             return EngineConfig(
                 appVersion = http.credentials().appVersion,
-                browserName = "Chrome",
-                browserVersion = "${f.major}.0.0.0",
+                browserName = "Firefox",
+                browserVersion = "140.0",
                 os = "linux",
-                userAgent = f.userAgent,
+                userAgent = GeckoPlayerHost.FIREFOX_DESKTOP_UA,
                 acceptLanguage = language,
-                clientHints = linkedMapOf(
-                    "sec-ch-ua" to f.secChUa,
-                    "sec-ch-ua-mobile" to "?0",
-                    "sec-ch-ua-platform" to "\"Linux\"",
-                ),
+                clientHints = emptyMap(),
             )
         }
     }

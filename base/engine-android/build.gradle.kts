@@ -31,6 +31,7 @@ dependencies {
     implementation(libs.media3.exoplayer)
     implementation(libs.okhttp)
     implementation(libs.play.services.cronet)
+    api(libs.geckoview)
     implementation(libs.coroutines.core)
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     testImplementation("junit:junit:4.13.2")

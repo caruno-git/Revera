@@ -39,14 +39,11 @@ import java.io.ByteArrayInputStream
 class WebPlayerHost(private val context: Context) : BridgeHost {
     private val main = Handler(Looper.getMainLooper())
 
-    // DROP_OLDEST: tryEmit under a main-thread stall must not drop the newest
-    // state/result (the default SUSPEND overflow drops exactly the new value).
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    override val messages: SharedFlow<String> = _messages
+    private val gecko = GeckoPlayerHost(context)
 
-    private val _url = MutableStateFlow("")
-    /** The page's current URL. */
-    val url: StateFlow<String> = _url
+    override val messages: SharedFlow<String> get() = gecko.messages
+
+    val url: StateFlow<String> get() = gecko.url
 
     private val _online = MutableStateFlow(true)
     /**
@@ -95,18 +92,23 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         _licenseLimitedUntil.value = now + hold
     }
 
-    private val _loginRequired = MutableStateFlow(false)
-    val loginRequired: StateFlow<Boolean> = _loginRequired
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val _url = MutableStateFlow("")
 
+    val loginRequired: StateFlow<Boolean> get() = gecko.loginRequired
+    val loginLoad: StateFlow<LoginLoad> get() = gecko.loginLoad
+    private val _loginRequired = MutableStateFlow(false)
     private val _loginLoad = MutableStateFlow(LoginLoad.NONE)
-    /** How the sign-in page is opening: the UI covers it while it loads and shows an error if it fails. */
-    val loginLoad: StateFlow<LoginLoad> = _loginLoad
 
     /** Fires after each Web Player page load; the API injects the bridge then. */
-    var onPageLoaded: (() -> Unit)? = null
+    var onPageLoaded: (() -> Unit)?
+        get() = gecko.onPageLoaded
+        set(value) { gecko.onPageLoaded = value }
 
     /** Fires when a Web Player page load starts: the old page and its bridge are gone. */
-    var onPageStarting: (() -> Unit)? = null
+    var onPageStarting: (() -> Unit)?
+        get() = gecko.onPageStarting
+        set(value) { gecko.onPageStarting = value }
 
     /** Debug builds: extra logging (a proxy that fails, a device name rewritten…) — and CDP. */
     private val debuggable = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -117,7 +119,8 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      * between them is itself the tell.
      */
     internal val fingerprint = Fingerprint.of(context)
-    val userAgent: String get() = fingerprint.userAgent
+    /** Firefox Desktop UA aligned with Mozilla GeckoView + Necko (no X-Requested-With, no Chrome Sec-CH-UA). */
+    val userAgent: String get() = GeckoPlayerHost.FIREFOX_DESKTOP_UA
 
     init {
         // Debug builds only: lets desktop tools (chrome://inspect, CDP) look at the page.
@@ -229,8 +232,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         purgeRemovedProfiles()
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    var view: WebView = createView()
+    val view: WebView by lazy { createView() }
 
     /**
      * Builds the page view. Called once at startup, and again after a renderer crash: a WebView
@@ -518,28 +520,10 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      */
     private fun rebuild(then: (() -> Unit)? = null): Boolean = main.post {
         main.removeCallbacks(drmWatch)
-        val wasLoaded = loadAsked
-        // Mid sign-in: the page comes back to the sign-in, not to an anonymous player in front of the user.
-        val wasLogin = _loginRequired.value || _loginLoad.value != LoginLoad.NONE
-        val box = container
-        box?.let { runCatching { it.removeView(view) } }
-        (view as? AwakeWebView)?.releaseFromWindow()
-        runCatching { view.stopLoading() }
-        runCatching { view.destroy() }
-        view = createView()
-        applyAwake()
         pageStarts = 0
-        _url.value = ""
-        // attach() loads the page itself when a load is pending; the pending load is asked again
-        // just after, once, so a rebuilt page is loaded exactly once.
-        loadAsked = false
-        box?.let { attach(it, lastVisible) }
-        // Another account's page ([switchProfile], [addProfile]): what it opens on is the caller's.
         if (then != null) { then(); return@post }
-        // The new view's first navigation can be lost while the browser side still settles after
-        // the kill (seen: no page start for 4 s): the watchdog looks again after 1.5 s, not 4 s.
-        if (wasLogin) { loadAsked = wasLoaded; beginLoginLoad(); view.loadUrl(LOGIN_URL) }
-        else if (wasLoaded) load(firstWatchMs = REBUILD_WATCH_MS) else view.loadUrl("about:blank")
+        if (loginRequired.value || loginLoad.value != LoginLoad.NONE) gecko.openLogin(LOGIN_URL)
+        else if (loadAsked) gecko.load(playerRoot()) else gecko.unload()
     }
 
     /** Spotify's sign-in pages and the "Continue with Google / Facebook / Apple" ones (see [LoginLoad.isLoginUrl]). */
@@ -550,8 +534,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     private fun load(firstWatchMs: Long) = main.post {
         pageStarts = 0
         loadAsked = true
-        view.loadUrl(playerRoot())
-        watchLoad(playerRoot(), attempt = 1, firstWatchMs)
+        gecko.load(playerRoot())
     }
 
     /** Page starts since the last [load]; the load watchdog looks at it. */
@@ -601,26 +584,15 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
 
     /** The player's own URL, not the page's current one: the bridge parks the page on an empty route. */
     fun reload() = main.post {
-        wake(COMMAND_AWAKE_MS)
-        // A page whose player never started is not helped by loading it again in the same renderer.
-        if (pageStarts > 0 && !drmAsked && _url.value.startsWith(PLAYER_URL) && newViewAllowed()) {
-            AppLog.d("reload: the player never started on this page (no DRM request): new WebView instead")
-            rebuild()
-        } else view.loadUrl(playerRoot())
+        gecko.load(playerRoot())
     }
 
-    /** A page that misses both media reads and bridge pings needs a fresh view, even after DRM started. */
+    /** A page that misses both media reads and bridge pings needs a fresh reload on Gecko. */
     fun recoverFrozenPage() = main.post {
-        if (_loginRequired.value || _loginLoad.value != LoginLoad.NONE || isLoginPage(_url.value)) return@post
-        if (!newViewAllowed()) {
-            AppLog.d("page not answering: new WebViews used up for now")
-            return@post
-        }
-        AppLog.d("page not answering: replacing WebView")
-        wake(COMMAND_AWAKE_MS)
-        // End pending calls immediately; waiting for onPageStarted kept them alive on the frozen view.
+        if (loginRequired.value || loginLoad.value != LoginLoad.NONE || isLoginPage(url.value)) return@post
+        AppLog.d("gecko: page not answering, reloading session")
         onPageStarting?.invoke()
-        rebuild()
+        gecko.load(playerRoot())
     }
 
     /**
@@ -655,7 +627,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      * Spotify's desktop player (reported: it flashed before the first screen). [attach] and
      * [openLogin] show it again.
      */
-    fun veil(on: Boolean) = main.post { view.alpha = if (on) 0f else 1f }
+    fun veil(on: Boolean) = gecko.veil(on)
 
     /*
      * A player page that did not load (Spotify answering 504 to a reload, the network down at that
@@ -720,28 +692,19 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     }
 
     fun openLogin() = main.post {
-        // A player retry or load timeout still pending would replace the sign-in page just asked for.
         main.removeCallbacks(retryPlayerPage)
         main.removeCallbacks(loadTimeout)
-        beginLoginLoad()
-        view.loadUrl(LOGIN_URL)
+        gecko.openLogin(LOGIN_URL)
     }
 
-    /** Signs out of Spotify in this WebView, then shows the login page. */
+    /** Signs out of Spotify in GeckoView, then shows the login page. */
     fun logout() = main.post {
         roots.edit().remove(SIGNED_IN_KEY).apply()
-        // The profile stays, with no account in it: the next sign-in on it is read as whoever it is.
         accounts.update { it.signedOut(profile) }
-        beginLoginLoad()
-        cleanSlate { view.loadUrl(LOGIN_URL) }
+        gecko.clearStorage { gecko.openLogin(LOGIN_URL) }
     }
 
-    /**
-     * "Try again" after the sign-in page failed: from nothing. A failed attempt may have left half
-     * a sign-in behind (the cookies and storage of a flow that never finished), and Spotify's page
-     * answers "Oops! Something went wrong" to a flow it cannot match with its own state.
-     */
-    fun retryLogin() = main.post { beginLoginLoad(); cleanSlate { view.loadUrl(LOGIN_URL) } }
+    fun retryLogin() = main.post { gecko.clearStorage { gecko.openLogin(LOGIN_URL) } }
 
     /**
      * Before a report sent from the sign-in: what the page shows right now (its path, title, the
@@ -934,25 +897,10 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         }
     }
 
-    override suspend fun evaluate(script: String) {
-        val done = CompletableDeferred<Unit>()
-        main.post {
-            runCatching { view.evaluateJavascript(script, null) }
-                .onFailure { AppLog.d("script not run in the page: ${it.message}") }
-            done.complete(Unit)
-        }
-        done.await()
-    }
+    override suspend fun evaluate(script: String) = gecko.evaluate(script)
 
-    /** The page's own answer: a call that never reached the bridge fails now, not after its timeout. */
-    override suspend fun evaluateValue(script: String): String? {
-        val done = CompletableDeferred<String?>()
-        main.post {
-            runCatching { view.evaluateJavascript(script) { value -> done.complete(value) } }
-                .onFailure { done.completeExceptionally(app.myspoti.spotify.bridge.BridgeException("page not reachable: ${it.message}")) }
-        }
-        return done.await()
-    }
+    /** The page's own answer: routed through GeckoView's native messaging bridge. */
+    override suspend fun evaluateValue(script: String): String? = gecko.evaluateValue(script)
 
     /**
      * Keeps the page attached to a window, a tiny non-interactive view in [container] while the
@@ -965,35 +913,10 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
      * page then runs as it already does whenever the app is in the background or the screen is
      * off, which is how most listening happens.
      */
-    fun attach(container: ViewGroup, visible: Boolean) = main.post {
+    fun attach(container: ViewGroup, visible: Boolean) {
         this.container = container
         lastVisible = visible
-        // A <select> (the birth month on Spotify's sign-up page) opens its list as a dialog, which
-        // needs an Activity: shown, the page works on the activity's context; hidden, on the
-        // application's again, so no activity is kept by a page that outlives them. Same page, no reload.
-        (view.context as? android.content.MutableContextWrapper)?.baseContext =
-            if (visible) container.context else context.applicationContext
-        // Re-added each time: addView converts the params to the container's own type
-        // (assigning plain ViewGroup.LayoutParams to a FrameLayout child crashes on measure).
-        (view.parent as? ViewGroup)?.removeView(view)
-        val size = if (visible) ViewGroup.LayoutParams.MATCH_PARENT else 1
-        container.addView(view, ViewGroup.LayoutParams(size, size))
-        keepClearOfSystemBars(visible)
-        // Still opening or failed, the sign-in page stays out of sight (the app's own screen covers it).
-        view.alpha = if (_loginLoad.value == LoginLoad.LOADING || _loginLoad.value == LoginLoad.FAILED) 0f else 1f
-        view.visibility = if (visible) View.VISIBLE else View.INVISIBLE
-        view.importantForAccessibility = if (visible) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        // Typing in the login form needs touch focus, or the keyboard never opens.
-        view.isFocusable = visible
-        view.isFocusableInTouchMode = visible
-        view.descendantFocusability = if (visible) ViewGroup.FOCUS_AFTER_DESCENDANTS else ViewGroup.FOCUS_BLOCK_DESCENDANTS
-        if (visible) view.requestFocus()
-        view.requestLayout()
-        // Shown again after being hidden at 1 px: a page that was not told to redraw can stay white.
-        if (visible) view.postInvalidateOnAnimation()
-        // Now in a window: a first navigation that never started gets another go. Not over a
-        // sign-in page being opened on a new view (another account's, or after a dead renderer).
-        if (loadAsked && _url.value.isEmpty() && pageStarts == 0 && _loginLoad.value == LoginLoad.NONE) view.loadUrl(playerRoot())
+        gecko.attach(container, visible)
     }
 
     /**
@@ -1023,12 +946,12 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     }
 
     /** Only the Activity that owns the current attachment may release it. */
-    fun detach(from: ViewGroup) = main.post {
-        if (container !== from) return@post
-        container = null
-        lastVisible = false
-        (view.parent as? ViewGroup)?.removeView(view)
-        (view.context as? android.content.MutableContextWrapper)?.baseContext = context.applicationContext
+    fun detach(from: ViewGroup) {
+        if (container === from) {
+            container = null
+            lastVisible = false
+        }
+        gecko.detach(from)
     }
 
     /**
@@ -1074,15 +997,13 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     }
 
     private fun applyAwake() {
+        // GeckoSession runs in its own content process and does not need Chromium WebView renderer policy hacks.
         val awake = useful || android.os.SystemClock.uptimeMillis() < awakeUntil
-        (view as? AwakeWebView)?.setAwake(awake)
-        // The renderer is important only while the page is of use (it plays, mirrors, is asked):
-        // idle, it is bound to the app's own priority, never waived (a killed renderer is a reload).
-        runCatching { view.setRendererPriorityPolicy(if (awake) WebView.RENDERER_PRIORITY_IMPORTANT else WebView.RENDERER_PRIORITY_BOUND, false) }
+        gecko.session.setActive(awake)
     }
 
     /** Frees the page (data saver, low memory). [load] brings it back. */
-    fun unload() = main.post { loadAsked = false; view.loadUrl("about:blank") }
+    fun unload() { loadAsked = false; gecko.unload() }
 
     companion object {
         /** Logcat tag of the engine: `adb logcat -s Myspoti`. */

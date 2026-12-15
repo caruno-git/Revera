@@ -14,7 +14,7 @@ import app.myspoti.engine.HttpResponse
 import app.myspoti.engine.NativeEngine
 import app.myspoti.engine.PlayerEvent
 import app.myspoti.engine.android.AndroidEnvironment
-import app.myspoti.engine.android.ChromiumHttp
+import app.myspoti.engine.android.NeckoHttp
 import app.myspoti.engine.android.Media3DrmPlayer
 import app.myspoti.engine.android.OkHttpWebSockets
 import app.myspoti.engine.android.WidevineInfo
@@ -470,7 +470,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     @Volatile private var player: Media3DrmPlayer? = null
 
     internal fun refreshAudioFocus() { player?.refreshAudioFocus() }
-    private var http: ChromiumHttp? = null
+    private var http: NeckoHttp? = null
     @Volatile private var commandAtMs = 0L
     @Volatile private var lastEvent = ""
     private val ring = ArrayDeque<String>()
@@ -536,9 +536,9 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         engine?.let { return it }
         val spotify = MyspotiRuntime.spotify
         val config = NativeTokens.config(spotify.http)
-        val chromium = ChromiumHttp(context).also { http = it }
-        val logged = LoggedHttp(chromium)
-        val p = Media3DrmPlayer(context, chromium, log = ::log, forceL3 = forceL3,
+        val necko = NeckoHttp(context).also { http = it }
+        val logged = LoggedHttp(necko)
+        val p = Media3DrmPlayer(context, necko, log = ::log, forceL3 = forceL3,
             relaxAudioFocus = { SongPlayer.relaxCallFocus }).also {
             player = it
             it.refreshAudioFocus()
@@ -682,7 +682,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
             throw t
         }
         rememberDevice(e.deviceId, e.spclient)
-        log("registered ${e.deviceId.take(8)}… on ${e.spclient.substringAfter("://")}, http ${chromium.status}")
+        log("registered ${e.deviceId.take(8)}… on ${e.spclient.substringAfter("://")}, http ${necko.status}")
         _current.value = e
         e
     }
