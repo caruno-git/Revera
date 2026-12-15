@@ -91,7 +91,7 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
                         val startFetch = Runnable {
                             if (!cont.isActive) return@Runnable
                             try {
-                                if (attempt == 2) GeckoRuntimeHolder.ensureAwake(app)
+                                if (attempt == 2) GeckoRuntimeHolder.resetNetwork(app)
                                 val result = exec.fetch(webRequest, flags)
                                 resultRef = result
                                 result.accept(

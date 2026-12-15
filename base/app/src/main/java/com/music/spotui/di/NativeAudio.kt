@@ -138,8 +138,17 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
 
     /** The engine could not play ([why]): the page is the player for [ASIDE_MS], then the engine is tried again. */
     private fun setAside(why: String) {
-        asideUntil = System.currentTimeMillis() + ASIDE_MS
-        log("left aside for ${ASIDE_MS / 60_000} min, the page plays: $why")
+        val transient = why.contains("timeout", ignoreCase = true) ||
+            why.contains("timed out", ignoreCase = true) ||
+            why.contains("cancelled", ignoreCase = true) ||
+            why.contains("canceled", ignoreCase = true)
+        val cooldownMs = if (transient) 5_000L else ASIDE_MS
+        asideUntil = System.currentTimeMillis() + cooldownMs
+        if (transient) {
+            log("transient error, resetting engine (5 s cooldown): $why")
+        } else {
+            log("left aside for ${ASIDE_MS / 60_000} min, the page plays: $why")
+        }
         scope.launch { runCatching { stop() } }
     }
 

@@ -106,10 +106,27 @@ object GeckoRuntimeHolder {
         })
     }
 
+    @Volatile private var lastNetResetAt: Long = 0L
+
     /** Ensures GeckoThread and GeckoNetworkManager are running (safe/idempotent on main thread). */
     fun ensureAwake(context: Context) {
         val app = context.applicationContext
         runCatching { GeckoThread.onResume() }
+        runCatching { GeckoNetworkManager.getInstance().start(app) }
+    }
+
+    /**
+     * Forces Necko to flush dead/half-open TCP/HTTP2 sockets after a carrier/VPN drop by
+     * cycling GeckoNetworkManager (triggers Gecko's `network:link-status-changed`).
+     * Rate-limited to at most once every 5 seconds.
+     */
+    fun resetNetwork(context: Context) {
+        val now = System.currentTimeMillis()
+        if (now - lastNetResetAt < 5_000L) return
+        lastNetResetAt = now
+        val app = context.applicationContext
+        runCatching { GeckoThread.onResume() }
+        runCatching { GeckoNetworkManager.getInstance().stop() }
         runCatching { GeckoNetworkManager.getInstance().start(app) }
     }
 
