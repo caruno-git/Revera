@@ -1,6 +1,8 @@
 package app.myspoti.engine.android
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import app.myspoti.engine.Http
 import app.myspoti.engine.HttpRequest
 import app.myspoti.engine.HttpResponse
@@ -24,6 +26,7 @@ import kotlin.coroutines.resumeWithException
  */
 class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
     private val app = context.applicationContext
+    private val main = Handler(Looper.getMainLooper())
 
     @Volatile var status: String = "starting"
         private set
@@ -56,21 +59,35 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
         val webRequest = builder.build()
         val response = withTimeout(timeoutMs) {
             suspendCancellableCoroutine<WebResponse> { cont ->
-                val result = exec.fetch(webRequest, GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS)
-                cont.invokeOnCancellation { runCatching { result.cancel() } }
-                result.accept(
-                    { resp ->
-                        if (!cont.isActive) return@accept
-                        if (resp == null) cont.resumeWithException(IOException("Necko returned null response"))
-                        else cont.resume(resp)
-                    },
-                    { err ->
-                        if (!cont.isActive) return@accept
-                        cont.resumeWithException(
-                            (err as? IOException) ?: IOException(err?.message ?: "Necko fetch failed", err),
+                var resultRef: GeckoResult<WebResponse>? = null
+                cont.invokeOnCancellation { main.post { runCatching { resultRef?.cancel() } } }
+                val startFetch = Runnable {
+                    if (!cont.isActive) return@Runnable
+                    try {
+                        val result = exec.fetch(webRequest, GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS)
+                        resultRef = result
+                        result.accept(
+                            { resp ->
+                                if (!cont.isActive) return@accept
+                                if (resp == null) cont.resumeWithException(IOException("Necko returned null response"))
+                                else cont.resume(resp)
+                            },
+                            { err ->
+                                if (!cont.isActive) return@accept
+                                cont.resumeWithException(
+                                    (err as? IOException) ?: IOException(err?.message ?: "Necko fetch failed", err),
+                                )
+                            },
                         )
-                    },
-                )
+                    } catch (t: Throwable) {
+                        if (cont.isActive) {
+                            cont.resumeWithException(
+                                (t as? IOException) ?: IOException(t.message ?: "Necko fetch error", t),
+                            )
+                        }
+                    }
+                }
+                if (Looper.myLooper() == Looper.getMainLooper()) startFetch.run() else main.post(startFetch)
             }
         }
 

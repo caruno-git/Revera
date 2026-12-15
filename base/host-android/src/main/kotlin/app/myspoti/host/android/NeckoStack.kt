@@ -1,6 +1,8 @@
 package app.myspoti.host.android
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import app.myspoti.engine.android.GeckoRuntimeHolder
 import okhttp3.Headers
 import org.mozilla.geckoview.GeckoWebExecutor
@@ -22,6 +24,7 @@ internal object NeckoStack {
     val available: Boolean get() = executor != null
 
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "relay-necko").apply { isDaemon = true } }
+    private val main = Handler(Looper.getMainLooper())
 
     fun prepare(context: Context) {
         if (started) return
@@ -63,26 +66,33 @@ internal object NeckoStack {
                 builder.body(buf)
                 if (headers["Content-Type"] == null) builder.addHeader("content-type", "application/json")
             }
-            exec.fetch(builder.build(), GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS).accept(
-                { resp ->
-                    if (resp == null) {
-                        done(0, emptyList(), "", "necko", "null response")
-                        return@accept
-                    }
-                    io.execute {
-                        runCatching {
-                            val text = resp.body?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
-                            val list = resp.headers.entries.map { it.key to it.value }
-                            done(resp.statusCode, list, text, "necko", null)
-                        }.onFailure { e ->
-                            done(0, emptyList(), "", "necko", e.message ?: "read failed")
-                        }
-                    }
-                },
-                { err ->
-                    done(0, emptyList(), "", "necko", err?.message ?: "Necko fetch failed")
-                },
-            )
+            val req = builder.build()
+            main.post {
+                runCatching {
+                    exec.fetch(req, GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS).accept(
+                        { resp ->
+                            if (resp == null) {
+                                done(0, emptyList(), "", "necko", "null response")
+                                return@accept
+                            }
+                            io.execute {
+                                runCatching {
+                                    val text = resp.body?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
+                                    val list = resp.headers.entries.map { it.key to it.value }
+                                    done(resp.statusCode, list, text, "necko", null)
+                                }.onFailure { e ->
+                                    done(0, emptyList(), "", "necko", e.message ?: "read failed")
+                                }
+                            }
+                        },
+                        { err ->
+                            done(0, emptyList(), "", "necko", err?.message ?: "Necko fetch failed")
+                        },
+                    )
+                }.onFailure {
+                    done(0, emptyList(), "", "necko", it.message ?: "not sent")
+                }
+            }
         }.onFailure {
             done(0, emptyList(), "", "necko", it.message ?: "not sent")
         }
