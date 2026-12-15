@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Revera Gecko Bridge",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Bidirectional JS bridge between GeckoPlayerHost and open.spotify.com",
   "browser_specific_settings": {
     "gecko": {
