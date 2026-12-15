@@ -37,15 +37,18 @@ object GeckoRuntimeHolder {
                     prefs:
                       network.http.http3.enable: false
                       network.dns.disableIPv6: true
+                      network.trr.mode: 5
+                      security.tls.enable_kyber: false
+                      security.tls.enable_0rtt_data: false
                       network.dns.cacheEntries: 800
                       network.dns.cacheExpiration: 3600
-                      network.http.keep-alive.timeout: 25
+                      network.http.keep-alive.timeout: 115
                       network.http.max-persistent-connections-per-server: 12
                       network.http.speculative-parallel-limit: 12
                       network.http.http2.coalescing-enabled: false
-                      network.http.http2.ping-threshold: 10
-                      network.http.http2.ping-timeout: 3
-                      network.http.response.timeout: 10
+                      network.http.http2.ping-threshold: 15
+                      network.http.http2.ping-timeout: 5
+                      network.http.response.timeout: 15
                     """.trimIndent() + "\n",
                 )
             }
