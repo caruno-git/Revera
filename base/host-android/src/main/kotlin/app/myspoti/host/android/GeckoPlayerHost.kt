@@ -156,6 +156,8 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
         }
 
         session.open(runtime)
+        session.setActive(true)
+        session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
         view.setSession(session)
         installBridgeExtension()
     }
@@ -335,8 +337,10 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
         val size = if (visible) ViewGroup.LayoutParams.MATCH_PARENT else 1
         container.addView(view, ViewGroup.LayoutParams(size, size))
         keepClearOfSystemBars(visible)
-        view.alpha = if (_loginLoad.value == LoginLoad.LOADING || _loginLoad.value == LoginLoad.FAILED) 0f else 1f
-        view.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        view.alpha = if (!visible || _loginLoad.value == LoginLoad.LOADING || _loginLoad.value == LoginLoad.FAILED) 0f else 1f
+        // Keep View.VISIBLE even when 1x1 hidden so Gecko does not throttle JS timers / bootstrap on open.spotify.com.
+        view.visibility = View.VISIBLE
+        session.setActive(true)
         view.importantForAccessibility = if (visible) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         view.isFocusable = visible
         view.isFocusableInTouchMode = visible
