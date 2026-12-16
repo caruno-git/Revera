@@ -526,6 +526,25 @@ class SessionTest {
     }
 
     @Test
+    fun a_failed_end_of_track_report_still_loads_the_next_track() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.start()
+        rig.engine.handleDealerFrame(rig.replaceState(2, paused = false, seekTo = 0))
+        rig.player.licence!!.licence(Fixtures.bytes("licence-challenge.bin"))
+        rig.engine.handlePlayerEvent(PlayerEvent.Loaded(153_889))
+        rig.engine.handlePlayerEvent(PlayerEvent.Playing(0))
+        rig.playFor(0, 31_000)
+        runCurrent()
+
+        // The verification batch is refused: the next song must still start, and the error is reported.
+        rig.http.failNext("/melody/v1/msg/batch", 500)
+        val failure = runCatching { rig.engine.handlePlayerEvent(PlayerEvent.Ended(153_889)) }.exceptionOrNull()
+        assertTrue(failure is EngineException.HttpStatus, "$failure")
+        assertEquals("before_track_load", rig.http.debugSources().last())
+        assertTrue(rig.player.calls.last().startsWith("load ${rig.trackUriOf(rig.advanceOf(2))}"), rig.player.calls.last())
+    }
+
+    @Test
     fun a_429_waits_retry_after_then_surfaces() = runTest {
         val rig = Rig(backgroundScope)
         val events = ArrayList<EngineEvent>()

@@ -793,7 +793,9 @@ class NativeEngine(
             val media = resolver.cached(file.fileId)
                 ?: pending?.await()?.takeIf(resolver::isFresh)?.also(resolver::remember)
                 ?: resolver.resolve(track, file)
-            val startPos = if (media.durationMs > 0 && position >= media.durationMs - 1_500L) 0L else position.coerceAtLeast(0L)
+            // A position past the file's end (a stale Connect state, seen: 322354 ms on a 200911 ms
+            // track) made the player end at once in silence: such a start goes back to 0.
+            val startPos = if (media.durationMs > 0 && position >= media.durationMs) 0L else position.coerceAtLeast(0L)
             val playback = Playback(state.id, track, file, media, startPos, paused, reasonStart, t0, env.nowMs() - t0)
             current = playback
             publishNow(playback, startPos, false, buffering = !paused)
@@ -806,7 +808,8 @@ class NativeEngine(
             finalizeOutgoing(outgoing, state.id)
         }
         putState(p, "before_track_load", p.startPosition, previousPosition, speed = 0)
-        runCatching {
+        // Telemetry after the track is already loaded: a failure is reported, it never stops playback.
+        reportOnly("playback start") {
             melody(listOf(Bodies.melodyMessage("jssdk_playback_start", Reports.playbackStart(p, sessionId))), "harmony:${config.sdkVersion}")
         }
         timeline.opened(p, volume)
@@ -892,22 +895,18 @@ class NativeEngine(
         licenceLatencyMs: Long = licences.lastLicenceLatencyMs,
     ) {
         timeline.position(p, p.lastPosition, if (reasonEnd == "trackdone") 5 else 6)
-        runCatching {
-            melody(
-                listOf(
-                    Bodies.melodyMessage("track_stream_verification", Reports.streamVerification(p, sessionId, nextPlaybackId)),
-                    Bodies.melodyMessage("jssdk_playback_stats", Reports.playbackStats(p, metrics, sessionId, reasonEnd, licenceLatencyMs, now, config.playbackStrategy)),
-                ),
-                "harmony:${config.sdkVersion}",
-            )
-        }.onFailure { emit(EngineEvent.Failure("melody finalize: ${it.message}")) }
-        runCatching {
-            putState(
-                p, "track_data_finalized", putPosition, putPosition,
-                stats = Reports.finalizedStats(p, metrics, licenceLatencyMs, now, config.playbackStrategy),
-                duration = p.fileDurationMs, applyAnswer = !keepMachine, machineId = machineId,
-            )
-        }.onFailure { emit(EngineEvent.Failure("state finalize: ${it.message}")) }
+        melody(
+            listOf(
+                Bodies.melodyMessage("track_stream_verification", Reports.streamVerification(p, sessionId, nextPlaybackId)),
+                Bodies.melodyMessage("jssdk_playback_stats", Reports.playbackStats(p, metrics, sessionId, reasonEnd, licenceLatencyMs, now, config.playbackStrategy)),
+            ),
+            "harmony:${config.sdkVersion}",
+        )
+        putState(
+            p, "track_data_finalized", putPosition, putPosition,
+            stats = Reports.finalizedStats(p, metrics, licenceLatencyMs, now, config.playbackStrategy),
+            duration = p.fileDurationMs, applyAnswer = !keepMachine, machineId = machineId,
+        )
     }
 
     // ---------------------------------------------------------------- player input
@@ -1061,22 +1060,38 @@ class NativeEngine(
         val next = resolved?.first
         val nextState = resolved?.second
         val nextTrack = resolved?.third
-        val endMetrics = player.metrics()
-        val endNow = env.nowMs()
-        val endLicMs = licences.lastLicenceLatencyMs
-        val endMachineId = machine?.id
+        // Wire order stays as captured (melody, track_data_finalized, then the next
+        // before_track_load). A finalize that fails must not leave the player silent: the next
+        // track still loads, and the failure reaches the caller afterwards.
+        val finalizeError = try {
+            finalize(p, "trackdone", nextState?.id, shownPosition, keepMachine = true)
+            null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e
+        }
         current = null
+        try {
+            advanceAfterEnd(p, state, next, nextState, nextTrack, shownPosition)
+        } finally {
+            finalizeError?.let { throw it }
+        }
+    }
+
+    private suspend fun advanceAfterEnd(
+        p: Playback,
+        state: SmState?,
+        next: StateIndexRef?,
+        nextState: SmState?,
+        nextTrack: SmTrack?,
+        shownPosition: Long,
+    ) {
         if (next == null || nextState == null || nextTrack == null) {
-            finalize(p, "trackdone", null, shownPosition, keepMachine = true, machineId = endMachineId, metrics = endMetrics, now = endNow, licenceLatencyMs = endLicMs)
             takeLookahead()
             player.stop()
             emit(EngineEvent.ContextEnded(p.track.metadata.uri, p.track.metadata.contextUri))
             return
-        }
-        // Send end-of-track telemetry in the background so a slow or stalled melody/finalize
-        // request never blocks advancing to the already-preloaded next track.
-        scope.launch {
-            finalize(p, "trackdone", nextState.id, shownPosition, keepMachine = true, machineId = endMachineId, metrics = endMetrics, now = endNow, licenceLatencyMs = endLicMs)
         }
         stateIndex = machine?.states?.indexOfFirst { it.id == nextState.id } ?: -1
         if (state?.options?.repeatingTrack != true && nextState.trackProvider != "queue" && isDuplicateRelease(p.track, nextTrack)) {
@@ -1184,8 +1199,19 @@ class NativeEngine(
 
     private suspend fun flushTimeline() {
         val msg = timeline.drain() ?: return
-        runCatching {
+        reportOnly("timeline") {
             melody(listOf(Bodies.melodyMessage("media_playback_event_v2", msg)), config.harmonyVersion)
+        }
+    }
+
+    /** Runs a telemetry call; a failure becomes an [EngineEvent.Failure], cancellation still propagates. */
+    private suspend inline fun reportOnly(what: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emit(EngineEvent.Failure("$what report: ${e.message}"))
         }
     }
 
