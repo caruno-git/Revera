@@ -55,7 +55,7 @@ enum class DownloadQualityMode { PREFER, REQUIRE }
 fun getDownloadQualityMode(context: Context): DownloadQualityMode =
     ProfilePrefs.getString(prefs(context), "quality_mode", null)?.let { raw ->
         DownloadQualityMode.entries.firstOrNull { it.name == raw }
-    } ?: DownloadQualityMode.REQUIRE
+    } ?: DownloadQualityMode.PREFER
 
 fun setDownloadQualityMode(context: Context, mode: DownloadQualityMode) =
     prefs(context).edit().putString(ProfilePrefs.key("quality_mode"), mode.name).apply()

@@ -188,18 +188,20 @@ fun HomeFeedContent(navController: NavController, feed: HomeFeedModel, facet: St
             .background(com.music.spotui.ui.theme.PageFill)
     ) {
         // Sticky filter row: content scrolls underneath it, like the official app.
-        stickyHeader {
+        stickyHeader(key = "home-header", contentType = "header") {
             // Fade (not a solid band): opaque under the status bar, transparent at the bottom.
+            val bgArgb = AppBackground.toArgb()
+            val headerBrush = remember(bgArgb) {
+                Brush.verticalGradient(
+                    0f to Color(bgArgb),
+                    0.55f to Color(bgArgb).copy(alpha = 0.85f),
+                    1f to Color.Transparent,
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color(AppBackground.toArgb()),
-                            0.55f to Color(AppBackground.toArgb()).copy(alpha = 0.85f),
-                            1f to Color.Transparent,
-                        )
-                    )
+                    .background(headerBrush)
                     .statusBarsPadding()
                     .padding(bottom = 10.dp)
             ) {
@@ -207,17 +209,27 @@ fun HomeFeedContent(navController: NavController, feed: HomeFeedModel, facet: St
             }
         }
         shortcuts?.let { tiles ->
-            item {
-                HomeShortcutGrid(navController, tiles)
+            item(key = "home-shortcuts", contentType = "shortcuts") {
+                Box(Modifier.animateItem()) {
+                    HomeShortcutGrid(navController, tiles)
+                }
             }
         }
-        items(carousels.size, key = { carouselKeys[it] }) { i ->
+        items(
+            count = carousels.size,
+            key = { carouselKeys[it] },
+            contentType = { if (carousels[it].speedDial) "speedDial" else "carousel" },
+        ) { i ->
             val section = carousels[i]
-            if (section.speedDial) com.music.spotui.ui.components.HomeSpeedDial(section, AppText) { onHomeItemClick(navController, it) }
-            else HomeFeedSection(navController, section)
+            Box(Modifier.animateItem()) {
+                if (section.speedDial) com.music.spotui.ui.components.HomeSpeedDial(section, AppText) { onHomeItemClick(navController, it) }
+                else HomeFeedSection(navController, section)
+            }
         }
         // Sections from extensions (home.sections), after Spotify's own, each under its extension's name.
-        item { com.music.spotui.extensions.ExtensionBlocks(app.myspoti.extensions.Hook.HOME, app.myspoti.extensions.Surface.HOME, "{}") }
+        item(key = "home-ext", contentType = "ext") {
+            com.music.spotui.extensions.ExtensionBlocks(app.myspoti.extensions.Hook.HOME, app.myspoti.extensions.Surface.HOME, "{}")
+        }
     }
 }
 

@@ -71,18 +71,13 @@ object ImmersiveMotion {
         else spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 195f, visibilityThreshold = 0.5f)
 
     /** A page pushed or popped by the nav host. */
-    private const val PAGE_MS = 380
+    private const val PAGE_MS = 300
+    private val pageEase = androidx.compose.animation.core.CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 
     /**
      * Enter/exit specs for `NavHost` in the Immersive look. Switching between the three tabs is
-     * a short fade, as in Classic (tabs are siblings, not a stack); with "reduce motion" every
-     * page change is that short fade. Pass them as `enterTransition`, `exitTransition`,
-     * `popEnterTransition`, `popExitTransition`.
-     */
-    /**
-     * Page transitions: the slides here, the fades run by the page itself ([PageFade], see
-     * MyNavHost's `page`), so the Liquid Glass sampling a page fades with it frame by frame
-     * instead of jumping once the transition is over.
+     * a short fade with subtle scale, as in Classic (tabs are siblings, not a stack); with
+     * "reduce motion" every page change is a plain fade.
      */
     object Pages {
         private val tabRoutes = setOf(Routes.Home.route, Routes.Search.route, Routes.Library.route)
@@ -93,27 +88,36 @@ object ImmersiveMotion {
         fun enter(reduce: Boolean): AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition = {
             val still = reduce || isTabSwitch()
             PageFade.enterMs = if (still) FADE_MS else PAGE_MS / 2
-            // Tabs cross-fade over FADE_MS; without an enter transition, Compose detaches the outgoing tab immediately (#172).
-            if (still) fadeIn(tween(FADE_MS)) else slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset(1, 1))) { it }
+            // Tabs cross-fade with a subtle scale; without an enter transition, Compose detaches the outgoing tab immediately (#172).
+            when {
+                reduce -> fadeIn(tween(FADE_MS))
+                isTabSwitch() -> fadeIn(tween(FADE_MS, easing = pageEase)) +
+                    androidx.compose.animation.scaleIn(tween(FADE_MS, easing = pageEase), initialScale = 0.97f)
+                else -> slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset(1, 1))) { it }
+            }
         }
 
         fun exit(reduce: Boolean): AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition = {
             val still = reduce || isTabSwitch()
             PageFade.exitMs = if (still) FADE_MS else PAGE_MS
-            if (still) ExitTransition.None else slideOutHorizontally(tween(PAGE_MS)) { -it / 3 }
+            if (still) ExitTransition.None else slideOutHorizontally(tween(PAGE_MS, easing = pageEase)) { -it / 3 }
         }
 
         fun popEnter(reduce: Boolean): AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition = {
             val still = reduce || isTabSwitch()
             PageFade.enterMs = if (still) FADE_MS else PAGE_MS
-            // Tabs cross-fade over FADE_MS; without an enter transition, Compose detaches the outgoing tab immediately (#172).
-            if (still) fadeIn(tween(FADE_MS)) else slideInHorizontally(tween(PAGE_MS)) { -it / 3 }
+            when {
+                reduce -> fadeIn(tween(FADE_MS))
+                isTabSwitch() -> fadeIn(tween(FADE_MS, easing = pageEase)) +
+                    androidx.compose.animation.scaleIn(tween(FADE_MS, easing = pageEase), initialScale = 0.97f)
+                else -> slideInHorizontally(tween(PAGE_MS, easing = pageEase)) { -it / 3 }
+            }
         }
 
         fun popExit(reduce: Boolean): AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition = {
             val still = reduce || isTabSwitch()
             PageFade.exitMs = if (still) FADE_MS else PAGE_MS / 2
-            if (still) ExitTransition.None else slideOutHorizontally(tween(PAGE_MS)) { it }
+            if (still) ExitTransition.None else slideOutHorizontally(tween(PAGE_MS, easing = pageEase)) { it }
         }
     }
 
