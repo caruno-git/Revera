@@ -1,0 +1,78 @@
+diff --git a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/QueuePublication.kt b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/QueuePublication.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..ff78a21e6dd902cdc5ef9a41de0bc3eae3b77ead
+--- /dev/null
++++ b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/QueuePublication.kt
+@@ -0,0 +1,14 @@
++package app.myspoti.spotify
++
++import app.myspoti.api.NowPlaying
++import app.myspoti.api.Queue
++
++/** A reported queue must describe the same current occurrence as the page state. */
++internal object QueuePublication {
++    fun same(a: NowPlaying?, b: NowPlaying?): Boolean {
++        if (a == null || b == null) return a == null && b == null
++        if (a.uri != b.uri) return false
++        return a.uid == b.uid
++    }
++    fun accepts(current: NowPlaying?, queue: Queue): Boolean = same(current, queue.current)
++}
+diff --git a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt
+index 8548fb4b62a1e079b2fd99fe60287ce17934930d..9fe716546a0da82de7a058eb4ff241d06183bc83 100644
+--- a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt
++++ b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt
+@@ -2897,13 +2897,15 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
+     /** Read only the page queue, without reconciling playback from the page's player state. */
+     suspend fun readQueue(): Queue? {
+         if (playbackReset || !bridge.ready.value) return null
+-        val before = _state.value?.item
++        val before = _state.value
+         val revision = queueRevision.get()
+         val generation = bridge.pagesGone
+-        val result = queue(bridge.call("player.queue", quiet = true))
+-        val after = _state.value?.item
++        val result = queue(bridge.call("player.queue", quiet = true, expectedPage = generation))
++        val after = _state.value
+         return result.takeUnless { playbackReset || generation != bridge.pagesGone ||
+-            revision != queueRevision.get() || !sameQueueAnchor(before, after) }
++            revision != queueRevision.get() || before?.contextUri != after?.contextUri ||
++            !sameQueueAnchor(before?.item, after?.item) ||
++            (!_adPlaying.value && after != null && result != null && !QueuePublication.accepts(after.item, result)) }
+     }
+ 
+     /**
+@@ -2914,6 +2916,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
+     private fun publishQueue(q: Queue?) {
+         val clean = q?.copy(nextUp = q.nextUp.filter { it.kind != ItemKind.AD }) ?: return
+         if (ownReload && PageRecoveryRules.isBlankQueue(clean)) return
++        val page = _state.value
++        if (!_adPlaying.value && page != null && !QueuePublication.accepts(page.item, clean)) return
+         if (_queue.value != clean) {
+             queueRevision.incrementAndGet()
+             _queue.value = clean
+diff --git a/base/api-spotify/src/test/kotlin/app/myspoti/spotify/QueuePublicationTest.kt b/base/api-spotify/src/test/kotlin/app/myspoti/spotify/QueuePublicationTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..cd8bc01640ec8d72c50b0b3883d4869ea9794b45
+--- /dev/null
++++ b/base/api-spotify/src/test/kotlin/app/myspoti/spotify/QueuePublicationTest.kt
+@@ -0,0 +1,19 @@
++package app.myspoti.spotify
++
++import app.myspoti.api.ItemKind
++import app.myspoti.api.NowPlaying
++import app.myspoti.api.Queue
++import org.junit.jupiter.api.Assertions.*
++import org.junit.jupiter.api.Test
++
++class QueuePublicationTest {
++    private fun item(uid: String?, uri: String = "spotify:track:a") = NowPlaying(ItemKind.TRACK, uri, uid, "A", emptyList(), null, null, 1000L)
++    @Test fun staleCurrentAndMissingOccurrenceAreRejected() {
++        val a = item("a")
++        assertTrue(QueuePublication.accepts(a, Queue(a, emptyList(), emptyList())))
++        for (b in listOf(item("b"), item(null), item("a", "spotify:track:b"), null)) {
++            assertFalse(QueuePublication.accepts(a, Queue(b, emptyList(), emptyList())))
++        }
++        assertTrue(QueuePublication.accepts(null, Queue(null, emptyList(), emptyList())))
++    }
++}
