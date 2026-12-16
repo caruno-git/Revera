@@ -17,12 +17,7 @@
     "webRequestBlocking",
     "https://*.spotify.com/*",
     "https://*.spotifycdn.com/*",
-    "https://*.scdn.co/*",
-    "https://www.google.com/recaptcha/*",
-    "https://www.gstatic.com/recaptcha/*",
-    "https://*.onetrust.com/*",
-    "https://*.cookielaw.org/*",
-    "https://*.sentry.io/*"
+    "https://*.scdn.co/*"
   ],
   "background": {
     "scripts": ["background.js"]
