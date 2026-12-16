@@ -1,0 +1,228 @@
+diff --git a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt
+index a6d474a32d1a621957d5b12da999a055aa6b80c8..c877c9875264ec708f88080a579cea05e6e4586c 100644
+--- a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt
++++ b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt
+@@ -204,10 +204,21 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
+ 
+     /** [state] made again from the page's last state and the engine's playback now. */
+     private var shownBy: AccountAudio? = null
++    private val streamMetadata = StreamMetadataCache()
++    private val metadataLock = Mutex()
++    private val _audioMetadataRevision = MutableStateFlow(0L)
++    val audioMetadataRevision: StateFlow<Long> = _audioMetadataRevision
++    private var lastMetadataKey: StreamMetadataKey? = null
+     @Volatile private var forceClockUntil = 0L
+     @Synchronized private fun publish() {
+         val owner = audio?.takeIf { engineHolds() && !it.mirrors }
+         val next = if (playbackReset) null else EngineStates.overlay(_state.value, owner?.now?.value)
++        val key = metadataKey()
++        if (lastMetadataKey != key) {
++            streamMetadata.clear()
++            lastMetadataKey = key
++            _audioMetadataRevision.value += 1
++        }
+         val now = clock()
+         if (shownBy === owner && now >= forceClockUntil && EngineStates.redundantClockAnchor(_shown.value, next, now)) return
+         shownBy = owner
+@@ -481,6 +492,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
+         // A reloaded page starts on "auto": the chosen quality is set again.
+         scope.launch {
+             bridge.ready.collect {
++                publish()
+                 if (!it) {
+                     pageRestoreJob?.cancel()
+                     pageRestoreJob = null
+@@ -2821,6 +2833,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
+     /** Sets the streaming quality now (when the page is up) and on every later page load. */
+     suspend fun setAudioQuality(level: String) {
+         audioQuality = level
++        publish()
+         if (bridge.ready.value) applyAudioQuality()
+     }
+ 
+@@ -2849,21 +2862,58 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
+     /** The level the page is given: the user's, or the lowest one while it only mirrors. */
+     val streamingLevel: String get() = if (mirroring) MIRROR_QUALITY else audioQuality
+ 
+-    /** What the page plays now: bitrate (bit/s, 0 = unknown) and codec ("audio/mp4; codecs=…"). */
+-    suspend fun audioInfo(expectedUri: String? = _shown.value?.item?.uri): Pair<Int, String> {
+-        if (expectedUri.isNullOrBlank()) return 0 to ""
+-        val native = audio?.takeIf { it.on && it.holdsPlayback && !it.mirrors && !mirroring }
++    private fun metadataKey(): StreamMetadataKey? {
++        if (playbackReset || mirroring || remoteControl || remoteActive || _adPlaying.value) return null
++        val native = audio?.takeIf { engineHolds() && !it.mirrors }
+         if (native != null) {
+-            val n = native.now?.value
+-            return if (n?.uri == expectedUri && n.bitrate > 0 && n.codec.isNotBlank()) n.bitrate to n.codec else 0 to ""
+-        }
+-        if (!bridge.ready.value || _shown.value?.item?.uri != expectedUri) return 0 to ""
+-        return try {
+-            val o = bridge.call("player.audioInfo", quiet = true) as? JsonObject ?: return 0 to ""
+-            if (_shown.value?.item?.uri != expectedUri || audio?.let { it.on && it.holdsPlayback && !it.mirrors } == true) return 0 to ""
+-            (o["bitrate"]?.jsonPrimitive?.content?.toDoubleOrNull()?.toInt() ?: 0) to (o["mime"]?.jsonPrimitive?.content.orEmpty())
+-        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+-        catch (e: Exception) { 0 to "" }
++            val n = native.now?.value ?: return null
++            return StreamMetadataKey(native, n.uri, n.trackUid, n.contextUri, -1, audioQuality, n.stateId)
++        }
++        if (!bridge.ready.value) return null
++        val s = _state.value ?: return null
++        val item = s.item?.takeIf { it.kind != ItemKind.AD } ?: return null
++        return StreamMetadataKey(null, item.uri, item.uid, s.contextUri, bridge.pagesGone, audioQuality)
++    }
++
++    /** Metadata belongs to the active occurrence and engine, not merely the track title. */
++    suspend fun audioInfo(expectedUri: String? = _shown.value?.item?.uri): Pair<Int, String> {
++        val unknown = 0 to ""
++        if (expectedUri.isNullOrBlank()) return unknown
++        metadataLock.lock()
++        try {
++            val key = metadataKey()?.takeIf { it.uri == expectedUri } ?: return unknown
++            val cached = streamMetadata.known(key)
++            if (key.owner != null) {
++                val n = (key.owner as AccountAudio).now?.value ?: return unknown
++                if (metadataKey() != key) return unknown
++                if (n.bitrate > 0 && n.codec.isNotBlank()) {
++                    val value = n.bitrate to n.codec
++                    streamMetadata.store(key, value, clock())
++                    return value
++                }
++                return cached ?: unknown
++            }
++            // Do not read a previous decoder's content while the new track buffers.
++            if (_state.value?.isBuffering == true) return cached ?: unknown
++            if (_state.value?.isPaused == true && cached != null) return cached
++            streamMetadata.recent(key, clock())?.let { return it }
++            if (!streamMetadata.begin(key, clock())) return cached ?: unknown
++            val revision = _audioMetadataRevision.value
++            val args = buildJsonObject { put("uri", key.uri); put("uid", key.uid); put("context", key.context) }
++            val o = bridge.call("player.audioInfo", args, timeoutMs = 3_000, quiet = true, expectedPage = key.page) as? JsonObject
++            if (metadataKey() != key || revision != _audioMetadataRevision.value) return unknown
++            val bitrate = (o?.get("bitrate") as? kotlinx.serialization.json.JsonPrimitive)?.doubleOrNull
++                ?.takeIf { it.isFinite() && it > 0 && it <= Int.MAX_VALUE }?.toInt() ?: 0
++            val mime = (o?.get("mime") as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
++            if (bitrate > 0 && mime.isNotBlank()) {
++                val value = bitrate to mime
++                streamMetadata.store(key, value, clock())
++                return value
++            }
++            return cached ?: unknown
++        } catch (e: CancellationException) { throw e }
++        catch (_: Exception) { return unknown }
++        finally { metadataLock.unlock() }
+     }
+ 
+     private suspend fun applyAudioQuality() {
+diff --git a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/StreamMetadataCache.kt b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/StreamMetadataCache.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..996d82276101cb8259698fc1727db3d15defdbcf
+--- /dev/null
++++ b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/StreamMetadataCache.kt
+@@ -0,0 +1,27 @@
++package app.myspoti.spotify
++
++/** Never reuse another stream's metadata. An unknown occurrence is intentionally not cached. */
++internal data class StreamMetadataKey(
++    val owner: Any?, val uri: String, val uid: String?, val context: String?,
++    val page: Int, val quality: String, val stream: String? = null,
++) {
++    val cacheable: Boolean get() = !uid.isNullOrBlank() || !stream.isNullOrBlank()
++}
++
++internal class StreamMetadataCache {
++    private data class Entry(val key: StreamMetadataKey, val value: Pair<Int, String>, val at: Long)
++    private var entry: Entry? = null
++    private var attempt: Pair<StreamMetadataKey, Long>? = null
++    @Synchronized fun clear() { entry = null; attempt = null }
++    @Synchronized fun known(key: StreamMetadataKey): Pair<Int, String>? = entry?.takeIf { key.cacheable && it.key == key }?.value
++    @Synchronized fun recent(key: StreamMetadataKey, now: Long): Pair<Int, String>? =
++        entry?.takeIf { key.cacheable && it.key == key && now - it.at in 0 until 5_000 }?.value
++    @Synchronized fun begin(key: StreamMetadataKey, now: Long): Boolean {
++        if (attempt?.let { it.first == key && now - it.second in 0 until 2_000 } == true) return false
++        attempt = key to now
++        return true
++    }
++    @Synchronized fun store(key: StreamMetadataKey, value: Pair<Int, String>, now: Long) {
++        if (key.cacheable && value.first > 0 && value.second.isNotBlank()) entry = Entry(key, value, now)
++    }
++}
+diff --git a/base/api-spotify/src/main/resources/bridge/player-bridge.js b/base/api-spotify/src/main/resources/bridge/player-bridge.js
+index 3d419fcc7313600202b1b06fad0f179773af5499..8b57d69f1baaf0d1d0f1fc296dd81e1d32ca9615 100644
+--- a/base/api-spotify/src/main/resources/bridge/player-bridge.js
++++ b/base/api-spotify/src/main/resources/bridge/player-bridge.js
+@@ -420,11 +420,18 @@
+     // Streaming quality, as the desktop app's setting: "auto", "low", "normal", "high",
+     // "very_high". The page's own player (PlayerSDK.harmony) picks the files with it.
+     // What the page plays now: bitrate, codec and the chosen quality level.
+-    'player.audioInfo': async () => {
++    'player.audioInfo': async a => {
++      const playback = need().player;
++      const before = mapState(playback.getState());
++      const matches = s => s && !s.isBuffering && s.track && s.track.kind !== 'ad' &&
++        s.track.uri === a.uri && (s.track.uid || null) === (a.uid || null) && s.contextUri === a.context;
++      if (!matches(before)) return null;
+       const sdk = need().resolve('PlayerSDK');
+       const streamer = sdk && sdk.harmony && sdk.harmony._streamer;
+       const player = streamer && streamer._playerPromise ? await streamer._playerPromise : null;
+       const content = player && player._currentContent;
++      const after = mapState(playback.getState());
++      if (!matches(after) || before.playbackId !== after.playbackId) return null;
+       return {
+         bitrate: content && content._bitrate || 0,
+         mime: content && content._mimeType || '',
+diff --git a/base/api-spotify/src/test/kotlin/app/myspoti/spotify/StreamMetadataCacheTest.kt b/base/api-spotify/src/test/kotlin/app/myspoti/spotify/StreamMetadataCacheTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..e0d38ce53cd188a0f68d75810ea4ce2b7cf46c3c
+--- /dev/null
++++ b/base/api-spotify/src/test/kotlin/app/myspoti/spotify/StreamMetadataCacheTest.kt
+@@ -0,0 +1,24 @@
++package app.myspoti.spotify
++
++import org.junit.jupiter.api.Assertions.*
++import org.junit.jupiter.api.Test
++
++class StreamMetadataCacheTest {
++    private val key = StreamMetadataKey(null, "track", "row-a", "list", 2, "high")
++    @Test fun knownMetadataSurvivesAReadFailureButNeverAnotherStream() {
++        val cache = StreamMetadataCache()
++        cache.store(key, 320000 to "audio/mp4", 10)
++        cache.store(key, 0 to "", 20)
++        assertEquals(320000 to "audio/mp4", cache.known(key))
++        for (other in listOf(key.copy(uid = "row-b"), key.copy(page = 3), key.copy(owner = Any()), key.copy(quality = "low"), key.copy(context = "other"))) assertNull(cache.known(other))
++        assertNull(cache.recent(key, 5010))
++        cache.clear(); assertNull(cache.known(key))
++    }
++    @Test fun throttlesFailuresAndDoesNotCacheUnknownOccurrence() {
++        val cache = StreamMetadataCache()
++        assertTrue(cache.begin(key, 100)); assertFalse(cache.begin(key, 2099)); assertTrue(cache.begin(key, 2100))
++        val unknown = key.copy(uid = null)
++        cache.store(unknown, 320000 to "audio/mp4", 0)
++        assertNull(cache.known(unknown))
++    }
++}
+diff --git a/base/app/src/main/java/com/music/spotui/ui/components/PlayerSheets.kt b/base/app/src/main/java/com/music/spotui/ui/components/PlayerSheets.kt
+index 60e4e530d7e15077740bcfea76ee1600d6e2387a..9e23bab0e5b4165e9d2c8b484e64157e88f9f0fd 100644
+--- a/base/app/src/main/java/com/music/spotui/ui/components/PlayerSheets.kt
++++ b/base/app/src/main/java/com/music/spotui/ui/components/PlayerSheets.kt
+@@ -167,8 +167,9 @@ private const val QUALITY_TRIES = 15
+ private fun spotifyQualityLabel(uri: String): String {
+     if (SongPlayer.activeDevice.value != null || uri.isBlank() ||
+         com.music.spotui.cast.CastPlayback.device.value != null) return ""
+-    // Start with fresh quality state on a track change, not the previous stream's bitrate.
+-    return key(uri) {
++    // Start with fresh quality state on a track or engine change, not the previous stream's bitrate.
++    val streamRevision = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioMetadataRevision.collectAsState().value
++    return key(uri, streamRevision) {
+         val details by androidx.compose.runtime.produceState("") {
+             repeat(QUALITY_TRIES) { i ->
+                 kotlinx.coroutines.delay(if (i == 0) 1500L else 2000L)
+@@ -337,7 +338,8 @@ fun QualitySheet(onDismiss: () -> Unit) {
+     // Read again when another source plays the song (picked below, see SourcePicker).
+     val answers = com.music.spotui.extensions.ExtensionAudio.answers.intValue
+     val qualityUri = SongPlayer.nowPlaying.value.uri
+-    val now by androidx.compose.runtime.produceState<String?>(null, local, answers, qualityUri) {
++    val streamRevision = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioMetadataRevision.collectAsState().value
++    val now by androidx.compose.runtime.produceState<String?>(null, local, answers, qualityUri, streamRevision) {
+         value = if (local) {
+             val t = com.music.spotui.di.LocalPlayer.current()
+             val file = t?.let { com.music.spotui.data.offline.OfflineStore.byLocalId(it.id) }
