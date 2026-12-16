@@ -402,6 +402,9 @@ class NativeEngine(
     }
     suspend fun resume() { command("resume") }
     suspend fun skipNext() { command("skip_next") }
+    suspend fun setShuffle(on: Boolean) {
+        command("set_shuffling_context", buildJsonObject { put("value", on) })
+    }
     suspend fun skipTo(uri: String, uid: String? = null) { command("skip_next", targetFields(uri, uid)) }
 
     data class QueueEntry(val uri: String, val uid: String?)

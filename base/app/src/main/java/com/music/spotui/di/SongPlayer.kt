@@ -2559,7 +2559,11 @@ object SongPlayer {
         if (LocalPlayer.active.value) { YtmDownloadRadio.pause(); LocalPlayer.pause(); return }
         intendPaused()
         positionMs = getCurrentPosition(); positionAt = SystemClock.elapsedRealtime(); playing = false
-        if (send) { transport(pullBack = false) { api.player.pause() }; jamFollowUp(wantPaused = true) }
+        if (send) {
+            NativeAudio.pauseImmediate()
+            transport(pullBack = false) { api.player.pause() }
+            jamFollowUp(wantPaused = true)
+        }
     }
 
     /**

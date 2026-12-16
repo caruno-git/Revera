@@ -155,6 +155,26 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
             }
         }
 
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            private fun recoverDeadContent(reason: String) {
+                AppLog.d("gecko: content process $reason -> reloading player page")
+                bridgePort = null
+                pendingValues.keys.toList().forEach { id -> pendingValues.remove(id)?.complete(null) }
+                onPageStarting?.invoke()
+                val target = topUrl.takeIf { it.startsWith("https://open.spotify.com") } ?: "https://open.spotify.com/preferences"
+                main.postDelayed({
+                    runCatching {
+                        session.setActive(true)
+                        session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+                        session.loadUri(target)
+                    }
+                }, 250L)
+            }
+
+            override fun onCrash(session: GeckoSession) = recoverDeadContent("crashed")
+            override fun onKill(session: GeckoSession) = recoverDeadContent("killed by OS")
+        }
+
         session.open(runtime)
         session.setActive(true)
         session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
@@ -223,7 +243,10 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
                                     }
 
                                     override fun onDisconnect(port: WebExtension.Port) {
-                                        if (bridgePort === port) bridgePort = null
+                                        if (bridgePort === port) {
+                                            bridgePort = null
+                                            pendingValues.keys.toList().forEach { id -> pendingValues.remove(id)?.complete(null) }
+                                        }
                                     }
                                 })
                                 flushPendingScripts()

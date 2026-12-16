@@ -1994,16 +1994,19 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     override suspend fun pauseSlowly(fadeMs: Long) = pauseOver(fadeMs)
 
     private suspend fun pauseOver(fadeMs: Long) {
-        outside()?.takeIf { it.holdsPlayback }?.let { a -> pausedByUser = true; a.pause(); return }
+        val ext = outside()?.takeIf { it.holdsPlayback }
+        if (ext != null) {
+            pausedByUser = true
+            ext.pause()
+            if (lastMedia?.let { !it.paused && it.active != false } != true) return
+        }
         // A long fade is still playing: the song is only marked paused once it is.
         if (fadeMs <= PAUSE_MS) pausedByUser = true
         endCrossfade(restore = true)
-        // Nothing playing (no state yet, or already paused): nothing to send. A pause on the
-        // orphan session a fresh page finds makes the page claim it with a transfer first —
-        // refused with a 402 on some free accounts, and the page then hung ~13 s on it (tester
-        // report, beta.9). An ad keeps the old song's state paused-looking: sent then.
+        // Nothing playing on a fresh orphan page (no state or no track): nothing to send.
+        // If a track is loaded, allow explicit user pause even when page state looks stale.
         val s = _state.value
-        if (!_adPlaying.value && (s == null || s.isPaused)) {
+        if (!_adPlaying.value && (s == null || (s.isPaused && (s.item == null || fadeMs > PAUSE_MS)))) {
             bridge.logger?.invoke("pause: nothing plays, not sent")
             return
         }
@@ -2249,6 +2252,12 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     override suspend fun setShuffle(on: Boolean) {
         shuffleChosen = on
         shufflePending = null
+        val ext = outside()?.takeIf { it.holdsPlayback }
+        if (ext != null) {
+            runCatching { ext.setShuffle(on) }
+            runCatching { command("player.setShuffle", buildJsonObject { put("on", on) }) }
+            return
+        }
         try {
             command("player.setShuffle", buildJsonObject { put("on", on) })
         } catch (e: app.myspoti.spotify.bridge.BridgeException) {

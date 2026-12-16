@@ -41,4 +41,5 @@ interface AccountAudio {
         else play(contextUri, item.uri, null, null, order, shuffle)
     }
     suspend fun setSpeed(speed: Double) {}
+    suspend fun setShuffle(on: Boolean) {}
 }

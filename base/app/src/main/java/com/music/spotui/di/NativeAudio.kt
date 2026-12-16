@@ -257,6 +257,15 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         if (positionMs != null && positionMs > 0 && e.awaitLoaded(trackUri ?: contextUri.takeIf { it.startsWith("spotify:track:") }, since, LOAD_WAIT_MS)) e.seekTo(positionMs)
     }
     override suspend fun pause() { lastPauseAt = System.currentTimeMillis(); queuedSteps.set(0); engine?.pause() }
+
+    /** Immediately silences local Media3 output and sends Connect pause without waiting on transportLock or GeckoView. */
+    fun pauseImmediate() {
+        if (!holdsPlayback) return
+        lastPauseAt = System.currentTimeMillis()
+        queuedSteps.set(0)
+        runCatching { player?.pause() }
+        scope.launch { runCatching { engine?.pause() } }
+    }
     override suspend fun resume() {
         val e = ready()
         foreground()
@@ -281,6 +290,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     private const val LOAD_WAIT_MS = 6_000L
     override suspend fun seek(positionMs: Long) { queuedSteps.set(0); engine?.seekTo(positionMs) }
     override suspend fun setSpeed(speed: Double) { commandAtMs = System.currentTimeMillis(); ready().setSpeed(speed) }
+    override suspend fun setShuffle(on: Boolean) { commandAtMs = System.currentTimeMillis(); engine?.setShuffle(on) }
     override suspend fun next() { commandAtMs = System.currentTimeMillis(); ready().skipNext() }
     override suspend fun previous() { commandAtMs = System.currentTimeMillis(); ready().previous() }
     override suspend fun skipTo(item: app.myspoti.api.NowPlaying, contextUri: String?, order: List<String>?, shuffle: Boolean?) {
