@@ -58,7 +58,8 @@ import java.security.SecureRandom
 private const val LOOT_PREFS = "revera_lootlabs_gate"
 private const val LOOT_PASSED_KEY = "passed_v1"
 private const val LOOT_NONCE_KEY = "pending_nonce"
-private const val LOOT_URL_KEY = "pending_loot_url"
+private const val LOOT_URL_KEY = "pending_loot_url_v2"
+private const val LOOT_UNLOCK_URL = "https://caruno-git.github.io/Revera/unlock.html"
 private const val LOOT_API_URL = "https://creators.lootlabs.gg/api/public/content_locker"
 private const val LOOT_API_TOKEN = "85a7a25229d4524d967d2ea571bafdf0246771a5a5512d1b196af272c9fd131a"
 
@@ -99,12 +100,16 @@ object LootLabsGateController {
     }
 
     /**
-     * Handles `revera://unlock?nonce=<hex>` redirected by LootLabs after completing the locker.
-     * Returns true for any `revera://unlock` URI so MainActivity does not route it elsewhere.
+     * Handles `revera://unlock?nonce=<hex>` and `https://caruno-git.github.io/Revera/unlock.html?nonce=<hex>`.
+     * Returns true for any unlock URI so MainActivity does not route it elsewhere.
      */
     fun handleIntent(context: Context, intent: Intent?): Boolean {
         val uri = intent?.data ?: return false
-        if (uri.scheme != "revera" || uri.host != "unlock") return false
+        val isCustom = uri.scheme == "revera" && uri.host == "unlock"
+        val isHttps = uri.scheme == "https" &&
+            uri.host == "caruno-git.github.io" &&
+            uri.path?.startsWith("/Revera/unlock") == true
+        if (!isCustom && !isHttps) return false
         val incoming = uri.getQueryParameter("nonce")?.trim().orEmpty()
         val prefs = context.applicationContext.getSharedPreferences(LOOT_PREFS, Context.MODE_PRIVATE)
         val expected = prefs.getString(LOOT_NONCE_KEY, null)?.trim().orEmpty()
@@ -301,7 +306,7 @@ fun LootLabsGate() {
 private fun createContentLocker(nonce: String): String? = try {
     val payload = JSONObject()
         .put("title", "Unlock Revera")
-        .put("url", "revera://unlock?nonce=$nonce")
+        .put("url", "$LOOT_UNLOCK_URL?nonce=$nonce")
         .put("tier_id", 1)
         .put("number_of_tasks", 1)
         .put("theme", 1)
