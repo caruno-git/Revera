@@ -1,7 +1,7 @@
 # AutoMix
 
 DJ-style transitions between the songs of the local player: extension streams, downloads and the
-phone's files. Spotify songs play in the Web Player, whose audio the app never has: no AutoMix there.
+phone's files. streaming service songs play in the Web Player, whose audio the app never has: no AutoMix there.
 Settings → Crossfade → AutoMix (or the AutoMix switch under Crossfade in the classic settings).
 
 This is the fourth AutoMix and a rewrite: nothing is kept from the earlier ones' playback.
@@ -77,9 +77,9 @@ mobile data" is on, never under the data saver), to mid and side at 22.05 kHz.
   song's size again.
 - Saving energy (`AutoMix.frugal`: the app's energy saver, its data saver applying, Android's battery
   saver, or under 20 % unplugged): the song playing and the next one only, two threads.
-- Spotify songs, with AutoMix on, change with a 3-s fade (`TransitionPref.SPOTIFY_FADE_SECONDS`),
+- streaming service songs, with AutoMix on, change with a 3-s fade (`TransitionPref.streaming service_FADE_SECONDS`),
   not with the crossfade length kept for later.
-- `AutoMix.whyNot()` says why the next song is not mixed (Off, Cast, SpotifyStream, Podcast, Album,
+- `AutoMix.whyNot()` says why the next song is not mixed (Off, Cast, streaming serviceStream, Podcast, Album,
   MobileData, Frugal, NotAnalyzed), for the screens. Casting: no deck (any is dropped when the cast starts).
 
 **Planning** (`MixPlanner`): exit cues on A's checked downbeats in the second half, up to three
