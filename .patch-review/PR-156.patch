@@ -1,0 +1,74 @@
+diff --git a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt
+index 9fe716546a0da82de7a058eb4ff241d06183bc83..a6d474a32d1a621957d5b12da999a055aa6b80c8 100644
+--- a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt
++++ b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt
+@@ -960,8 +960,10 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
+ 
+     /** Loads the song after the current one in advance (see "player.preloadNext"); on by default. */
+     @Volatile var preloadNext = true
+-    /** "current|next" already preloaded. */
+-    private var preloadedFor: String? = null
++    /** Successful preload and last bounded attempt, scoped to the page and occurrence. */
++    private data class PreloadKey(val page: Int, val context: String?, val current: String, val uid: String?, val next: String, val nextUid: String?)
++    private var preloadedFor: PreloadKey? = null
++    private var preloadAttempt: Pair<PreloadKey, Long>? = null
+ 
+     /**
+      * Once a song has played a couple of seconds here, the next one is loaded: a skip then
+@@ -972,10 +974,24 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
+         if (!preloadNext || mirroring || engineHolds() || !bridge.ready.value || ownReload || remoteActive || s == null || s.isPaused || s.isBuffering || _adPlaying.value || media == null || media.active == false) return
+         val next = s.next?.takeIf { it.kind == ItemKind.TRACK || it.kind == ItemKind.EPISODE } ?: return
+         if (s.positionAt(clock()) < PRELOAD_AFTER_MS) return
+-        val key = "${s.item?.uri}|${next.uri}"
+-        if (key == preloadedFor) return
+-        preloadedFor = key
+-        runCatching { bridge.call("player.preloadNext", timeoutMs = 5_000, quiet = true) }
++        val current = s.item ?: return
++        val page = bridge.pagesGone
++        val key = PreloadKey(page, s.contextUri, current.uri, current.uid, next.uri, next.uid)
++        if (key == preloadedFor || preloadAttempt?.let { it.first == key && clock() - it.second in 0..9_999 } == true) return
++        preloadAttempt = key to clock()
++        val args = buildJsonObject {
++            put("current", current.uri); put("currentUid", current.uid)
++            put("next", next.uri); put("nextUid", next.uid); put("context", s.contextUri)
++        }
++        try {
++            val result = bridge.call("player.preloadNext", args, timeoutMs = 5_000, quiet = true, expectedPage = page)
++            val observed = _state.value
++            if (result == kotlinx.serialization.json.JsonPrimitive(true) && bridge.pagesGone == page &&
++                !engineHolds() && !mirroring && !remoteActive && !ownReload &&
++                observed?.contextUri == s.contextUri && QueuePublication.same(observed?.item, current) &&
++                QueuePublication.same(observed?.next, next)) preloadedFor = key
++        } catch (e: CancellationException) { throw e }
++        catch (_: Exception) { /* Retry only after the bounded cooldown. */ }
+     }
+ 
+     /** The page's media element as `media.state` reads it. [active]: null when unknown. */
+diff --git a/base/api-spotify/src/main/resources/bridge/player-bridge.js b/base/api-spotify/src/main/resources/bridge/player-bridge.js
+index 0e04f080aadba8f40eca2a53214769599a9be339..3d419fcc7313600202b1b06fad0f179773af5499 100644
+--- a/base/api-spotify/src/main/resources/bridge/player-bridge.js
++++ b/base/api-spotify/src/main/resources/bridge/player-bridge.js
+@@ -443,12 +443,20 @@
+     },
+     // Loads the song after this one now (its file, first segment and license), as the page
+     // itself does only 10 s before the end: a skip then starts that much sooner. -> the result.
+-    'player.preloadNext': async () => {
++    'player.preloadNext': async a => {
+       const sdk = need().resolve('PlayerSDK');
+       const lp = sdk && sdk.harmony && sdk.harmony._streamer && sdk.harmony._streamer._listPlayer;
+       if (!lp || typeof lp._preloadUpcomingTrack !== 'function') return null;
+-      if (readQueueSafely(need().player) == null) return null;
+-      try { return String(await lp._preloadUpcomingTrack()); }
++      const player = need().player;
++      const s = mapState(player.getState());
++      const q = readQueueSafely(player);
++      const same = (item, uri, uid) => item && item.uri === uri && (item.uid || null) === (uid || null);
++      const first = q && [...q.queued, ...q.nextUp].find(item => item.kind !== 'ad');
++      if (!s || !q || s.isPaused || s.isBuffering || s.contextUri !== a.context ||
++          s.track?.kind === 'ad' || !same(s.track, a.current, a.currentUid) ||
++          !same(q.current, a.current, a.currentUid) || !same(s.next, a.next, a.nextUid) ||
++          !same(first, a.next, a.nextUid)) return null;
++      try { await lp._preloadUpcomingTrack(); return true; }
+       catch (e) {
+         if (/no list was loaded|not supported/i.test(String(e?.message || e))) return null;
+         throw e;
