@@ -1,0 +1,55 @@
+diff --git a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt
+index 9c5e043e8650aa854e46a1943a33b465e70ff466..06ee683e3c4f2cf8cd0c31a931cb4a3b42f95586 100644
+--- a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt
++++ b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt
+@@ -3039,13 +3039,17 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
+      */
+     suspend fun refreshState() {
+         if (playbackReset || !bridge.ready.value) return
+-        val before = _state.value?.item?.uri
++        val before = _state.value
+         val generation = bridge.pagesGone
+         val seq = stateSeq
+-        val snapshot = playerState(bridge.call("player.state", quiet = true) as? JsonObject)
++        val snapshot = playerState(bridge.call("player.state", quiet = true, expectedPage = generation) as? JsonObject)
+         if (playbackReset || generation != bridge.pagesGone || stateSeq != seq) return
+         onState(snapshot)
+-        if (_state.value?.item?.uri != before) publishQueue(readQueue())
++        val after = _state.value
++        if (!sameQueueAnchor(before?.item, after?.item) || before?.contextUri != after?.contextUri ||
++            before?.playbackId != after?.playbackId ||
++            (!_adPlaying.value && after != null && _queue.value?.let { !QueuePublication.accepts(after.item, it) } != false))
++            publishQueue(readQueue())
+     }
+ 
+     companion object {
+diff --git a/base/api-spotify/src/main/resources/bridge/player-bridge.js b/base/api-spotify/src/main/resources/bridge/player-bridge.js
+index 0504d9cfbaca57ff6f00f7bc203b38c7b4c029e7..e4b0855751ab42d426c7acd91c9db70cb201bfdf 100644
+--- a/base/api-spotify/src/main/resources/bridge/player-bridge.js
++++ b/base/api-spotify/src/main/resources/bridge/player-bridge.js
+@@ -157,7 +157,9 @@
+         !Array.isArray(q.queued) || !Array.isArray(q.nextUp) ||
+         (q.current != null && !validQueueItem(q.current)) ||
+         !q.queued.every(validQueueItem) || !q.nextUp.every(validQueueItem)) return null;
+-    return { current: track(q.current), queued: q.queued.map(track), nextUp: q.nextUp.map(track) };
++    try {
++      return { current: q.current == null ? null : track(q.current), queued: q.queued.map(track), nextUp: q.nextUp.map(track) };
++    } catch (_) { return null; }
+   };
+ 
+   // --- serialization --------------------------------------------------------
+@@ -695,7 +697,13 @@
+   };
+ 
+   const pushQueue = () => {
+-    if (services) { const queue = readQueueSafely(services.player); if (queue != null) post({ type: 'queue', queue }); }
++    if (!services) return;
++    const queue = readQueueSafely(services.player);
++    if (queue == null) return;
++    // A queue update can arrive before the player's separate update event.
++    // Publish the current page state first, so the receiver can check its occurrence.
++    pushState();
++    post({ type: 'queue', queue });
+   };
+ 
+   const attach = () => {
