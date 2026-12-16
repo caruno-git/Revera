@@ -83,7 +83,7 @@ their header:
 - `TvNowPlaying.kt`, from `screens/NowPlayingScreen.kt` (the full-screen player, its idle mode and
   the D-pad seek bar)
 
-Only its UI is used: none of its playback, Widevine or network code, and none of its icons (Apple's
+Only its UI is used: none of its playback, media playback or network code, and none of its icons (Apple's
 SF Symbols), images or brand.
 
 ## Backdrop — Apache-2.0
@@ -148,14 +148,14 @@ Each script runs as source and can be replaced without rebuilding the applicatio
 ## uBlock Origin filter lists (uAssets) — GPL-3.0
 https://github.com/uBlockOrigin/uAssets (`filters/filters-2020.txt`, commit `dbc8ad17eea0d9f2815553c099643995f7a0ae83`)
 
-By Raymond Hill and the uAssets contributors. The ad blocker for Spotify Connect devices
-(`base/api-spotify/.../bridge/AdBlock.kt`) refuses the hosts and paths of
-`base/api-spotify/src/main/resources/bridge/page-filter.txt`; the rules marked "uAssets" there are
-taken from the list's open.spotify.com block (`2mdn.net`, `adxcel.com`, `amillionads.com`,
+By Raymond Hill and the uAssets contributors. The content filter for remote device control devices
+(`base/api-streaming service/.../bridge/content filter.kt`) refuses the hosts and paths of
+`base/api-streaming service/src/main/resources/bridge/page-filter.txt`; the rules marked "uAssets" there are
+taken from the list's open.streaming service.com block (`2mdn.net`, `adxcel.com`, `amillionads.com`,
 `adstudio-assets.scdn.co`, the `scdn.co/mp3-ad/` path), reduced to a host or a host and path. No
-filter engine, cosmetic rule or scriptlet is taken for that Spotify host list.
+filter engine, cosmetic rule or scriptlet is taken for that streaming service host list.
 
-The YouTube Music document-start filter (`base/api-ytmusic/src/main/resources/ytmusic/ytm-adblock.js`)
+The YouTube Music document-start filter (`base/api-ytmusic/src/main/resources/ytmusic/ytm-content filter.js`)
 adapts the `music.youtube.com` player-response rules from `filters/filters.txt:35-40`, commit
 `e26af4e02e73b46bf6ef51219398ca77232a219d`: the `set` and `json-prune` paths for `playerAds`,
 `adPlacements`, and `adSlots`.
@@ -174,7 +174,7 @@ the script. The full browser extension is not bundled.
 https://github.com/easylist/easylist (`easyprivacy/easyprivacy_specific.txt`, commit `876bb4a29090827868d93ab8d00960f959e16028`)
 
 By the EasyList authors. The tracker rule marked "EasyPrivacy" in the same list
-(`spotifycdn.com/cdn/js/retargeting-pixels.`) comes from it, used under the GPL-3.0.
+(`streaming servicecdn.com/cdn/js/retargeting-pixels.`) comes from it, used under the GPL-3.0.
 
 ## Hush — GPL-3.0
 

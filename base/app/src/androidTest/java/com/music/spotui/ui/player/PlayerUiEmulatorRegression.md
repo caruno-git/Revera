@@ -6,14 +6,14 @@ Automated label and narrow-layout checks (from `base`, on a connected emulator):
 ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.music.spotui.ui.player.PlayerUiRegressionTest
 ```
 
-Use a signed-in debug app on the emulator, with an enabled audio-source extension and a track available from both the extension and Spotify. Turn on the source line in player preferences. Repeat the source and download cases in Classic and Immersive.
+Use a signed-in debug app on the emulator, with an enabled audio-source extension and a track available from both the extension and streaming service. Turn on the source line in player preferences. Repeat the source and download cases in Classic and Immersive.
 
-## Switch to Spotify without losing the source picker
+## Switch to streaming service without losing the source picker
 
-1. Start the track from the extension. Open **Sound quality** by tapping its source line, choose **Spotify**, and dismiss the sheet.
-2. As Spotify takes over, verify that its source label is already tappable before codec/bitrate arrives. If the backend does report quality, it can enrich the label without replacing the tap target. A stream that never reports bitrate must still have a Spotify label.
+1. Start the track from the extension. Open **Sound quality** by tapping its source line, choose **streaming service**, and dismiss the sheet.
+2. As streaming service takes over, verify that its source label is already tappable before codec/bitrate arrives. If the backend does report quality, it can enrich the label without replacing the tap target. A stream that never reports bitrate must still have a streaming service label.
 3. Tap the source again and switch back to the extension or select **Back to my order** if present. Long-press the source to open **Stats for nerds**.
-4. Repeat while paused. Until the handoff actually occurs, the row must not misidentify the extension stream as Spotify. Repeat with the source-line preference off and confirm no source row is displayed.
+4. Repeat while paused. Until the handoff actually occurs, the row must not misidentify the extension stream as streaming service. Repeat with the source-line preference off and confirm no source row is displayed.
 
 ## Synced lyric line and capsule
 

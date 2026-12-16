@@ -40,7 +40,7 @@ myspoti.provide('download-source', function (query) {
 Also supports `audio-source`. One to four named lanes run independent copies of the same
 extension script, receiving `query.source`. They share the extension's own storage/settings,
 but never a Rhino scope. Top-level extension code must therefore be idempotent. Do not do
-pairing or other UI work in a lane. No nested races; source workers cannot call Spotify APIs
+pairing or other UI work in a lane. No nested races; source workers cannot call streaming APIs
 or open sign-in windows. Network requests retain host checks and a shared parent HTTP quota;
 notifications share the parent's quota. Root hook time limits include all lane work.
 
