@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Unlock Revera</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #0b0b10;
+      color: #ffffff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 360px;
+      background: #16161f;
+      border-radius: 22px;
+      padding: 28px 24px;
+      text-align: center;
+    }
+    h1 { margin: 0 0 10px; font-size: 22px; font-weight: 700; }
+    p { margin: 0 0 22px; font-size: 14px; line-height: 1.45; color: #b4b4c6; }
+    .btn {
+      display: block;
+      width: 100%;
+      padding: 15px 18px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, #7c5cf3, #4a3bd9);
+      color: #ffffff;
+      text-decoration: none;
+      font-size: 16px;
+      font-weight: 700;
+      border: 0;
+      cursor: pointer;
+    }
+    .hint { margin-top: 14px; font-size: 12px; color: #8c8ca0; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Revera Unlocked</h1>
+    <p id="desc">Opening Revera automatically...</p>
+    <a id="openBtn" class="btn" href="revera://unlock">Open Revera</a>
+    <div class="hint" id="hint">Tap the button above if Revera did not open automatically.</div>
+  </div>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var nonce = (params.get("nonce") || "").trim();
+      var deepLink = nonce
+        ? "revera://unlock?nonce=" + encodeURIComponent(nonce)
+        : "revera://unlock";
+      var intentLink = nonce
+        ? "intent://unlock?nonce=" + encodeURIComponent(nonce) + "#Intent;scheme=revera;end"
+        : "intent://unlock#Intent;scheme=revera;end";
+      var isAndroidChrome = /Android/i.test(navigator.userAgent) && /Chrome/i.test(navigator.userAgent);
+      var target = isAndroidChrome ? intentLink : deepLink;
+      var btn = document.getElementById("openBtn");
+      btn.href = target;
+      if (nonce) {
+        window.location.replace(target);
+        setTimeout(function () {
+          document.getElementById("desc").textContent = "Verification complete. Tap below to return to Revera.";
+        }, 1200);
+      } else {
+        document.getElementById("desc").textContent = "Missing unlock token. Return to Revera and try again.";
+      }
+    })();
+  </script>
+</body>
+</html>
