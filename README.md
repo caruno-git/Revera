@@ -7,6 +7,7 @@ Download releases from [revera.caruno.wtf](https://revera.caruno.wtf/carunodev/R
 [![Download latest](https://img.shields.io/badge/Revera-download_latest-blue)](https://revera.caruno.wtf/carunodev/Revera/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/github/license/caruno-git/Revera)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/BkXrRARCMf)
+[![Support](https://img.shields.io/badge/Support-DonationAlerts-F57507)](https://www.donationalerts.com/r/revera_spotify)
 
 **A modular music player for Android, Android TV, and Wear OS.** Features Classic and Immersive UI layouts, local audio playback, synced word-by-word lyrics, internet radio, and sandboxed third-party extensions.
 
@@ -63,6 +64,8 @@ cd base
 ## Support
 
 Join the [Revera Discord](https://discord.gg/BkXrRARCMf). Bugs and requests: [Revera issues](https://github.com/caruno-git/Revera/issues).
+
+If you want to support development and hosting costs, you can donate via [DonationAlerts](https://www.donationalerts.com/r/revera_spotify).
 
 ## Credits
 
