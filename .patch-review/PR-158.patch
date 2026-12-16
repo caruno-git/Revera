@@ -1,0 +1,282 @@
+diff --git a/base/app/src/main/java/com/music/spotui/di/NativeAudio.kt b/base/app/src/main/java/com/music/spotui/di/NativeAudio.kt
+index 00cfcb70a29a15f33cda7964816b3301763c43ae..4b7dcd1b9acb90b7684eabc8f3f7118f30f0946a 100644
+--- a/base/app/src/main/java/com/music/spotui/di/NativeAudio.kt
++++ b/base/app/src/main/java/com/music/spotui/di/NativeAudio.kt
+@@ -112,7 +112,14 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+         if (ownsRecovery(generation) && engine === e) log("resume checkpoint: position verified=${verified != null}")
+     }
+     private val recoveryGeneration = java.util.concurrent.atomic.AtomicLong()
+-    internal fun invalidateRecovery() { recoveryGeneration.incrementAndGet(); invalidatePendingLoad() }
++    private val pendingSteps = PendingNativeSteps()
++    internal fun invalidateRecovery() {
++        pendingSteps.invalidate()
++        recoveryGeneration.incrementAndGet(); invalidatePendingLoad()
++    }
++    private fun invalidateRecoveryForStep() { recoveryGeneration.incrementAndGet(); invalidatePendingLoad() }
++    private fun stepCurrent(epoch: Long): Boolean = pendingSteps.isCurrent(epoch) && on && !mirrors &&
++        SongPlayer.chosenRemoteId == null && !app.myspoti.host.android.PhoneCall.busy
+     private fun ownsRecovery(generation: Long): Boolean =
+         recoveryGeneration.get() == generation && on && !mirrors && SongPlayer.chosenRemoteId == null &&
+             !app.myspoti.host.android.PhoneCall.busy
+@@ -264,7 +271,6 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+     /** A provider change drops this session without changing the native-player preference. */
+     fun resetPlayback() {
+         invalidateRecovery()
+-        queuedSteps.set(0)
+         skipWatch?.cancel()
+         clearCheckpoint()
+         mirrorHolds = false
+@@ -281,7 +287,6 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+     private fun invalidatePendingLoad() { explicitLoadGeneration.incrementAndGet() }
+ 
+     override suspend fun play(contextUri: String, trackUri: String?, index: Int?, positionMs: Long?, order: List<String>?, shuffle: Boolean?) {
+-        queuedSteps.set(0)
+         invalidateRecovery()
+         clearCheckpoint()
+         val generation = explicitLoadGeneration.incrementAndGet()
+@@ -302,7 +307,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+             generation == explicitLoadGeneration.get() && engine === e && e.now.value?.uri == expected) e.seekTo(positionMs)
+     }
+     override suspend fun pause() {
+-        invalidateRecovery(); lastPauseAt = System.currentTimeMillis(); queuedSteps.set(0)
++        invalidateRecovery(); lastPauseAt = System.currentTimeMillis()
+         val e = engine ?: return
+         rememberCheckpoint(e, e.now.value)
+         e.pause()
+@@ -348,7 +353,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+     }
+     private const val FOREGROUND_MS = 2_000L
+     private const val LOAD_WAIT_MS = 6_000L
+-    override suspend fun seek(positionMs: Long) { invalidateRecovery(); queuedSteps.set(0); engine?.seekTo(positionMs) }
++    override suspend fun seek(positionMs: Long) { invalidateRecovery(); engine?.seekTo(positionMs) }
+     override suspend fun setSpeed(speed: Double) { commandAtMs = System.currentTimeMillis(); ready().setSpeed(speed) }
+     override suspend fun next() {
+         invalidateRecovery(); clearCheckpoint()
+@@ -367,7 +372,6 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+     override suspend fun skipTo(item: app.myspoti.api.NowPlaying, contextUri: String?, order: List<String>?, shuffle: Boolean?) {
+         invalidateRecovery()
+         clearCheckpoint()
+-        queuedSteps.set(0)
+         val generation = explicitLoadGeneration.get()
+         val e = try { ready() } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+         catch (e: Exception) {
+@@ -386,7 +390,6 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+         }
+     }
+ 
+-    private val queuedSteps = java.util.concurrent.atomic.AtomicInteger(0)
+     private val lastNextTap = java.util.concurrent.atomic.AtomicLong(0)
+     // A burst on the phone can include a >220 ms gap even during continuous tapping.
+     private const val NEXT_QUIET_MS = 320L
+@@ -398,37 +401,32 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+         return NativeEngine.ForwardQueue(entry(current), (queue.queued + queue.nextUp).map(::entry))
+     }
+ 
+-    private suspend fun collectSteps(): Int {
++    private suspend fun collectSteps(epoch: Long): Int {
+         val deadline = android.os.SystemClock.elapsedRealtime() + NEXT_BATCH_MAX_MS
+-        while (queuedSteps.get() > 0) {
++        while (stepCurrent(epoch) && pendingSteps.count() > 0) {
+             val now = android.os.SystemClock.elapsedRealtime()
+             val wait = minOf(lastNextTap.get() + NEXT_QUIET_MS, deadline) - now
+             if (wait <= 0) break
+             kotlinx.coroutines.delay(wait)
+         }
+-        return queuedSteps.getAndSet(0)
++        return if (stepCurrent(epoch)) pendingSteps.take(epoch) else 0
+     }
+     private val drainingSteps = java.util.concurrent.atomic.AtomicBoolean(false)
+-    internal val skipInFlight: Boolean get() = drainingSteps.get() || queuedSteps.get() != 0
++    internal val skipInFlight: Boolean get() = drainingSteps.get() || pendingSteps.count() != 0
+ 
+     fun skipNextQueued() {
+-        invalidateRecovery()
++        invalidateRecoveryForStep()
+         clearCheckpoint()
+         lastNextTap.set(android.os.SystemClock.elapsedRealtime())
+-        queuedSteps.incrementAndGet()
++        pendingSteps.add(1)
+         commandAtMs = System.currentTimeMillis()
+         drainSteps()
+     }
+ 
+     fun skipPrevQueued() {
+-        invalidateRecovery()
++        invalidateRecoveryForStep()
+         clearCheckpoint()
+-        val cur = queuedSteps.get()
+-        if (cur > 0) {
+-            queuedSteps.decrementAndGet()
+-            return
+-        }
+-        queuedSteps.decrementAndGet()
++        if (pendingSteps.add(-1) >= 0) return
+         commandAtMs = System.currentTimeMillis()
+         drainSteps()
+     }
+@@ -440,11 +438,12 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+                 // Once a step had to be played cold, the engine has no song to skip from: further
+                 // taps in the same burst would each ask for another transfer and wait for it,
+                 // keeping the screen on the last song while nothing moved (reported 1.0.9/1.0.10).
++                val epoch = pendingSteps.epoch()
+                 var coldStep = false
+                 var obsoleteStep = false
+-                while (on && !coldStep && !obsoleteStep) {
+-                    val delta = collectSteps()
+-                    if (delta == 0) break
++                while (stepCurrent(epoch) && !coldStep && !obsoleteStep) {
++                    val delta = collectSteps(epoch)
++                    if (delta == 0 || !stepCurrent(epoch)) break
+                     if (delta > 0) {
+                         val from = engine?.now?.value?.uri
+                         if (delta > 1) {
+@@ -452,9 +451,10 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+                                 withTimeout(STEP_TIMEOUT_MS) {
+                                     foreground()
+                                     val e = ready()
++                                    if (!stepCurrent(epoch) || engine !== e) { obsoleteStep = true; return@withTimeout true }
+                                     val player = MyspotiRuntime.spotify.player
+                                     val sent = e.now.value != null && (
+-                                        e.jumpForward(delta) { forwardQueue(player.queue.value) } ||
++                                        e.jumpForward(delta) { if (stepCurrent(epoch) && engine === e) forwardQueue(player.queue.value) else null } ||
+                                             run {
+                                                 val queue = try {
+                                                     kotlinx.coroutines.withTimeoutOrNull(800L) { player.readQueue() }
+@@ -463,7 +463,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+                                                 } catch (_: Exception) {
+                                                     null
+                                                 }
+-                                                queue != null && engine === e && e.jumpForward(delta) { forwardQueue(queue) }
++                                                queue != null && engine === e && stepCurrent(epoch) && e.jumpForward(delta) { if (stepCurrent(epoch) && engine === e) forwardQueue(queue) else null }
+                                             }
+                                         )
+                                     if (sent) log("next burst: sent one jump for $delta steps")
+@@ -481,13 +481,13 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+                                 true
+                             }
+                             if (jumped) {
+-                                watchSkip(from, commandAtMs)
++                                if (stepCurrent(epoch) && !obsoleteStep) watchSkip(from, commandAtMs)
+                                 continue
+                             }
+                             log("next burst: no verified target for $delta steps, using normal Next")
+                         }
+                         repeat(delta) {
+-                            if (coldStep || obsoleteStep || !on) return@repeat
++                            if (coldStep || obsoleteStep || !stepCurrent(epoch)) return@repeat
+                             commandAtMs = System.currentTimeMillis()
+                             // A step that never answers (the engine hung, a lock held) used to keep
+                             // this drain "running" for ever, so every later tap only queued: a skip
+@@ -496,8 +496,9 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+                                 kotlinx.coroutines.withTimeout(STEP_TIMEOUT_MS) {
+                                     foreground()
+                                     val e = ready()
++                                    if (!stepCurrent(epoch) || engine !== e) { obsoleteStep = true; return@withTimeout }
+                                     val restored = ensureActiveSession(e)
+-                                    if (engine !== e || !on) { obsoleteStep = true; return@withTimeout }
++                                    if (engine !== e || !stepCurrent(epoch)) { obsoleteStep = true; return@withTimeout }
+                                     if (restored) e.skipNext() else {
+                                         SongPlayer.playColdStepFromNative(forward = true)
+                                         coldStep = true
+@@ -508,17 +509,18 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+                                 log("skipNext failed or hung: ${error.message}")
+                             }
+                         }
+-                        if (!coldStep && !obsoleteStep) watchSkip(from, commandAtMs)
++                        if (!coldStep && !obsoleteStep && stepCurrent(epoch)) watchSkip(from, commandAtMs)
+                     } else {
+                         repeat(-delta) {
+-                            if (coldStep || obsoleteStep || !on) return@repeat
++                            if (coldStep || obsoleteStep || !stepCurrent(epoch)) return@repeat
+                             commandAtMs = System.currentTimeMillis()
+                             runCatching {
+                                 withTimeout(STEP_TIMEOUT_MS) {
+                                     foreground()
+                                     val e = ready()
++                                    if (!stepCurrent(epoch) || engine !== e) { obsoleteStep = true; return@withTimeout }
+                                     val restored = ensureActiveSession(e)
+-                                    if (engine !== e || !on) { obsoleteStep = true; return@withTimeout }
++                                    if (engine !== e || !stepCurrent(epoch)) { obsoleteStep = true; return@withTimeout }
+                                     if (restored) e.previous() else {
+                                         SongPlayer.playColdStepFromNative(forward = false)
+                                         coldStep = true
+@@ -531,10 +533,13 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+                         }
+                     }
+                 }
+-                if (coldStep || !on) queuedSteps.set(0)
++                if (coldStep || !stepCurrent(epoch)) pendingSteps.clear(epoch)
+             } finally {
+                 drainingSteps.set(false)
+-                if (queuedSteps.get() != 0) drainSteps()
++                if (pendingSteps.count() != 0) {
++                    val nextEpoch = pendingSteps.epoch()
++                    if (stepCurrent(nextEpoch)) drainSteps() else pendingSteps.clear(nextEpoch)
++                }
+             }
+         }
+     }
+@@ -608,7 +613,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+         listOf(
+             "native" to "enabled=$enabled available=$on mirror=$mirrors ${status()}",
+             "native state" to snapshot(),
+-            "native skips" to "inFlight=$skipInFlight queued=${queuedSteps.get()}",
++            "native skips" to "inFlight=$skipInFlight queued=${pendingSteps.count()}",
+         ) + synchronized(ring) { ring.toList().map { "native event" to it } }
+ 
+     private fun log(line: String) {
+diff --git a/base/app/src/main/java/com/music/spotui/di/PendingNativeSteps.kt b/base/app/src/main/java/com/music/spotui/di/PendingNativeSteps.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..e8538192ec27bed6c2d8a1ec500dda52372273a1
+--- /dev/null
++++ b/base/app/src/main/java/com/music/spotui/di/PendingNativeSteps.kt
+@@ -0,0 +1,21 @@
++package com.music.spotui.di
++
++/** Atomic epoch plus signed pending count: a replaced action cannot consume later taps. */
++internal class PendingNativeSteps {
++    private var generation = 0L
++    private var pending = 0
++    @Synchronized fun epoch(): Long = generation
++    @Synchronized fun count(): Int = pending
++    @Synchronized fun isCurrent(epoch: Long): Boolean = generation == epoch
++    @Synchronized fun add(delta: Int): Int {
++        require(delta == 1 || delta == -1)
++        pending = (pending + delta).coerceIn(-1000, 1000)
++        return pending
++    }
++    @Synchronized fun take(epoch: Long): Int {
++        if (generation != epoch) return 0
++        return pending.also { pending = 0 }
++    }
++    @Synchronized fun clear(epoch: Long) { if (generation == epoch) pending = 0 }
++    @Synchronized fun invalidate() { generation++; pending = 0 }
++}
+diff --git a/base/app/src/test/java/com/music/spotui/di/PendingNativeStepsTest.kt b/base/app/src/test/java/com/music/spotui/di/PendingNativeStepsTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..8ac924d0193b06f3697d33c29009e8d47653a322
+--- /dev/null
++++ b/base/app/src/test/java/com/music/spotui/di/PendingNativeStepsTest.kt
+@@ -0,0 +1,22 @@
++package com.music.spotui.di
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class PendingNativeStepsTest {
++    @Test fun tapsAccumulateAndOppositeTapsCancel() {
++        val steps = PendingNativeSteps()
++        val epoch = steps.epoch()
++        steps.add(1); steps.add(1); steps.add(-1)
++        assertEquals(1, steps.take(epoch))
++        assertEquals(0, steps.take(epoch))
++    }
++    @Test fun replacedActionCannotConsumeOrClearNewTaps() {
++        val steps = PendingNativeSteps()
++        val old = steps.epoch()
++        steps.add(1); steps.invalidate(); steps.add(-1)
++        assertFalse(steps.isCurrent(old))
++        assertEquals(0, steps.take(old)); steps.clear(old)
++        assertEquals(-1, steps.take(steps.epoch()))
++    }
++}
