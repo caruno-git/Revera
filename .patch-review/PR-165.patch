@@ -1,0 +1,107 @@
+diff --git a/base/app/src/main/java/com/music/spotui/di/QueueHandover.kt b/base/app/src/main/java/com/music/spotui/di/QueueHandover.kt
+index 09f936656175c18ff3d19c3b6232dbc9b79138a4..c58f9df60115afeb52799c59c3827dbcf400bed1 100644
+--- a/base/app/src/main/java/com/music/spotui/di/QueueHandover.kt
++++ b/base/app/src/main/java/com/music/spotui/di/QueueHandover.kt
+@@ -69,24 +69,41 @@ internal data class QueueHandover(
+         canHoldCompletedReplay(first) && canHoldCompletedReplay(second) &&
+             second.timestampMs >= first.timestampMs && second.positionMs > first.positionMs
+ 
+-    private fun sameOccurrence(expected: NowPlaying, actual: NowPlaying): Boolean =
+-        expected.uri == actual.uri && (expected.uid.isNullOrBlank() || actual.uid == expected.uid)
++    /** Null means the provider omitted an occurrence id, not proof of equality. */
++    private fun sameOccurrence(expected: NowPlaying, actual: NowPlaying): Boolean? = when {
++        expected.uri != actual.uri || expected.kind != actual.kind -> false
++        expected.uid.isNullOrBlank() || actual.uid.isNullOrBlank() -> null
++        else -> expected.uid == actual.uid
++    }
+ 
+-    /** Compare every known successor in order; a truncated response is not verified continuity. */
++    /** A handover must preserve both the manual queue and the context order, not merely their flattened list. */
+     fun nextPrefixMatches(observed: Queue, expectedCurrent: String): Boolean? {
+         val original = queue ?: return null
+-        if (anchor == null || observed.current?.uri != expectedCurrent) return null
+-        val known = original.queued + original.nextUp
+-        // Prefer the expected next occurrence when it is distinguishable from the current one.
+-        val head = known.firstOrNull()
+-        val from = if (head?.uri == expectedCurrent && observed.current?.let { sameOccurrence(head, it) } == true &&
+-            (head.uri != anchor?.uri || (head.uid != null && head.uid != anchor?.uid))) 1
+-            else if (anchor?.uri == expectedCurrent && observed.current?.let { sameOccurrence(anchor!!, it) } == true && head?.uri != expectedCurrent) 0
+-            else return null
+-        val expected = known.drop(from)
+-        val actual = observed.queued + observed.nextUp
+-        if (expected.isEmpty() || actual.isEmpty()) return null
+-        if (!expected.zip(actual).all { (a, b) -> sameOccurrence(a, b) }) return false
+-        return if (actual.size < expected.size) null else true
++        val current = anchor ?: return null
++        val actualCurrent = observed.current ?: return null
++        if (actualCurrent.uri != expectedCurrent) return null
++        val head = original.queued.firstOrNull() ?: original.nextUp.firstOrNull()
++        val advanced = head != null && sameOccurrence(head, actualCurrent) == true &&
++            sameOccurrence(current, actualCurrent) == false
++        val retained = sameOccurrence(current, actualCurrent) == true && head?.uri != expectedCurrent
++        if (!advanced && !retained) return null
++        val manual = if (advanced && original.queued.isNotEmpty()) original.queued.drop(1) else original.queued
++        val context = if (advanced && original.queued.isEmpty()) original.nextUp.drop(1) else original.nextUp
++        var unknown = false
++        fun prefix(expected: List<NowPlaying>, actual: List<NowPlaying>): Boolean {
++            if (actual.size < expected.size) unknown = true
++            for (i in 0 until minOf(expected.size, actual.size)) {
++                when (sameOccurrence(expected[i], actual[i])) {
++                    false -> return false
++                    null -> unknown = true
++                    true -> Unit
++                }
++            }
++            return true
++        }
++        // A different manual queue cannot be counted as preserved, even if the flattened list agrees.
++        if (observed.queued.size > manual.size || !prefix(manual, observed.queued) || !prefix(context, observed.nextUp)) return false
++        if (manual.isEmpty() && context.isEmpty()) return null // finite provider window, not proof of queue end
++        return if (unknown) null else true
+     }
+ }
+diff --git a/base/app/src/main/java/com/music/spotui/di/SongPlayer.kt b/base/app/src/main/java/com/music/spotui/di/SongPlayer.kt
+index 5f04a0ba6c654675ffeda1e7c845828b7b719998..1c6910c88d5d3b65423be46fb8259afb6376351a 100644
+--- a/base/app/src/main/java/com/music/spotui/di/SongPlayer.kt
++++ b/base/app/src/main/java/com/music/spotui/di/SongPlayer.kt
+@@ -2097,7 +2097,7 @@ object SongPlayer {
+                 catch (_: Exception) { null }
+             if (!stillOurs()) return@launch
+             val result = observed?.let { snapshot.nextPrefixMatches(it, expected) }
+-            AppLog.d("handover verification: successor prefix=${result ?: "unknown"} next=${observed?.let { (it.queued + it.nextUp).firstOrNull()?.uri }} expected=${snapshot.queue?.let { (it.queued + it.nextUp).getOrNull(1)?.uri }} nativeMs=${snapshot.nativePositionMs} rawPageMs=${verified.positionMs} displayedMs=${getCurrentPosition()}")
++            AppLog.d("handover verification: successor prefix=${result ?: "unknown"} manualBefore=${snapshot.queue?.queued?.size} manualAfter=${observed?.queued?.size} contextBefore=${snapshot.queue?.nextUp?.size} contextAfter=${observed?.nextUp?.size} nativeMs=${snapshot.nativePositionMs} rawPageMs=${verified.positionMs} displayedMs=${getCurrentPosition()}")
+             if (page.value?.item?.uri == expected) watchHandoverSuccessor(snapshot, expected)
+         }
+     }
+diff --git a/base/app/src/test/java/com/music/spotui/di/QueueHandoverTest.kt b/base/app/src/test/java/com/music/spotui/di/QueueHandoverTest.kt
+index 2ba969335d6cb88c818d1b79286f7309171a9702..9d4c2d9cff2c735083fa22d7dc09265c39cdbdae 100644
+--- a/base/app/src/test/java/com/music/spotui/di/QueueHandoverTest.kt
++++ b/base/app/src/test/java/com/music/spotui/di/QueueHandoverTest.kt
+@@ -112,4 +112,27 @@ class QueueHandoverTest {
+         val s = snapshot(Queue(item("a"), emptyList(), listOf(item("b"), item("c"))))
+         assertNull(s.nextPrefixMatches(Queue(item("b"), emptyList(), emptyList()), "b"))
+     }
++    @Test fun manualQueueCannotSilentlyBecomeContextQueue() {
++        val a = item("a"); val b = item("b"); val c = item("c"); val d = item("d")
++        val s = snapshot(Queue(a, listOf(b, c), listOf(d)))
++        assertEquals(true, s.nextPrefixMatches(Queue(b, listOf(c), listOf(d)), "b"))
++        assertNull(s.nextPrefixMatches(Queue(b, emptyList(), listOf(c, d)), "b").takeIf { it == true })
++        assertEquals(false, s.nextPrefixMatches(Queue(b, listOf(c, d), emptyList()), "b"))
++    }
++
++    @Test fun missingOccurrenceIdsNeverProvePreservedOrder() {
++        val a = item("a"); val b = item("b"); val c = item("c")
++        val s = snapshot(Queue(a, emptyList(), listOf(b, c)))
++        assertNull(s.nextPrefixMatches(Queue(b.copy(uid = null), emptyList(), listOf(c)), "b"))
++        assertNull(s.nextPrefixMatches(Queue(b, emptyList(), listOf(c.copy(uid = null))), "b"))
++        assertEquals(false, s.nextPrefixMatches(Queue(b, emptyList(), listOf(c.copy(uid = "other"))), "b"))
++    }
++
++    @Test fun largeQueueComparisonChecksLastOccurrence() {
++        val a = item("a"); val rows = List(10_000) { item("track", "uid-$it") }
++        val s = snapshot(Queue(a, emptyList(), rows))
++        val tail = rows.drop(1)
++        assertEquals(true, s.nextPrefixMatches(Queue(rows.first(), emptyList(), tail), "track"))
++        assertEquals(false, s.nextPrefixMatches(Queue(rows.first(), emptyList(), tail.dropLast(1) + tail.last().copy(uid = "wrong")), "track"))
++    }
+ }
