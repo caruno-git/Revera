@@ -47,6 +47,7 @@ import com.music.spotui.di.AutoBrowser
 import com.music.spotui.ui.screens.WelcomeScreen
 import com.music.spotui.ui.theme.SpotuiTheme
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -649,7 +650,7 @@ class MainActivity : AppCompatActivity() {
     private fun watchSession() {
         val api = MyspotiRuntime.spotify
         lifecycleScope.launch {
-            combine(api.ready, MyspotiRuntime.loginRequired) { ready, login -> ready to login }.collect { (ready, login) ->
+            combine(api.ready, MyspotiRuntime.loginRequired) { ready, login -> ready to login }.collectLatest { (ready, login) ->
                 when {
                     login && !showingLogin && signedIn -> {
                         // The session expired: whoever signs in on that page may be another account.

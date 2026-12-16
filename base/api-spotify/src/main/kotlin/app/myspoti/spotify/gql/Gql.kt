@@ -107,6 +107,8 @@ class SpotifyHttp(
     private val lock = Mutex()
     private var web: WebToken? = null
     private var client: ClientToken? = null
+    private data class SessionAnswer(val page: Int, val device: String, val signedIn: Boolean, val atMs: Long)
+    private var sessionAnswer: SessionAnswer? = null
 
     /**
      * Another account's device id (each account kept here has its own, so Spotify is not shown
@@ -115,11 +117,12 @@ class SpotifyHttp(
     fun useDeviceId(id: String) {
         if (id == deviceId) return
         deviceId = id
+        sessionAnswer = null
         client = null
     }
 
     /** Drops the cached web token (it belongs to one account); the client token is kept. */
-    suspend fun forgetWebToken() = lock.withLock { web = null; runCatching { tokenStore?.save(storedKey(), "") } }
+    suspend fun forgetWebToken() = lock.withLock { web = null; sessionAnswer = null; runCatching { tokenStore?.save(storedKey(), "") } }
 
     /** The credentials [send] uses, for a client on another HTTP stack (the native playback engine). */
     class Credentials(
@@ -154,8 +157,33 @@ class SpotifyHttp(
      * (0.3 to 2 s each, measured at startup).
      */
     suspend fun isSignedIn(): Boolean = lock.withLock {
-        if (web?.let { System.currentTimeMillis() - it.fetchedAtMs < SIGNED_IN_FRESH_MS } != true) web = null
-        !webToken().anonymous
+        val page = bridge.pagesGone
+        val device = deviceId
+        fun current() = bridge.ready.value && bridge.pagesGone == page && deviceId == device
+        if (!current()) throw BridgeException("session check: page unavailable")
+        val now = System.currentTimeMillis()
+        sessionAnswer?.takeIf { it.page == page && it.device == device && now - it.atMs in 0 until SIGNED_IN_FRESH_MS }
+            ?.let { return@withLock it.signedIn }
+        // A token stored for HTTP requests is not evidence of the live page's session.
+        var last: Exception? = null
+        repeat(3) { attempt ->
+            if (!current()) throw BridgeException("session check: page changed")
+            try {
+                val response = bridge.call("token.get", timeoutMs = 3_000, quiet = true, expectedPage = page) as? JsonObject
+                    ?: throw BridgeException("session check: malformed response")
+                val anonymous = (response["isAnonymous"] as? JsonPrimitive)?.takeUnless { it.isString }
+                    ?.let { when (it.content) { "true" -> true; "false" -> false; else -> null } }
+                    ?: throw BridgeException("session check: unknown account status")
+                if ((response["accessToken"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank())
+                    throw BridgeException("session check: missing token")
+                if (!current()) throw BridgeException("session check: page changed")
+                sessionAnswer = SessionAnswer(page, device, !anonymous, System.currentTimeMillis())
+                return@withLock !anonymous
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { last = e }
+            if (attempt < 2 && current()) kotlinx.coroutines.delay(350L * (attempt + 1))
+        }
+        throw last ?: BridgeException("session check: unknown")
     }
 
     /** What the token in hand says (null: none yet), without asking the page; for logs only. */

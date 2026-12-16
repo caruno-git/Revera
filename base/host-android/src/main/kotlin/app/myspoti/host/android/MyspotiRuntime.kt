@@ -206,7 +206,14 @@ object MyspotiRuntime {
      * True when the Web Player holds a signed-in user's token (not an anonymous one), and never
      * while a Spotify sign-in page is open: whatever a token says, the user is mid sign-in.
      */
-    suspend fun isSignedIn(): Boolean = !host.loginRequired.value && spotify.isSignedIn()
+    suspend fun isSignedIn(): Boolean {
+        if (host.loginRequired.value) return false
+        val page = spotify.bridge.pagesGone
+        val signedIn = spotify.isSignedIn()
+        if (host.loginRequired.value || page != spotify.bridge.pagesGone || !spotify.ready.value)
+            throw app.myspoti.spotify.bridge.BridgeException("session check: page changed")
+        return signedIn
+    }
 
     /**
      * Waits for a signed-in session (a non-anonymous token) up to [timeoutMs]. The login flow is
