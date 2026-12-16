@@ -1,0 +1,110 @@
+diff --git a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/Mappers.kt b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/Mappers.kt
+index 662170af86a59801708444a9acfb1d37f4457143..001561378e07197a3b7c92323bfbb15d69b7b486 100644
+--- a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/Mappers.kt
++++ b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/Mappers.kt
+@@ -183,6 +183,7 @@ internal fun playerState(s: JsonElement?): PlayerState? {
+         speed = s.double("speed") ?: 1.0,
+         shuffle = s.bool("shuffle") ?: false,
+         repeat = when (s.int("repeat")) { 1 -> Repeat.CONTEXT; 2 -> Repeat.TRACK; else -> Repeat.OFF },
++        playbackId = s.str("playbackId"),
+         restrictions = PlayerRestrictions(
+             canPause = r.bool("canPause") ?: true,
+             canResume = r.bool("canResume") ?: true,
+diff --git a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt
+index 91a087b02c6f7e6ebe61182de35d0bc7ec6a2963..9c5e043e8650aa854e46a1943a33b465e70ff466 100644
+--- a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt
++++ b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyPlayer.kt
+@@ -1005,7 +1005,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
+     /** Loads the song after the current one in advance (see "player.preloadNext"); on by default. */
+     @Volatile var preloadNext = true
+     /** Successful preload and last bounded attempt, scoped to the page and occurrence. */
+-    private data class PreloadKey(val page: Int, val context: String?, val current: String, val uid: String?, val next: String, val nextUid: String?)
++    private data class PreloadKey(val page: Int, val context: String?, val current: String, val uid: String?, val next: String, val nextUid: String?, val playbackId: String?)
+     private var preloadedFor: PreloadKey? = null
+     private var preloadAttempt: Pair<PreloadKey, Long>? = null
+ 
+@@ -1020,19 +1020,19 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
+         if (s.positionAt(clock()) < PRELOAD_AFTER_MS) return
+         val current = s.item ?: return
+         val page = bridge.pagesGone
+-        val key = PreloadKey(page, s.contextUri, current.uri, current.uid, next.uri, next.uid)
++        val key = PreloadKey(page, s.contextUri, current.uri, current.uid, next.uri, next.uid, s.playbackId)
+         if (key == preloadedFor || preloadAttempt?.let { it.first == key && clock() - it.second in 0..9_999 } == true) return
+         preloadAttempt = key to clock()
+         val args = buildJsonObject {
+             put("current", current.uri); put("currentUid", current.uid)
+-            put("next", next.uri); put("nextUid", next.uid); put("context", s.contextUri)
++            put("next", next.uri); put("nextUid", next.uid); put("context", s.contextUri); put("playbackId", s.playbackId)
+         }
+         try {
+             val result = bridge.call("player.preloadNext", args, timeoutMs = 5_000, quiet = true, expectedPage = page)
+             val observed = _state.value
+             if (result == kotlinx.serialization.json.JsonPrimitive(true) && bridge.pagesGone == page &&
+                 !engineHolds() && !mirroring && !remoteActive && !ownReload &&
+-                observed?.contextUri == s.contextUri && QueuePublication.same(observed?.item, current) &&
++                observed?.contextUri == s.contextUri && observed?.playbackId == s.playbackId && QueuePublication.same(observed?.item, current) &&
+                 QueuePublication.same(observed?.next, next)) preloadedFor = key
+         } catch (e: CancellationException) { throw e }
+         catch (_: Exception) { /* Retry only after the bounded cooldown. */ }
+@@ -2904,7 +2904,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
+         if (!bridge.ready.value) return null
+         val s = _state.value ?: return null
+         val item = s.item?.takeIf { it.kind != ItemKind.AD } ?: return null
+-        return StreamMetadataKey(null, item.uri, item.uid, s.contextUri, bridge.pagesGone, audioQuality)
++        return StreamMetadataKey(null, item.uri, item.uid, s.contextUri, bridge.pagesGone, audioQuality, s.playbackId)
+     }
+ 
+     /** Metadata belongs to the active occurrence and engine, not merely the track title. */
+@@ -2931,7 +2931,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
+             streamMetadata.recent(key, clock())?.let { return it }
+             if (!streamMetadata.begin(key, clock())) return cached ?: unknown
+             val revision = _audioMetadataRevision.value
+-            val args = buildJsonObject { put("uri", key.uri); put("uid", key.uid); put("context", key.context) }
++            val args = buildJsonObject { put("uri", key.uri); put("uid", key.uid); put("context", key.context); put("playbackId", key.stream) }
+             val o = bridge.call("player.audioInfo", args, timeoutMs = 3_000, quiet = true, expectedPage = key.page) as? JsonObject
+             if (metadataKey() != key || revision != _audioMetadataRevision.value) return unknown
+             val bitrate = (o?.get("bitrate") as? kotlinx.serialization.json.JsonPrimitive)?.doubleOrNull
+@@ -3001,7 +3001,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
+         val result = queue(bridge.call("player.queue", quiet = true, expectedPage = generation))
+         val after = _state.value
+         return result.takeUnless { playbackReset || generation != bridge.pagesGone ||
+-            revision != queueRevision.get() || before?.contextUri != after?.contextUri ||
++            revision != queueRevision.get() || before?.contextUri != after?.contextUri || before?.playbackId != after?.playbackId ||
+             !sameQueueAnchor(before?.item, after?.item) ||
+             (!_adPlaying.value && after != null && result != null && !QueuePublication.accepts(after.item, result)) }
+     }
+diff --git a/base/api-spotify/src/main/resources/bridge/player-bridge.js b/base/api-spotify/src/main/resources/bridge/player-bridge.js
+index 4a12359117f4549895a046167de93d046779ce73..0504d9cfbaca57ff6f00f7bc203b38c7b4c029e7 100644
+--- a/base/api-spotify/src/main/resources/bridge/player-bridge.js
++++ b/base/api-spotify/src/main/resources/bridge/player-bridge.js
+@@ -424,7 +424,8 @@
+       const playback = need().player;
+       const before = mapState(playback.getState());
+       const matches = s => s && !s.isBuffering && s.track && s.track.kind !== 'ad' &&
+-        s.track.uri === a.uri && (s.track.uid || null) === (a.uid || null) && s.contextUri === a.context;
++        s.track.uri === a.uri && (s.track.uid || null) === (a.uid || null) && s.contextUri === a.context &&
++        (a.playbackId == null || s.playbackId === a.playbackId);
+       if (!matches(before)) return null;
+       const sdk = need().resolve('PlayerSDK');
+       const streamer = sdk && sdk.harmony && sdk.harmony._streamer;
+@@ -460,6 +461,7 @@
+       const same = (item, uri, uid) => item && item.uri === uri && (item.uid || null) === (uid || null);
+       const first = q && [...q.queued, ...q.nextUp].find(item => item.kind !== 'ad');
+       if (!s || !q || s.isPaused || s.isBuffering || s.contextUri !== a.context ||
++          (a.playbackId != null && s.playbackId !== a.playbackId) ||
+           s.track?.kind === 'ad' || !same(s.track, a.current, a.currentUid) ||
+           !same(q.current, a.current, a.currentUid) || !same(s.next, a.next, a.nextUid) ||
+           !same(first, a.next, a.nextUid)) return null;
+diff --git a/base/api/src/main/kotlin/app/myspoti/api/Models.kt b/base/api/src/main/kotlin/app/myspoti/api/Models.kt
+index bea0a118c36828ee337d22fa5001e2ab34055605..2d4acdf3cf1ee031aebca155f2ce6114d38182c2 100644
+--- a/base/api/src/main/kotlin/app/myspoti/api/Models.kt
++++ b/base/api/src/main/kotlin/app/myspoti/api/Models.kt
+@@ -156,6 +156,8 @@ data class PlayerState(
+     val shuffle: Boolean,
+     val repeat: Repeat,
+     val restrictions: PlayerRestrictions,
++    /** Optional identity of this playback instance, as the service reports it. */
++    val playbackId: String? = null,
+ ) {
+     fun positionAt(nowMs: Long): Long {
+         val elapsed = (nowMs - timestampMs).coerceAtLeast(0L)
