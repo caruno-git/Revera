@@ -1,0 +1,114 @@
+diff --git a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/DeviceRefreshFence.kt b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/DeviceRefreshFence.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..f2ad1d2b3251616bde773612ed9a1c716d0f8566
+--- /dev/null
++++ b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/DeviceRefreshFence.kt
+@@ -0,0 +1,13 @@
++package app.myspoti.spotify
++
++/** No response for a retired account/page or an older request may replace the latest list. */
++internal class DeviceRefreshFence {
++    data class Ticket(val page: Int, val serial: Long)
++    private var serial = 0L
++    @Synchronized fun begin(page: Int): Ticket = Ticket(page, ++serial)
++    @Synchronized fun invalidate(clear: () -> Unit) { serial++; clear() }
++    @Synchronized fun publish(ticket: Ticket, page: () -> Int, ready: () -> Boolean, publish: () -> Unit): Boolean {
++        if (ticket.serial != serial || ticket.page != page() || !ready()) return false
++        publish(); return true
++    }
++}
+diff --git a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyApi.kt b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyApi.kt
+index a89b51d49ba7e122f0df38ae2fe75749471427b8..32e632ad92f1481d0dfd14918ea2d38d3f32bdd0 100644
+--- a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyApi.kt
++++ b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyApi.kt
+@@ -116,13 +116,14 @@ class SpotifyApi(
+     suspend fun forgetAccount() {
+         playlists.invalidateLibraryCache()
+         library.invalidateMembership()
++        devices.invalidateDevices()
+         http.forgetWebToken()
+         users.forgetUsername()
+         jam.forgetSession()
+     }
+ 
+     /** The host calls this when a Web Player page load starts (reload, renderer back). */
+-    fun onPageStarting() { library.invalidateMembership(); bridge.pageGone() }
++    fun onPageStarting() { bridge.pageGone(); library.invalidateMembership(); devices.invalidateDevices() }
+ 
+     /** True only after the live page's session has been verified. */
+     suspend fun isSignedIn(): Boolean = http.isSignedIn()
+diff --git a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyMore.kt b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyMore.kt
+index ad84d6fde6d9bbc182a42bf693ebd82c6187c6bf..475259c83165713dfb74a751ae94e2674af9f813 100644
+--- a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyMore.kt
++++ b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/SpotifyMore.kt
+@@ -514,16 +514,21 @@ class SpotifyDevices(private val bridge: Bridge, private val http: SpotifyHttp?
+     @Volatile var staleOwnDeviceIds: () -> Set<String> = { emptySet() }
+     private val _devices = MutableStateFlow<List<Device>>(emptyList())
+     override val devices: StateFlow<List<Device>> = _devices
++    private val refreshFence = DeviceRefreshFence()
++    internal fun invalidateDevices() = refreshFence.invalidate { _devices.value = emptyList() }
+ 
+     override suspend fun refresh() {
++        val ticket = refreshFence.begin(bridge.pagesGone)
++        val response = bridge.call("service.call", kotlinx.serialization.json.buildJsonObject {
++            put("service", JsonPrimitive("ConnectDevicesAPI")); put("method", JsonPrimitive("getDevices"))
++            put("args", JsonArray(emptyList()))
++        }, expectedPage = ticket.page) as? JsonArray
++            ?: throw app.myspoti.spotify.bridge.BridgeException("device list unavailable")
+         val own = ownDeviceId()
+         val stale = staleOwnDeviceIds()
+-        val generation = bridge.pagesGone
+-        val response = bridge.service("ConnectDevicesAPI", "getDevices") as? JsonArray
+-            ?: throw app.myspoti.spotify.bridge.BridgeException("device list unavailable")
+-        if (generation != bridge.pagesGone) throw app.myspoti.spotify.bridge.BridgeException("device list page changed")
+-        _devices.value = response.mapNotNull { d ->
+-            val id = d.str("id") ?: return@mapNotNull null
++        val mapped = response.map { d ->
++            val id = d.str("id")?.takeIf { it.isNotBlank() }
++                ?: throw app.myspoti.spotify.bridge.BridgeException("device list malformed")
+             Device(
+                 id = id,
+                 name = d.str("name") ?: "",
+@@ -533,12 +538,16 @@ class SpotifyDevices(private val bridge: Bridge, private val http: SpotifyHttp?
+                 local = (d.bool("isLocal") ?: false) || (own != null && id == own) || id in stale,
+             )
+         }
++        check(mapped.map { it.id }.distinct().size == mapped.size) { "device list contains duplicate ids" }
++        if (!refreshFence.publish(ticket, { bridge.pagesGone }, { bridge.ready.value }) { _devices.value = mapped })
++            throw app.myspoti.spotify.bridge.BridgeException("device list superseded")
+     }
+ 
+     override suspend fun transfer(deviceId: String, play: Boolean) {
+         bridge.service("ConnectTransferAPI", "transferPlayback", JsonPrimitive(deviceId), json(mapOf("playOnTransfer" to play)))
+         // The transfer is done: a list that cannot be read now is not a failed transfer.
+-        runCatching { refresh() }
++        try { refresh() } catch (e: kotlinx.coroutines.CancellationException) { throw e }
++        catch (e: Exception) { bridge.logger?.invoke("device refresh after transfer failed: ${e.javaClass.simpleName}") }
+     }
+ 
+     override suspend fun pullHere() {
+diff --git a/base/api-spotify/src/test/kotlin/app/myspoti/spotify/DeviceRefreshFenceTest.kt b/base/api-spotify/src/test/kotlin/app/myspoti/spotify/DeviceRefreshFenceTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..d1bd0cda60dccfda09f064cf34505876a777382d
+--- /dev/null
++++ b/base/api-spotify/src/test/kotlin/app/myspoti/spotify/DeviceRefreshFenceTest.kt
+@@ -0,0 +1,19 @@
++package app.myspoti.spotify
++
++import org.junit.jupiter.api.Assertions.*
++import org.junit.jupiter.api.Test
++
++class DeviceRefreshFenceTest {
++    @Test fun staleResponseCannotReplaceLatestOrCrossAccount() {
++        val f = DeviceRefreshFence(); var page = 1; var value = "old"
++        val old = f.begin(page); val new = f.begin(page)
++        assertTrue(f.publish(new, { page }, { true }) { value = "new" })
++        assertFalse(f.publish(old, { page }, { true }) { value = "stale" })
++        assertEquals("new", value)
++        f.invalidate { value = "" }
++        assertFalse(f.publish(new, { page }, { true }) { value = "stale" }); assertEquals("", value)
++        val previous = f.begin(page); page++
++        assertFalse(f.publish(previous, { page }, { true }) { value = "wrong page" })
++        assertFalse(f.publish(f.begin(page), { page }, { false }) { value = "unready" })
++    }
++}
