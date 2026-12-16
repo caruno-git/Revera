@@ -184,7 +184,11 @@ class SpotifyHttp(
     }
 
     /** The account's token, fetched again only when the cached one is missing or stale. */
-    private suspend fun webToken(): WebToken {
+    private val tokenMutex = kotlinx.coroutines.sync.Mutex()
+
+    private suspend fun webToken(): WebToken = tokenMutex.withLock { webTokenLocked() }
+
+    private suspend fun webTokenLocked(): WebToken {
         val now = System.currentTimeMillis()
         return web?.takeIf { it.expiresAtMs - now > 60_000 } ?: storedWebToken(now)?.also { web = it } ?: run {
             val t = bridge.call("token.get").jsonObject

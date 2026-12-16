@@ -39,7 +39,11 @@ object NetworkStatus {
         cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             // Android delivers capabilities immediately after onAvailable; querying here races it.
             override fun onAvailable(network: Network) = Unit
-            override fun onLost(network: Network) = update()
+            override fun onLost(network: Network) {
+                val active = cm.activeNetwork
+                if (active == null || active == network) update(null, null)
+                else update(active, cm.getNetworkCapabilities(active))
+            }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 if (network == cm.activeNetwork) update(network, caps)
             }

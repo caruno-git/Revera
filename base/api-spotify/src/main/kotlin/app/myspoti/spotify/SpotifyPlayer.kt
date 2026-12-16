@@ -78,6 +78,13 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         _state.value = s
         publish()
     }
+    /** Freezes stale playing state when the network drops and kills the native audio player. */
+    fun markOfflinePaused(positionMs: Long) {
+        val cur = _state.value ?: return
+        if (!cur.isPaused) {
+            setPageState(cur.copy(isPaused = true, isBuffering = false, positionMs = positionMs, timestampMs = clock()))
+        }
+    }
     private val _queue = MutableStateFlow<Queue?>(null)
     override val queue: StateFlow<Queue?> = _queue
 
@@ -744,6 +751,12 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * the account plays and this page stands still; back to false once this page plays again.
      */
     val playsElsewhere: StateFlow<Boolean> = _playsElsewhere
+
+    fun clearStaleRemoteActive() {
+        lastMedia = null
+        _playsElsewhere.value = false
+        remoteControl = false
+    }
 
     /** Loads the song after the current one in advance (see "player.preloadNext"); on by default. */
     @Volatile var preloadNext = true

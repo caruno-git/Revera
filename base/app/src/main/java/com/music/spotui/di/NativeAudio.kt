@@ -137,6 +137,30 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     }
 
     /** Until when the engine is left aside after it could not play: the page plays meanwhile. */
+    @Volatile private var recentOwnDeviceIds: Set<String> = emptySet()
+
+    internal fun isOwnStaleDevice(id: String?): Boolean {
+        if (id.isNullOrBlank()) return false
+        if (id == engine?.deviceId || id in staleDeviceIds || id in recentOwnDeviceIds) return true
+        val saved = runCatching { Graph.app.getSharedPreferences(PREFS, 0).getString(KEY_LAST_DEVICE, null) }.getOrNull()
+        return id == saved
+    }
+
+    private fun hasStaleDevice(): Boolean {
+        if (staleDeviceIds.isNotEmpty()) return true
+        val saved = runCatching { Graph.app.getSharedPreferences(PREFS, 0).getString(KEY_LAST_DEVICE, null) }.getOrNull()
+        return !saved.isNullOrBlank() && saved != engine?.deviceId
+    }
+
+    internal suspend fun deregisterStaleNow() {
+        repeat(3) {
+            if (!hasStaleDevice()) return
+            runCatching { deregisterPreviousDevice() }
+            if (!hasStaleDevice()) return
+            kotlinx.coroutines.delay(700L)
+        }
+    }
+
     @Volatile private var asideUntil = 0L
 
     override val on: Boolean get() = enabled && System.currentTimeMillis() >= asideUntil
@@ -236,7 +260,12 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
 
     override suspend fun play(contextUri: String, trackUri: String?, index: Int?, positionMs: Long?, order: List<String>?, shuffle: Boolean?) {
         queuedSteps.set(0)
-        val e = runCatching { ready() }.getOrElse { setAside("it did not start (${it.message})"); throw it }
+        val e = runCatching { ready() }.getOrElse {
+            if (it !is java.io.IOException && com.music.spotui.data.NetworkStatus.isOnline(Graph.app)) {
+                setAside("it did not start (${it.message})")
+            }
+            throw it
+        }
         foreground()
         commandAtMs = System.currentTimeMillis()
         val since = e.clockMs()
@@ -273,7 +302,12 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     override suspend fun previous() { commandAtMs = System.currentTimeMillis(); ready().previous() }
     override suspend fun skipTo(item: app.myspoti.api.NowPlaying, contextUri: String?, order: List<String>?, shuffle: Boolean?) {
         queuedSteps.set(0)
-        val e = runCatching { ready() }.getOrElse { setAside("it did not start (${it.message})"); throw it }
+        val e = runCatching { ready() }.getOrElse {
+            if (it !is java.io.IOException && com.music.spotui.data.NetworkStatus.isOnline(Graph.app)) {
+                setAside("it did not start (${it.message})")
+            }
+            throw it
+        }
         foreground()
         commandAtMs = System.currentTimeMillis()
         if (item.provider == "queue" || !item.uid.isNullOrBlank()) {
@@ -476,6 +510,46 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         return true
     }
 
+    internal fun clearAsideForRecovery() {
+        asideUntil = 0L
+    }
+
+    internal fun ensureAudible() {
+        if (mirrors) return
+        player?.let {
+            it.setMuted(false)
+            it.refreshAudioFocus()
+        }
+    }
+
+    internal fun pauseForOffline() {
+        invalidateRecovery()
+        lastPauseAt = System.currentTimeMillis()
+        queuedSteps.set(0)
+        player?.pause()
+        scope.launch { runCatching { withTimeout(1_500L) { engine?.pause() } } }
+    }
+
+    internal suspend fun resetForNetworkReturn() {
+        asideUntil = 0L
+        invalidateRecovery()
+        runCatching { stop() }
+    }
+
+    internal suspend fun prepareAfterNetworkReturn(): Boolean {
+        resetForNetworkReturn()
+        if (!enabled) return false
+        repeat(3) { attempt ->
+            val ok = runCatching {
+                kotlinx.coroutines.withTimeout(10_000L) { ready() }
+            }.isSuccess
+            if (ok) return true
+            log("network return native ready attempt ${attempt + 1} failed, retrying")
+            kotlinx.coroutines.delay(1_500L)
+        }
+        return false
+    }
+
     private fun watchSkip(from: String?, at: Long) {
         if (from == null) return
         if (!SongPlayer.hasSongAfter()) {
@@ -630,6 +704,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                 if (engine !== e) return@collect
                 val description = if (ev === EngineEvent.Disconnected) "Disconnected" else ev.toString()
                 lastEvent = description.take(120)
+                if (e.deviceId.isNotBlank()) recentOwnDeviceIds = recentOwnDeviceIds + e.deviceId
                 log("event $description")
                 if (ev is EngineEvent.Failure || ev is EngineEvent.Unauthorized) log("attention: $ev")
                 // The player itself failed (the licence refused, the file unreadable): the page takes over.
@@ -656,6 +731,18 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                     val last = lastPlay?.takeIf { snapshot?.playing == true && snapshot.uri == it.uri && lastPauseAt < it.atMs }
                     lastPlay = null
                     dropped(e)
+                    val cm = Graph.app.getSystemService(android.net.ConnectivityManager::class.java)
+                    val hasNet = cm?.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                    if (!hasNet || !com.music.spotui.data.NetworkStatus.isOnline(Graph.app)) {
+                        val droppedUri = snapshot?.takeIf { it.playing }?.uri ?: last?.uri
+                        val droppedCtx = snapshot?.contextUri
+                        val droppedPos = snapshot?.positionMs ?: SongPlayer.getCurrentPosition()
+                        if (!droppedUri.isNullOrBlank()) {
+                            log("disconnected offline: pausing cleanly at ${droppedPos}ms until network returns")
+                            SongPlayer.onOfflineAudioDropped(droppedUri, droppedCtx, droppedPos)
+                        }
+                        return@collect
+                    }
                     if (last != null) scope.launch {
                         kotlinx.coroutines.delay(1_000)
                         if (engine != null || !ownsRecovery(generation)) return@launch
