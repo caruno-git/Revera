@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -209,6 +210,16 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         spotify.devices.ownDeviceId = { deviceId }
         spotify.devices.staleOwnDeviceIds = { staleDeviceIds }
         deregisterPreviousDevice()
+        // Pre-warm the native Connect device in the background so the first play starts at once:
+        // with a cached <1h token it registers in ~1.5s without waiting for GeckoView at all;
+        // on a true cold start it registers immediately when the page finishes booting.
+        scope.launch {
+            if (!on) return@launch
+            runCatching {
+                if (!spotify.http.hasToken()) spotify.ready.first { it }
+                if (on && engine == null) ready()
+            }.onFailure { log("prewarm skipped: ${it.message}") }
+        }
     }
 
     /** The engine, started and registered first if it was not (the account's player, or the listen mirror's device). */
@@ -218,6 +229,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     }
 
     @Volatile private var accountReset: Job? = null
+    @Volatile private var startingJob: kotlinx.coroutines.Deferred<NativeEngine>? = null
 
     /** A provider change drops this session without changing the native-player preference. */
     fun resetPlayback() {
@@ -541,8 +553,29 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
             "widevine=${WidevineInfo.summary} http=${http?.status ?: "-"} last=$lastEvent"
     }
 
-    private suspend fun started(context: Context, forceL3: Boolean): NativeEngine = lock.withLock {
+    private suspend fun started(context: Context, forceL3: Boolean): NativeEngine {
         engine?.let { return it }
+        // Run registration on NativeAudio's own scope so a cancelled caller (recomposition,
+        // second tap, or first page state) never tears down an in-flight device registration.
+        val job = lock.withLock {
+            engine?.let { return it }
+            startingJob?.takeIf { it.isActive } ?: scope.async {
+                startLocked(context, forceL3)
+            }.also { startingJob = it }
+        }
+        return job.await()
+    }
+
+    private suspend fun startLocked(context: Context, forceL3: Boolean): NativeEngine = lock.withLock {
+        engine?.let { return it }
+        try {
+            return startEngine(context, forceL3)
+        } finally {
+            startingJob = null
+        }
+    }
+
+    private suspend fun startEngine(context: Context, forceL3: Boolean): NativeEngine {
         val spotify = MyspotiRuntime.spotify
         val config = NativeTokens.config(spotify.http)
         val necko = NeckoHttp(context).also { http = it }
@@ -693,7 +726,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         rememberDevice(e.deviceId, e.spclient)
         log("registered ${e.deviceId.take(8)}… on ${e.spclient.substringAfter("://")}, http ${necko.status}")
         _current.value = e
-        e
+        return e
     }
 
     private fun dropped(e: NativeEngine) {

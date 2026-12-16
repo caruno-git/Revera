@@ -70,6 +70,7 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
     private var attachedContainer: ViewGroup? = null
     private var lastVisible: Boolean = false
     @Volatile private var topUrl: String = ""
+    @Volatile private var bridgeInjectedForLoad: Boolean = false
 
     init {
         val settings = GeckoSessionSettings.Builder()
@@ -120,6 +121,7 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
                 val login = isLoginUrl(url)
                 _loginRequired.value = login
                 if (url.startsWith("https://open.spotify.com")) {
+                    bridgeInjectedForLoad = false
                     _loginLoad.value = LoginLoad.NONE
                     onPageStarting?.invoke()
                 }
@@ -133,8 +135,11 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
                 } else if (success && current.startsWith("https://open.spotify.com")) {
                     _loginRequired.value = false
                     _loginLoad.value = LoginLoad.NONE
-                    AppLog.d("gecko: open.spotify.com loaded -> injecting bridge ($current)")
-                    onPageLoaded?.invoke()
+                    if (!bridgeInjectedForLoad) {
+                        bridgeInjectedForLoad = true
+                        AppLog.d("gecko: open.spotify.com loaded -> injecting bridge ($current)")
+                        onPageLoaded?.invoke()
+                    }
                 }
             }
         }
@@ -209,7 +214,18 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
                                     override fun onPortMessage(message: Any, port: WebExtension.Port) {
                                         val obj = message as? JSONObject ?: return
                                         when (obj.optString("type")) {
-                                            "debug" -> AppLog.d("gecko: ${obj.optString("msg")}")
+                                            "debug" -> {
+                                                val msg = obj.optString("msg")
+                                                AppLog.d("gecko: $msg")
+                                                // Inject bridge immediately on content_ready instead of waiting
+                                                // 3-5s for window.onload (onPageStop) to finish third-party subframes.
+                                                if (!bridgeInjectedForLoad && msg.startsWith("content_ready shim=true url=https://open.spotify.com/")) {
+                                                    bridgeInjectedForLoad = true
+                                                    _loginRequired.value = false
+                                                    _loginLoad.value = LoginLoad.NONE
+                                                    onPageLoaded?.invoke()
+                                                }
+                                            }
                                             "host_msg" -> {
                                                 val payload = obj.optString("payload")
                                                 if (payload.isNotEmpty()) _messages.tryEmit(payload)
