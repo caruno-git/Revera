@@ -266,6 +266,17 @@ object SongPlayer {
     private const val CONTEXT_FALLBACK_PROVIDER = "context_fallback"
     private var carQueue: List<QueueItem> = emptyList()
     private val carFallbackSongs = mutableStateOf<Pair<String, List<SongsModel>>?>(null)
+    @Volatile private var radioTransitionUntil = 0L
+    @Volatile private var radioTransitionCtx = ""
+    @Volatile private var radioTransitionSeed = ""
+    @Volatile private var lastPlayingAt = 0L
+
+    internal fun beginRadioTransition(oldContextUri: String, seedUri: String = "") {
+        radioTransitionCtx = oldContextUri
+        if (seedUri.isNotBlank()) radioTransitionSeed = seedUri
+        radioTransitionUntil = SystemClock.elapsedRealtime() + 8_000L
+        bufferingState.value = true
+    }
 
     internal fun updateCarFallbackSongs(contextUri: String, songs: List<SongsModel>) {
         if (contextUri.isBlank() || songs.isEmpty()) return
@@ -887,7 +898,7 @@ object SongPlayer {
         webAutoplayAt = now
         val seq = ++webAutoplaySeq
         webAutoplayJob?.cancel()
-        bufferingState.value = true
+        beginRadioTransition(fallbackContextUri, seedUri)
         AppLog.d("web autoplay: starting song radio for $seedUri (fromNext=$fromNext)")
         webAutoplayJob = scope.launch {
             try {
@@ -947,6 +958,17 @@ object SongPlayer {
         if (uri.isNotEmpty()) lastPageUri = uri
         // The song the extensions are asked for shows meanwhile, not what the engine paused on.
         if (routing && !LocalPlayer.active.value) return
+        val radioGuardNow = SystemClock.elapsedRealtime()
+        if (radioGuardNow < radioTransitionUntil && (radioTransitionCtx.isNotBlank() || radioTransitionSeed.isNotBlank())) {
+            val sameOldCtx = radioTransitionCtx.isNotBlank() && s.contextUri == radioTransitionCtx
+            val sameOldSeed = radioTransitionSeed.isNotBlank() && uri == radioTransitionSeed
+            if (sameOldCtx || sameOldSeed) return
+            if (uri.startsWith(SPOTIFY_TRACK_PREFIX)) {
+                radioTransitionUntil = 0L
+                radioTransitionCtx = ""
+                radioTransitionSeed = ""
+            }
+        }
         val id = trackIdOf(uri)
         val wasIntended = engineIntended()
         val pending = pendingTrackId
@@ -961,6 +983,7 @@ object SongPlayer {
         val wasBuffering = isBuffering
         val predicted = getCurrentPosition()
         playing = resolvePlaying(s.isPaused)
+        if (playing) lastPlayingAt = SystemClock.elapsedRealtime()
         bufferingState.value = waiting(s)
         SpeakerKeepAlive.set(playing && _activeDevice.value == null)
         val lengthBefore = durationMs
@@ -1004,8 +1027,17 @@ object SongPlayer {
         }
         val prevNow = _nowPlaying.value
         val nowMs = SystemClock.elapsedRealtime()
-        val noUpcoming = !hasUpcomingPlayable()
-        if (!s.isPaused && wasPlaying && noUpcoming && prevNow.uri.startsWith(SPOTIFY_TRACK_PREFIX)) {
+        val noUpcoming = if (NativeAudio.on && NativeAudio.holdsPlayback) {
+            NativeAudio.isAtEndOfContext()
+        } else {
+            !hasUpcomingPlayable() && !hasSongAfter()
+        }
+        if (!s.isPaused && !noUpcoming) {
+            lastPlayableTailUri = ""
+        } else if (!s.isPaused && noUpcoming && uri.startsWith(SPOTIFY_TRACK_PREFIX)) {
+            lastPlayableTailUri = uri
+            lastPlayableTailCtx = s.contextUri.orEmpty().ifBlank { prevNow.contextUri }
+        } else if (!s.isPaused && wasPlaying && noUpcoming && prevNow.uri.startsWith(SPOTIFY_TRACK_PREFIX)) {
             lastPlayableTailUri = prevNow.uri
             lastPlayableTailCtx = prevNow.contextUri
         }
@@ -1015,21 +1047,23 @@ object SongPlayer {
         }
         val tailCtx = if (tailSeed == prevNow.uri && prevNow.contextUri.isNotBlank()) prevNow.contextUri else lastPlayableTailCtx
         val nearPrevEnd = lengthBefore > 0L && (predicted >= lengthBefore - 15_000L || reported >= lengthBefore - 5_000L)
-        val endedToStart = s.isPaused &&
+        val wrappedToStart = tailSeed.startsWith(SPOTIFY_TRACK_PREFIX) &&
             nowMs >= wantPausedUntil &&
             s.repeat == Repeat.OFF && _repeatMode.value == LocalRepeat.OFF &&
-            !LocalPlayer.active.value && !YtmWebPlayback.active && !MixedPlaylistQueue.active && !NativeAudio.on &&
+            !LocalPlayer.active.value && !YtmWebPlayback.active && !MixedPlaylistQueue.active &&
             _activeDevice.value == null &&
             com.music.spotui.data.preferences.AutoplayPref.on &&
             !com.music.spotui.data.DataSaver.active &&
-            tailSeed.startsWith(SPOTIFY_TRACK_PREFIX) &&
             (
-                (uri != tailSeed && tailCtx.isNotBlank() && s.contextUri == tailCtx && reported <= 5_000L) ||
-                (uri == tailSeed && nearPrevEnd && (reported <= 5_000L || reported >= lengthBefore - 5_000L))
+                (uri != tailSeed && tailCtx.isNotBlank() && s.contextUri == tailCtx && reported <= 10_000L && (s.isPaused || nearPrevEnd)) ||
+                (s.isPaused && uri == tailSeed && nearPrevEnd && (reported <= 5_000L || reported >= lengthBefore - 5_000L))
             )
-        if (endedToStart) {
+        if (wrappedToStart) {
             lastPlayableTailUri = ""
-            startWebAutoplayRadio(tailSeed, tailCtx, fromNext = false)
+            beginRadioTransition(tailCtx, tailSeed)
+            if (NativeAudio.on) NativeAudio.triggerSongRadioIfAtEnd(tailSeed, tailCtx)
+            else startWebAutoplayRadio(tailSeed, tailCtx, fromNext = false)
+            return
         }
         if (item != null && trackChanged && playing && !adState.value && uri.startsWith(SPOTIFY_TRACK_PREFIX)) skipHidden(id, uri)
         currentContextUri = s.contextUri.orEmpty()
@@ -1721,6 +1755,10 @@ object SongPlayer {
         if (!fallbackCtx.isNullOrBlank() && fallbackCtx != currentContextUri) {
             _queue.value = EngineQueue()
         }
+        radioTransitionUntil = 0L
+        radioTransitionCtx = ""
+        radioTransitionSeed = ""
+        lastPlayableTailUri = "" 
         carFallbackSongs.value = when {
             !alone && !fallbackCtx.isNullOrBlank() && !songs.isNullOrEmpty() -> fallbackCtx to songs
             !alone && !fallbackCtx.isNullOrBlank() && carFallbackSongs.value?.first == fallbackCtx -> carFallbackSongs.value
@@ -2753,6 +2791,7 @@ object SongPlayer {
         // Tapped on the restored mini player while the Web Player is still loading.
         if (!stateSeen) resumeWhenReady = true
         val uri = _nowPlaying.value.uri
+        PlaybackService.ensureStarted(Graph.app)
         transport(checkAfter = true) { api.player.resume() }
         jamFollowUp(wantPaused = false)
         // An episode ignored by a plain resume (the page's element stays paused, which is what
@@ -2782,8 +2821,13 @@ object SongPlayer {
     internal fun refreshCallPolicy() = phoneCall(app.myspoti.host.android.PhoneCall.busy)
 
     /** Updates app-managed audio focus, then handles the fallback call pause. Main thread. */
+    private var callResumeJob: kotlinx.coroutines.Job? = null
+
     private fun phoneCall(busy: Boolean) {
-        if (busy) NativeAudio.invalidateRecovery()
+        if (busy) {
+            callResumeJob?.cancel()
+            NativeAudio.invalidateRecovery()
+        }
         val allowMusic = com.music.spotui.data.preferences.MusicDuringCallsPref.on
         val relaxFocus = shouldRelaxCallFocus(optedIn = allowMusic, busy = busy)
         if (relaxFocus != relaxCallFocus) {
@@ -2797,9 +2841,21 @@ object SongPlayer {
             callPause.userActed()
             return
         }
-        when (callPause.modeChanged(busy, isPlaying(), SystemClock.elapsedRealtime(), allowMusic = allowMusic)) {
+        val now = SystemClock.elapsedRealtime()
+        val activePlayback = isPlaying() || isBuffering || (busy && now - lastPlayingAt <= 5_000L)
+        when (callPause.modeChanged(busy, activePlayback, now, allowMusic = allowMusic)) {
             CallPause.Action.PAUSE -> pause(by = BY_CALL)
-            CallPause.Action.RESUME -> play(by = BY_CALL)
+            CallPause.Action.RESUME -> {
+                callResumeJob?.cancel()
+                callResumeJob = scope.launch {
+                    kotlinx.coroutines.delay(500L)
+                    if (app.myspoti.host.android.PhoneCall.busy) return@launch
+                    PlaybackService.ensureStarted(Graph.app)
+                    main.post {
+                        if (!app.myspoti.host.android.PhoneCall.busy && !isPlaying()) play(by = BY_CALL)
+                    }
+                }
+            }
             CallPause.Action.NONE -> Unit
         }
     }
@@ -2916,6 +2972,13 @@ object SongPlayer {
             skipSentAt = now
             positionMs = 0L
             positionAt = now
+            if ((if (NativeAudio.holdsPlayback) NativeAudio.isAtEndOfContext() else (!hasUpcomingPlayable() && !hasSongAfter())) &&
+                com.music.spotui.data.preferences.AutoplayPref.on &&
+                !com.music.spotui.data.DataSaver.active &&
+                _repeatMode.value == LocalRepeat.OFF &&
+                _nowPlaying.value.uri.startsWith(SPOTIFY_TRACK_PREFIX)) {
+                beginRadioTransition(_nowPlaying.value.contextUri, _nowPlaying.value.uri)
+            }
             NativeAudio.skipNextQueued()
             return
         }

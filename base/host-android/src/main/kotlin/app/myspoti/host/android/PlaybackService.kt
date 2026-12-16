@@ -521,13 +521,19 @@ class PlaybackService : MediaBrowserServiceCompat() {
      * Leaves the foreground only after a real pause, never between two songs; the locks go with it
      * (see [show]).
      */
-    private val leaveForeground = Runnable {
-        inPauseGrace = false
-        if (current?.makesSound == true) return@Runnable
-        releaseLocks()
-        if (foreground) {
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
-            foreground = false
+    private val leaveForeground: Runnable = object : Runnable {
+        override fun run() {
+            inPauseGrace = false
+            if (current?.makesSound == true) return
+            if (PhoneCall.busy) {
+                handler.postDelayed(this, PAUSE_GRACE_MS)
+                return
+            }
+            releaseLocks()
+            if (foreground) {
+                ServiceCompat.stopForeground(this@PlaybackService, ServiceCompat.STOP_FOREGROUND_DETACH)
+                foreground = false
+            }
         }
     }
 
@@ -882,6 +888,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
         /** True while the service runs (its notification is up): the app may be in the background. */
         val isRunning: Boolean get() = instance != null
+        val isForeground: Boolean get() = instance?.foreground == true
 
         /** What the service holds, for the screen off / on lines of the diagnostic ([ScreenWatch]). */
         internal fun statusLine(): String {
@@ -928,7 +935,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
          * up is refused and pauses itself (seen with the engine played from the background).
          */
         fun ensureStarted(context: Context) {
-            if (instance != null) return
+            if (instance?.foreground == true) return
             runCatching { androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, PlaybackService::class.java)) }
                 .onFailure { AppLog.d("service not started for playback: ${it.javaClass.simpleName} ${it.message?.take(80)}") }
         }
@@ -953,6 +960,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
             val now = android.os.SystemClock.elapsedRealtime()
             val shown = published
             if (shown != null && shown.sameAs(info)) {
+                if (info.makesSound && !svc.foreground) svc.ensureStarted()
                 if (!info.positionJumpedFrom(shown, now - publishedAt)) return
                 published = info; publishedAt = now
                 svc.applyPlaybackState(info)
@@ -996,7 +1004,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
         }
 
         /** [remote] when a Connect device plays; [volume] 0..100. */
-        fun setPlaybackDevice(remote: Boolean, volume: Int) { instance?.setRemote(remote, volume) }
+        fun setPlaybackDevice(remote: Boolean, volume: Int) { instance?.let { svc -> svc.handler.post { svc.setRemote(remote, volume) } } }
 
         /**
          * The app fetches audio over the network that no state shows (the next song loaded ahead):
