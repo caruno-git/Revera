@@ -1,0 +1,117 @@
+diff --git a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/bridge/Bridge.kt b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/bridge/Bridge.kt
+index 58de7c07a3d1311f44e040acbda7f72f8d3405d9..c3123d828b1b579cf1310417b42fc60edd16c441 100644
+--- a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/bridge/Bridge.kt
++++ b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/bridge/Bridge.kt
+@@ -67,7 +67,7 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: ()
+                     val message = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                         json.parseToJsonElement(raw) as? JsonObject
+                     } ?: return@collect
+-                    if (generation == pagesGone) handle(raw, message)
++                    acceptMessage(generation, raw, message)
+                 } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                 catch (e: Exception) { logger?.invoke("page message dropped: ${e.javaClass.simpleName}") }
+             }
+@@ -114,6 +114,19 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: ()
+         _events.tryEmit("licence" to msg)
+     }
+ 
++    @Volatile private var documentTagsRequired = false
++
++    @Synchronized private fun acceptMessage(receivedGeneration: Int, raw: String, msg: JsonObject) {
++        if (receivedGeneration != pagesGone) return
++        val type = (msg["type"] as? JsonPrimitive)?.contentOrNull
++        val tag = (msg["page"] as? JsonPrimitive)?.intOrNull
++        // The host relay's separate refusal reporter does not use this bridge's document tag.
++        // Keep its existing path unchanged; all messages sent by the player bridge carry a tag.
++        if (tag != null && tag != pagesGone) return
++        if (documentTagsRequired && type != "refused" && tag == null) return
++        handle(raw, msg)
++    }
++
+     private fun handle(raw: String, msg: JsonObject) {
+         // Lenient reads: a field of an unexpected type counts as missing.
+         fun field(name: String) = msg[name] as? JsonPrimitive
+@@ -135,7 +148,7 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: ()
+                 // Results are logged by call(); never write their values (tokens) here.
+             } else if (type == "net" && !netWorthLogging(msg)) {
+                 // A playback request that went through, or a licence answer (counted in the 402 summary).
+-            } else if (type != "queue") log("page $type: " + raw.take(300))
++            } else if (type != "queue") log("page $type: " + LogMask.shown(raw, 300))
+         }
+         when (type) {
+             "ready" -> { gone = false; _ready.value = true }
+@@ -162,6 +175,7 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: ()
+         val generation = pagesGone
+         injectionLock.withLock {
+             if (generation != pagesGone) return@withLock
++            documentTagsRequired = true
+             // onPageFinished can fire twice for one page load (a redirect settling): a second
+             // injection into the SAME page must not announce "ready" again, or every ready
+             // collector (state refresh, web token, audio quality, volume) runs twice. The page
+@@ -176,7 +190,7 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: ()
+      * The page is going away (a reload or a new load started): not ready until the bridge is
+      * injected again, and the calls still waiting fail now instead of each timing out.
+      */
+-    fun pageGone() {
++    @Synchronized fun pageGone() {
+         pagesGone++
+         gone = true
+         PageDevice.pageGone()
+diff --git a/base/api-spotify/src/main/resources/bridge/player-bridge.js b/base/api-spotify/src/main/resources/bridge/player-bridge.js
+index e4b0855751ab42d426c7acd91c9db70cb201bfdf..73acf19d5c13cccf81f862afdf7861a6cdc8819d 100644
+--- a/base/api-spotify/src/main/resources/bridge/player-bridge.js
++++ b/base/api-spotify/src/main/resources/bridge/player-bridge.js
+@@ -45,8 +45,10 @@
+   const VERSION = 1;
+   const READY_TIMEOUT_MS = 60000;
+ 
++  // Capture the document's generation once; a later injection must not relabel an old reply.
++  const PAGE_EPOCH = Number.isInteger(window.__mspPage) ? window.__mspPage : null;
+   const post = msg => {
+-    const json = JSON.stringify(msg);
++    const json = JSON.stringify({ ...msg, page: PAGE_EPOCH });
+     try {
+       if (window.MyspotiHost && typeof window.MyspotiHost.postMessage === 'function') return window.MyspotiHost.postMessage(json);
+       if (typeof window.__mspHostPost === 'function') return window.__mspHostPost(json);
+diff --git a/base/api-spotify/src/test/kotlin/app/myspoti/spotify/bridge/BridgeMessagesTest.kt b/base/api-spotify/src/test/kotlin/app/myspoti/spotify/bridge/BridgeMessagesTest.kt
+index 3ba63a05678b79a7796a06e81065747aad511f35..8e67fe69efa59d01893ba7ff1c8969360dc79903 100644
+--- a/base/api-spotify/src/test/kotlin/app/myspoti/spotify/bridge/BridgeMessagesTest.kt
++++ b/base/api-spotify/src/test/kotlin/app/myspoti/spotify/bridge/BridgeMessagesTest.kt
+@@ -1,5 +1,6 @@
+ package app.myspoti.spotify.bridge
+ 
++import kotlinx.coroutines.async
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.SupervisorJob
+@@ -97,10 +98,29 @@ class BridgeMessagesTest {
+         val bridge = Bridge(host, scope)
+         bridge.pageGone()
+         bridge.inject()
+-        host.messages.emit("""{"type":"ready","version":1}""")
++        host.messages.emit("""{"type":"ready","version":1,"page":1}""")
+         bridge.ready.first { it }
+         runCatching { bridge.call("bridge.version", timeoutMs = 50) }
+         assertEquals(true, host.scripts.first().startsWith("window.__mspPage = 1;"))
+         assertEquals(true, "window.__mspPage === 1)" in host.scripts.last())
+     }
++    @Test fun `old document messages cannot reannounce or publish into new document`() = runBlocking {
++        val host = TellingHost { "true" }
++        val bridge = Bridge(host, scope)
++        bridge.inject()
++        host.messages.emit("""{"type":"ready","version":1,"page":0}""")
++        kotlinx.coroutines.withTimeout(2000) { bridge.ready.first { it } }
++        bridge.pageGone(); bridge.inject()
++        val event = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
++            kotlinx.coroutines.withTimeout(2000) { bridge.events.first { it.first == "queue" } }
++        }
++        host.messages.emit("""{"type":"ready","version":1,"page":0}""")
++        host.messages.emit("""{"type":"queue","page":0,"queue":11}""")
++        host.messages.emit("""{"type":"queue","queue":12}""")
++        host.messages.emit("""{"type":"queue","page":1,"queue":13}""")
++        assertEquals(JsonPrimitive(13), event.await().second)
++        assertEquals(false, bridge.ready.value)
++        host.messages.emit("""{"type":"ready","version":1,"page":1}""")
++        kotlinx.coroutines.withTimeout(2000) { bridge.ready.first { it } }
++    }
+ }
