@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -358,7 +359,8 @@ internal fun CurrentLyricLine(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(lyricPreviewHeight())
+            .heightIn(min = lyricPreviewHeight())
+            .animateContentSize(animationSpec = tween(180))
             .then(
                 if (activeLine != null) {
                     Modifier.clickable(
@@ -417,7 +419,7 @@ internal fun CurrentLyricLine(
                                 clock = clock,
                                 style = lyricStyle,
                                 dimAlpha = 0.42f,
-                                maxLines = if (showNext) 1 else previewMaxLines,
+                                maxLines = maxOf(2, previewMaxLines),
                                 overflow = TextOverflow.Ellipsis,
                                 feather = true,
                                 rise = false,
@@ -428,7 +430,7 @@ internal fun CurrentLyricLine(
                                 text = item.text,
                                 color = Color.White.copy(alpha = 0.92f),
                                 style = lyricStyle,
-                                maxLines = if (showNext) 1 else previewMaxLines,
+                                maxLines = maxOf(2, previewMaxLines),
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -437,7 +439,7 @@ internal fun CurrentLyricLine(
                                 text = item.nextText.orEmpty(),
                                 color = Color.White.copy(alpha = 0.65f),
                                 style = lyricStyle,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
