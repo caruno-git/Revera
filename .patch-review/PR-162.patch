@@ -1,0 +1,23 @@
+diff --git a/base/app/src/main/java/com/music/spotui/di/NativeAudio.kt b/base/app/src/main/java/com/music/spotui/di/NativeAudio.kt
+index 4b7dcd1b9acb90b7684eabc8f3f7118f30f0946a..5a43e4449356d6aa329df896df3019a0acfbd721 100644
+--- a/base/app/src/main/java/com/music/spotui/di/NativeAudio.kt
++++ b/base/app/src/main/java/com/music/spotui/di/NativeAudio.kt
+@@ -691,7 +691,17 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
+         p.onPlayerPause = { why ->
+             if (engine === e) {
+                 log("player paused itself: $why")
+-                observerScope.launch { runCatching { e.pause() } }
++                invalidateRecovery()
++                lastPauseAt = System.currentTimeMillis()
++                skipWatch?.cancel()
++                rememberCheckpoint(e, e.now.value)
++                val generation = recoveryGeneration.get()
++                observerScope.launch {
++                    if (engine !== e || recoveryGeneration.get() != generation) return@launch
++                    try { e.pause() }
++                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
++                    catch (error: Exception) { log("focus/noisy pause failed: ${error.javaClass.simpleName}") }
++                }
+             }
+         }
+         observerScope.launch { e.now.collect { n -> rememberCheckpoint(e, n) } }
