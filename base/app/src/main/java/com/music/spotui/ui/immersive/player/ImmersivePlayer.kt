@@ -921,7 +921,13 @@ fun ImmersivePlayer(
                         onOpenLyrics = { panel = Panel.LYRICS },
                         modifier = Modifier
                             .zIndex(2f)
-                            .offset { IntOffset(left.roundToPx(), (titleTop() - stripHeight).roundToPx()) }
+                            .layout { measurable, constraints ->
+                                val placeable = measurable.measure(constraints)
+                                val y = (titleTop().roundToPx() - placeable.height - 6.dp.roundToPx()).coerceAtLeast(0)
+                                layout(placeable.width, placeable.height) {
+                                    placeable.place(left.roundToPx(), y)
+                                }
+                            }
                             .width(contentWidth),
                     )
                     Row(

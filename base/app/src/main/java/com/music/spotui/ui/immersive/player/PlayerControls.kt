@@ -374,7 +374,7 @@ internal fun CurrentLyricLine(
                     Modifier
                 },
             ),
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = Alignment.BottomStart,
     ) {
         val previewMaxLines = com.music.spotui.data.preferences.PlayerLyricsPreviewLinesPref.lines
         val lyricStyle = TextStyle(fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)

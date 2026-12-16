@@ -268,6 +268,8 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             androidx.compose.runtime.snapshotFlow { showingLogin }.collect { backFromLogin.isEnabled = it }
         }
+        com.music.spotui.ui.components.LootLabsGateController.init(this)
+        if (com.music.spotui.ui.components.LootLabsGateController.handleIntent(this, intent)) return
         // Only on a fresh start: on recreation (theme, locale, process restore)
         // the same intent would play its link again. New links arrive in onNewIntent.
         if (savedInstanceState == null) handle(intent)
@@ -376,6 +378,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (com.music.spotui.ui.components.LootLabsGateController.handleIntent(this, intent)) return
         handle(intent)
     }
 

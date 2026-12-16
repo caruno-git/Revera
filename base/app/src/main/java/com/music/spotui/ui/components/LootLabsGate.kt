@@ -3,7 +3,6 @@ package com.music.spotui.ui.components
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -27,9 +26,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,72 +46,134 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.SecureRandom
 
 private const val LOOT_PREFS = "revera_lootlabs_gate"
 private const val LOOT_PASSED_KEY = "passed_v1"
-private const val RT_DOMAIN = "lootapp.ai"
-private const val TID = "1740833"
-private const val MIN_AWAY_MS = 5_000L
+private const val LOOT_NONCE_KEY = "pending_nonce"
+private const val LOOT_URL_KEY = "pending_loot_url"
+private const val LOOT_API_URL = "https://creators.lootlabs.gg/api/public/content_locker"
+private const val LOOT_API_TOKEN = "85a7a25229d4524d967d2ea571bafdf0246771a5a5512d1b196af272c9fd131a"
+
+object LootLabsGateController {
+    private val _passed = MutableStateFlow(false)
+    val passed: StateFlow<Boolean> = _passed.asStateFlow()
+
+    @Volatile
+    private var initialized = false
+
+    fun init(context: Context) {
+        if (initialized) return
+        val prefs = context.applicationContext.getSharedPreferences(LOOT_PREFS, Context.MODE_PRIVATE)
+        _passed.value = prefs.getBoolean(LOOT_PASSED_KEY, false)
+        initialized = true
+    }
+
+    fun getOrCreateNonce(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(LOOT_PREFS, Context.MODE_PRIVATE)
+        val existing = prefs.getString(LOOT_NONCE_KEY, null)?.trim()
+        if (!existing.isNullOrEmpty()) return existing
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        val nonce = bytes.joinToString("") { "%02x".format(it) }
+        prefs.edit().putString(LOOT_NONCE_KEY, nonce).remove(LOOT_URL_KEY).apply()
+        return nonce
+    }
+
+    fun cachedLootUrl(context: Context, nonce: String): String? {
+        val prefs = context.applicationContext.getSharedPreferences(LOOT_PREFS, Context.MODE_PRIVATE)
+        if (prefs.getString(LOOT_NONCE_KEY, null)?.trim() != nonce) return null
+        return prefs.getString(LOOT_URL_KEY, null)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun saveLootUrl(context: Context, nonce: String, url: String) {
+        val prefs = context.applicationContext.getSharedPreferences(LOOT_PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putString(LOOT_NONCE_KEY, nonce).putString(LOOT_URL_KEY, url).apply()
+    }
+
+    /**
+     * Handles `revera://unlock?nonce=<hex>` redirected by LootLabs after completing the locker.
+     * Returns true for any `revera://unlock` URI so MainActivity does not route it elsewhere.
+     */
+    fun handleIntent(context: Context, intent: Intent?): Boolean {
+        val uri = intent?.data ?: return false
+        if (uri.scheme != "revera" || uri.host != "unlock") return false
+        val incoming = uri.getQueryParameter("nonce")?.trim().orEmpty()
+        val prefs = context.applicationContext.getSharedPreferences(LOOT_PREFS, Context.MODE_PRIVATE)
+        val expected = prefs.getString(LOOT_NONCE_KEY, null)?.trim().orEmpty()
+        if (incoming.isNotEmpty() && expected.isNotEmpty() && incoming == expected) {
+            prefs.edit()
+                .putBoolean(LOOT_PASSED_KEY, true)
+                .remove(LOOT_NONCE_KEY)
+                .remove(LOOT_URL_KEY)
+                .apply()
+            _passed.value = true
+            initialized = true
+        }
+        return true
+    }
+}
 
 private sealed interface LootState {
     data object Loading : LootState
-    data class Ready(val ptrUrl: String) : LootState
+    data class Ready(val lootUrl: String) : LootState
     data object Failed : LootState
 }
 
 /**
- * One-time LootLabs gate shown on first launch only. Blocks interaction and hardware back
- * until the user opens the LootLabs link and completes it, or LootLabs responds 204 (no offer).
+ * One-time LootLabs Content Locker gate shown on first launch only.
+ * Unlocks strictly when LootLabs redirects back to `revera://unlock?nonce=<pending_nonce>`.
  */
 @Composable
 fun LootLabsGate() {
     val context = LocalContext.current
-    val prefs = remember(context) { context.getSharedPreferences(LOOT_PREFS, Context.MODE_PRIVATE) }
-    var passed by remember { mutableStateOf(prefs.getBoolean(LOOT_PASSED_KEY, false)) }
+    remember(context) {
+        LootLabsGateController.init(context)
+        true
+    }
+    val passed by LootLabsGateController.passed.collectAsState()
     if (passed) return
 
     var state by remember { mutableStateOf<LootState>(LootState.Loading) }
     var retryTick by remember { mutableIntStateOf(0) }
-    var openedAtMs by remember { mutableLongStateOf(0L) }
-    var returnedEarly by remember { mutableStateOf(false) }
-
-    fun markPassed() {
-        prefs.edit().putBoolean(LOOT_PASSED_KEY, true).apply()
-        passed = true
-    }
+    var openedBrowser by remember { mutableStateOf(false) }
+    var returnedIncomplete by remember { mutableStateOf(false) }
 
     LaunchedEffect(retryTick) {
         state = LootState.Loading
-        val result = withContext(Dispatchers.IO) { fetchLootOffer() }
-        when (result) {
-            is FetchResult.NoAd -> markPassed()
-            is FetchResult.Offer -> state = LootState.Ready(result.url)
-            is FetchResult.Error -> state = LootState.Failed
+        val nonce = LootLabsGateController.getOrCreateNonce(context)
+        val cached = LootLabsGateController.cachedLootUrl(context, nonce)
+        if (cached != null) {
+            state = LootState.Ready(cached)
+            return@LaunchedEffect
+        }
+        val url = withContext(Dispatchers.IO) { createContentLocker(nonce) }
+        if (url != null) {
+            LootLabsGateController.saveLootUrl(context, nonce, url)
+            state = LootState.Ready(url)
+        } else {
+            state = LootState.Failed
         }
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && openedAtMs > 0L && !passed) {
-                val awayMs = SystemClock.elapsedRealtime() - openedAtMs
-                if (awayMs >= MIN_AWAY_MS) {
-                    markPassed()
-                } else {
-                    openedAtMs = 0L
-                    returnedEarly = true
-                }
+            if (event == Lifecycle.Event.ON_RESUME && openedBrowser && !LootLabsGateController.passed.value) {
+                returnedIncomplete = true
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Block hardware back while the gate is active.
     BackHandler(enabled = !passed) {}
 
     AnimatedVisibility(
@@ -157,10 +218,10 @@ fun LootLabsGate() {
                     lineHeight = 20.sp,
                     textAlign = TextAlign.Center,
                 )
-                if (returnedEarly) {
+                if (returnedIncomplete) {
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "Finish the step in your browser, then return to Revera.",
+                        text = "Finish the LootLabs step in your browser. It will redirect you back to Revera automatically.",
                         color = Color(0xFFFFB74D),
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center,
@@ -187,10 +248,10 @@ fun LootLabsGate() {
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(buttonBrush)
                                 .clickable {
-                                    returnedEarly = false
-                                    openedAtMs = SystemClock.elapsedRealtime()
+                                    returnedIncomplete = false
+                                    openedBrowser = true
                                     runCatching {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(s.ptrUrl))
+                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(s.lootUrl))
                                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                         context.startActivity(intent)
                                     }
@@ -237,36 +298,32 @@ fun LootLabsGate() {
     }
 }
 
-private sealed interface FetchResult {
-    data object NoAd : FetchResult
-    data class Offer(val url: String) : FetchResult
-    data object Error : FetchResult
-}
-
-private fun fetchLootOffer(): FetchResult = try {
-    val conn = (URL("https://$RT_DOMAIN/inapp?tid=$TID").openConnection() as HttpURLConnection).apply {
-        requestMethod = "GET"
-        connectTimeout = 5_000
-        readTimeout = 5_000
+private fun createContentLocker(nonce: String): String? = try {
+    val payload = JSONObject()
+        .put("title", "Unlock Revera")
+        .put("url", "revera://unlock?nonce=$nonce")
+        .put("tier_id", 1)
+        .put("number_of_tasks", 1)
+        .put("theme", 1)
+        .toString()
+    val conn = (URL(LOOT_API_URL).openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        connectTimeout = 8_000
+        readTimeout = 8_000
+        doOutput = true
+        setRequestProperty("Authorization", "Bearer $LOOT_API_TOKEN")
+        setRequestProperty("Content-Type", "application/json")
+        setRequestProperty("Accept", "application/json")
     }
     try {
-        when (conn.responseCode) {
-            204 -> FetchResult.NoAd
-            200 -> {
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                val ptr = JSONObject(body).optString("ptr", "").trim()
-                if (ptr.isEmpty()) {
-                    FetchResult.NoAd
-                } else {
-                    val fullUrl = if (ptr.startsWith("//")) "https:$ptr" else ptr
-                    FetchResult.Offer(fullUrl)
-                }
-            }
-            else -> FetchResult.Error
-        }
+        conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+        if (conn.responseCode !in 200..299) return null
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        val message = JSONObject(body).optJSONArray("message") ?: return null
+        message.optJSONObject(0)?.optString("loot_url", "")?.trim()?.takeIf { it.isNotEmpty() }
     } finally {
         conn.disconnect()
     }
 } catch (_: Exception) {
-    FetchResult.Error
+    null
 }
