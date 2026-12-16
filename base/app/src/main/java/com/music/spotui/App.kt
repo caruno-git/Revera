@@ -169,6 +169,8 @@ fun App() {
         com.music.spotui.ui.components.HiddenSongUndo()
         // A sponsor read skipped in a podcast (SponsorBlock), and its Undo.
         com.music.spotui.podcast.SponsorSkipUndo()
+        // One-time LootLabs gate on first launch.
+        com.music.spotui.ui.components.LootLabsGate()
     }
     }
 }
