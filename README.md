@@ -28,6 +28,12 @@ Download releases from [revera.caruno.wtf](https://revera.caruno.wtf/carunodev/R
 - **Sandboxed extensions**: optional third-party scripts for additional lyrics, metadata, or audio providers with explicit per-action permission prompts.
 - **Multi-device support**: Android Auto, Android TV (with Night Blackout and remote shortcuts), Wear OS companion, and 69 languages.
 
+## Android 8 builds
+
+The `main` branch supports Android 8.0 (API 26) and later on ARMv7 and ARM64. From `base/`, run `./gradlew :app:assembleDebug` and install the matching APK from `app/build/outputs/apk/debug/`. The Wear OS companion retains its own minimum SDK.
+
+On Android 8, AutoMix uses the device equalizer. Its available bands and gain range depend on the phone. On Android 8 and 9, saving visible downloads requires storage permission. Private downloads work without it.
+
 ## Get started
 
 1. Download the APK matching your device (`ARMv8` for 64-bit, `ARMv7` for 32-bit, or `universal` / `TV`) from [latest releases](https://revera.caruno.wtf/carunodev/Revera/releases/latest) (Android 10 or later).

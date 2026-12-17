@@ -10,6 +10,12 @@ import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal fun mediaFolder(path: String?, storageRoot: String?): String {
+    if (storageRoot == null) return path.orEmpty()
+    val folder = path.orEmpty().removePrefix("$storageRoot/").substringBeforeLast('/', "")
+    return if (folder.isEmpty()) "" else "$folder/"
+}
+
 /** An audio file on this device (MediaStore), played by [com.music.spotui.di.LocalPlayer]. */
 data class LocalTrack(
     val id: Long,
@@ -62,23 +68,27 @@ object LocalMusic {
     private suspend fun allTracks(context: Context, refresh: Boolean = false): List<LocalTrack> = withContext(Dispatchers.IO) {
         if (!hasPermission(context)) return@withContext emptyList()
         cache?.takeIf { !refresh }?.let { return@withContext it }
-        val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val modern = Build.VERSION.SDK_INT >= 29
+        val pathColumn = if (modern) MediaStore.Audio.Media.RELATIVE_PATH else MediaStore.Audio.Media.DATA
+        val storageRoot = if (modern) null else android.os.Environment.getExternalStorageDirectory().path
+        val prefix = if (modern) "" else "%/"
         val projection = arrayOf(
             MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.ALBUM_ID,
-            MediaStore.Audio.Media.RELATIVE_PATH, MediaStore.Audio.Media.TRACK,
-            MediaStore.Audio.Media.IS_PODCAST, MediaStore.Audio.Media.IS_AUDIOBOOK,
-        )
+            pathColumn, MediaStore.Audio.Media.TRACK,
+            MediaStore.Audio.Media.IS_PODCAST,
+        ) + if (modern) arrayOf(MediaStore.Audio.Media.IS_AUDIOBOOK) else emptyArray()
         val out = ArrayList<LocalTrack>()
         // Android's index decides what is "music": a phone full of recorded or downloaded audio can
         // come back empty while another player lists those very files (reported: 29 tracks with a
         // third-party player, none here). Anything long enough to be a song is therefore listed too,
         // minus the system folders whose sounds are not music.
         val notSystem = listOf("Ringtones", "Notifications", "Alarms", "Android")
-            .joinToString(" AND ") { "${MediaStore.Audio.Media.RELATIVE_PATH} NOT LIKE '$it/%'" }
+            .joinToString(" AND ") { "$pathColumn NOT LIKE '$prefix$it/%'" }
         val selection = "(${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 30000)" +
             " OR (${MediaStore.Audio.Media.DURATION} >= 20000" +
-            " AND ${MediaStore.Audio.Media.RELATIVE_PATH} IS NOT NULL AND $notSystem)"
+            " AND $pathColumn IS NOT NULL AND $notSystem)"
         context.contentResolver.query(
             collection, projection,
             selection,
@@ -90,10 +100,10 @@ object LocalMusic {
             val iAlbum = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
             val iDur = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
             val iAlbumId = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
-            val iPath = c.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+            val iPath = c.getColumnIndexOrThrow(pathColumn)
             val iTrack = c.getColumnIndex(MediaStore.Audio.Media.TRACK)
             val iPodcast = c.getColumnIndex(MediaStore.Audio.Media.IS_PODCAST)
-            val iBook = c.getColumnIndex(MediaStore.Audio.Media.IS_AUDIOBOOK)
+            val iBook = if (modern) c.getColumnIndex(MediaStore.Audio.Media.IS_AUDIOBOOK) else -1
             while (c.moveToNext()) {
                 val id = c.getLong(iId)
                 val artist = c.getString(iArtist)?.takeIf { it != MediaStore.UNKNOWN_STRING }.orEmpty()
@@ -105,7 +115,7 @@ object LocalMusic {
                     album = c.getString(iAlbum).orEmpty(),
                     durationMs = c.getLong(iDur),
                     artUri = ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), c.getLong(iAlbumId)),
-                    folder = if (iPath >= 0) c.getString(iPath).orEmpty() else "",
+                    folder = mediaFolder(c.getString(iPath), storageRoot),
                     trackNo = if (iTrack >= 0 && !c.isNull(iTrack)) c.getInt(iTrack).coerceAtLeast(0) else 0,
                     speech = (iPodcast >= 0 && c.getInt(iPodcast) != 0) || (iBook >= 0 && c.getInt(iBook) != 0),
                 )

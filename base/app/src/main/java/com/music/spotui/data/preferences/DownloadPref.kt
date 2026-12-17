@@ -59,3 +59,28 @@ fun getDownloadQualityMode(context: Context): DownloadQualityMode =
 
 fun setDownloadQualityMode(context: Context, mode: DownloadQualityMode) =
     prefs(context).edit().putString(ProfilePrefs.key("quality_mode"), mode.name).apply()
+
+@androidx.compose.runtime.Composable
+fun rememberPublicDownloadToggle(context: Context): (Boolean) -> Unit {
+    val store = com.music.spotui.data.offline.OfflineStore
+    fun update(enabled: Boolean) {
+        setPublicDownloads(context, enabled)
+        store.refreshPublicMode(context)
+    }
+    val permission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted -> update(granted) }
+    return { enabled ->
+        if (enabled && android.os.Build.VERSION.SDK_INT <= 28 && !store.canWritePublic(context)) {
+            permission.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            update(enabled)
+            if (enabled && android.os.Build.VERSION.SDK_INT >= 30 && !store.canWritePublic(context)) {
+                context.startActivity(android.content.Intent(
+                    android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    android.net.Uri.fromParts("package", context.packageName, null)
+                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+    }
+}

@@ -625,20 +625,11 @@ object OfflineDownloader {
         val title = r.title.ifBlank { original?.name.orEmpty() }
         val artist = r.artist.ifBlank { original?.artists?.joinToString(", ") { it.name }.orEmpty() }
         if (title.isBlank() || artist.isBlank()) throw Unavailable("no track metadata")
-        val match = try {
-            withTimeoutOrNull(15_000) { com.music.spotui.data.catalog.CatalogRuntime.spotifyTrackFor(uri) }
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { null }
-        val lookupId = match?.first
-        val isrc = if (lookupId == null) null else try {
-            withTimeoutOrNull(5_000) { app.myspoti.host.android.MyspotiRuntime.spotify.catalog.isrc("spotify:track:$lookupId") }
-                ?.let(::normalizeIsrc)
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { null }
+        val recording = com.music.spotui.extensions.YtmExtensionLookup.find(uri)
         return Meta(title, artist, r.album.ifBlank { original?.album?.name.orEmpty() }, r.albumId,
             r.durationMs.takeIf { it > 0 } ?: original?.durationMs ?: 0,
-            r.coverUrl.ifBlank { original?.album?.images?.maxByOrNull { it.width ?: 0 }?.url.orEmpty() }, isrc,
-            lookupId, lookupId?.let { "spotify:track:$it" } ?: uri)
+            r.coverUrl.ifBlank { original?.album?.images?.maxByOrNull { it.width ?: 0 }?.url.orEmpty() }, recording.isrc,
+            recording.spotifyId, recording.uri)
     }
 
     /** The request, completed by Spotify's track (ISRC, and anything the list lacked). */

@@ -167,8 +167,8 @@ private fun spotifyQualityLabel(uri: String): String {
         val details by androidx.compose.runtime.produceState("") {
             repeat(QUALITY_TRIES) { i ->
                 kotlinx.coroutines.delay(if (i == 0) 1500L else 2000L)
-                val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo()
-                if (bitrate > 0) { value = "${codecName(mime)} · ${bitrate / 1000} kbit/s"; return@produceState }
+                val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo(uri)
+                if (bitrate > 0 && mime.isNotBlank()) { value = "${codecName(mime)} · ${bitrate / 1000} kbit/s"; return@produceState }
             }
         }
         formatSpotifySourceLabel(uri, details, stringResource(R.string.sources_account), stringResource(R.string.player_source_spotify))
@@ -331,7 +331,8 @@ fun QualitySheet(onDismiss: () -> Unit) {
     val sourceLabel = if (local && com.music.spotui.di.LocalPlayer.current()?.uri?.scheme == "file") playingSourceLabel() else ""
     // Read again when another source plays the song (picked below, see SourcePicker).
     val answers = com.music.spotui.extensions.ExtensionAudio.answers.intValue
-    val now by androidx.compose.runtime.produceState<String?>(null, local, answers) {
+    val qualityUri = SongPlayer.nowPlaying.value.uri
+    val now by androidx.compose.runtime.produceState<String?>(null, local, answers, qualityUri) {
         value = if (local) {
             val t = com.music.spotui.di.LocalPlayer.current()
             val file = t?.let { com.music.spotui.data.offline.OfflineStore.byLocalId(it.id) }
@@ -341,8 +342,16 @@ fun QualitySheet(onDismiss: () -> Unit) {
                     ?.let { com.music.spotui.extensions.ExtensionAudio.qualityOf(it.lastPathSegment.orEmpty()) }
                 ?: ""
         } else {
-            val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo()
-            if (bitrate <= 0) "" else "${codecName(mime)} · ${bitrate / 1000} kbit/s"
+            val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo(qualityUri)
+            if (bitrate <= 0 || mime.isBlank()) "" else "${codecName(mime)} · ${bitrate / 1000} kbit/s"
+        }
+        if (!local) {
+            repeat(QUALITY_TRIES) {
+                if (!value.isNullOrBlank()) return@produceState
+                kotlinx.coroutines.delay(2000)
+                val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo(qualityUri)
+                if (bitrate > 0 && mime.isNotBlank()) value = "${codecName(mime)} · ${bitrate / 1000} kbit/s"
+            }
         }
     }
     com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = SheetColor) {

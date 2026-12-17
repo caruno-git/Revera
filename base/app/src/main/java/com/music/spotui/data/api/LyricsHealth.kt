@@ -7,7 +7,8 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Which lyrics providers answer. One that fails [FAILURES_IN_A_ROW] times in a row (network, a
- * timeout, a 5xx) is set aside for [SET_ASIDE_MS] ([SourceCooldown], as for the extensions): it is
+ * timeout, a 5xx) is set aside ([SourceCooldown], as for the extensions): network errors retry
+ * after [NETWORK_RETRY_MS], server errors after [SET_ASIDE_MS]. It is
  * not asked, so a provider that is down costs no waiting. And "no lyrics for this song" from a
  * provider is kept for [MISSING_MS] per song and provider, so reopening a song does not ask again.
  * A failure is never kept as "no lyrics". [clock]: ms, for tests.
@@ -28,12 +29,12 @@ class LyricsHealth(private val clock: () -> Long = System::currentTimeMillis) {
     }
 
     /** A request to [provider] failed. */
-    fun failed(provider: String) {
+    fun failed(provider: String, network: Boolean = false) {
         lost.incrementAndGet()
         val n = streak.merge(provider, 1, Int::plus) ?: 1
         if (n >= FAILURES_IN_A_ROW) {
             streak.remove(provider)
-            cooldown.note(provider, Outcome.ServerDown(untilMs = clock() + SET_ASIDE_MS))
+            cooldown.note(provider, Outcome.ServerDown(untilMs = clock() + if (network) NETWORK_RETRY_MS else SET_ASIDE_MS))
         }
     }
 
@@ -66,6 +67,7 @@ class LyricsHealth(private val clock: () -> Long = System::currentTimeMillis) {
     companion object {
         const val FAILURES_IN_A_ROW = 3
         const val SET_ASIDE_MS = 10 * 60_000L
+        const val NETWORK_RETRY_MS = 30_000L
         const val MISSING_MS = 5 * 60_000L
         private const val MAX_MISSING = 500
     }

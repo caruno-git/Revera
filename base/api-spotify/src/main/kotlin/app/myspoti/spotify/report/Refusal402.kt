@@ -188,7 +188,7 @@ object Refusal402 {
         out += "verdict" to verdict
         out += "account" to listOfNotNull(account ?: "unknown", installAge?.let { "app installed $it" }).joinToString(", ")
         out += "ads" to if (AccountPlan.isPremium) "none (Premium)"
-            else "played as Spotify sends them (blocked on Spotify Connect devices only); ad breaks this session=$adBreaks"
+            else "blocker=${if (app.myspoti.spotify.bridge.AdBlock.active.value) "on" else "off"} now (applies to local playback and chosen Connect devices); ad breaks this session=$adBreaks"
         out += "devices" to (firstCluster?.let { first -> if (first == lastCluster) first else "$first | last: $lastCluster" } ?: "no cluster seen")
         out += "timing" to listOfNotNull(
             "first command ${firstCommand ?: "none"}",

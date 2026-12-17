@@ -53,6 +53,8 @@ data class NowPlayingInfo(
     val episode: Boolean = false,
     val streamed: Boolean = true,
     val speed: Float = 1f,
+    val repeat: Int = 0,
+    val radio: Boolean = false,
 ) {
     /**
      * Audio goes on, or is about to: a song plays or loads, or an ad break runs. An ad is shown
@@ -65,7 +67,7 @@ data class NowPlayingInfo(
 
     /** Everything but the position: a moving position alone is not a new state. */
     fun sameAs(other: NowPlayingInfo) = sameMetadata(other) && playing == other.playing && buffering == other.buffering &&
-        liked == other.liked && shuffle == other.shuffle && episode == other.episode && streamed == other.streamed &&
+        liked == other.liked && shuffle == other.shuffle && repeat == other.repeat && radio == other.radio && episode == other.episode && streamed == other.streamed &&
         kotlin.math.abs(speed - other.speed) < 0.01f
 
     /** The session's metadata is the same (what it carries with its artwork, sent again only when it changes). */
@@ -110,9 +112,11 @@ interface PlaybackControls {
     fun seekTo(ms: Long)
     fun setLiked(liked: Boolean)
     fun playFromMediaId(mediaId: String)
-    fun playFromSearch(query: String)
+    fun playFromSearch(query: String, extras: Bundle? = null)
     fun setRemoteVolume(volume: Int)
     fun setShuffle(on: Boolean) {}
+    fun startRadio() {}
+    fun cycleRepeat() {}
     /** What plays is a podcast episode. */
     val isEpisode: Boolean get() = false
     /** Skips [deltaMs] within the episode; at its end, goes on to the next item. */
@@ -124,6 +128,8 @@ interface PlaybackControls {
      * for a mirrored (unheard) song: not the user's pause, so it must not stop the local player.
      */
     fun ignoreSystemPause(): Boolean = false
+    /** Prewarm the player and network stack as soon as Android Auto connects or prepares. */
+    fun prepare() {}
 }
 
 /** Android Auto / media browser content. */
@@ -289,7 +295,10 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
     private val callback = object : MediaSessionCompat.Callback() {
         override fun onPlay() = command("play") { play() }
-        override fun onPrepare() { AppLog.d("media session: prepare") }
+        override fun onPrepare() {
+            AppLog.d("media session: prepare")
+            command("prepare", wake = false) { prepare() }
+        }
         override fun onPause() = systemPause("pause") { pause() }
         override fun onSkipToNext() = headset(HeadsetButtons.Command.NEXT)
         override fun onSkipToPrevious() = headset(HeadsetButtons.Command.PREVIOUS)
@@ -315,15 +324,21 @@ class PlaybackService : MediaBrowserServiceCompat() {
         override fun onSetShuffleMode(shuffleMode: Int) = command("shuffle mode $shuffleMode", wake = false) {
             setShuffle(shuffleMode != PlaybackStateCompat.SHUFFLE_MODE_NONE)
         }
+        override fun onSetRepeatMode(repeatMode: Int) = command("repeat mode $repeatMode", wake = false) {
+            cycleRepeat()
+        }
         override fun onSkipToQueueItem(id: Long) = command("queue row $id") { skipToQueueItem(id) }
         override fun onPlayFromSearch(query: String, extras: Bundle?) = command("play from search") {
             // "Play music" with no words (Assistant, the car's voice button) is a plain play, not a search.
-            if (query.isBlank()) play() else playFromSearch(query)
+            val playlistHint = extras?.getString("android.intent.extra.playlist").orEmpty()
+            if (query.isBlank() && playlistHint.isBlank()) play() else playFromSearch(query, extras)
         }
         override fun onCustomAction(action: String, extras: Bundle?) {
             when (action) {
                 ACTION_LIKE -> command("like", wake = false) { setLiked(!(current?.liked ?: false)) }
                 ACTION_SHUFFLE -> command("shuffle", wake = false) { setShuffle(!(current?.shuffle ?: false)) }
+                ACTION_RADIO -> command("radio") { startRadio() }
+                ACTION_REPEAT -> command("repeat", wake = false) { cycleRepeat() }
             }
         }
     }
@@ -380,7 +395,22 @@ class PlaybackService : MediaBrowserServiceCompat() {
             else -> PlaybackStateCompat.STATE_PAUSED
         }
         session.setShuffleMode(if (info.shuffle) PlaybackStateCompat.SHUFFLE_MODE_ALL else PlaybackStateCompat.SHUFFLE_MODE_NONE)
-        session.setPlaybackState(PlaybackStateCompat.Builder()
+        session.setRepeatMode(when (info.repeat) {
+            1 -> PlaybackStateCompat.REPEAT_MODE_ALL
+            2, 3 -> PlaybackStateCompat.REPEAT_MODE_ONE
+            else -> PlaybackStateCompat.REPEAT_MODE_NONE
+        })
+        val repeatLabel = when (info.repeat) {
+            1 -> R.string.msp_repeat_all
+            2, 3 -> R.string.msp_repeat_one
+            else -> R.string.msp_repeat_off
+        }
+        val repeatIcon = when (info.repeat) {
+            1 -> R.drawable.msp_ic_repeat_on
+            2, 3 -> R.drawable.msp_ic_repeat_one
+            else -> R.drawable.msp_ic_repeat
+        }
+        val pb = PlaybackStateCompat.Builder()
             .setActions(if (info.episode) ACTIONS or SKIP_ACTIONS else ACTIONS)
             // Like on the left of previous / play / next, shuffle on the right: five buttons, so
             // play / pause sits in the middle (lock screen, Samsung Now Bar, Android 13+ shade).
@@ -388,6 +418,11 @@ class PlaybackService : MediaBrowserServiceCompat() {
                 if (info.liked) R.drawable.msp_ic_liked else R.drawable.msp_ic_like)
             .addCustomAction(ACTION_SHUFFLE, getString(if (info.shuffle) R.string.msp_shuffle_off else R.string.msp_shuffle_on),
                 if (info.shuffle) R.drawable.msp_ic_shuffle_on else R.drawable.msp_ic_shuffle)
+        if (!info.episode && info.id.startsWith("spotify:track:")) {
+            pb.addCustomAction(ACTION_RADIO, getString(R.string.msp_start_radio), if (info.radio) R.drawable.msp_ic_radio_on else R.drawable.msp_ic_radio)
+        }
+        pb.addCustomAction(ACTION_REPEAT, getString(repeatLabel), repeatIcon)
+        session.setPlaybackState(pb
             .setState(state, info.positionMs, if (info.playing && !info.buffering) info.speed else 0f)
             .setActiveQueueItemId(QueueSync.activeRow(queue, activeQueueId, info.title, info.artist))
             .build())
@@ -694,6 +729,8 @@ class PlaybackService : MediaBrowserServiceCompat() {
             android.util.Log.w("Myspoti", "media browser: empty root for $clientPackageName")
             return BrowserRoot(EMPTY_ROOT_ID, null)
         }
+        // Prewarm the player as soon as Android Auto or Assistant binds, before onPlay arrives.
+        command("prepare", wake = false) { prepare() }
         // Media resumption (Android Auto on a new connection, the system's resume card): the system asks
         // for the "recent" root, whose only item is what played last. Without it a reconnected car has
         // nothing to restart (#142).
@@ -809,12 +846,14 @@ class PlaybackService : MediaBrowserServiceCompat() {
         private const val NOTIFICATION_ID = 1
         private const val ACTION_LIKE = "like"
         private const val ACTION_SHUFFLE = "shuffle"
+        private const val ACTION_RADIO = "radio"
+        private const val ACTION_REPEAT = "repeat"
         /** Everything the car, the lock screen and the notification may ask for. */
         private val ACTIONS = PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or PlaybackStateCompat.ACTION_PLAY_PAUSE or
             PlaybackStateCompat.ACTION_SKIP_TO_NEXT or PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
             PlaybackStateCompat.ACTION_SEEK_TO or PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID or
             PlaybackStateCompat.ACTION_PLAY_FROM_SEARCH or PlaybackStateCompat.ACTION_SKIP_TO_QUEUE_ITEM or
-            PlaybackStateCompat.ACTION_SET_SHUFFLE_MODE
+            PlaybackStateCompat.ACTION_SET_SHUFFLE_MODE or PlaybackStateCompat.ACTION_SET_REPEAT_MODE
         /** Added while an episode plays: the notification's 15 s buttons and the keys of the same name. */
         private val SKIP_ACTIONS = PlaybackStateCompat.ACTION_FAST_FORWARD or PlaybackStateCompat.ACTION_REWIND
         private val http = OkHttpClient()

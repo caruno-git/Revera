@@ -34,11 +34,13 @@ object ExtensionAttestation : Attestation {
                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                 .setDigests(KeyProperties.DIGEST_SHA256)
                 .setAttestationChallenge(challenge)
-                .setIsStrongBoxBacked(strongBox)
+                .apply { if (android.os.Build.VERSION.SDK_INT >= 28) setIsStrongBoxBacked(strongBox) }
                 .build()
             KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, PROVIDER).apply { initialize(spec) }.generateKeyPair()
         }
-        try { generate(strongBox = true) } catch (_: StrongBoxUnavailableException) { generate(strongBox = false) }
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            try { generate(strongBox = true) } catch (_: StrongBoxUnavailableException) { generate(strongBox = false) }
+        } else generate(strongBox = false)
         val chain = store.getCertificateChain(alias)?.takeIf { it.isNotEmpty() } ?: run {
             store.deleteEntry(alias)
             throw IllegalStateException("this phone gave no attestation chain")

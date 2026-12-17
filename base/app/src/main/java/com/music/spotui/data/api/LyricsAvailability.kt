@@ -46,6 +46,7 @@ object LyricsAvailability {
                 val track = LyricsApi.Track(
                     song.spotifyTrackId, song.title, song.singer, song.album,
                     song.durationMs.toLong(), song.coverUri,
+                    offlineKey = com.music.spotui.data.offline.OfflineSongKey.of(song),
                 )
                 val found = try {
                     LyricsApi.fetch(track)

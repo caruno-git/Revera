@@ -938,7 +938,8 @@ class Api constructor(
         api.library.likedTracks(0, 50).items.map { songOf(it.track).copy(addedAt = it.addedAt.orEmpty()) }
 
     private suspend fun allLiked(onPage: suspend (List<SongsModel>) -> Unit): List<SongsModel> {
-        fun songs(p: app.myspoti.api.Page<app.myspoti.api.SavedTrack>) = p.items.map { songOf(it.track).copy(addedAt = it.addedAt.orEmpty()) }
+        fun songs(p: app.myspoti.api.Page<app.myspoti.api.SavedTrack>) =
+            app.myspoti.api.Page(p.items.map { songOf(it.track).copy(addedAt = it.addedAt.orEmpty()) }, p.offset, p.total, p.nextOffset)
         val first = api.library.likedTracks(0, LIKED_PAGE)
         return PagedFetch.inOrder(songs(first), first.total, LIKED_PAGE, fetch = { o -> songs(api.library.likedTracks(o, LIKED_PAGE)) }, onBatch = onPage)
     }
@@ -1143,8 +1144,8 @@ class Api constructor(
     private suspend fun libraryLevel(folderUri: String?, filter: LibraryFilter = LibraryFilter.ALL): List<app.myspoti.api.LibraryItem> {
         val first = api.library.items(filter = filter, folderUri = folderUri, offset = 0, limit = 50)
         // 40 pages at most, as before (2,000 items); the rest four at a time instead of one by one.
-        return PagedFetch.inOrder(first.items, minOf(first.total, 40 * 50), 50,
-            fetch = { o -> api.library.items(filter = filter, folderUri = folderUri, offset = o, limit = 50).items })
+        return PagedFetch.inOrder(first, minOf(first.total, 40 * 50), 50,
+            fetch = { o -> api.library.items(filter = filter, folderUri = folderUri, offset = o, limit = 50) })
     }
 
     /** Flat library (Android Auto, pickers): Liked Songs, playlists, then albums. */

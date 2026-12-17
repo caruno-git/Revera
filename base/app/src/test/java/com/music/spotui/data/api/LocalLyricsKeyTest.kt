@@ -16,4 +16,11 @@ class LocalLyricsKeyTest {
     @Test fun knownCatalogIdRemainsStable() {
         assertEquals("catalog-id", studio.copy(trackId = "catalog-id").key)
     }
+
+    @Test fun ytmRecordingKeepsItsLyricsWhenThePlayerReportsItsExactDuration() {
+        val track = studio.copy(offlineKey = "ytm-rymYToIEL9o", durationMs = 238000)
+        assertEquals("ytmusic:track:rymYToIEL9o", track.key)
+        assertEquals(track.key, track.copy(durationMs = 237821).key)
+        assertNotEquals(track.key, track.copy(offlineKey = "ytm-oTiuKwepOhc").key)
+    }
 }

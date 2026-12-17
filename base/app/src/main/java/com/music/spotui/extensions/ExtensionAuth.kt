@@ -8,6 +8,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import app.myspoti.host.android.suppressRequestedWithHeader
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -193,6 +194,7 @@ private fun authView(ctx: android.content.Context, o: ExtensionAuth.Open, onHost
         setSupportMultipleWindows(true)
         setGeolocationEnabled(false)
     }
+    view.suppressRequestedWithHeader()
 
     /** The callback, reached by a link, a redirect, a form or a window.open: the page closes on it. */
     fun reached(url: String): Boolean {
@@ -228,6 +230,7 @@ private fun authView(ctx: android.content.Context, o: ExtensionAuth.Open, onHost
             val probe = WebView(view.context)
             // The same profile: even the first request of the new window never carries other cookies.
             WebViewCompat.setProfile(probe, ExtensionAuth.profile(o.extensionId))
+            probe.suppressRequestedWithHeader()
             probe.webViewClient = object : WebViewClient() {
                 private var taken = false
                 private fun take(url: String) {

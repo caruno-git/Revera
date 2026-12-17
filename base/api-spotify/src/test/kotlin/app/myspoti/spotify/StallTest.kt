@@ -65,6 +65,12 @@ class StallTest {
     }
     @Test fun `an ad is never a target`() = assertNull(SpotifyPlayer.onwardTarget(state(199_500, 0, next = ad), listOf(ad)))
 
+    @Test fun `a queue response cannot follow a changed track or duplicate entry`() {
+        assertEquals(false, SpotifyPlayer.sameQueueAnchor(song, after))
+        assertEquals(false, SpotifyPlayer.sameQueueAnchor(song.copy(uid = "one"), song.copy(uid = "two")))
+        assertEquals(true, SpotifyPlayer.sameQueueAnchor(song, song.copy(name = "updated")))
+    }
+
     // Chromium pauses a hidden page's media that (re)starts at volume 0.
     @Test fun `a fade never reaches volume 0`() = SpotifyPlayer.FADE_STEPS.forEach { assertEquals(true, it > 0.0) }
 }

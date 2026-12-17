@@ -115,15 +115,23 @@ object OfflineStore {
     @Volatile private var publicPref = false
 
     /** Re-reads the "visible files" setting (Settings, and [init]). */
-    fun refreshPublicMode(context: Context) { publicPref = isPublicDownloads(context) }
+    fun refreshPublicMode(context: Context) {
+        appContext = context.applicationContext
+        publicPref = isPublicDownloads(context)
+    }
 
-    /** Android's "All files access" for this app (API 30+): what lets it write to Download/. */
-    private fun allFilesAccess(): Boolean =
-        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
-            Environment.isExternalStorageManager()
+    private var appContext: Context? = null
+
+    fun canWritePublic(context: Context): Boolean = when {
+        android.os.Build.VERSION.SDK_INT >= 30 -> Environment.isExternalStorageManager()
+        android.os.Build.VERSION.SDK_INT <= 28 ->
+            context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        else -> false
+    }
 
     /** New songs go to the Download folder in plain files (else private, encrypted). */
-    val isPublicAudio: Boolean get() = publicPref && allFilesAccess()
+    val isPublicAudio: Boolean get() = publicPref && appContext?.let(::canWritePublic) == true
 
     private val publicSongDir: File
         @Suppress("DEPRECATION")

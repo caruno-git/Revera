@@ -785,6 +785,10 @@ object Extensions {
         return builtinAudioEligible() || isReady && (providing(Hook.AUDIO_SOURCE).isNotEmpty() || startingAudioSource())
     }
 
+    /** Installed providers only: a YTM recording must not resolve back into its own web source. */
+    fun hasExtensionAudioSource(): Boolean = isReady &&
+        (providing(Hook.AUDIO_SOURCE).isNotEmpty() || startingAudioSource())
+
     private fun builtinAudioEligible(): Boolean = com.music.spotui.data.preferences.YtmAudioSourcePref.on && com.music.spotui.di.YtmRuntime.signedIn &&
         BuiltinAudioSources.YTM in BuiltinAudioSources.beforeAccount(sourceLine(Action.AUDIO_SOURCE))
 
@@ -959,9 +963,9 @@ object Extensions {
      * asked before the song plays (the next one of the queue), which the extension is told. Each
      * call is one [PlayAttempt] ([attempts]): the sources asked or skipped, and the one chosen.
      */
-    suspend fun audio(track: TrackInfo, timeoutMs: Long = AUDIO_MS, ahead: Boolean = false): AudioStream? {
+    suspend fun audio(track: TrackInfo, timeoutMs: Long = AUDIO_MS, ahead: Boolean = false, allowWebSource: Boolean = true): AudioStream? {
         val order = sourceLine(Action.AUDIO_SOURCE)
-        if (BuiltinAudioSources.YTM !in BuiltinAudioSources.beforeAccount(order))
+        if (!allowWebSource || BuiltinAudioSources.YTM !in BuiltinAudioSources.beforeAccount(order))
             return extensionAudio(track, timeoutMs, ahead)
         for (group in BuiltinAudioSources.groups(order)) {
             val answer = if (group == listOf(BuiltinAudioSources.YTM)) builtinAudio(track, ahead)
@@ -1102,7 +1106,7 @@ object Extensions {
 
     /** [track] with its ISRC from Spotify's catalogue when it lacks one (kept; at most 3 s to ask). */
     private suspend fun withIsrc(track: TrackInfo): TrackInfo {
-        if (!track.isrc.isNullOrBlank() || track.id.isBlank()) return track
+        if (!track.isrc.isNullOrBlank() || track.id.isBlank() || !track.uri.startsWith("spotify:track:")) return track
         // Kept on disk: right after a relaunch Spotify's page is not ready for a second or two, the
         // ISRC lookup failed, and an extension that matches by ISRC (the Tidal pool) said "not found"
         // at once: the resume went to Spotify (reported, again and again). A song never seen waits

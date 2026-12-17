@@ -88,6 +88,7 @@ class HiddenPageHost(
             cacheMode = WebSettings.LOAD_DEFAULT
             userAgent?.let { userAgentString = it }
         }
+        suppressRequestedWithHeader()
         val web = this
         cookies().apply { setAcceptCookie(true); setAcceptThirdPartyCookies(web, true) }
         channel = exposeChannel(this)
@@ -239,6 +240,7 @@ class HiddenPageHost(
             useProfile(this)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            suppressRequestedWithHeader()
             val web = this
             cookies().apply { setAcceptCookie(true); setAcceptThirdPartyCookies(web, true) }
             var reported = false

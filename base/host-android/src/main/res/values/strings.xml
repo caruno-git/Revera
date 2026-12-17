@@ -11,4 +11,8 @@
     <string name="msp_channel_playback">Playback</string>
     <string name="msp_back_15">Back 15 seconds</string>
     <string name="msp_forward_15">Forward 15 seconds</string>
+    <string name="msp_start_radio">Start song radio</string>
+    <string name="msp_repeat_off">Repeat off</string>
+    <string name="msp_repeat_all">Repeat playlist</string>
+    <string name="msp_repeat_one">Repeat song</string>
 </resources>

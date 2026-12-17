@@ -36,6 +36,7 @@ class YtmAccount(
     val actions = YtmActions(api, home::changed)
     val library = YtmLibrary(api, home = home)
     val metadata = YtmMetadata(api)
+    val librarySync = YtmLibrarySync(api)
 
     suspend fun recommendations(): List<YtmParse.RecommendationShelf> = YtmParse.home(api.browse("FEmusic_home"))
 

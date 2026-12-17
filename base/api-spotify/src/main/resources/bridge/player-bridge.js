@@ -347,11 +347,21 @@
     return services;
   };
 
+  // Standalone players can expose getQueue but reject it. Unknown is not an empty queue.
+  const readQueueSafely = player => {
+    if (typeof player?.getQueue !== 'function') return null;
+    try { return mapQueue(player.getQueue()); }
+    catch (e) {
+      if (/not supported/i.test(String(e?.message || e))) return null;
+      throw e;
+    }
+  };
+
   const commands = {
     'bridge.version': () => VERSION,
 
     'player.state': () => mapState(need().player.getState()),
-    'player.queue': () => mapQueue(need().player.getQueue()),
+    'player.queue': () => readQueueSafely(need().player),
     // {contextUri, trackUri?, trackUid?, index?, positionMs?}
     'player.play': a => {
       const skipTo = {};
@@ -647,7 +657,7 @@
   };
 
   const pushQueue = () => {
-    if (services) post({ type: 'queue', queue: mapQueue(services.player.getQueue()) });
+    if (services) { const queue = readQueueSafely(services.player); if (queue != null) post({ type: 'queue', queue }); }
   };
 
   const attach = () => {

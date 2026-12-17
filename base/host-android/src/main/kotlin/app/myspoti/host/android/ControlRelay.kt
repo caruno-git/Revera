@@ -446,9 +446,9 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
     @Volatile private var matrixPage = false
     @Volatile private var matrixPageLine: String? = null
 
-    /** The ads mode, for the 402 report: what this app does to ads (no setting: the blocker acts on Connect devices only). */
-    private fun adsMode() = "played (blocker ${if (app.myspoti.spotify.bridge.AdBlock.active.value) "on: music sent to a Spotify Connect device" else "off"}, " +
-        "ad due=${app.myspoti.spotify.bridge.AdSchedule.due.value != null})"
+    /** The blocker also acts during local playback, independently of the native player switch. */
+    private fun adsMode() = "blocker ${if (app.myspoti.spotify.bridge.AdBlock.active.value) "on (local playback or chosen Connect device)" else "off"}, " +
+        "ad due=${app.myspoti.spotify.bridge.AdSchedule.due.value != null}"
     @Volatile private var commandHeaders: String? = null
 
     private val debuggable = view.context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0

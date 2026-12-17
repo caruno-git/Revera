@@ -10,9 +10,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+import okhttp3.Request
 
 /**
  * Lyrics resolver, in the order of the spec (SPEC-V1 §5), with the provider map of
@@ -44,6 +44,7 @@ object LyricsApi {
         val offlineKey: String = trackId,
     ) {
         val key: String get() = trackId.ifBlank {
+            com.music.spotui.data.offline.OfflineSongKey.ytmUri(offlineKey) ?:
             listOf(title, artist, album).joinToString(prefix = "metadata:", postfix = ":$durationMs") {
                 val value = it.trim().lowercase()
                 "${value.length}:$value"
@@ -54,7 +55,7 @@ object LyricsApi {
     // Cache by track: re-opening the lyrics (card + full screen ask for the same
     // track) is instant. A miss is cached too, but only for MISS_RETRY_MS — a
     // "not found" is often just a timeout, not a fact.
-    private class Miss(val at: Long = System.currentTimeMillis())
+    private class Miss(val at: Long = System.currentTimeMillis(), val retryMs: Long = MISS_RETRY_MS)
     private const val MISS_RETRY_MS = 120_000L
     // The lyrics found while an extension had still not answered (cut short behind its other calls):
     // shown, not stored, and the song asked again after MISS_RETRY_MS, when it may answer.
@@ -68,6 +69,14 @@ object LyricsApi {
     )
     private val inFlight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<Lyrics?>>()
     private val health = LyricsHealth()
+    // Share the API connection pool (also cleared on network changes). TLS setup over
+    // a VPN can take longer than the old five-second URLConnection read timeout.
+    private val http by lazy {
+        app.myspoti.host.android.MyspotiRuntime.apiHttp.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
     // Set while one provider is asked by hand ([fetchFrom]): it is asked even when set aside.
     private val bypass = ThreadLocal<Boolean>()
     private val scope =
@@ -126,7 +135,7 @@ object LyricsApi {
         if (track.title.isBlank() && track.trackId.isBlank()) return false
         return when (val c = cache[track.key]) {
             is Lyrics -> false
-            is Miss -> System.currentTimeMillis() - c.at >= MISS_RETRY_MS
+            is Miss -> System.currentTimeMillis() - c.at >= c.retryMs
             is Partial -> System.currentTimeMillis() - c.at >= MISS_RETRY_MS
             else -> true
         }
@@ -184,7 +193,7 @@ object LyricsApi {
             is Partial -> if (System.currentTimeMillis() - c.at < MISS_RETRY_MS) return c.lyrics
             is Miss -> {
                 kept(track)?.let { return it }
-                if (online() && System.currentTimeMillis() - c.at < MISS_RETRY_MS) return null
+                if (online() && System.currentTimeMillis() - c.at < c.retryMs) return null
             }
         }
         // One request per track even when the card and the full screen ask together.
@@ -322,6 +331,7 @@ object LyricsApi {
     }
 
     private suspend fun resolve(track: Track): Lyrics? = try { coroutineScope {
+        val lostBefore = health.lostCount()
         // Extensions that provide lyrics are asked at the same time as the app's own sources
         // (each within its time limit); the better answer is kept (LyricsMerge), Spotify's own
         // complete lyrics first at the same level. Only when those have backing vocals too are
@@ -349,7 +359,7 @@ object LyricsApi {
             result = asking("genius", track) { fromGenius(cleanTitle(track.title), track.artist.substringBefore(",").trim()) }
         val pending = answer?.isFailure == true
         cache[track.key] = when {
-            result == null -> Miss()
+            result == null -> Miss(retryMs = if (health.lostCount() > lostBefore) LyricsHealth.NETWORK_RETRY_MS else MISS_RETRY_MS)
             pending -> Partial(result)
             else -> result
         }
@@ -1197,15 +1207,14 @@ object LyricsApi {
         }
         return runCatching {
             com.music.spotui.data.DataSaver.check()
-            val conn = (URL(spec).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                setRequestProperty("User-Agent", UA)
-                setRequestProperty("Accept", "application/json, text/html;q=0.9, */*;q=0.8")
-            }
-            try {
-                val code = conn.responseCode
+            val request = Request.Builder().url(spec)
+                .header("User-Agent", UA)
+                .header("Accept", "application/json, text/html;q=0.9, */*;q=0.8")
+                .build()
+            val call = http.newCall(request)
+            call.timeout().timeout(15_000L + timeoutMs, TimeUnit.MILLISECONDS)
+            call.execute().use { response ->
+                val code = response.code
                 if (code != 200) {
                     Log.d("LyricsApi", "HTTP $code for $spec")
                     if (provider == null) health.skipped()
@@ -1213,15 +1222,14 @@ object LyricsApi {
                     else health.answered(provider)
                     return null
                 }
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val body = response.body?.string() ?: return null
                 provider?.let(health::answered)
                 body
-            } finally {
-                conn.disconnect()
             }
         }.getOrElse {
             Log.d("LyricsApi", "request failed: ${it.message}")
-            if (provider == null || it is com.music.spotui.data.DataSaver.Blocked) health.skipped() else health.failed(provider)
+            if (provider == null || it is com.music.spotui.data.DataSaver.Blocked) health.skipped()
+            else health.failed(provider, network = true)
             null
         }
     }
