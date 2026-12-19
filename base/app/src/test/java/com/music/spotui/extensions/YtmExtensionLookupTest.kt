@@ -24,7 +24,7 @@ class YtmExtensionLookupTest {
     }
 
     @Test fun aTrackMissingFromSpotifyStillReachesProvidersWithItsYtmIdentity() = runBlocking {
-        val result = YtmExtensionLookup.find(uri, lookup = { null }, lookupIsrc = { error("no recording to look up") })
+        val result = YtmExtensionLookup.find(uri, lookup = { null }, lookupIsrc = { throw AssertionError("no recording to look up") })
         assertNull(result.spotifyId)
         assertNull(result.isrc)
         assertEquals(uri, result.uri)
@@ -45,12 +45,13 @@ class YtmExtensionLookupTest {
 
     @Test fun anUnloadedSpotifyPlayerDoesNotDelayYtmPlayback() = runBlocking {
         val result = YtmExtensionLookup.find(uri,
-            lookup = { error("must not wait for Spotify catalogue startup") },
-            lookupIsrc = { error("must not wait for Spotify ISRC startup") },
+            lookup = { throw AssertionError("must not wait for Spotify catalogue startup") },
+            lookupIsrc = { throw AssertionError("must not wait for Spotify ISRC startup") },
             spotifyReady = false)
         assertEquals(YtmExtensionLookup.Recording(null, null, uri), result)
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test fun playbackBudgetIncludesBothTheRecordingMatchAndItsIsrc() = runTest {
         var cancelled = false
         val result = YtmExtensionLookup.find(uri,

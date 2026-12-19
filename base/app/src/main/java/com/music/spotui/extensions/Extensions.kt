@@ -972,13 +972,13 @@ object Extensions {
      * asked before the song plays (the next one of the queue), which the extension is told. Each
      * call is one [PlayAttempt] ([attempts]): the sources asked or skipped, and the one chosen.
      */
-    suspend fun audio(track: TrackInfo, timeoutMs: Long = AUDIO_MS, ahead: Boolean = false, allowWebSource: Boolean = true): AudioStream? {
+    suspend fun audio(track: TrackInfo, timeoutMs: Long = AUDIO_MS, ahead: Boolean = false, allowWebSource: Boolean = true, recordingChecked: Boolean = false): AudioStream? {
         val order = sourceLine(Action.AUDIO_SOURCE)
         if (!allowWebSource || BuiltinAudioSources.YTM !in BuiltinAudioSources.beforeAccount(order))
-            return extensionAudio(track, timeoutMs, ahead)
+            return extensionAudio(track, timeoutMs, ahead, recordingChecked = recordingChecked)
         for (group in BuiltinAudioSources.groups(order)) {
             val answer = if (group == listOf(BuiltinAudioSources.YTM)) builtinAudio(track, ahead)
-                else extensionAudio(track, timeoutMs, ahead, group.toSet())
+                else extensionAudio(track, timeoutMs, ahead, group.toSet(), recordingChecked)
             if (answer != null) return answer
         }
         return null
@@ -997,7 +997,7 @@ object Extensions {
         return answer
     }
 
-    private suspend fun extensionAudio(track: TrackInfo, timeoutMs: Long, ahead: Boolean, only: Set<String>? = null): AudioStream? {
+    private suspend fun extensionAudio(track: TrackInfo, timeoutMs: Long, ahead: Boolean, only: Set<String>? = null, recordingChecked: Boolean = false): AudioStream? {
         if (!isReady) return null
         val attempt = attempts.start(track.id, track.title, ahead)
         // None had it a moment ago: not asked again (a queue reaching it, a replay, a resume).
@@ -1013,7 +1013,9 @@ object Extensions {
             AppLog.d("audio: audio sources not loaded yet, waited ${System.currentTimeMillis() - t0} ms${if (loaded) "" else " (still loading)"}")
         }
         // The same song as a download asks with: its ISRC, which an extension matches recordings by.
-        val withIsrc = withIsrc(track)
+        // A YTM recording match can return a Spotify ID without an ISRC.
+        // Keep the original lookup budget even in that case.
+        val withIsrc = if (recordingChecked) track else withIsrc(track)
         val noIsrcCold = withIsrc.isrc.isNullOrBlank() && !app.myspoti.host.android.MyspotiRuntime.api.ready.value
         if (noIsrcCold && withIsrc.title.isBlank()) {
             attempts.update(attempt) { it.copy(fallback = "Spotify: no ISRC yet (Spotify not ready)") }

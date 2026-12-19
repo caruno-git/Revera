@@ -58,7 +58,8 @@ object ExtensionAudio {
         val recording = original?.let {
             // Matching is optional: providers can search the YTM title/artist themselves.
             // Bound the whole match + ISRC lookup, rather than stacking their timeouts.
-            YtmExtensionLookup.find(it, spotifyReady = app.myspoti.host.android.MyspotiRuntime.spotify.ready.value,
+            YtmExtensionLookup.find(it, spotifyReady = app.myspoti.host.android.MyspotiRuntime.isStarted &&
+                app.myspoti.host.android.MyspotiRuntime.spotify.ready.value,
                 timeoutMs = 1_500)
         }
         return Extensions.trackInfo(
@@ -91,7 +92,7 @@ object ExtensionAudio {
         val info = track(uri(song))
         if (!isLatest()) return true
         val stream = withTimeoutOrNull(Extensions.PICK_AUDIO_MS + 1_000) {
-            Extensions.audio(info, allowWebSource = false)
+            Extensions.audio(info, allowWebSource = false, recordingChecked = true)
         } ?: return false
         return withContext(Dispatchers.Main) {
             if (isLatest()) {
@@ -307,7 +308,10 @@ object ExtensionAudio {
         val mine = java.util.concurrent.CompletableFuture<AudioStream?>()
         asking[key] = mine
         return try {
-            kotlinx.coroutines.runBlocking(Dispatchers.IO) { Extensions.audio(track(u), ahead = ahead, allowWebSource = OfflineSongKey.ytmUri(key) == null) }?.takeIf { com.music.spotui.data.preferences.LosslessWifiPref.allows(it) }
+            kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                val ytm = OfflineSongKey.ytmUri(key) != null
+                Extensions.audio(track(u), ahead = ahead, allowWebSource = !ytm, recordingChecked = ytm)
+            }?.takeIf { com.music.spotui.data.preferences.LosslessWifiPref.allows(it) }
                 ?.also { keep(key, it) }.also { mine.complete(it) }?.let(::nativeStream)
         } catch (t: Throwable) {
             mine.complete(null); throw t
