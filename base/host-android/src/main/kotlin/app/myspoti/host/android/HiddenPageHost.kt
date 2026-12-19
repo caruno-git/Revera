@@ -70,7 +70,8 @@ class HiddenPageHost(
 
     private val multiProfile: Boolean = runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
     private var channel: PlayerChannel? = null
-    private var _view: WebView? = null
+    @Volatile private var _view: WebView? = null
+    @Volatile private var bridgePageAllowed = false
     private var container: ViewGroup? = null
     /** A page of [origin] was loaded in the view (not only about:blank): a new view loads one again. */
     private var loaded = false
@@ -108,15 +109,24 @@ class HiddenPageHost(
         }
         webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                if (sameOrigin(url) && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                if (_view !== view) return
+                bridgePageAllowed = false
+                // Invalidate the fallback token even on navigation away from the provider.
+                channel?.newPage()
+                if (!sameOrigin(url)) return
+                bridgePageAllowed = true
+                if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                     documentStartScript?.let { view.evaluateJavascript(it, null) }
                 }
-                channel?.let { it.newPage(); view.evaluateJavascript(it.shim(), null) }
+                channel?.let { view.evaluateJavascript(it.shim(), null) }
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                if (_view !== view || !bridgePageAllowed || !sameOrigin(url) ||
+                    view.url?.let { sameOrigin(it) } != true) return
                 channel?.let { view.evaluateJavascript(it.shim(), null) }
-                if (_view === view && sameOrigin(url)) { loaded = true; _loads.tryEmit(url) }
+                loaded = true
+                _loads.tryEmit(url)
             }
 
             // Links out of the provider's site are not followed in the hidden page.
@@ -143,6 +153,8 @@ class HiddenPageHost(
         val box = container
         val reload = loaded
         loaded = false
+        bridgePageAllowed = false
+        channel = null
         (dead.parent as? ViewGroup)?.removeView(dead)
         _view = null
         runCatching { dead.destroy() }
@@ -157,11 +169,13 @@ class HiddenPageHost(
     private fun exposeChannel(v: WebView): PlayerChannel? {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             WebViewCompat.addWebMessageListener(v, CHANNEL, setOf(origin)) { _, message, sourceOrigin, isMainFrame, _ ->
-                if (_view === v && isMainFrame && sameOrigin(sourceOrigin.toString())) message.data?.let { _messages.tryEmit(it) }
+                if (_view === v && bridgePageAllowed && isMainFrame && sameOrigin(sourceOrigin.toString())) message.data?.let { _messages.tryEmit(it) }
             }
             return null
         }
-        return PlayerChannel(CHANNEL) { _messages.tryEmit(it) }.also { v.addJavascriptInterface(it, CHANNEL) }
+        return PlayerChannel(CHANNEL) { message ->
+            if (_view === v && bridgePageAllowed) _messages.tryEmit(message)
+        }.also { v.addJavascriptInterface(it, CHANNEL) }
     }
 
     private suspend fun <T> onMain(block: () -> T): T {
@@ -173,7 +187,12 @@ class HiddenPageHost(
 
     override suspend fun evaluate(script: String) = onMain { view.evaluateJavascript(script, null) }
 
-    override suspend fun navigate(url: String) = onMain { view.loadUrl(url) }
+    override suspend fun navigate(url: String) = onMain {
+        require(sameOrigin(url)) { "Provider navigation outside its origin" }
+        bridgePageAllowed = false
+        channel?.newPage()
+        view.loadUrl(url)
+    }
 
     override suspend fun header(url: String): String? = onMain { cookies().getCookie(url) }
 
@@ -238,7 +257,12 @@ class HiddenPageHost(
     }
 
     /** Frees the page (provider changed, signed out, data saver). [navigate] loads it again. */
-    fun unload() = main.post { loaded = false; _view?.loadUrl("about:blank") }
+    fun unload() = main.post {
+        loaded = false
+        bridgePageAllowed = false
+        channel?.newPage()
+        _view?.loadUrl("about:blank")
+    }
 
     /**
      * A WebView of the provider's official sign-in ([signInUrl]) on the same profile, for the user to
