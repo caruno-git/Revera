@@ -757,14 +757,23 @@ object Extensions {
     /** Where [id]'s open page receives messages (its WebView), or nothing. */
     private val pageSinks = ConcurrentHashMap<String, (String) -> Unit>()
 
-    fun attachPage(id: String, sink: ((String) -> Unit)?) { if (sink == null) pageSinks.remove(id) else pageSinks[id] = sink }
+    fun attachPage(id: String, sink: (String) -> Unit) { pageSinks[id] = sink }
 
-    /** A message [id]'s page posted: its extension's answer goes back to that page only. */
-    fun pageMessage(id: String, data: String) {
-        if (data.length > 64 * 1024 || guard.suspended) return
+    fun detachPage(id: String, sink: (String) -> Unit) { pageSinks.remove(id, sink) }
+
+    /** Replies belong to the exact page instance and extension runtime that issued the request. */
+    fun pageMessage(id: String, owner: (String) -> Unit, data: String) {
+        if (data.length > 64 * 1024 || guard.suspended || pageSinks[id] !== owner) return
         val rt = runtimes[id] ?: return
         val json = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(data).toString() }.getOrElse { kotlinx.serialization.json.JsonPrimitive(data).toString() }
-        scope.launch { callHook(id, rt, Hook.MESSAGE, json, BLOCKS_MS) { it }?.let { reply -> main.post { pageSinks[id]?.invoke(reply) } } }
+        scope.launch {
+            if (guard.suspended || pageSinks[id] !== owner || runtimes[id] !== rt) return@launch
+            callHook(id, rt, Hook.MESSAGE, json, BLOCKS_MS) { it }?.let { reply ->
+                main.post {
+                    if (!guard.suspended && pageSinks[id] === owner && runtimes[id] === rt) owner(reply)
+                }
+            }
+        }
     }
 
     /** The extensions that have a page (webview.page granted). */

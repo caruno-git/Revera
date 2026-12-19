@@ -26,7 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -69,9 +69,22 @@ fun ExtensionPageScreen(navController: NavController, id: String) {
     val registry by Extensions.registry.collectAsState()
     val e = registry.find(id)
     val m = remember(id, e?.sha256) { Extensions.manifest(id) }
-    val loaded by produceState<Result<PageContent?>?>(null, id) { value = runCatching { Extensions.page(id) } }
     val shield by SurfaceGuard.app.state.collectAsState()
     val granted = e?.granted.orEmpty()
+    // A different manifest or grant set must never retain an older page or network policy.
+    val loaded by key(id, e?.sha256, e?.enabled, granted) {
+        produceState<Result<PageContent?>?>(null, id) {
+            value = if (e?.enabled == true && Action.WEBVIEW_PAGE.key in granted) runCatching { Extensions.page(id) }
+                else Result.success(null)
+        }
+    }
+    val expectedHash = e?.sha256
+    val expectedGrants = granted.toSet()
+    val policyCurrent: () -> Boolean = {
+        val current = Extensions.registry.value.find(id)
+        current != null && current.enabled && current.sha256 == expectedHash &&
+            current.granted == expectedGrants && Action.WEBVIEW_PAGE.key in expectedGrants
+    }
     val hosts = m?.hosts().orEmpty()
     val network = Action.NETWORK.key in granted
     val any = Action.NETWORK_ANY in granted
@@ -81,7 +94,7 @@ fun ExtensionPageScreen(navController: NavController, id: String) {
             title = loaded?.getOrNull()?.title ?: e?.name ?: id,
             subtitle = stringResource(R.string.ext_from, e?.name ?: id),
             onBack = { navController.popBackStack() },
-        ) { ExtensionPageBody(id, loaded, hosts, network, any, shield.isNotEmpty()) }
+        ) { key(id, expectedHash, e?.enabled, expectedGrants) { ExtensionPageBody(id, loaded, hosts, network, any, shield.isNotEmpty(), policyCurrent) } }
         return
     }
     Column(Modifier.fillMaxSize().background(com.music.spotui.ui.theme.PageFill).statusBarsPadding()) {
@@ -95,7 +108,7 @@ fun ExtensionPageScreen(navController: NavController, id: String) {
             }
         }
         Box(Modifier.fillMaxWidth().weight(1f).navigationBarsPadding()) {
-            ExtensionPageBody(id, loaded, hosts, network, any, shield.isNotEmpty())
+            key(id, expectedHash, e?.enabled, expectedGrants) { ExtensionPageBody(id, loaded, hosts, network, any, shield.isNotEmpty(), policyCurrent) }
         }
     }
 }
@@ -107,20 +120,19 @@ fun ExtensionPageScreen(navController: NavController, id: String) {
  */
 @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
-internal fun ExtensionPageBody(id: String, loaded: Result<PageContent?>?, hosts: List<String>, network: Boolean, any: Boolean, shielded: Boolean) {
+internal fun ExtensionPageBody(id: String, loaded: Result<PageContent?>?, hosts: List<String>, network: Boolean, any: Boolean, shielded: Boolean, policyCurrent: () -> Boolean) {
     Box(Modifier.fillMaxSize()) {
         val page = loaded?.getOrNull()
         when {
             loaded == null -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = AppAccent)
             page == null -> Text(stringResource(R.string.ext_page_failed), color = AppMuted, modifier = Modifier.padding(20.dp))
-            else -> {
-                val html = remember(page) { PageNetwork.wrap(page.html, PageNetwork.csp(hosts, network, any)) }
-                val web = remember { arrayOfNulls<WebView>(1) }
+            else -> key(id, page, hosts.toList(), network, any) {
+                val html = remember(page, hosts, network, any) { PageNetwork.wrap(page.html, PageNetwork.csp(hosts, network, any)) }
+                val owner = remember { arrayOfNulls<(String) -> Unit>(1) }
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         WebView(ctx).apply {
-                            web[0] = this
                             settings.javaScriptEnabled = true
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
@@ -134,38 +146,43 @@ internal fun ExtensionPageBody(id: String, loaded: Result<PageContent?>?, hosts:
                             suppressRequestedWithHeader()
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                             setBackgroundColor(android.graphics.Color.BLACK)
-                            webViewClient = SandboxClient(hosts, network, any)
-                            addJavascriptInterface(PageBridge(id), "MyspotiPage")
-                            Extensions.attachPage(id) { json -> evaluateJavascript("window.dispatchEvent(new MessageEvent('message', { data: $json }));", null) }
+                            webViewClient = SandboxClient(hosts, network, any, policyCurrent)
+                            val sink: (String) -> Unit = { json ->
+                                if (policyCurrent()) evaluateJavascript("window.dispatchEvent(new MessageEvent('message', { data: $json }));", null)
+                            }
+                            owner[0] = sink
+                            addJavascriptInterface(PageBridge(id, sink, policyCurrent), "MyspotiPage")
+                            Extensions.attachPage(id, sink)
                             loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
                         }
                     },
                     update = { wv ->
                         if (shielded) { wv.onPause(); wv.visibility = View.INVISIBLE } else { wv.onResume(); wv.visibility = View.VISIBLE }
                     },
+                    onRelease = { wv ->
+                        owner[0]?.let { Extensions.detachPage(id, it) }
+                        owner[0] = null
+                        try { wv.removeJavascriptInterface("MyspotiPage"); wv.stopLoading() }
+                        finally { wv.destroy() }
+                    },
                 )
-                DisposableEffect(id) {
-                    onDispose {
-                        Extensions.attachPage(id, null)
-                        web[0]?.destroy()
-                    }
-                }
             }
         }
     }
 }
 
 /** The page's one door: a message to its own extension. */
-private class PageBridge(private val id: String) {
+private class PageBridge(private val id: String, private val owner: (String) -> Unit, private val policyCurrent: () -> Boolean) {
     @JavascriptInterface
-    fun postMessage(data: String) = Extensions.pageMessage(id, data)
+    fun postMessage(data: String) { if (policyCurrent()) Extensions.pageMessage(id, owner, data) }
 }
 
 /** No navigation; every load checked by [PageNetwork] and fetched here, without cookies. */
-private class SandboxClient(private val hosts: List<String>, private val network: Boolean, private val any: Boolean) : WebViewClient() {
+private class SandboxClient(private val hosts: List<String>, private val network: Boolean, private val any: Boolean, private val policyCurrent: () -> Boolean) : WebViewClient() {
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
 
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+        if (!policyCurrent()) return refused()
         val url = request.url.toString()
         if (url.startsWith("data:") || url.startsWith("about:")) return null
         if (com.music.spotui.data.DataSaver.active || !PageNetwork.allows(url, request.method, hosts, network, any)) return refused()
