@@ -410,7 +410,7 @@ object Extensions {
         clearError(id)
         runningSha.remove(id)
         ExtensionAudio.forgetAll()
-        ExtensionAuth.forget(id)
+        ExtensionAuth.forget(ctx, id)
         ExtensionAttestation.reset(id)
         File(dir, id).deleteRecursively()
         AppLog.d("ext $id: uninstalled")
@@ -1802,6 +1802,10 @@ object Extensions {
             if (call.area == "player" && call.method == "setLocalMute") return setLocalMute(extensionId, call)
             if (call.area == "player" && call.method in ARBITRATED && !arbitrate(extensionId, call.method)) return "null"
             if (call.area == "devices" && call.method != "list" && !arbitrate(extensionId, "transfer")) return "null"
+            if (call.area == "search" && call.method != "clearRecent" && !MyspotiRuntime.spotify.ready.value) {
+                val ready = kotlinx.coroutines.withTimeoutOrNull(8_000L) { MyspotiRuntime.spotify.ready.first { it } }
+                if (ready != true) throw IllegalStateException("Spotify catalog not ready; retry after sign-in")
+            }
             return dispatcher.execute(call)
         }
 

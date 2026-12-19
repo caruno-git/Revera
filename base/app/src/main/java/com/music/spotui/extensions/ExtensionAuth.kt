@@ -1,14 +1,5 @@
 package com.music.spotui.extensions
 
-import android.annotation.SuppressLint
-import android.graphics.Bitmap
-import android.os.Message
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import app.myspoti.host.android.suppressRequestedWithHeader
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -45,9 +36,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.webkit.ProfileStore
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
+import app.myspoti.host.android.GeckoBrowserView
+import app.myspoti.host.android.GeckoBrowserScopes
 import app.myspoti.engine.R
 import app.myspoti.extensions.AuthRequest
 import app.myspoti.extensions.AuthResult
@@ -82,9 +72,6 @@ object ExtensionAuth {
 
     /** Shows [request] for [extensionId]; its id. Throws when it cannot be shown now. */
     fun open(extensionId: String, request: AuthRequest): String {
-        check(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            "this phone's WebView cannot keep sign-in pages apart (update Android System WebView)"
-        }
         val o = Open(extensionId, "auth-${counter.incrementAndGet()}", request)
         synchronized(this) {
             check(open.value == null) { "a sign-in page is already open" }
@@ -105,13 +92,12 @@ object ExtensionAuth {
 
     /** The web view profile of [extensionId]: its own cookies and storage. */
     /** Deletes the extension's sign-in profile (cookies and storage); best effort, on the main thread. */
-    fun forget(extensionId: String) {
+    fun forget(context: android.content.Context, extensionId: String) {
         android.os.Handler(android.os.Looper.getMainLooper()).post {
-            runCatching { ProfileStore.getInstance().deleteProfile(profile(extensionId)) }
+            runCatching { GeckoBrowserScopes.retire(context.applicationContext, "extension-auth", extensionId) }
         }
     }
 
-    fun profile(extensionId: String) = "ext-auth-" + extensionId.replace(Regex("[^A-Za-z0-9._-]"), "_")
 }
 
 /** Above every screen (MainActivity's root box): the open sign-in, hidden or full screen. */
@@ -165,89 +151,20 @@ private fun AuthPage(current: ExtensionAuth.Open) {
         AndroidView(
             modifier = if (visible) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxSize(),
             factory = { ctx -> authView(ctx, current) { h -> host = h } },
-            onRelease = { it.stopLoading(); it.destroy() },
+            onRelease = { it.dispose() },
         )
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
-private fun authView(ctx: android.content.Context, o: ExtensionAuth.Open, onHost: (String) -> Unit): WebView {
-    val view = WebView(ctx)
-    // The sign-in page in the app's language when its site offers it (the WebView's own header
-    // follows the phone, not a language picked in Myspoti).
-    val language = mapOf("Accept-Language" to Extensions.language().let { if (it.contains('-')) "$it,${it.substringBefore('-')};q=0.9" else it } + ",en;q=0.5")
-    // Before anything else touches it: this view's cookies and storage are the extension's profile.
-    val profile = ExtensionAuth.profile(o.extensionId)
-    ProfileStore.getInstance().getOrCreateProfile(profile)
-    WebViewCompat.setProfile(view, profile)
-    WebViewCompat.getProfile(view).cookieManager.apply {
-        setAcceptCookie(true)
-        setAcceptThirdPartyCookies(view, true)
-    }
-    view.settings.apply {
-        javaScriptEnabled = true
-        domStorageEnabled = true
-        allowFileAccess = false
-        allowContentAccess = false
-        // window.open is taken (onCreateWindow) and loaded here: some checks hand the callback over that way.
-        javaScriptCanOpenWindowsAutomatically = true
-        setSupportMultipleWindows(true)
-        setGeolocationEnabled(false)
-    }
-    view.suppressRequestedWithHeader()
-
-    /** The callback, reached by a link, a redirect, a form or a window.open: the page closes on it. */
-    fun reached(url: String): Boolean {
-        if (!o.request.reached(url)) return false
-        ExtensionAuth.finish(o, url)
-        return true
-    }
-
-    /** Only web pages in this view: no app, intent or file scheme leaves it. */
-    fun refused(uri: android.net.Uri) = uri.scheme != "https" && uri.scheme != "http"
-
-    view.webViewClient = object : WebViewClient() {
-        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-            reached(request.url.toString()) || refused(request.url)
-
-        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-            // A form POSTed to an https callback does not go through shouldOverrideUrlLoading.
-            if (reached(url)) { view.stopLoading(); return }
-            runCatching { java.net.URI(url).host }.getOrNull()?.let(onHost)
-        }
-
-        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-            // The page itself cannot be loaded (no network, no such host): the sign-in ends. A check's
-            // HTTP status (403, 503 of a challenge page) is not an error, the page goes on.
-            if (request.isForMainFrame && !o.request.reached(request.url.toString()))
-                ExtensionAuth.finish(o, null, "network: ${error.description}")
-        }
-    }
-    view.webChromeClient = object : WebChromeClient() {
-        override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
-            // A throwaway view only learns where the new window goes, then that address is the
-            // callback (done) or loads here; no second window is ever shown.
-            val probe = WebView(view.context)
-            // The same profile: even the first request of the new window never carries other cookies.
-            WebViewCompat.setProfile(probe, ExtensionAuth.profile(o.extensionId))
-            probe.suppressRequestedWithHeader()
-            probe.webViewClient = object : WebViewClient() {
-                private var taken = false
-                private fun take(url: String) {
-                    if (taken) return
-                    taken = true
-                    probe.stopLoading()
-                    if (!reached(url) && !refused(android.net.Uri.parse(url))) view.loadUrl(url, language)
-                    probe.post { probe.destroy() }
-                }
-                override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean { take(request.url.toString()); return true }
-                override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) { if (url != "about:blank") take(url) }
-            }
-            (resultMsg.obj as WebView.WebViewTransport).webView = probe
-            resultMsg.sendToTarget()
-            return true
-        }
-    }
-    view.loadUrl(o.request.url, language)
-    return view
+private fun authView(ctx: android.content.Context, o: ExtensionAuth.Open, onHost: (String) -> Unit): GeckoBrowserView {
+    val id = GeckoBrowserScopes.contextId(ctx, "extension-auth", o.extensionId)
+    return GeckoBrowserView(ctx, id,
+        onCallback = { url ->
+            if (o.request.reached(url) && ExtensionAuth.open.value === o) {
+                ExtensionAuth.finish(o, url); true
+            } else false
+        },
+        onLocation = { url -> runCatching { java.net.URI(url).host }.getOrNull()?.let(onHost) },
+        onFailure = { ExtensionAuth.finish(o, null, "network or renderer error") },
+    ).also { it.load(o.request.url) }
 }
