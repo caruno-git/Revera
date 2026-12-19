@@ -133,9 +133,9 @@ class PhoneLink(private val context: Context) : TokenSource {
     /** The identity the phone's install already shows the service: the watch's engine presents the same. */
     suspend fun config(): EngineConfig = session().let { s ->
         EngineConfig(
-            appVersion = s.text("appVersion"), browserName = "Chrome", browserVersion = s.text("browserVersion"), os = "linux",
+            appVersion = s.text("appVersion"), browserName = if (s.text("userAgent").contains("Firefox/")) "Firefox" else "Chrome", browserVersion = s.text("browserVersion"), os = "linux",
             userAgent = s.text("userAgent"), acceptLanguage = s.text("acceptLanguage"),
-            clientHints = linkedMapOf("sec-ch-ua" to s.text("secChUa"), "sec-ch-ua-mobile" to "?0", "sec-ch-ua-platform" to "\"Linux\""),
+            clientHints = if (s.text("userAgent").contains("Firefox/")) emptyMap() else linkedMapOf("sec-ch-ua" to s.text("secChUa"), "sec-ch-ua-mobile" to "?0", "sec-ch-ua-platform" to "\"Linux\""),
         )
     }
 
