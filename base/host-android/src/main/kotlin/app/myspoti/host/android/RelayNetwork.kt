@@ -3,46 +3,8 @@ package app.myspoti.host.android
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import app.myspoti.spotify.bridge.IpFamily
-import app.myspoti.spotify.bridge.RelayRoutes
-import okhttp3.Call
-import okhttp3.Connection
-import okhttp3.Dns
-import okhttp3.EventListener
 import java.net.Inet4Address
 import java.net.Inet6Address
-import java.net.InetAddress
-
-/*
- * 402 on some free accounts (see RelayRoutes): what a tester's diagnostic must carry to tell the
- * paths apart — which address family the relayed requests went out on, from and to which
- * (masked) addresses, and what the phone's network offers. Logged when it changes, not per call.
- */
-
-/** Filled by [RelayEvents] for one relayed request: the connection it went out on. */
-internal class RelayTag {
-    @Volatile var family: IpFamily? = null
-}
-
-internal object RelayEvents : EventListener() {
-    @Volatile private var lastPath: String? = null
-
-    override fun connectionAcquired(call: Call, connection: Connection) {
-        val socket = runCatching { connection.socket() }.getOrNull() ?: return
-        val remote = socket.inetAddress
-        call.request().tag(RelayTag::class.java)?.family = IpFamily.of(remote)
-        val path = "${RelayRoutes.mask(socket.localAddress)} -> ${RelayRoutes.mask(remote)} (${connection.protocol()})"
-        if (path != lastPath) {
-            lastPath = path
-            AppLog.d("relay path: $path")
-        }
-    }
-}
-
-/** The system resolver, keeping one address family only (see [RelayRoutes.only]). */
-internal class FamilyDns(private val family: IpFamily) : Dns {
-    override fun lookup(hostname: String): List<InetAddress> = RelayRoutes.only(family, hostname, Dns.SYSTEM.lookup(hostname))
-}
 
 internal object NetworkReport {
     @Volatile private var logged = false
@@ -87,7 +49,7 @@ internal object NetworkReport {
 
 /** The last observed call state and its changes, delivered on the main thread. */
 object PhoneCall {
-    var busy: Boolean = false
+    @Volatile var busy: Boolean = false
         private set
     var listener: ((busy: Boolean) -> Unit)? = null
 
