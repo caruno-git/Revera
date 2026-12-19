@@ -21,6 +21,9 @@ import androidx.webkit.WebViewFeature
 import app.myspoti.web.PageHost
 import app.myspoti.web.SessionCookies
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 
@@ -178,12 +181,8 @@ class HiddenPageHost(
         }.also { v.addJavascriptInterface(it, CHANNEL) }
     }
 
-    private suspend fun <T> onMain(block: () -> T): T {
-        if (Looper.myLooper() == Looper.getMainLooper()) return block()
-        val done = CompletableDeferred<T>()
-        main.post { runCatching(block).fold(done::complete, done::completeExceptionally) }
-        return done.await()
-    }
+    private suspend fun <T> onMain(block: () -> T): T =
+        withContext(Dispatchers.Main.immediate) { block() }
 
     override suspend fun evaluate(script: String) = onMain { view.evaluateJavascript(script, null) }
 
@@ -198,11 +197,13 @@ class HiddenPageHost(
 
     override suspend fun clear() {
         val done = CompletableDeferred<Unit>()
-        main.post {
+        onMain {
             if (multiProfile) {
                 val p = ProfileStore.getInstance().getOrCreateProfile(profile)
                 p.webStorage.deleteAllData()
-                p.cookieManager.removeAllCookies { p.cookieManager.flush(); done.complete(Unit) }
+                p.cookieManager.removeAllCookies {
+                    runCatching { p.cookieManager.flush() }.fold({ done.complete(Unit) }, { done.completeExceptionally(it) })
+                }
             } else {
                 // The shared store also holds Spotify's sign-in: only the provider's sites are cleared.
                 val c = CookieManager.getInstance()
@@ -218,7 +219,7 @@ class HiddenPageHost(
                 done.complete(Unit)
             }
         }
-        done.await()
+        withTimeout(15_000L) { done.await() }
     }
 
     /** Writes the session's cookies to disk now (a sign-in just done must survive the app being swiped away). */
