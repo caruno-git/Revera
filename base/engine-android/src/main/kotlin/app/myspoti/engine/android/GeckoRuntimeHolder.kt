@@ -12,7 +12,8 @@ import org.mozilla.gecko.GeckoThread
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoWebExecutor
-import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -20,68 +21,63 @@ import java.util.concurrent.TimeUnit
  * GeckoView enforces at most one [GeckoRuntime] per Android process, created on the main thread.
  */
 object GeckoRuntimeHolder {
-    private val lock = Any()
     @Volatile private var instance: GeckoRuntime? = null
     @Volatile private var webExecutor: GeckoWebExecutor? = null
 
-    fun runtime(context: Context): GeckoRuntime {
-        instance?.let { return it }
-        synchronized(lock) {
-            instance?.let { return it }
-            val app = context.applicationContext
-            val debuggable = (app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-            val cfgFile = java.io.File(app.filesDir, "gecko-necko-config.yaml")
-            runCatching {
-                cfgFile.writeText(
-                    """
-                    prefs:
-                      network.http.http3.enable: false
-                      network.dns.disableIPv6: true
-                      network.trr.mode: 5
-                      security.tls.enable_kyber: false
-                      security.tls.enable_0rtt_data: false
-                      network.dns.cacheEntries: 800
-                      network.dns.cacheExpiration: 3600
-                      network.http.keep-alive.timeout: 115
-                      network.http.max-persistent-connections-per-server: 12
-                      network.http.speculative-parallel-limit: 12
-                      network.http.http2.coalescing-enabled: false
-                      network.http.http2.ping-threshold: 15
-                      network.http.http2.ping-timeout: 5
-                      network.http.response.timeout: 15
-                    """.trimIndent() + "\n",
-                )
-            }
-            val builder = GeckoRuntimeSettings.Builder()
-                .consoleOutput(debuggable)
-                .remoteDebuggingEnabled(debuggable)
-                .aboutConfigEnabled(debuggable)
-            if (cfgFile.isFile) builder.configFilePath(cfgFile.absolutePath)
-            val settings = builder.build()
-            val rt = if (Looper.myLooper() == Looper.getMainLooper()) {
-                GeckoRuntime.create(app, settings).also { keepNeckoAliveInBackground(app) }
-            } else {
-                var created: GeckoRuntime? = null
-                var err: Throwable? = null
-                val latch = CountDownLatch(1)
-                Handler(Looper.getMainLooper()).post {
-                    try {
-                        created = GeckoRuntime.create(app, settings).also { keepNeckoAliveInBackground(app) }
-                    } catch (t: Throwable) {
-                        err = t
-                    } finally {
-                        latch.countDown()
-                    }
-                }
-                if (!latch.await(15, TimeUnit.SECONDS)) {
-                    throw IllegalStateException("Timed out creating GeckoRuntime on main thread")
-                }
-                err?.let { throw it }
-                created ?: throw IllegalStateException("GeckoRuntime.create returned null")
-            }
-            instance = rt
-            return rt
+    private fun <T> onMain(block: () -> T): T {
+        if (Looper.myLooper() == Looper.getMainLooper()) return block()
+        val task = FutureTask<T> { block() }
+        check(Handler(Looper.getMainLooper()).post(task)) { "Gecko main thread unavailable" }
+        try {
+            return task.get(15, TimeUnit.SECONDS)
+        } catch (e: InterruptedException) {
+            task.cancel(false)
+            Thread.currentThread().interrupt()
+            throw e
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
+        } catch (e: java.util.concurrent.TimeoutException) {
+            task.cancel(false)
+            throw IllegalStateException("Timed out creating Gecko component on main thread", e)
         }
+    }
+
+    fun runtime(context: Context): GeckoRuntime = instance ?: onMain {
+        instance ?: createRuntime(context.applicationContext).also { instance = it }
+    }
+
+    private fun createRuntime(context: Context): GeckoRuntime {
+        val app = context.applicationContext
+        val debuggable = (app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val cfgFile = java.io.File(app.filesDir, "gecko-necko-config.yaml")
+        runCatching {
+            cfgFile.writeText(
+                """
+                prefs:
+                  network.http.http3.enable: false
+                  network.dns.disableIPv6: true
+                  network.trr.mode: 5
+                  security.tls.enable_kyber: false
+                  security.tls.enable_0rtt_data: false
+                  network.dns.cacheEntries: 800
+                  network.dns.cacheExpiration: 3600
+                  network.http.keep-alive.timeout: 115
+                  network.http.max-persistent-connections-per-server: 12
+                  network.http.speculative-parallel-limit: 12
+                  network.http.http2.coalescing-enabled: false
+                  network.http.http2.ping-threshold: 15
+                  network.http.http2.ping-timeout: 5
+                  network.http.response.timeout: 15
+                """.trimIndent() + "\n",
+            )
+        }
+        val builder = GeckoRuntimeSettings.Builder()
+            .consoleOutput(debuggable)
+            .remoteDebuggingEnabled(debuggable)
+            .aboutConfigEnabled(debuggable)
+        if (cfgFile.isFile) builder.configFilePath(cfgFile.absolutePath)
+        val settings = builder.build()
+        return GeckoRuntime.create(app, settings).also { keepNeckoAliveInBackground(app) }
     }
 
     /**
@@ -141,13 +137,7 @@ object GeckoRuntimeHolder {
     }
 
     /** Shared Mozilla Necko HTTP/2 + HTTP/3 + QUIC executor backed by [runtime]. */
-    fun executor(context: Context): GeckoWebExecutor {
-        webExecutor?.let { return it }
-        synchronized(lock) {
-            webExecutor?.let { return it }
-            val exec = GeckoWebExecutor(runtime(context))
-            webExecutor = exec
-            return exec
-        }
+    fun executor(context: Context): GeckoWebExecutor = webExecutor ?: onMain {
+        webExecutor ?: GeckoWebExecutor(runtime(context)).also { webExecutor = it }
     }
 }
