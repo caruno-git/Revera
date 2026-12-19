@@ -191,7 +191,10 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
     }
 
     private fun uploadHeaders(r: HttpRequest): Map<String, String> {
-        val h = r.headers.filterKeys { !it.equals("accept-encoding", true) }
+        val h = r.headers.filter { (key, value) ->
+            !key.equals("accept-encoding", true) &&
+                !isAppPackageHeader(key, value, app.packageName)
+        }
         return if (r.body != null && h.keys.none { it.equals("content-type", true) }) {
             h + ("content-type" to "application/octet-stream")
         } else {

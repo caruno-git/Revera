@@ -1,3 +1,20 @@
+// R3919-01. Keep this listener within the bridge's existing host permissions.
+if (browser.webRequest && browser.webRequest.onBeforeSendHeaders) {
+  const packages = new Set(["app.revera.dev", "app.revera.dev.debug",
+                            "app.revera.automixlab", "app.revera.automixlab.debug"]);
+  browser.webRequest.onBeforeSendHeaders.addListener(
+    ({requestHeaders}) => {
+      if (!requestHeaders) return {};
+      const keep = h => (h.name || "").toLowerCase() !== "x-requested-with" ||
+        !(h.value || "").split(",").some(v => packages.has(v.trim().toLowerCase()));
+      if (requestHeaders.every(keep)) return {};
+      return {requestHeaders: requestHeaders.filter(keep)};
+    },
+    {urls: ["https://*.spotify.com/*", "https://*.spotifycdn.com/*", "https://*.scdn.co/*"]},
+    ["blocking", "requestHeaders"]
+  );
+}
+
 // Background script:
 // 1. Strips Spotify CSP on main/sub frames ONLY (zero overhead on scripts/styles/API).
 // 2. Patches Access-Control-Allow-Headers on CORS preflight OPTIONS responses for

@@ -7,12 +7,16 @@ import androidx.webkit.WebViewFeature
 
 /**
  * Suppresses Android WebView's `X-Requested-With: <packageName>` header for every origin
- * so websites never receive the app package name.
+ * when the installed WebView supports the allow-list API.
  */
 fun WebView.suppressRequestedWithHeader(): Boolean {
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
         return false
     }
-    WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
-    return true
+    return try {
+        WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+        true
+    } catch (_: UnsupportedOperationException) {
+        false
+    }
 }
