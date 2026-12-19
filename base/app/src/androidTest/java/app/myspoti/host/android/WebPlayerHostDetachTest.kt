@@ -1,6 +1,5 @@
 package app.myspoti.host.android
 
-import android.content.MutableContextWrapper
 import android.widget.FrameLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -31,7 +30,7 @@ class WebPlayerHostDetachTest {
             instrumentation.runOnMainSync {
                 assertNull("the destroyed root must not remain in the process-wide host", container.get(host))
                 assertNull(host.view.parent)
-                assertSame(app, (host.view.context as MutableContextWrapper).baseContext)
+                assertSame(app, host.view.context.applicationContext)
                 host.attach(first, visible = false)
             }
             instrumentation.waitForIdleSync()
@@ -50,7 +49,7 @@ class WebPlayerHostDetachTest {
                 assertNull(host.view.parent)
             }
         } finally {
-            instrumentation.runOnMainSync { host.view.destroy() }
+            instrumentation.runOnMainSync { host.close() }
         }
     }
 }
