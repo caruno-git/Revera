@@ -33,7 +33,7 @@ class NativeTokens(private val http: SpotifyHttp) : TokenSource {
          * fingerprint and HTTP headers match 100% on the wire.
          */
         suspend fun config(http: SpotifyHttp): EngineConfig {
-            val language = Fingerprint.acceptLanguage(android.os.LocaleList.getDefault().toLanguageTags().split(','))
+            val language = BrowserLanguage.header(android.os.LocaleList.getDefault().toLanguageTags().split(','))
             return EngineConfig(
                 appVersion = http.credentials().appVersion,
                 browserName = "Firefox",
