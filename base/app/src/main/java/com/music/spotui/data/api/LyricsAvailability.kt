@@ -27,18 +27,18 @@ object LyricsAvailability {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     /** Three lookups at a time: a long list must not fan out to every provider at once. */
     private val slots = Semaphore(3)
-    /** When a check last failed per key: a failed row is not retried for a minute. */
+    /** When a check last failed per key: a failed row is not retried for 30 seconds. */
     private val lastFailedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
-    /** The key a song is checked under: the Spotify id when known, else title + artist. */
+    /** The key a song is checked under: the catalogue key when known, else title + artist. */
     fun key(song: SongsModel): String =
-        song.spotifyTrackId.ifBlank { "${song.title}\n${song.singer}" }
+        com.music.spotui.data.offline.OfflineSongKey.of(song).ifBlank { "${song.title}\n${song.singer}" }
 
     /** Starts the check for [song] unless it already ran or the network costs data. */
     fun check(song: SongsModel) {
         val k = key(song)
         if (states[k] != null) return
-        if (System.currentTimeMillis() - (lastFailedAt[k] ?: 0) < 60_000) return
+        if (System.currentTimeMillis() - (lastFailedAt[k] ?: 0) < LyricsHealth.NETWORK_RETRY_MS) return
         if (DataSaver.metered) return
         states[k] = State.CHECKING
         scope.launch {
@@ -53,11 +53,17 @@ object LyricsAvailability {
                 } catch (_: Exception) {
                     // No answer (offline, blocked, provider down): unknown again,
                     // so the next time the row is shown it is tried again — but
-                    // not for a minute, or a failing row would retry forever.
+                    // not for 30 seconds, or a failing row would retry forever.
                     lastFailedAt[k] = System.currentTimeMillis()
                     states.remove(k)
                     return@withPermit
                 }
+                if (found == null && LyricsApi.transientMiss(track)) {
+                    lastFailedAt[k] = System.currentTimeMillis()
+                    states.remove(k)
+                    return@withPermit
+                }
+                lastFailedAt.remove(k)
                 states[k] = when {
                     found == null -> State.NONE
                     found.synced -> State.SYNCED
