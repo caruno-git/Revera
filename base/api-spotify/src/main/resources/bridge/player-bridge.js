@@ -357,7 +357,46 @@
     }
   };
 
+  // A page can become ready before its player has received the account session.
+  // Remember the exact ordinary occurrence across a transiently empty state.
+  const matchesOccurrence = (track, a) => !!(track && track.kind !== 'ad' &&
+    a.uri && track.uri === a.uri && a.uid && track.uid === a.uid);
+  const afterBreak = a => {
+    if (pageRetired) return 'retired';
+    const player = need().player;
+    if (a.ticket && receipts.has(a.ticket)) return 'already-sent';
+    let state;
+    try { state = mapState(player.getState()); } catch (_) { return 'unavailable'; }
+    const queue = readQueueSafely(player);
+    if (a.stalled) {
+      // One normal Next is eligible only for an explicitly skippable, stalled item.
+      // The live queue and player must agree on the same immediate successor.
+      if (!state?.track || state.track.kind !== 'ad' || !state.isBuffering || state.isPaused ||
+          state.restrictions.canSkipNext !== true || state.track.uri !== a.from ||
+          !a.fromUid || state.track.uid !== a.fromUid || state.playbackId !== a.playbackId ||
+          state.contextUri !== a.context) return 'state-changed';
+      if (!queue?.current || queue.current.uri !== a.from || queue.current.uid !== a.fromUid ||
+          !matchesOccurrence(queue.queued[0] || queue.nextUp[0], a) ||
+          !matchesOccurrence(state.next, a)) return 'queue-changed';
+      if (activeValue !== true || remoteValue !== false || Date.now() - activeAt < 0 ||
+          Date.now() - activeAt > 2000 || activeEpoch !== a.epoch) return 'device-changed';
+      activeEpoch++;
+      return dispatchOnce(a, () => player.skipToNext());
+    }
+    if (!queue || !matchesOccurrence(queue.current, a)) return 'queue-changed';
+    if (state && state.track) {
+      if (!matchesOccurrence(state.track, a) || state.contextUri !== a.context ||
+          state.playbackId !== a.playbackId || state.isPaused !== true ||
+          state.isBuffering || state.restrictions.canResume !== true) return 'state-changed';
+    } else if (!a.empty || state?.restrictions?.canResume === false || state?.isBuffering) return 'empty';
+    // Only resume the service's existing local session. Never reconstruct a list.
+    if (activeValue !== true || remoteValue !== false || Date.now() - activeAt < 0 ||
+        Date.now() - activeAt > 2000 || activeEpoch !== a.epoch) return 'device-changed';
+    activeEpoch++;
+    return dispatchOnce(a, () => player.resume());
+  };
   const commands = {
+    'player.continueSession': afterBreak,
     'bridge.version': () => VERSION,
 
     'player.state': () => mapState(need().player.getState()),

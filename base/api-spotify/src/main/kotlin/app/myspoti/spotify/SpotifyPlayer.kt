@@ -95,8 +95,135 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     @Volatile private var adSince = 0L
     @Volatile private var adPreSkippedUri: String? = null
     @Volatile private var adReloadedAt = 0L
-    /** When the page last reported the ad break (its end can be lost on the way, see [watchStalls]). */
-    @Volatile private var adStateAt = 0L
+    // The page sometimes publishes null between a break and the next item. Keep
+    // the prior queue until a real successor arrives or repeated live reads agree.
+    private var breakPage = -1
+    private var breakAction = 0L
+    private var breakMove = 0L
+    private var breakTarget: NowPlaying? = null
+    @Volatile private var recovery = TransitionWindow(0L)
+    private val transitionIds = java.util.concurrent.atomic.AtomicLong()
+    private var breakId = 0L
+    private var breakContext: String? = null
+    private var lastBreakPosition: Long? = null
+    private val _transitionNeedsSelection = MutableStateFlow(false)
+    val transitionNeedsSelection: StateFlow<Boolean> = _transitionNeedsSelection
+    private var transitionNotified = false
+    private var lastBreakRead = 0L
+    private var motionAt = 0L
+    private var breakTime = -1.0
+    private var stalledSample: PlayerState? = null
+    private var stalledAt = 0L
+    private var transitionJob: Job? = null
+
+    private fun cancelContinuation() {
+        recovery.cancel()
+        transitionJob?.cancel()
+        transitionJob = null
+    }
+
+    private fun resetTransition(preserve: Boolean = false) {
+        if (!preserve) cancelContinuation()
+        else { transitionJob?.cancel(); transitionJob = null }
+        breakPage = -1
+        breakTarget = null
+        breakContext = null
+        lastBreakPosition = null
+        lastBreakRead = 0L
+        breakTime = -1.0
+        stalledSample = null
+        transitionNotified = false
+        _transitionNeedsSelection.value = false
+    }
+
+    private fun beginTransition() {
+        resetTransition()
+        breakPage = bridge.pagesGone
+        breakAction = appUserActedAt
+        breakMove = userMoveAt
+        motionAt = clock()
+        recovery = TransitionWindow(motionAt)
+        breakId = transitionIds.incrementAndGet()
+        val before = lastTrackState ?: return
+        breakContext = before.contextUri
+        val queue = _queue.value?.takeIf { QueuePublication.accepts(before.item, it) }
+        val head = queue?.let { (it.queued + it.nextUp).firstOrNull { row -> row.kind != ItemKind.AD } }
+        breakTarget = (head ?: before.next)?.takeIf { item ->
+            !item.uid.isNullOrBlank() && item.kind in setOf(ItemKind.TRACK, ItemKind.EPISODE) &&
+                !QueuePublication.same(before.item, item) && (wantedRepeat ?: before.repeat) != Repeat.TRACK
+        }
+    }
+
+    private fun mayContinue(page: Int, move: Long, action: Long): Boolean =
+        page == bridge.pagesGone && bridge.ready.value && move == userMoveAt && action == appUserActedAt &&
+            !playbackReset && !pausedByUser && !ownReload && !reloadUnderWay &&
+            !engineHolds() && !mirrored && !remoteControl && !remoteActive && !inJamSession() &&
+            !repairsHeld() && !playbackHeld() && !licenceRefusedHold && pageDeviceJoined() &&
+            !app.myspoti.spotify.bridge.PageDevice.registrationRejected.value &&
+            liveIntent() == null && pickBeforeAd == null && pickAfterReload == null
+
+    private fun transitionNotice(reason: String) {
+        if (transitionNotified) return
+        transitionNotified = true
+        recovery.stop()
+        _transitionNeedsSelection.value = true
+        bridge.logger?.invoke("playback transition: $reason")
+        _playbackNotice.tryEmit("Playback did not continue. Choose a song in the queue to resume.")
+    }
+
+    private suspend fun continueConfirmed(target: NowPlaying, paused: PlayerState?, page: Int,
+                                         move: Long, action: Long, stalled: PlayerState? = null,
+                                         ownsTransfer: () -> Boolean = { true }): Boolean {
+        val window = recovery
+        val permit = if (stalled == null) window.resume else window.advance
+        val ticket = "$page/$breakId/" + if (stalled == null) "resume" else "advance"
+        val seq = stateSeq
+        fun current() = ownsTransfer() && window === recovery && window.active() && mayContinue(page, move, action) && seq == stateSeq &&
+            (if (stalled != null) _adPlaying.value && breakPage == page && stalledSample === stalled &&
+                app.myspoti.spotify.bridge.AdBlock.active.value
+            else if (paused == null) _adPlaying.value && breakPage == page && window.confirmed(clock())
+            else !_adPlaying.value && _state.value?.let { it.isPaused && !it.isBuffering &&
+                it.playbackId == paused.playbackId && it.contextUri == paused.contextUri &&
+                QueuePublication.same(target, it.item) } == true)
+        if (!current() || target.uid.isNullOrBlank() || !permit.reserve(clock())) return false
+        val epoch = try {
+            (bridge.call("player.localEpoch", timeoutMs = 1_800L, quiet = true, expectedPage = page)
+                as? kotlinx.serialization.json.JsonPrimitive)?.intOrNull
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        if (epoch == null || !current()) return false
+        val args = buildJsonObject {
+            val source = stalled ?: paused
+            put("ticket", ticket)
+            put("uri", target.uri); put("uid", target.uid); put("context", source?.contextUri)
+            put("playbackId", source?.playbackId); put("empty", source == null); put("epoch", epoch)
+            put("stalled", stalled != null); put("from", stalled?.item?.uri); put("fromUid", stalled?.item?.uid)
+        }
+        if (!current()) return false
+        // Reserve dispatch before suspension. Only a definite pre-dispatch result may reopen it.
+        permit.dispatched()
+        return try {
+            val response = bridge.call("player.continueSession", args, timeoutMs = 3_000L, expectedPage = page)
+            val result = (response as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+            if (result in setOf("state-changed", "queue-changed", "device-changed", "empty", "unavailable"))
+                permit.refusedBeforeSend()
+            bridge.logger?.invoke("playback transition: continuation result=$result")
+            result == "sent" || result == "already-sent"
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            if (current()) {
+                val receipt = try {
+                    (bridge.call("player.transitionReceipt", buildJsonObject { put("ticket", ticket) },
+                        timeoutMs = 900L, quiet = true, expectedPage = page)
+                        as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
+                bridge.logger?.invoke("playback transition: response lost, receipt=$receipt, observing only")
+            }
+            false
+        }
+    }
+
+    // A missing answer proves neither emptiness nor permission to start playback.
+    // Relinquish the stale spinner. Explicit user playback is still accepted, and
+    // any later page event will supply the actual state without a forced reload.
     /** A pause asked through [pause]; it holds until playback is asked for again, never expires. */
     @Volatile private var pausedByUser = false
     /** The order given to the last [play] (context uri to songs), kept for a stall restart. */
@@ -1415,6 +1542,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     private fun onState(s: PlayerState?) {
         if (playbackReset) return
+        if (_adPlaying.value && s?.item == null && breakPage == bridge.pagesGone) return
+        if (s?.item != null && s.item?.kind != ItemKind.AD) _transitionNeedsSelection.value = false
         stateSeq++
         // The watcher, waiting long while nothing plays here, looks at once (see [watchStalls]).
         watchWake.trySend(Unit)
@@ -1436,6 +1565,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             // Keep showing the last real track, buffering, while the ad plays.
             if (!_adPlaying.value) {
                 adSince = clock()
+                beginTransition()
                 bridge.logger?.invoke("ad break started")
                 app.myspoti.spotify.report.Refusal402.adBreak()
                 // A song picked a moment ago and not playing yet: the ad came in its place.
@@ -1447,7 +1577,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 // while the page only mirrors: that play was the mirror's, which sends its song again.
                 pickBeforeAd = if (PageRecoveryRules.keepsPickBeforeAd(mirroring)) came ?: pickBeforeAd else null
             }
-            adStateAt = clock()
+            recovery.clearSamples()
+            if (recovery.stopped()) return
             _adPlaying.value = true
             intent = intent?.copy(adSeen = true)
             setPageState(lastTrackState?.copy(isBuffering = true) ?: s.copy(item = null))
@@ -1455,6 +1586,23 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             return
         }
         val adJustEnded = _adPlaying.value
+        val endFence = RecoveryFence(userMoveAt, appUserActedAt, bridge.pagesGone)
+        val endGeneration = playlistActionGeneration.get()
+        fun ownsEnd() = endGeneration == playlistActionGeneration.get() &&
+            endFence.matches(userMoveAt, appUserActedAt, bridge.pagesGone) && bridge.ready.value &&
+            !playbackReset && !pausedByUser && !ownReload && !reloadUnderWay && !_adPlaying.value &&
+            !remoteActive && !remoteControl && !mirrored && !engineHolds() && !repairsHeld() &&
+            !playbackHeld() && !inJamSession() && _state.value?.playbackId == s?.playbackId &&
+            QueuePublication.same(_state.value?.item, s?.item)
+        val pageAtEnd = breakPage
+        val actionAtEnd = breakAction
+        val moveAtEnd = breakMove
+        val targetAtEnd = breakTarget
+        val completedWindow = recovery
+        if (adJustEnded) {
+            resetTransition(preserve = true)
+            adPreSkippedUri = null
+        }
         _adPlaying.value = false
         if (adJustEnded) bridge.logger?.invoke("ad break over after ${(clock() - adSince) / 1000} s: ${s?.item?.name ?: "nothing"}${if (s?.isPaused == true) " (paused)" else ""}")
         // The page plays on from an ad by itself, on its own options: its repeat then is no change of the user's.
@@ -1508,21 +1656,35 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         shufflePending?.takeIf { clock() - it.second < PICK_REPLAY_MS }?.let { (on, _) ->
             if (adJustEnded && s?.shuffle != on) scope.launch { runCatching { setShuffle(on) } }
         }
-        // Reported (2.0, stable): the ad is got past, then the music stays paused until Play is
-        // pressed. The page can leave the song it moves on to paused when the ad's audio was
-        // refused. Nobody paused (a pause is [pausedByUser]), so the song is resumed once the
-        // state has settled, unless something else was played or picked meanwhile.
-        if (adJustEnded && s?.item != null && s.isPaused && !pausedByUser && s.item?.kind != ItemKind.AD) {
-            val playedAt = lastPlay?.third
-            val uri = s.item?.uri
-            scope.launch {
+        // A paused successor is resumed only if the page, device and queue still agree.
+        if (adJustEnded && pick == null && completedWindow.active() && s != null && s.isPaused && targetAtEnd != null &&
+            QueuePublication.same(s.item, targetAtEnd) && s.contextUri == beforeAd?.contextUri &&
+            mayContinue(pageAtEnd, moveAtEnd, actionAtEnd)) {
+            transitionJob = scope.launch {
                 delay(AD_END_SETTLE_MS)
-                val now = _state.value
-                if (now != null && now.item?.uri == uri && now.isPaused && !pausedByUser && !_adPlaying.value && liveIntent() == null &&
-                    lastPlay?.third == playedAt && !remoteActive && !mirrored && !licenceRefusedHold) {
-                    bridge.logger?.invoke("paused after the ad break, nobody paused: ${now.item?.name} resumed")
-                    runCatching { resumePage() }
+                fun valid() = recovery === completedWindow && completedWindow.active() &&
+                    mayContinue(pageAtEnd, moveAtEnd, actionAtEnd) && !_adPlaying.value &&
+                    _state.value?.let { row -> QueuePublication.same(row.item, targetAtEnd) &&
+                        row.contextUri == s.contextUri && row.playbackId == s.playbackId && row.isPaused } == true
+                repeat(5) { i ->
+                    if (!valid()) return@launch
+                    if (i > 0) delay(1_600L)
+                    if (!valid()) return@launch
+                    val revision = stateSeq
+                    val observed = try {
+                        playerState(bridge.call("player.state", timeoutMs = 1_200L, quiet = true, expectedPage = pageAtEnd))
+                    } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
+                    if (!valid()) return@launch
+                    if (observed?.item == null || revision != stateSeq) return@repeat
+                    if (!QueuePublication.same(observed.item, targetAtEnd) || observed.contextUri != s.contextUri ||
+                        observed.playbackId != s.playbackId || !observed.isPaused) {
+                        onState(observed)
+                        return@launch
+                    }
+                    if (i < 4 && !observed.isBuffering && !completedWindow.resume.used())
+                        continueConfirmed(targetAtEnd, observed, pageAtEnd, moveAtEnd, actionAtEnd)
                 }
+                if (valid()) transitionNotice("successor remains paused")
             }
         }
         // The song asked is playing (or the ask is long gone): the fallback after a refusal (play the
