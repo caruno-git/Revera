@@ -179,20 +179,28 @@ private class PageBridge(private val id: String, private val owner: (String) -> 
 
 /** No navigation; every load checked by [PageNetwork] and fetched here, without cookies. */
 private class SandboxClient(private val hosts: List<String>, private val network: Boolean, private val any: Boolean, private val policyCurrent: () -> Boolean) : WebViewClient() {
+    private val client by lazy {
+        app.myspoti.extensions.SafeNet.client.newBuilder()
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+    private fun allowedNow(): Boolean = policyCurrent() && !com.music.spotui.data.DataSaver.active
+
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
 
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
         if (!policyCurrent()) return refused()
         val url = request.url.toString()
         if (url.startsWith("data:") || url.startsWith("about:")) return null
-        if (com.music.spotui.data.DataSaver.active || !PageNetwork.allows(url, request.method, hosts, network, any)) return refused()
+        if (!allowedNow() || !PageNetwork.allows(url, request.method, hosts, network, any)) return refused()
         // OkHttp with the sandbox's Dns: a name that resolves to a local address is never connected to,
         // and no redirect is followed (a redirect would escape the allowed hosts).
         return runCatching {
             val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Revera-Extension-Page/1").get().build()
-            val client = app.myspoti.extensions.SafeNet.client.newBuilder()
-                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS).readTimeout(15, java.util.concurrent.TimeUnit.SECONDS).build()
+            if (!allowedNow()) return refused()
             client.newCall(req).execute().use { r ->
+                if (!allowedNow()) return refused()
                 val status = r.code
                 if (status !in 200..299) return refused()
                 val body = r.body
@@ -204,12 +212,14 @@ private class SandboxClient(private val hosts: List<String>, private val network
                 val buf = ByteArray(16 * 1024)
                 body.byteStream().use { s ->
                     while (true) {
+                        if (!allowedNow()) return refused()
                         val n = s.read(buf)
                         if (n < 0) break
                         out.write(buf, 0, n)
                         if (out.size() > 8 * 1024 * 1024) return refused()
                     }
                 }
+                if (!allowedNow()) return refused()
                 WebResourceResponse(type, charset, status, "OK", mapOf("Access-Control-Allow-Origin" to "*"), ByteArrayInputStream(out.toByteArray()))
             }
         }.getOrElse { refused() }
