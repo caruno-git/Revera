@@ -133,7 +133,7 @@ class GeckoPlayerHost(context: Context) : BridgeHost {
                 } else if (success && current.startsWith("https://open.spotify.com")) {
                     _loginRequired.value = false
                     _loginLoad.value = LoginLoad.NONE
-                    AppLog.d("gecko: open.spotify.com loaded -> injecting bridge ($current)")
+                    AppLog.d("gecko: open.spotify.com loaded -> injecting bridge")
                     onPageLoaded?.invoke()
                 }
             }
