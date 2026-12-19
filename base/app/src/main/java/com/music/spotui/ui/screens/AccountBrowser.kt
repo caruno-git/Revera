@@ -1,13 +1,10 @@
 package com.music.spotui.ui.screens
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import app.myspoti.host.android.suppressRequestedWithHeader
+import app.myspoti.host.android.GeckoBrowserView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
@@ -24,26 +21,17 @@ import java.util.concurrent.TimeUnit
  * app's sign-in: WebViews on the same profile (the active account's) share cookies, so no second login.
  */
 class AccountBrowser : ComponentActivity() {
-    private lateinit var web: WebView
+    private lateinit var web: GeckoBrowserView
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        web = WebView(this).apply {
-            // The active account's WebView profile, before anything else: its sign-in is the one shared.
-            val host = app.myspoti.host.android.MyspotiRuntime.host
-            host.useProfile(this)
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            suppressRequestedWithHeader()
-            host.cookies().setAcceptThirdPartyCookies(this, true)
-            webViewClient = WebViewClient()
-        }
+        web = GeckoBrowserView(this, app.myspoti.host.android.MyspotiRuntime.host.geckoContextId,
+            onFailure = { finish() })
         val url = intent.getStringExtra(EXTRA_URL) ?: ACCOUNT_URL
         val language = com.music.spotui.data.AppLanguage.current(this).ifEmpty { null }
             ?.let { java.util.Locale.forLanguageTag(it).language } ?: resources.configuration.locales[0].language
         lifecycleScope.launch {
-            web.loadUrl(withContext(Dispatchers.IO) { runCatching { localized(url, language) }.getOrNull() } ?: url)
+            web.load(withContext(Dispatchers.IO) { runCatching { localized(url, language) }.getOrNull() } ?: url)
         }
         // Android draws apps edge to edge: the page sits in a frame kept out from under the
         // status and navigation bars (a WebView's own padding does not move its content).
@@ -56,12 +44,12 @@ class AccountBrowser : ComponentActivity() {
             insets
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() { if (web.canGoBack()) web.goBack() else finish() }
+            override fun handleOnBackPressed() { if (!web.goBackIfPossible()) finish() }
         })
     }
 
     override fun onDestroy() {
-        web.destroy()
+        if (::web.isInitialized) web.dispose()
         super.onDestroy()
     }
 
