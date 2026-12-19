@@ -37,6 +37,7 @@ function page(initialDevices) {
     devices(value) { devices = value; },
     advance() { clock += 6001; },
     fail() { fail = true; },
+    recover() { fail = false; },
     reads: () => reads,
   };
 }
@@ -64,8 +65,21 @@ function page(initialDevices) {
 
   const offline = page([{ isLocal: false, isActive: true }]);
   await offline.state(); offline.advance(); offline.fail();
-  assert.equal((await offline.state()).remote, true, 'a failed read must not claim the remote device disappeared');
+  const failed = await offline.state();
+  // The page must not reuse a positive ownership observation after a failed lookup.
+  // Kotlin's readMedia retains only a conservative prior remote=true hold.
+  assert.equal(failed.active, null, 'a failed read must not claim local ownership');
+  assert.equal(failed.remote, null, 'a failed read is unknown, not remote=false');
+  assert.equal(offline.reads(), 2);
+  offline.recover();
+  const restored = await offline.state();
+  assert.equal(offline.reads(), 3, 'failure invalidates the device cache');
+  assert.equal(restored.remote, true, 'successful retry restores positive remote evidence');
+  offline.devices([]); offline.advance();
+  assert.equal((await offline.state()).remote, false, 'only a successful empty result clears remote ownership');
   const unknown = page([]); unknown.fail();
-  assert.equal((await unknown.state()).remote, null, 'an initial failure is unknown');
+  const initialFailure = await unknown.state();
+  assert.equal(initialFailure.active, null, 'an initial failure cannot establish local ownership');
+  assert.equal(initialFailure.remote, null, 'an initial failure is unknown');
   console.log('Connect device state: all scenarios passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });
