@@ -123,7 +123,7 @@ class InnerTube(
         return withContext(Dispatchers.IO) {
             http.newCall(request).execute().use { r ->
                 if (r.code == 401 || r.code == 403) throw SignedOut(Ytm.PROVIDER)
-                if (!r.isSuccessful) throw IOException("${Ytm.PROVIDER}: $endpoint answered ${r.code}")
+                if (!r.isSuccessful) throw YtmHttpFailure(r.code, r.header("Retry-After")?.toLongOrNull()?.times(1000))
                 val text = r.body.string()
                 val answer = runCatching { json.parseToJsonElement(text).jsonObject }.getOrElse { throw IOException("${Ytm.PROVIDER}: $endpoint answer is not JSON") }
                 if (answer["error"] != null) throw IOException("${Ytm.PROVIDER}: $endpoint rejected the action")
@@ -142,3 +142,6 @@ class InnerTube(
         private val json = Json { ignoreUnknownKeys = true }
     }
 }
+
+/** Safe structured failure: response bodies, cookies and authorization are never propagated. */
+class YtmHttpFailure(val status: Int, val retryAfterMs: Long?) : IOException("YouTube Music HTTP $status")

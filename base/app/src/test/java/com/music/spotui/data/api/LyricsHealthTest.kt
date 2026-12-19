@@ -59,4 +59,11 @@ class LyricsHealthTest {
         h.failed("genius"); h.skipped()
         assertEquals(before + 2, h.lostCount())
     }
+
+    @Test fun networkTimeoutsAllowAnotherTryWithoutTheTenMinuteServerBan() {
+        repeat(3) { h.failed("lrclib", network = true) }
+        assertNotNull(h.reason("lrclib"))
+        now += LyricsHealth.NETWORK_RETRY_MS + 1
+        assertNull(h.reason("lrclib"))
+    }
 }

@@ -24,8 +24,8 @@ internal object YtmDownloadRadio {
         com.music.spotui.data.preferences.AutoplayPref.on, SongPlayer.repeatMode.value,
         com.music.spotui.data.DataSaver.active, OfflineStore.isOnline(Graph.app)) &&
         ytmContinueAfterPlaylist(LocalPlayer.contextUri, com.music.spotui.data.preferences.YtmPlaylistAutoplayPref.on)
-    private fun currentSeed(): SongsModel? = LocalPlayer.current()?.let { OfflineStore.byLocalId(it.id) }
-        ?.takeIf { OfflineSongKey.ytmUri(it.trackId) != null }?.let(OfflineStore::toSong)
+    private fun currentSeed(): SongsModel? = LocalPlayer.current()?.let { SongPlayer.localSong(it) }
+        ?.takeIf { OfflineSongKey.ytmUri(OfflineSongKey.of(it)) != null }
     private fun matches() = LocalPlayer.active.value && currentSeed()?.url == seed?.url
     private fun notifyQueue() = LocalPlayer.current()?.let { SongPlayer.onLocalQueue(it, LocalPlayer.upcoming(), LocalPlayer.queuedCount()) }
 

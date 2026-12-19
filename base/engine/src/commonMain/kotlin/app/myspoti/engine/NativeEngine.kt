@@ -95,6 +95,8 @@ class NativeEngine(
         val authors: List<Pair<String, String>> = emptyList(),
         val albumUri: String? = null,
         val speed: Double = 1.0,
+        val bitrate: Int = 0,
+        val codec: String = "",
     )
 
     private val _now = kotlinx.coroutines.flow.MutableStateFlow<Now?>(null)
@@ -115,17 +117,17 @@ class NativeEngine(
     }
 
     private fun publishNow(p: Playback?, positionMs: Long, playing: Boolean, buffering: Boolean = false) {
-        publishNowTrack(p?.track, positionMs, playing, buffering)
+        publishNowTrack(p?.track, positionMs, playing, buffering, p?.media?.bitrate ?: 0, p?.media?.codec.orEmpty())
     }
 
-    private fun publishNowTrack(track: SmTrack?, positionMs: Long, playing: Boolean, buffering: Boolean = false) {
+    private fun publishNowTrack(track: SmTrack?, positionMs: Long, playing: Boolean, buffering: Boolean = false, bitrate: Int = 0, codec: String = "") {
         val m = track?.metadata
         _now.value = if (m == null) null else Now(
             m.uri, m.name.orEmpty(), m.authors.mapNotNull { it.name }.joinToString(", "), m.groupName.orEmpty(),
             m.images.filter { it.url != null }.minByOrNull { kotlin.math.abs((it.width ?: 0) - 300) }?.url,
             m.duration, playing, positionMs, env.nowMs(), m.contextUri, buffering,
             m.authors.mapNotNull { a -> a.name?.let { (a.uri ?: "") to it } }, m.groupUri,
-            effectiveSpeed(m.uri, track.contentType),
+            effectiveSpeed(m.uri, track.contentType), bitrate, codec,
         )
     }
 
@@ -404,6 +406,18 @@ class NativeEngine(
     suspend fun skipNext() { command("skip_next") }
     suspend fun setShuffle(on: Boolean) {
         command("set_shuffling_context", buildJsonObject { put("value", on) })
+    }
+
+    /** True when the state machine has no playing track after the current one (end of context). */
+    suspend fun hasNoPlayingNext(): Boolean = lock.withLock {
+        val p = current ?: return@withLock false
+        val sm = machine ?: return@withLock false
+        val state = sm.states.getOrNull(stateIndex)?.takeIf { it.id == p.stateId }
+            ?: sm.states.firstOrNull { it.id == p.stateId }
+            ?: return@withLock false
+        if (state.options?.repeatingTrack == true) return@withLock false
+        val resolved = nextAfter(sm, state, p.track)
+        resolved == null || resolved.first.paused
     }
     suspend fun skipTo(uri: String, uid: String? = null) { command("skip_next", targetFields(uri, uid)) }
 
@@ -1115,6 +1129,9 @@ class NativeEngine(
         }
         flushOnFirstPlay = true
         load(nextState, nextTrack, nextState.initialPlaybackPosition ?: 0, next.paused, "trackdone", shownPosition)
+        if (next.paused && !p.wantPaused) {
+            emit(EngineEvent.ContextEnded(p.track.metadata.uri, p.track.metadata.contextUri))
+        }
     }
 
     /** Resolves and licenses the track `advance` (else `skip_next`) leads to, so a skip starts at once. */

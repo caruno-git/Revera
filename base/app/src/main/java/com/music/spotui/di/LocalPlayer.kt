@@ -2180,6 +2180,7 @@ object LocalPlayer {
     fun spotifyIdOf(t: LocalTrack): String =
         com.music.spotui.data.offline.OfflineStore.byLocalId(t.id)?.let { if (com.music.spotui.data.offline.OfflineSongKey.ytmUri(it.trackId) == null) it.trackId else "" }
             ?: t.uri.takeIf { it.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME }?.lastPathSegment.orEmpty()
+                .takeUnless { com.music.spotui.data.offline.OfflineSongKey.ytmUri(it) != null }.orEmpty()
 
     /**
      * A live stream drops often (a weak connection, the server's own hiccup): reconnected instead

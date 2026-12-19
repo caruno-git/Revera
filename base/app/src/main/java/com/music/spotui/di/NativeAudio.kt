@@ -63,8 +63,8 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     private const val KEY_LAST_DEVICE = "last_device_id"
     private const val KEY_LAST_SPCLIENT = "last_spclient"
 
-    /** The setting: the engine plays the account's songs (on unless turned off). */
-    @Volatile var enabled: Boolean = Graph.app.getSharedPreferences(PREFS, 0).getBoolean("on", true)
+    /** The setting: the engine plays the account's songs only when explicitly enabled. */
+    @Volatile var enabled: Boolean = Graph.app.getSharedPreferences(PREFS, 0).getBoolean("on", false)
         private set
 
     @Volatile private var staleDeviceIds: Set<String> = loadInitialStaleIds()
@@ -79,6 +79,11 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     private data class LastPlay(val uri: String, val contextUri: String?, val positionMs: Long, val atMs: Long)
     @Volatile private var lastPlay: LastPlay? = null
     private var pausedSince = 0L
+    private val recoveryGeneration = java.util.concurrent.atomic.AtomicLong()
+    internal fun invalidateRecovery() { recoveryGeneration.incrementAndGet() }
+    private fun ownsRecovery(generation: Long): Boolean =
+        recoveryGeneration.get() == generation && on && !mirrors && SongPlayer.chosenRemoteId == null &&
+            !app.myspoti.host.android.PhoneCall.busy
 
     private fun loadInitialStaleIds(): Set<String> = runCatching {
         Graph.app.getSharedPreferences(PREFS, 0).getString(KEY_LAST_DEVICE, null)
@@ -162,18 +167,21 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
      * the account's songs starts it again.
      */
     fun leaveForMirror() {
+        invalidateRecovery()
         if (engine == null) return
         log("the listen mirror plays on the page: the engine stops until the account's songs play again")
         scope.launch { runCatching { stop() } }
     }
 
     fun leaveForRemoteDevice(name: String) {
+        invalidateRecovery()
         if (engine == null) return
         log("playback transferred to $name: the local engine stops")
         scope.launch { runCatching { stop() } }
     }
 
     fun set(context: Context, value: Boolean) {
+        invalidateRecovery()
         enabled = value
         asideUntil = 0L
         context.getSharedPreferences(PREFS, 0).edit().putBoolean("on", value).apply()
@@ -233,6 +241,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
 
     /** A provider change drops this session without changing the native-player preference. */
     fun resetPlayback() {
+        invalidateRecovery()
         queuedSteps.set(0)
         skipWatch?.cancel()
         lastPlay = null
@@ -256,11 +265,12 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         else e.play(contextUri, shuffle = shuffle)
         if (positionMs != null && positionMs > 0 && e.awaitLoaded(trackUri ?: contextUri.takeIf { it.startsWith("spotify:track:") }, since, LOAD_WAIT_MS)) e.seekTo(positionMs)
     }
-    override suspend fun pause() { lastPauseAt = System.currentTimeMillis(); queuedSteps.set(0); engine?.pause() }
+    override suspend fun pause() { invalidateRecovery(); lastPauseAt = System.currentTimeMillis(); queuedSteps.set(0); engine?.pause() }
 
     /** Immediately silences local Media3 output and sends Connect pause without waiting on transportLock or GeckoView. */
     fun pauseImmediate() {
         if (!holdsPlayback) return
+        invalidateRecovery()
         lastPauseAt = System.currentTimeMillis()
         queuedSteps.set(0)
         runCatching { player?.pause() }
@@ -363,6 +373,9 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                     if (delta == 0) break
                     if (delta > 0) {
                         val from = engine?.now?.value?.uri
+                        if ((!SongPlayer.hasSongAfter() || engine?.hasNoPlayingNext() == true) && startNativeSongRadio(from, engine?.now?.value?.contextUri ?: lastPlay?.contextUri)) {
+                            continue
+                        }
                         if (delta > 1) {
                             val jumped = try {
                                 withTimeout(STEP_TIMEOUT_MS) {
@@ -456,8 +469,51 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
      * and if that does not move it either, the engine is left aside and the page plays the song.
      * Any later command, a pause, or a song with nothing after it ends the watch.
      */
+    private var lastNativeRadioSeed = ""
+    private var lastNativeRadioAt = 0L
+
+    private fun startNativeSongRadio(seedUri: String?, fallbackContextUri: String? = null): Boolean {
+        val seed = seedUri?.takeIf { it.startsWith("spotify:track:") } ?: return false
+        if (!com.music.spotui.data.preferences.AutoplayPref.on) return false
+        if (com.music.spotui.data.DataSaver.active) return false
+        if (SongPlayer.repeatMode.value != LocalRepeat.OFF) return false
+        val now = System.currentTimeMillis()
+        if (seed == lastNativeRadioSeed && now - lastNativeRadioAt < 8_000L) return true
+        lastNativeRadioSeed = seed
+        lastNativeRadioAt = now
+        val e = engine ?: return false
+        scope.launch {
+            runCatching {
+                fun stillValid() = engine === e && on && com.music.spotui.data.preferences.AutoplayPref.on && lastPauseAt <= now
+                if (!stillValid()) return@runCatching
+                log("autoplay (native): starting song radio for $seed")
+                val radio = kotlinx.coroutines.withTimeout(10_000L) {
+                    MyspotiRuntime.spotify.extras.radio(seed)
+                        ?: fallbackContextUri?.takeIf {
+                            it.startsWith("spotify:playlist:") || it.startsWith("spotify:album:") || it.startsWith("spotify:artist:")
+                        }?.let { MyspotiRuntime.spotify.extras.radio(it) }
+                } ?: error("radio unavailable")
+                if (!stillValid()) return@runCatching
+                val tracks = kotlinx.coroutines.withTimeout(10_000L) {
+                    MyspotiRuntime.spotify.playlists.tracks(radio, 0, 30).items
+                }.filter { item -> item.uri != seed && item.uri.startsWith("spotify:track:") }
+                if (!stillValid()) return@runCatching
+                val first = tracks.firstOrNull() ?: error("radio returned no next song")
+                log("autoplay (native): continuing in song radio -> ${first.uri}")
+                e.play(radio, first.uri)
+            }.onFailure { t ->
+                log("autoplay (native) failed: ${t.javaClass.simpleName}: ${t.message}")
+            }
+        }
+        return true
+    }
+
     private fun watchSkip(from: String?, at: Long) {
-        if (from == null || !SongPlayer.hasSongAfter()) return
+        if (from == null) return
+        if (!SongPlayer.hasSongAfter()) {
+            startNativeSongRadio(from, engine?.now?.value?.contextUri ?: lastPlay?.contextUri)
+            return
+        }
         skipWatch?.cancel()
         skipWatch = scope.launch {
             kotlinx.coroutines.delay(SKIP_WATCH_MS)
@@ -625,8 +681,9 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         observerScope.launch {
             e.events.collect { ev ->
                 if (engine !== e) return@collect
-                lastEvent = ev.toString().take(120)
-                log("event $ev")
+                val description = if (ev === EngineEvent.Disconnected) "Disconnected" else ev.toString()
+                lastEvent = description.take(120)
+                log("event $description")
                 if (ev is EngineEvent.Failure || ev is EngineEvent.Unauthorized) log("attention: $ev")
                 // The player itself failed (the licence refused, the file unreadable): the page takes over.
                 if (ev is EngineEvent.Failure && ev.message.startsWith("player:")) setAside(ev.message)
@@ -646,21 +703,35 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                 // and resume the song from where it stopped; otherwise the app sat on the last
                 // song while Spotify reported "paused" (reported after 15 songs on 27/11).
                 if (ev is EngineEvent.Disconnected) {
-                    val last = lastPlay
+                    val snapshot = e.now.value
+                    val generation = recoveryGeneration.get()
+                    // Do not turn a paused (or already replaced) session into a new play.
+                    val last = lastPlay?.takeIf { snapshot?.playing == true && snapshot.uri == it.uri && lastPauseAt < it.atMs }
+                    lastPlay = null
                     dropped(e)
                     if (last != null) scope.launch {
                         kotlinx.coroutines.delay(1_000)
-                        if (engine != null || !on) return@launch
-                        runCatching {
-                            log("dealer closed mid-song: registering again and resuming ${last.uri}")
+                        if (engine != null || !ownsRecovery(generation)) return@launch
+                        try {
+                            log("recovery #$generation: registering again and resuming ${last.uri}")
                             val fresh = ready()
-                            fresh.transfer("resume")
+                            if (!ownsRecovery(generation) || engine !== fresh) return@launch
+                            // Transfer may already restore the current song and its position. Never
+                            // send a second play plus a wall-clock extrapolated seek in that case.
                             val since = fresh.clockMs()
+                            fresh.transfer("resume")
+                            if (!ownsRecovery(generation) || engine !== fresh) return@launch
+                            if (fresh.awaitLoaded(last.uri, since, 2_500L) || fresh.now.value?.uri == last.uri) return@launch
+                            if (!ownsRecovery(generation) || engine !== fresh || fresh.now.value != null) return@launch
                             val context = last.contextUri?.takeIf { it.isNotBlank() && it != last.uri }
+                            val playSince = fresh.clockMs()
                             if (context != null) fresh.play(context, last.uri) else fresh.play(last.uri)
-                            val pos = last.positionMs + (System.currentTimeMillis() - last.atMs)
-                            if (pos > 0 && fresh.awaitLoaded(last.uri, since, LOAD_WAIT_MS)) fresh.seekTo(pos)
-                        }.onFailure { log("resume after a dealer drop failed: ${it.message}") }
+                            if (fresh.awaitLoaded(last.uri, playSince, LOAD_WAIT_MS) && ownsRecovery(generation) && engine === fresh) {
+                                val now = fresh.now.value
+                                if (now?.uri == last.uri && last.positionMs > 0 && last.positionMs < now.durationMs) fresh.seekTo(last.positionMs)
+                            }
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: Exception) { log("recovery #$generation failed: ${e.javaClass.simpleName}") }
                     }
                 }
                 // Another device (a Web Player or the desktop app) took playback: bring the song
@@ -693,10 +764,21 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                             // context can clear "now" before this runs (another device taking
                             // playback), which used to skip autoplay and leave the app on its
                             // last song. Only a different song already playing here cancels it.
-                            fun stillOnEndedSong() = engine === e && e.now.value?.uri.let { it == null || it == seed }
+                            val endedAt = System.currentTimeMillis()
+                            fun stillOnEndedSong(): Boolean {
+                                if (engine !== e || lastPauseAt > endedAt) return false
+                                val cur = e.now.value ?: return true
+                                return cur.uri == seed || !cur.playing
+                            }
+                            log("autoplay: ContextEnded for $seed (cur=${e.now.value?.uri}, playing=${e.now.value?.playing})")
                             if (!stillOnEndedSong()) return@runCatching
-                            val radio = kotlinx.coroutines.withTimeout(10_000) {
-                                spotify.extras.radio(seed) ?: error("radio unavailable")
+                            val ctxUri = ev.contextUri ?: e.now.value?.contextUri ?: lastPlay?.contextUri
+                            val radio = kotlinx.coroutines.withTimeout(10_000L) {
+                                spotify.extras.radio(seed)
+                                    ?: ctxUri?.takeIf {
+                                        it.startsWith("spotify:playlist:") || it.startsWith("spotify:album:") || it.startsWith("spotify:artist:")
+                                    }?.let { spotify.extras.radio(it) }
+                                    ?: error("radio unavailable")
                             }
                             if (!stillOnEndedSong()) return@runCatching
                             val tracks = kotlinx.coroutines.withTimeout(10_000) {

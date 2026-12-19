@@ -20,6 +20,19 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = android.app.Application::class)
 class ExtStreamCacheIdentityTest {
+    @Test fun ytmExtensionUrisKeepTheOriginalIdentityAndTagsWhenARecordingWasMatched() {
+        val song = com.music.spotui.data.entity.SongsModel(
+            id = 1, title = "Angel", singer = "NewDad", album = "MADRA",
+            coverUri = "https://example.invalid/cover.jpg", url = "catalog:ytmusic:track:fnZ-34AQTVE",
+            spotifyTrackId = "a-matching-spotify-recording", durationMs = 199_000)
+        val stream = com.music.spotui.extensions.ExtensionAudio.uri(song)
+        assertEquals("ytm-fnZ-34AQTVE", stream.lastPathSegment)
+        assertEquals("ytmusic:track:fnZ-34AQTVE", OfflineSongKey.ytmUri(stream.lastPathSegment.orEmpty()))
+        assertEquals("Angel", stream.getQueryParameter("title"))
+        assertEquals("NewDad", stream.getQueryParameter("artist"))
+        assertEquals("199000", stream.getQueryParameter("duration"))
+    }
+
     private fun flac(bits: Int, rate: Int, url: String = "https://example.invalid/a") =
         AudioStream(url = url, headers = emptyMap(), mimeType = "audio/flac", durationMs = 165_000, providerId = "audio.example",
             bitDepth = bits, sampleRate = rate, codec = "FLAC", source = "Example")

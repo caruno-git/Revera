@@ -4,7 +4,7 @@ import platform
 import shutil
 import subprocess
 
-__author__ = "carunodev"
+__author__ = "carunodev @stfu"
 
 base = Path(__file__).resolve().parent.parent
 hosts = {
@@ -31,7 +31,7 @@ targets = [
     ("armv7-linux-androideabi", "armeabi-v7a", "armv7a-linux-androideabi"),
 ]
 for rust_target, abi, clang_target in targets:
-    clang = toolchain / f"{clang_target}29-clang{clang_suffix}"
+    clang = toolchain / f"{clang_target}26-clang{clang_suffix}"
     if not clang.is_file():
         raise SystemExit(f"Android NDK compiler not found: {clang}")
     env[f"CARGO_TARGET_{rust_target.upper().replace('-', '_')}_LINKER"] = str(clang)

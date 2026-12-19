@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import app.myspoti.host.android.suppressRequestedWithHeader
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
@@ -34,6 +35,7 @@ class AccountBrowser : ComponentActivity() {
             host.useProfile(this)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            suppressRequestedWithHeader()
             host.cookies().setAcceptThirdPartyCookies(this, true)
             webViewClient = WebViewClient()
         }

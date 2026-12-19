@@ -87,7 +87,7 @@ fun SettingsScreen(navController: NavController) {
             IconButton(onClick = { if (sub != null) sub = null else navController.popBackStack() }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.accessibility_navigate_back), tint = AppText)
             }
-            Text(stringResource(when (sub) { SUB_TRANSITIONS -> R.string.settings_transitions_title; SUB_WALLPAPER -> R.string.wallpaper_title; SUB_THEMES -> R.string.themes_title; else -> R.string.settings_title }),
+            Text(stringResource(when (sub) { "library-backup" -> R.string.library_sync_title; SUB_TRANSITIONS -> R.string.settings_transitions_title; SUB_WALLPAPER -> R.string.wallpaper_title; SUB_THEMES -> R.string.themes_title; else -> R.string.settings_title }),
                 color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             if (sub == null) IconButton(onClick = { query = if (query == null) "" else null }) {
                 Icon(androidx.compose.material.icons.Icons.Default.Search, contentDescription = stringResource(R.string.settings_search), tint = AppText)
@@ -128,6 +128,10 @@ fun SettingsScreen(navController: NavController) {
                 }
                 return@Column
             }
+        }
+        if (sub == "library-backup") {
+            LibrarySyncScreen(back = { sub = null })
+            return@Column
         }
         if (sub == SUB_TRANSITIONS) {
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding()) {
@@ -243,7 +247,7 @@ fun SettingsScreen(navController: NavController) {
             }
             // What keeps the music going and what the headset buttons do.
             Section(R.string.settings_section_controls)
-            // The native engine plays the account's songs instead of the hidden page (on by default).
+            // The native engine plays the account's songs instead of the hidden page (off by default).
             var nativeAudio by remember { mutableStateOf(com.music.spotui.di.NativeAudio.enabled) }
             OptionRow(
                 label = stringResource(R.string.settings_native_audio_title),
@@ -445,24 +449,12 @@ fun SettingsScreen(navController: NavController) {
             )
             // Songs as plain files in the phone's Download folder, visible in the file manager.
             val publicDownloads = com.music.spotui.data.preferences.isPublicDownloads(ctx)
-            val allFilesGranted = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
-                android.os.Environment.isExternalStorageManager()
+            val allFilesGranted = com.music.spotui.data.offline.OfflineStore.canWritePublic(ctx)
             OptionRow(
                 label = stringResource(R.string.settings_download_public_title),
                 detail = stringResource(if (publicDownloads && !allFilesGranted) R.string.settings_download_public_needs_access else R.string.settings_download_public_detail),
                 checked = publicDownloads,
-                onChecked = {
-                    com.music.spotui.data.preferences.setPublicDownloads(ctx, it)
-                    com.music.spotui.data.offline.OfflineStore.refreshPublicMode(ctx)
-                    // All files access exists only on Android 11+: on older phones the
-                    // toggle simply stays without effect (the store falls back to private).
-                    if (it && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && !allFilesGranted) {
-                        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                            data = android.net.Uri.fromParts("package", ctx.packageName, null)
-                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                        })
-                    }
-                },
+                onChecked = com.music.spotui.data.preferences.rememberPublicDownloadToggle(ctx),
             )
             // What the app keeps on the phone: the caches (emptied here) and the downloads.
             Section(R.string.settings_section_storage)
@@ -631,6 +623,10 @@ fun SettingsScreen(navController: NavController) {
             // The account provider: where the library is read from and extension plays are counted (one at a time),
             // with the counting itself right under it.
             AccountProviderRows()
+            Column(Modifier.fillMaxWidth().clickable { sub = "library-backup" }.padding(horizontal = 20.dp, vertical = 14.dp)) {
+                Text(stringResource(R.string.library_sync_title), color = AppText, fontSize = 16.sp)
+                Text(stringResource(R.string.library_sync_experimental), color = AppMuted, fontSize = 12.sp)
+            }
             if (com.music.spotui.data.preferences.AccountProviderPref.id != app.myspoti.api.account.AccountProviders.NONE)
                 OptionRow(
                     label = stringResource(R.string.settings_connect_mirror_title),

@@ -157,9 +157,14 @@ data class PlayerState(
     val repeat: Repeat,
     val restrictions: PlayerRestrictions,
 ) {
-    fun positionAt(nowMs: Long): Long =
-        if (isPaused || item == null) positionMs
-        else (positionMs + (nowMs - timestampMs) * speed).toLong().coerceIn(0, item.durationMs)
+    fun positionAt(nowMs: Long): Long {
+        val elapsed = (nowMs - timestampMs).coerceAtLeast(0L)
+        val rate = speed.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        val position = if (isPaused || isBuffering || item == null) positionMs
+            else (positionMs + elapsed * rate).toLong()
+        val duration = item?.durationMs ?: 0L
+        return if (duration > 0L) position.coerceIn(0L, duration) else position.coerceAtLeast(0L)
+    }
 }
 
 data class Queue(val current: NowPlaying?, val queued: List<NowPlaying>, val nextUp: List<NowPlaying>)

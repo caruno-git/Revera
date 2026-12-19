@@ -25,3 +25,10 @@ to your user in full.
 
 - **Package ID (`applicationId`)**: ALL Revera builds (including `release`, `debug`, and GitHub Releases APKs) MUST use **`app.revera.dev`** (never `app.revera`). All existing users have `app.revera.dev` installed, and shipping `app.revera` breaks in-app updates (`INSTALL_FAILED_INVALID_APK`).
 - **Signing & Key Rotation (`lineage.bin`)**: ALL release APKs for `app.revera.dev` MUST be signed using `base/keystore/` (`debug.keystore`, `release.keystore`, `lineage.bin`, and `keystore.properties` with `storeFile`, `storePassword`, `keyAlias`, `keyPassword`, `lineageFile=lineage.bin`). Releases are built locally from `base/` with `./gradlew :app:assembleRelease :app:collectApks --no-daemon -PappVersionName=<ver> -PappVersionCode=<code> -PupdateRepo=caruno-git/Revera` (which applies `apksigner` v3/v3.1 rotation with `lineage.bin`: V3.0 `CN=Android Debug` `SHA-256: 21689186...` -> V3.1 `CN=Caruno` `SHA-256: 1dfadc06...`) and published via `gh release create`. Always verify every APK with `aapt dump badging` (`package: name='app.revera.dev'`) and `$ANDROID_HOME/build-tools/37.0.0/apksigner verify --verbose --print-certs <apk>` before uploading.
+
+## Repository housekeeping
+
+- Do not create unnecessary files in this repository. In particular, do not add dated task reports (`*-2026-*.md` and similar), investigation notes, session summaries, scratch scripts, logs, captures or build artifacts unless the user explicitly requests those files.
+- Report findings and validation in the chat or PR description. Keep temporary investigation material outside the repository.
+- When a change needs lasting documentation, update the relevant existing document. Create a new document only when it is necessary for the project, not to record the assistant's work.
+- Review new files before committing and exclude temporary or incidental files.

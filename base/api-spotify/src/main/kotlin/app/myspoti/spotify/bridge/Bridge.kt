@@ -229,6 +229,8 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
                     val shown = if (method == "token.get") "(token hidden)" else LogMask.shown(it.toString())
                     logger?.invoke("call #$id $method ok in ${clock() - started} ms: $shown")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 logger?.invoke("call #$id $method${if (quiet) " " + LogMask.shown(args.toString(), 100) else ""} FAILED after ${clock() - started} ms: ${LogMask.shown(e.message.orEmpty())}")
                 throw e

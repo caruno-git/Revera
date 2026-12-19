@@ -40,6 +40,7 @@ object EnergySettings {
     }
 
     private fun watchHeat(application: Application) {
+        if (android.os.Build.VERSION.SDK_INT < 29) return
         val pm = application.getSystemService(android.os.PowerManager::class.java) ?: return
         runCatching {
             pm.addThermalStatusListener(application.mainExecutor) { status ->

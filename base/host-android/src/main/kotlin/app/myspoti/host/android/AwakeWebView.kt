@@ -20,6 +20,10 @@ import android.webkit.WebView
  * [onWindowVisibilityChanged] afterwards (the callback alone left the page hidden).
  */
 internal class AwakeWebView(context: Context) : WebView(context) {
+    init {
+        suppressRequestedWithHeader()
+    }
+
     /** Told visible to Chromium; off, Chromium sees the view's and the window's real visibility. */
     private var awake = true
     /** The window's visibility as the framework last said it. */

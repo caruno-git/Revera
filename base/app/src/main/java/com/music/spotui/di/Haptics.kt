@@ -45,8 +45,10 @@ object Haptics {
         runCatching {
             if (vibrator.hasAmplitudeControl()) {
                 vibrator.vibrate(android.os.VibrationEffect.createOneShot((10 + 15 * l).toLong(), (60 + 195 * l).toInt().coerceIn(1, 255)))
-            } else {
+            } else if (Build.VERSION.SDK_INT >= 29) {
                 vibrator.vibrate(android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_TICK))
+            } else {
+                vibrator.vibrate(android.os.VibrationEffect.createOneShot((10 + 15 * l).toLong(), -1))
             }
         }
     }
@@ -54,7 +56,11 @@ object Haptics {
     /** A strong, unmistakable buzz: the debug button held to the end. */
     fun thud() {
         val vibrator = vibrator() ?: return
-        runCatching { vibrator.vibrate(android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_HEAVY_CLICK)) }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 29) {
+                vibrator.vibrate(android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_HEAVY_CLICK))
+            } else vibrator.vibrate(android.os.VibrationEffect.createOneShot(50L, -1))
+        }
     }
 
     private fun vibrator(): android.os.Vibrator? {

@@ -194,7 +194,7 @@ internal fun playerState(s: JsonElement?): PlayerState? {
 }
 
 internal fun queue(q: JsonElement?): Queue? {
-    if (q == null) return null
+    if (q !is kotlinx.serialization.json.JsonObject) return null
     return Queue(
         current = nowPlaying(q.obj("current")),
         queued = q.list("queued").mapNotNull(::nowPlaying),

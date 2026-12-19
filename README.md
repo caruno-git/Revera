@@ -29,6 +29,12 @@ Download releases from [revera.caruno.wtf](https://revera.caruno.wtf/carunodev/R
 - **Sandboxed extensions**: optional third-party scripts for additional lyrics, metadata, or audio providers with explicit per-action permission prompts.
 - **Multi-device support**: Android Auto, Android TV (with Night Blackout and remote shortcuts), Wear OS companion, and 69 languages.
 
+## Android 8 builds
+
+The `main` branch supports Android 8.0 (API 26) and later on ARMv7 and ARM64. From `base/`, run `./gradlew :app:assembleDebug` and install the matching APK from `app/build/outputs/apk/debug/`. The Wear OS companion retains its own minimum SDK.
+
+On Android 8, AutoMix uses the device equalizer. Its available bands and gain range depend on the phone. On Android 8 and 9, saving visible downloads requires storage permission. Private downloads work without it.
+
 ## Get started
 
 1. Download the APK matching your device (`ARMv8` for 64-bit, `ARMv7` for 32-bit, or `universal` / `TV`) from [latest releases](https://revera.caruno.wtf/carunodev/Revera/releases/latest) (Android 10 or later).
@@ -78,6 +84,7 @@ If you want to support development and hosting costs, you can donate via [DALink
 ### Third-party projects
 
 - [BitChord](https://github.com/kushagrasinghx/BitChord) (GPL-3.0-or-later): Immersive look and equalizer.
+- [Spotishit](https://github.com/obeliskbots/spotishit) (AGPL-3.0, architectural inspiration): clean-room GPL-3.0 implementations of Smart Cache (lock-free cache mirror, 4-tier intro prefetch, signal-based eviction, thermal guard, background budget, deferred streams, feed snapshots), standby player preloading, lossless FLAC/ALAC spectral verification, bit-perfect/offload policies, beat-reactive spectrum visualizer, STFT karaoke vocal suppression, encrypted LAN TV sync, LibriVox audiobook matching, play-count rules and vibe accents.
 - [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) (GPL-3.0): media metadata and extraction.
 - [Reorderable](https://github.com/Calvin-LL/Reorderable) (Apache-2.0): draggable queue rows.
 - Lyrics: [LRCLIB](https://lrclib.net), LyricsPlus, lrc.red, Kugou, NetEase; song meanings: [Genius](https://genius.com).

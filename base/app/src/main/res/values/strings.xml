@@ -83,4 +83,45 @@
     <string name="save_queue_include_current" tools:ignore="MissingTranslation">Include currently playing track</string>
     <string name="save_queue_include_upcoming" tools:ignore="MissingTranslation">Include upcoming context</string>
     <string name="save_queue_track_count" tools:ignore="MissingTranslation">%1$d tracks will be saved</string>
+    <string name="library_sync_title">Library backup</string>
+    <string name="library_sync_description">Add liked songs and selected playlists to your second account. Official music catalog only; existing songs are never removed. Ordered mode reads all likes before transferring. Background runs are scheduled about every two hours.</string>
+    <string name="library_sync_running">Transferring your library</string>
+    <string name="library_sync_pause">Pause</string>
+    <string name="library_sync_resume">Resume</string>
+    <string name="library_sync_spotify_login">Sign in to Spotify</string>
+    <string name="library_sync_ytm_login">Sign in to YTM</string>
+    <string name="library_sync_check">Load playlists</string>
+    <string name="library_sync_likes">Liked songs</string>
+    <string name="library_sync_fast">Fast mode (ignore like order)</string>
+    <string name="library_sync_restricted">Only on Wi-Fi and while charging</string>
+    <string name="library_sync_create">Create backup</string>
+    <string name="library_sync_stats">Snapshot: %1$d · Found: %2$d · Transferred: %3$d · Not found: %4$d</string>
+    <string name="library_sync_paused">Paused</string>
+    <string name="library_sync_done">Transfer complete</string>
+    <string name="library_sync_limit">Daily write budget reached. Paused until:</string>
+    <string name="library_sync_retry">Some operations need another attempt. Retry after:</string>
+    <string name="library_sync_snapshot">Saving the source library</string>
+    <string name="library_sync_waiting">Ready for the next run. Network and charging conditions apply.</string>
+    <string name="library_sync_account_changed">Account changed. Sign in to the original accounts before resuming.</string>
+    <string name="library_sync_target_changed">The target playlist changed or creation could not be confirmed. Transfer paused to avoid duplicates.</string>
+    <string name="library_sync_sign_in">Session unavailable. Sign in again before resuming.</string>
+    <string name="library_sync_now">Sync now</string>
+    <string name="library_sync_export">Export database (.json)</string>
+    <string name="library_sync_import">Import database (.json)</string>
+    <string name="library_sync_import_warning">Replace local backup progress with this file? Your service libraries will not be deleted. Imported work stays paused; on a new device writes wait 24 hours to preserve the daily budget.</string>
+    <string name="library_sync_imported">Database restored. Check the account pair, then resume. Writes are reserved for 24 hours after import.</string>
+    <string name="library_sync_error">Could not complete the action. Check both sessions and the selected file. Your saved progress is kept.</string>
+    <string name="library_sync_refresh">Update snapshot</string>
+    <string name="library_sync_notification">Processed: %1$d / %2$d</string>
+    <string name="library_sync_summary">Experimental feature. Transfer may be incomplete and the order of likes may differ.</string>
+    <string name="library_sync_resolving">Finding matching recordings</string>
+    <string name="library_sync_count_snapshot">In snapshot</string>
+    <string name="library_sync_count_found">Found</string>
+    <string name="library_sync_count_applied">Transferred</string>
+    <string name="library_sync_count_missing">Not found</string>
+    <string name="library_sync_fast_title">Fast transfer</string>
+    <string name="library_sync_fast_detail">Ignore the order of liked songs</string>
+    <string name="library_sync_login_required">Sign in required</string>
+    <string name="library_sync_login_required_detail">Sign in to %1$s to continue the library backup.</string>
+    <string name="library_sync_experimental">Experimental</string>
 </resources>

@@ -193,11 +193,16 @@ object AutoBrowser {
         out
     }
 
+    private fun likedIcon(url: String?, context: Context = Graph.app): Uri? =
+        art(url?.takeIf { it.isNotBlank() } ?: LIKED_COVER_URL) ?: resource(context, "aa_ic_liked")
+
     private fun homeItem(item: HomeItem, group: String): MediaItem? = when (item) {
-        is HomeItem.Playlist -> browsable(
-            if (item.id == com.music.spotui.data.api.Api.HomeCache.LIKED_SONGS_ID) "liked" else "pl:${item.id}",
-            item.name, art(item.imageUrl), group = group,
-        ).takeIf { item.id.isNotBlank() }
+        is HomeItem.Playlist -> {
+            val isLiked = item.id == com.music.spotui.data.api.Api.HomeCache.LIKED_SONGS_ID
+            val icon = if (isLiked) likedIcon(item.imageUrl) else art(item.imageUrl)
+            browsable(if (isLiked) "liked" else "pl:${item.id}", item.name, icon, group = group)
+                .takeIf { item.id.isNotBlank() }
+        }
         is HomeItem.Album -> browsable("al:${item.id}", item.name, art(item.imageUrl), subtitle = item.artists, group = group).takeIf { item.id.isNotBlank() }
         is HomeItem.Artist -> browsable("ar:${item.id}|${item.name}", item.name, art(item.imageUrl), group = group).takeIf { item.id.isNotBlank() }
         else -> null
@@ -219,7 +224,8 @@ object AutoBrowser {
                 else -> return@mapNotNull null
             }
             if (id.isBlank() || !seen.add(mediaId)) return@mapNotNull null
-            browsable(mediaId, c.title, art(c.images.best(300)?.url), subtitle = c.subtitle.orEmpty(), group = title)
+            val icon = if (mediaId == "liked") likedIcon(c.images.best(300)?.url, context) else art(c.images.best(300)?.url)
+            browsable(mediaId, c.title, icon, subtitle = c.subtitle.orEmpty(), group = title)
         }.take(HOME_RECENTS)
     }
 
@@ -273,46 +279,238 @@ object AutoBrowser {
 
     // ── Search ──
 
+    private const val LIKED_COVER_URL = "https://misc.scdn.co/liked-songs/liked-songs-640.png"
+    private val PLAYLIST_KEYWORD_REGEX = Regex(
+        """\b(playlist|playlists|hits?|mix|mixes|daylist|daily\s+mix|top\s+\d+|top\s+hits|best\s+of|essentials|vibes|party|workout|chill|lofi|lo\s+fi|beats|collection|liked\s+songs|charts?|trending|favorites|favourites|evergreen|melodies|classics|nonstop|jukebox|discover\s+weekly|release\s+radar)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val PLAYLIST_STRIP_REGEX = Regex("""\bplaylists?\b""", RegexOption.IGNORE_CASE)
+    private val NON_ALNUM_REGEX = Regex("""[^a-z0-9]+""")
+
+    private fun normalizeQuery(text: String): String =
+        NON_ALNUM_REGEX.replace(text.lowercase(), " ").trim()
+
+    private fun cleanPlaylistQuery(raw: String): String =
+        PLAYLIST_STRIP_REGEX.replace(raw, " ").replace(Regex("""\s+"""), " ").trim().ifBlank { raw.trim() }
+
+    private fun looksLikePlaylistQuery(query: String, extras: Bundle? = null): Boolean {
+        val focus = extras?.getString("android.intent.extra.focus").orEmpty()
+        if (focus == "vnd.android.cursor.item/playlist") return true
+        if (!extras?.getString("android.intent.extra.playlist").isNullOrBlank()) return true
+        val userQuery = extras?.getString("android.intent.extra.user_query").orEmpty()
+        return PLAYLIST_KEYWORD_REGEX.containsMatchIn(query) || PLAYLIST_KEYWORD_REGEX.containsMatchIn(userQuery)
+    }
+
+    private fun pickBestPlaylist(
+        playlists: List<com.music.spotui.data.entity.LibraryEntry>,
+        query: String,
+        allowFallbackFirst: Boolean,
+        exactOnly: Boolean = false,
+    ): com.music.spotui.data.entity.LibraryEntry? {
+        val valid = playlists.filter { it.spotifyId.isNotBlank() && !it.isFolder }
+        if (valid.isEmpty()) return null
+        val cleaned = normalizeQuery(cleanPlaylistQuery(query))
+        val target = cleaned.removePrefix("my ").trim().ifBlank { cleaned }
+        if (target.isEmpty()) return if (allowFallbackFirst) valid.firstOrNull() else null
+        valid.firstOrNull { normalizeQuery(it.name) == target }?.let { return it }
+        if (exactOnly) return null
+        valid.firstOrNull { normalizeQuery(it.name).startsWith(target) }?.let { return it }
+        valid.firstOrNull { normalizeQuery(it.name).contains(target) }?.let { return it }
+        val tokens = target.split(" ").filter { it.length >= 2 }
+        if (tokens.isNotEmpty()) {
+            valid.firstOrNull { p ->
+                val n = normalizeQuery(p.name)
+                tokens.all { n.contains(it) }
+            }?.let { return it }
+            val bestByOverlap = valid.maxByOrNull { p ->
+                val n = normalizeQuery(p.name)
+                tokens.count { n.contains(it) }
+            }
+            if (bestByOverlap != null) {
+                val matched = tokens.count { normalizeQuery(bestByOverlap.name).contains(it) }
+                if (matched >= 2 || (allowFallbackFirst && matched >= 1)) return bestByOverlap
+            }
+        }
+        return if (allowFallbackFirst) valid.firstOrNull() else null
+    }
+
+    private val SHUFFLE_PREFIX_REGEX = Regex("^\\s*shuffle\\s+(.+)\\z", RegexOption.IGNORE_CASE)
+    private val SHUFFLE_SUFFIX_REGEX = Regex("^(.+?)\\s+(?:on\\s+shuffle|shuffled)\\s*\\z", RegexOption.IGNORE_CASE)
+    private val voicePlaylistCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile private var pendingVoiceKey: String? = null
+    @Volatile private var pendingVoiceShuffle: Boolean = false
+    @Volatile private var pendingVoiceAt: Long = 0L
+
+    private suspend fun startNode(node: String, wantsShuffle: Boolean): Boolean {
+        val page = contextPage(node)?.takeIf { it.tracks.isNotEmpty() } ?: return false
+        pages[page.uri] = page
+        SongPlayer.registerContextName(page.uri, page.name)
+        val chosen = if (wantsShuffle) page.tracks.random() else page.tracks.first()
+        val prefix = if (wantsShuffle) "shuf" else "t"
+        play(prefix + "|" + page.uri + "|" + chosen.url)
+        return true
+    }
+
+    private suspend fun playPlaylistEntry(entry: com.music.spotui.data.entity.LibraryEntry, shuffle: Boolean = false): Boolean {
+        val node = if (entry.spotifyId == com.music.spotui.data.api.Api.HomeCache.LIKED_SONGS_ID) "liked" else "pl:" + entry.spotifyId
+        val loaded = contextPage(node)?.takeIf { it.tracks.isNotEmpty() } ?: return false
+        val page = if (loaded.name.isBlank() && entry.name.isNotBlank()) loaded.copy(name = entry.name) else loaded
+        pages[page.uri] = page
+        SongPlayer.registerContextName(page.uri, page.name)
+        val freshVoice = android.os.SystemClock.elapsedRealtime() - pendingVoiceAt < 15_000L
+        val doShuffle = shuffle || (freshVoice && pendingVoiceShuffle)
+        if (freshVoice) pendingVoiceKey?.takeIf { it.isNotBlank() }?.let { k ->
+            if (voicePlaylistCache.size >= 30) voicePlaylistCache.clear()
+            voicePlaylistCache[k] = node
+        }
+        pendingVoiceKey = null; pendingVoiceShuffle = false
+        val chosen = if (doShuffle) page.tracks.random() else page.tracks.first()
+        val prefix = if (doShuffle) "shuf" else "t"
+        play(prefix + "|" + page.uri + "|" + chosen.url)
+        return true
+    }
+
     suspend fun search(query: String): List<MediaItem> {
         if (!awaitPlayer()) throw AudioNotReady("search")
+        val searchTerm = cleanPlaylistQuery(query)
         // The last answer: the music comes first, the podcasts and episodes in a second one.
-        val r = lastResult { Graph.api.searchEverything(query) } ?: return emptyList()
-        val context = Graph.app
-        val songs = r.songs.take(10)
-        val out = ArrayList<MediaItem>()
-        songs.firstOrNull()?.let { out += radioItem(context, it.url, it.url, it.title) }
-        val songsTitle = context.getString(R.string.aa_songs)
-        songs.forEach { out += playable("", it, songsTitle) }
-        val playlists = context.getString(R.string.aa_playlists)
-        r.playlists.filter { it.spotifyId.isNotBlank() && !it.isFolder }.take(8).forEach {
-            out += browsable("pl:${it.spotifyId}", it.name, art(it.coverUri), subtitle = it.subtitle, group = playlists)
+        val (r, libraryPlaylists) = kotlinx.coroutines.coroutineScope {
+            val searchJob = async { lastResult { Graph.api.searchEverything(searchTerm) } }
+            val libraryJob = async {
+                runCatching {
+                    (firstResult { Graph.api.getLibrary() } ?: emptyList())
+                        .filter { it.isPlaylist && it.spotifyId.isNotBlank() && !it.isFolder }
+                }.getOrDefault(emptyList())
+            }
+            searchJob.await() to libraryJob.await()
         }
+        if (r == null && libraryPlaylists.isEmpty()) return emptyList()
+        val context = Graph.app
+        val target = normalizeQuery(searchTerm)
+        val matchedLibrary = if (target.isNotEmpty()) {
+            libraryPlaylists.filter {
+                val n = normalizeQuery(it.name)
+                n.isNotEmpty() && (n == target || n.contains(target) || (n.length >= 3 && target.contains(n)))
+            }
+        } else emptyList()
+        val seenPl = HashSet<String>()
+        val mergedPlaylists = ArrayList<com.music.spotui.data.entity.LibraryEntry>()
+        (matchedLibrary + r?.playlists.orEmpty().filter { it.spotifyId.isNotBlank() && !it.isFolder }).forEach {
+            if (seenPl.add(it.spotifyId)) mergedPlaylists += it
+        }
+        val playlistItems = mergedPlaylists.take(8)
+        val topSongExact = r?.songs?.firstOrNull()?.let { normalizeQuery(it.title) == target } == true
+        val preferPlaylists = looksLikePlaylistQuery(query) ||
+            matchedLibrary.isNotEmpty() ||
+            (!topSongExact && pickBestPlaylist(playlistItems, query, allowFallbackFirst = false, exactOnly = true) != null)
+
+        val songs = r?.songs.orEmpty().take(if (preferPlaylists) 6 else 8)
+        val out = ArrayList<MediaItem>()
+        val playlistsTitle = context.getString(R.string.aa_playlists)
+        val songsTitle = context.getString(R.string.aa_songs)
+
+        fun addPlaylists() {
+            playlistItems.forEach {
+                val isLiked = it.spotifyId == com.music.spotui.data.api.Api.HomeCache.LIKED_SONGS_ID
+                val id = if (isLiked) "liked" else "pl:${it.spotifyId}"
+                val icon = if (isLiked) likedIcon(it.coverUri, context) else art(it.coverUri)
+                out += browsable(id, it.name, icon, subtitle = it.subtitle, group = playlistsTitle)
+            }
+        }
+        fun addSongs() {
+            songs.firstOrNull()?.let { out += radioItem(context, it.url, it.url, it.title) }
+            songs.forEach { out += playable("", it, songsTitle) }
+        }
+
+        if (preferPlaylists) {
+            addPlaylists()
+            addSongs()
+        } else {
+            addSongs()
+            addPlaylists()
+        }
+
         val albums = context.getString(R.string.aa_albums)
-        r.albums.filter { it.spotifyId.isNotBlank() }.take(8).forEach {
+        r?.albums.orEmpty().filter { it.spotifyId.isNotBlank() }.take(6).forEach {
             out += browsable("al:${it.spotifyId}", it.name, art(it.coverUri), subtitle = it.artists, group = albums)
         }
         val artists = context.getString(R.string.aa_artists)
-        r.artists.filter { it.id.isNotBlank() }.take(8).forEach {
+        r?.artists.orEmpty().filter { it.id.isNotBlank() }.take(6).forEach {
             out += browsable("ar:${it.id}|${it.name}", it.name, art(it.coverUri), group = artists)
         }
         val podcasts = context.getString(R.string.recents_filter_podcasts)
-        r.shows.filter { it.id.isNotBlank() }.take(8).forEach {
+        r?.shows.orEmpty().filter { it.id.isNotBlank() }.take(6).forEach {
             out += browsable("sh:${it.id}", it.name, art(it.coverUri), subtitle = it.publisher, group = podcasts)
         }
         val episodes = context.getString(R.string.show_tab_episodes)
-        r.episodes.take(8).forEach { out += playable("", it, episodes) }
+        r?.episodes.orEmpty().take(6).forEach { out += playable("", it, episodes) }
         return out
     }
 
-    /** Voice search ("play X on Myspoti"): the best matching track. */
-    suspend fun playFromSearch(query: String): Boolean {
+    /** Voice search ("play X on Myspoti"): resolves matching playlists when requested, else the best track. */
+    suspend fun playFromSearch(query: String, extras: Bundle? = null): Boolean {
         // A cold start asks before the page is up: waiting gives the answer, returning at
         // once would tell the driver nothing matched.
         if (!awaitPlayer()) {
             android.util.Log.w("Myspoti", "voice search dropped: the player page is not ready")
             return false
         }
-        val song = (firstResult { Graph.api.searchEverything(query) })?.songs?.firstOrNull() ?: return false
+        val playlistHint = extras?.getString("android.intent.extra.playlist")?.takeIf { it.isNotBlank() }
+        val rawQuery = (playlistHint ?: query).trim()
+        if (rawQuery.isBlank()) return false
+
+        val pMatch = SHUFFLE_PREFIX_REGEX.matchEntire(rawQuery)
+        val sMatch = if (pMatch == null) SHUFFLE_SUFFIX_REGEX.matchEntire(rawQuery) else null
+        val wantsShuffle = pMatch != null || sMatch != null
+        val effectiveQuery = (pMatch?.groupValues?.get(1) ?: sMatch?.groupValues?.get(1) ?: rawQuery).trim()
+        if (effectiveQuery.isBlank()) return false
+
+        val searchTerm = cleanPlaylistQuery(effectiveQuery)
+        val target = normalizeQuery(searchTerm)
+        val focus = extras?.getString("android.intent.extra.focus").orEmpty()
+        val explicitPlaylist = looksLikePlaylistQuery(effectiveQuery, extras) || wantsShuffle
+        val isTrackFocus = focus == "vnd.android.cursor.item/audio" && !explicitPlaylist
+        val wantsPlaylist = explicitPlaylist
+
+        if (!isTrackFocus && (target == "liked songs" || target == "my liked songs" || target == "liked")) {
+            if (startNode("liked", wantsShuffle)) return true
+        }
+        if (wantsPlaylist && target.isNotBlank()) {
+            val cached = voicePlaylistCache[target]
+            if (cached != null) {
+                if (startNode(cached, wantsShuffle)) return true else voicePlaylistCache.remove(target)
+            }
+        }
+        pendingVoiceKey = target.takeIf { wantsPlaylist }
+        pendingVoiceShuffle = wantsShuffle
+        pendingVoiceAt = android.os.SystemClock.elapsedRealtime()
+        val (results, libraryPlaylists) = kotlinx.coroutines.coroutineScope {
+            val searchJob = async { firstResult { Graph.api.searchEverything(searchTerm) } }
+            val libraryJob = async {
+                if (isTrackFocus) emptyList()
+                else runCatching {
+                    (firstResult { Graph.api.getLibrary() } ?: emptyList())
+                        .filter { it.isPlaylist && it.spotifyId.isNotBlank() && !it.isFolder }
+                }.getOrDefault(emptyList())
+            }
+            searchJob.await() to libraryJob.await()
+        }
+
+        if (!isTrackFocus) {
+            val libMatch = pickBestPlaylist(libraryPlaylists, effectiveQuery, allowFallbackFirst = false)
+            if (libMatch != null && playPlaylistEntry(libMatch)) return true
+
+            val publicPlaylists = results?.playlists.orEmpty()
+            val topSongExact = results?.songs?.firstOrNull()?.let { normalizeQuery(it.title) == target } == true
+            val publicMatch = when {
+                wantsPlaylist -> pickBestPlaylist(publicPlaylists, effectiveQuery, allowFallbackFirst = true)
+                !topSongExact -> pickBestPlaylist(publicPlaylists, effectiveQuery, allowFallbackFirst = false, exactOnly = true)
+                else -> null
+            }
+            if (publicMatch != null && playPlaylistEntry(publicMatch)) return true
+        }
+
+        val song = results?.songs?.firstOrNull() ?: return false
         play("t||${song.url}")
         return true
     }
@@ -329,9 +527,25 @@ object AutoBrowser {
         if (parts.size < 3) return
         when (parts[0]) {
             "t" -> playTrack(parts[1].ifBlank { null }, parts[2])
+            "shuf" -> playShuffled(parts[1].ifBlank { null }, parts[2])
             "d" -> playDownloaded(parts[1], parts[2])
             "radio" -> startRadio(parts[1], parts[2])
         }
+    }
+
+    private fun playShuffled(contextUri: String?, fallbackKey: String, reread: Boolean = true) {
+        val page = contextUri?.let { pages[it] }
+        val node = contextUri?.takeIf { page == null && reread }?.let(::nodeOf)
+        if (node != null) {
+            scope.launch {
+                contextPage(node)?.let { pages[it.uri] = it }
+                onMain { playShuffled(contextUri, fallbackKey, reread = false) }
+            }
+            return
+        }
+        if (page != null) SongPlayer.registerContextName(page.uri, page.name)
+        playTrack(contextUri, page?.tracks?.randomOrNull()?.url ?: fallbackKey, reread = false)
+        onMain { SongPlayer.setShuffle(true) }
     }
 
     private fun onMain(block: () -> Unit) { android.os.Handler(android.os.Looper.getMainLooper()).post(block) }
@@ -406,13 +620,25 @@ object AutoBrowser {
 
     // ── Items ──
 
+    private fun shuffleItem(context: Context, page: ContextPageModel): MediaItem {
+        val icon = if (context.resources.getIdentifier("msp_ic_shuffle", "drawable", context.packageName) != 0) "msp_ic_shuffle" else "aa_ic_playlists"
+        val desc = android.support.v4.media.MediaDescriptionCompat.Builder()
+            .setMediaId("shuf|" + page.uri + "|" + page.tracks.first().url)
+            .setTitle("Shuffle")
+            .setSubtitle(page.name)
+            .setIconUri(resource(context, icon))
+            .build()
+        return MediaItem(desc, MediaItem.FLAG_PLAYABLE)
+    }
+
     private fun tracksOf(context: Context, page: ContextPageModel?): List<MediaItem> {
         page ?: return emptyList()
         pages[page.uri] = page
         val first = page.tracks.firstOrNull()
         val songs = context.getString(R.string.aa_songs)
+        val shuf = if (first != null && page.tracks.size > 1) listOf(shuffleItem(context, page)) else emptyList()
         val radio = if (first == null) emptyList() else listOf(radioItem(context, page.uri.takeIf { page.type != "liked" } ?: first.url, first.url, page.name))
-        return radio + page.tracks.take(MAX_ITEMS).map { playable(page.uri, it, songs) }
+        return shuf + radio + page.tracks.take(MAX_ITEMS).map { playable(page.uri, it, songs) }
     }
 
     /** The last answer of [load] within [TIMEOUT_MS] (a flow that answers in steps); null when none came. */
@@ -436,16 +662,26 @@ object AutoBrowser {
         }
         val first = kotlinx.coroutines.CompletableDeferred<ContextPageModel?>()
         scope.launch {
+            var latest: ContextPageModel? = null
             withTimeoutOrNull(FULL_LIST_MS) {
                 load().collect { r ->
-                    when {
-                        r is Response.Success && !first.isCompleted -> first.complete(r.data)
-                        r is Response.Success -> pages[r.data.uri] = r.data
-                        r is Response.Error && !first.isCompleted -> first.complete(null)
+                    when (r) {
+                        is Response.Success -> {
+                            latest = r.data
+                            pages[r.data.uri] = r.data
+                            if (r.data.tracks.isNotEmpty()) {
+                                SongPlayer.updateCarFallbackSongs(r.data.uri, r.data.tracks)
+                            }
+                            if (!first.isCompleted && (r.data.tracks.isNotEmpty() || r.data.complete)) {
+                                first.complete(r.data)
+                            }
+                        }
+                        is Response.Error -> if (!first.isCompleted) first.complete(latest)
+                        else -> Unit
                     }
                 }
             }
-            first.complete(null)
+            if (!first.isCompleted) first.complete(latest)
         }
         return withTimeoutOrNull(TIMEOUT_MS) { first.await() }
     }
@@ -509,20 +745,35 @@ class ArtworkProvider : android.content.ContentProvider() {
             return uriFor(t.coverUrl)
         }
 
+        private fun resolveUrl(url: String?): String? {
+            if (url.isNullOrBlank()) return null
+            return when {
+                url.startsWith("spotify:image:") -> "https://i.scdn.co/image/" + url.removePrefix("spotify:image:")
+                url.startsWith("spotify:mosaic:") -> "https://mosaic.scdn.co/640/" + url.removePrefix("spotify:mosaic:").split(':').joinToString("")
+                else -> url
+            }
+        }
+
         fun uriFor(url: String?): Uri? {
-            if (url.isNullOrBlank() || !allowed(url)) return null
-            return Uri.Builder().scheme("content").authority(AUTHORITY).appendPath("img").appendQueryParameter("u", url).build()
+            val resolved = resolveUrl(url) ?: return null
+            if (!allowed(resolved)) return null
+            return Uri.Builder().scheme("content").authority(AUTHORITY).appendPath("img").appendQueryParameter("u", resolved).build()
         }
 
         /**
-         * Only https URLs on the CDN hosts: a `file:` URL whose authority happens to be
+         * Only https URLs on Spotify's CDN hosts: a `file:` URL whose authority happens to be
          * an allowed host (`file://i.scdn.co/data/data/...`) must never reach Glide,
          * which would open the local path and hand this app's private files to any caller
          * (the provider is exported, for Android Auto).
          */
         private fun allowed(url: String): Boolean {
             val u = Uri.parse(url)
-            return u.scheme == "https" && u.host in allowedHosts
+            val host = u.host?.lowercase() ?: return false
+            return u.scheme == "https" && (
+                host in allowedHosts ||
+                    host == "scdn.co" || host.endsWith(".scdn.co") ||
+                    host == "spotifycdn.com" || host.endsWith(".spotifycdn.com")
+                )
         }
     }
 
@@ -535,10 +786,12 @@ class ArtworkProvider : android.content.ContentProvider() {
         }
         val url = uri.getQueryParameter("u") ?: return null
         if (!allowed(url)) return null
-        // Bounded: a binder thread must not wait on the network forever.
+        val ctx = context ?: return null
+        val online = com.music.spotui.data.offline.OfflineStore.isOnline(ctx)
         val file = runCatching {
-            com.bumptech.glide.Glide.with(context!!).asFile().load(url).submit()
-                .get(15, java.util.concurrent.TimeUnit.SECONDS)
+            val req = com.bumptech.glide.Glide.with(ctx).asFile().load(url)
+                .let { if (online) it else it.onlyRetrieveFromCache(true) }
+            req.submit().get(if (online) 4L else 1L, java.util.concurrent.TimeUnit.SECONDS)
         }.getOrNull() ?: return null
         return android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
     }

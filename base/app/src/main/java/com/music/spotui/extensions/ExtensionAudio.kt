@@ -6,6 +6,7 @@ import app.myspoti.extensions.AudioStream
 import app.myspoti.extensions.TrackInfo
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.LocalTrack
+import com.music.spotui.data.offline.OfflineSongKey
 import com.music.spotui.data.offline.OfflineStore
 import com.music.spotui.di.LocalPlayer
 import kotlinx.coroutines.Dispatchers
@@ -19,7 +20,7 @@ import java.util.concurrent.ConcurrentHashMap
  * The `audio-source` hook: a list's songs play in Myspoti's own player, like downloads, from
  * where an extension says their audio is (docs/extensions/API.md §3). Each song is a
  * `myspoti-ext://track/<id>?…` item; the player's data source ([resolve]) asks the extensions
- * when it opens it, on its loading thread. A song no extension has audio for is played by Spotify.
+ * when it opens it, on its loading thread. A song no extension has audio for falls back to its account player.
  */
 object ExtensionAudio {
     const val SCHEME = "myspoti-ext"
@@ -46,15 +47,63 @@ object ExtensionAudio {
      */
     fun forgetAllBut(playing: String?) { known.keys.removeIf { it != playing } }
 
-    fun uri(s: SongsModel): Uri = Uri.Builder().scheme(SCHEME).authority("track").appendPath(s.spotifyTrackId)
+    fun uri(s: SongsModel): Uri = Uri.Builder().scheme(SCHEME).authority("track").appendPath(OfflineSongKey.of(s))
         .appendQueryParameter("title", s.title).appendQueryParameter("artist", s.singer)
         .appendQueryParameter("album", s.album).appendQueryParameter("duration", s.durationMs.toString())
         .appendQueryParameter("cover", s.coverUri).build()
 
-    private fun track(u: Uri): TrackInfo = Extensions.trackInfo(
-        u.lastPathSegment.orEmpty(), u.getQueryParameter("title").orEmpty(), u.getQueryParameter("artist").orEmpty(),
-        u.getQueryParameter("album").orEmpty(), u.getQueryParameter("duration")?.toLongOrNull() ?: 0, u.getQueryParameter("cover"),
-    )
+    private suspend fun track(u: Uri): TrackInfo {
+        val key = u.lastPathSegment.orEmpty()
+        val original = OfflineSongKey.ytmUri(key)
+        val recording = original?.let {
+            // Matching is optional: providers can search the YTM title/artist themselves.
+            // Bound the whole match + ISRC lookup, rather than stacking their timeouts.
+            YtmExtensionLookup.find(it, spotifyReady = app.myspoti.host.android.MyspotiRuntime.spotify.ready.value,
+                timeoutMs = 1_500)
+        }
+        return Extensions.trackInfo(
+            recording?.spotifyId ?: key, u.getQueryParameter("title").orEmpty(),
+            u.getQueryParameter("artist").orEmpty(), u.getQueryParameter("album").orEmpty(),
+            u.getQueryParameter("duration")?.toLongOrNull() ?: 0, u.getQueryParameter("cover"),
+            uri = recording?.uri,
+        ).let { if (recording != null) it.copy(isrc = recording.isrc) else it }
+    }
+
+    /** YTM keeps its own identity in the native player, even when a provider matches a Spotify recording. */
+    suspend fun playYtm(
+        key: String, songs: List<SongsModel>?, context: String, contextUri: String,
+        isLatest: () -> Boolean, shown: (SongsModel) -> Unit, startMs: Long,
+    ): Boolean {
+        val original = OfflineSongKey.ytmUri(key) ?: return false
+        val song = songs?.firstOrNull { OfflineSongKey.of(it) == key }
+            ?: com.music.spotui.di.Graph.api.songOf(com.music.spotui.di.YtmRuntime.account.metadata.track(original))
+        withContext(Dispatchers.Main) { if (isLatest()) shown(song) }
+        if (!isLatest()) return true
+        // The shared queue owns transitions between extensions, downloads and the account web player.
+        if (!com.music.spotui.di.MixedPlaylistQueue.owns(song)) {
+            withContext(Dispatchers.Main) {
+                if (isLatest()) com.music.spotui.di.MixedPlaylistQueue.start(
+                    songs?.takeIf { rows -> rows.any { OfflineSongKey.of(it) == key } } ?: listOf(song),
+                    song, com.music.spotui.di.SongPlayer.isShuffleOn(), context, contextUri, startMs)
+            }
+            return true
+        }
+        val info = track(uri(song))
+        if (!isLatest()) return true
+        val stream = withTimeoutOrNull(Extensions.PICK_AUDIO_MS + 1_000) {
+            Extensions.audio(info, allowWebSource = false)
+        } ?: return false
+        return withContext(Dispatchers.Main) {
+            if (isLatest()) {
+                keep(key, stream)
+                com.music.spotui.di.YtmWebPlayback.stop()
+                com.music.spotui.di.YtmWebPlayback.awaitStopped()
+                if (isLatest()) LocalPlayer.play(listOf(localTrack(song)), 0, context = context,
+                    contextUri = contextUri, startMs = startMs, keepMixedQueue = true)
+            }
+            true
+        }
+    }
 
     /**
      * Where the sound of [t] comes from, for the player: "<extension> · FLAC · 24-bit · 96 kHz" for
@@ -258,7 +307,7 @@ object ExtensionAudio {
         val mine = java.util.concurrent.CompletableFuture<AudioStream?>()
         asking[key] = mine
         return try {
-            Extensions.audioBlocking(track(u), ahead)?.takeIf { com.music.spotui.data.preferences.LosslessWifiPref.allows(it) }
+            kotlinx.coroutines.runBlocking(Dispatchers.IO) { Extensions.audio(track(u), ahead = ahead, allowWebSource = OfflineSongKey.ytmUri(key) == null) }?.takeIf { com.music.spotui.data.preferences.LosslessWifiPref.allows(it) }
                 ?.also { keep(key, it) }.also { mine.complete(it) }?.let(::nativeStream)
         } catch (t: Throwable) {
             mine.complete(null); throw t
@@ -358,8 +407,8 @@ object ExtensionAudio {
 
     /** The local player's item for [s]: its file when downloaded, else asked to the extensions when it plays. */
     fun localTrack(s: SongsModel): LocalTrack =
-        OfflineStore.tracks[s.spotifyTrackId]?.takeIf { OfflineStore.isDownloaded(s.spotifyTrackId) }?.let(OfflineStore::toLocalTrack) ?: LocalTrack(
-            id = OfflineStore.localIdOf(s.spotifyTrackId), uri = uri(s), title = s.title, artist = s.singer,
+        OfflineStore.tracks[OfflineSongKey.of(s)]?.takeIf { OfflineStore.isDownloaded(OfflineSongKey.of(s)) }?.let(OfflineStore::toLocalTrack) ?: LocalTrack(
+            id = OfflineStore.localIdOf(OfflineSongKey.of(s)), uri = uri(s), title = s.title, artist = s.singer,
             album = s.album, durationMs = s.durationMs.toLong(), artUri = Uri.parse(s.coverUri),
             speech = com.music.spotui.data.offline.episodeKeyOf(s) != null || s.url.startsWith("spotify:episode:"),
         )

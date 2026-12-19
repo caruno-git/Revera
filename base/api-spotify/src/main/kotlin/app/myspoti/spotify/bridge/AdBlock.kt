@@ -12,21 +12,17 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 
 /**
- * The ad blocker, for Spotify Connect devices only. It acts while the app sends the music to
- * another device of the account through Spotify Connect (a speaker, a TV, a receiver picked in
- * the app's device list), where Spotify plays the songs and their ads on that device itself:
- * the app mutes that device for the break (its RemoteAdMute, the Connect volume command), and the
- * Web Player page that controls it is refused the ad hosts of the bundled list ([isBlocked]).
+ * The ad blocker acts on local playback and on a chosen Spotify Connect device. The page is
+ * refused ad/tracker URLs ([isBlocked]), and track-playback replies may have their ad transitions
+ * changed ([withoutAds]). RemoteAdMute also mutes a chosen remote device during its break.
  *
- * Everywhere else it does nothing: the phone's own page, as the account's player or as the
- * unheard listen-sync mirror, loads exactly what Spotify sends, its ads and the third-party hosts
- * around them included (an ad whose verification or tracking host is refused can stall, and the
- * listen-sync mirror with it). Never on a Premium account, which has none ([AccountPlan]).
+ * A caller identifying an unheard listen-sync mirror excludes it through [activeFor]. Never on
+ * a Premium account, which has no ads ([AccountPlan]).
  */
 object AdBlock {
     /**
-     * Whether the blocker acts: another device of the account plays ([elsewhere]), and it is the
-     * one the user sent the music to from the app ([activeId] == [chosenId]); not a Jam's device
+     * Whether the blocker acts: local playback without mirroring, or another device of the
+     * account plays ([elsewhere]) and was chosen here ([activeId] == [chosenId]); not a Jam's device
      * (`social-connect`) nor a Jam joined as a member ([jamMember], the host's device plays), and
      * never on a Premium account.
      */

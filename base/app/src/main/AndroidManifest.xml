@@ -9,6 +9,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Asked once: background playback and Connect updates with the screen off. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Local Files: the device's own audio files, read only. -->
@@ -43,6 +44,8 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Revera"
         android:networkSecurityConfig="@xml/network_security_config">
+        <service android:name="com.music.spotui.data.librarysync.LibrarySyncService"
+            android:exported="false" android:foregroundServiceType="dataSync" />
         <!-- Samsung DeX: the app keeps running (and playing) when the window moves to or from DeX. -->
         <meta-data android:name="com.samsung.android.keepalive.density" android:value="true" />
         <meta-data android:name="com.samsung.android.multidisplay.keep_process_alive" android:value="true" />

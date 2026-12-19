@@ -24,6 +24,7 @@ internal class RuntimeShaderCacheImpl : RuntimeShaderCache {
     private val runtimeShaders = mutableMapOf<String, RuntimeShader>()
 
     override fun obtainRuntimeShader(key: String, string: String): RuntimeShader {
+        check(android.os.Build.VERSION.SDK_INT >= 33)
         return runtimeShaders.getOrPut(key) { RuntimeShader(string) }
     }
 

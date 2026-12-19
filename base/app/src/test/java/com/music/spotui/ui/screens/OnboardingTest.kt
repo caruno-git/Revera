@@ -29,7 +29,7 @@ import org.robolectric.annotation.Config
  * follows an onboarding whose look step asked it already (it stays for an existing user who never saw it).
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(sdk = [26, 35])
 class OnboardingTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val app get() = RuntimeEnvironment.getApplication()

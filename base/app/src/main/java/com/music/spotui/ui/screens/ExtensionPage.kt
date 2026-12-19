@@ -9,6 +9,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import app.myspoti.host.android.suppressRequestedWithHeader
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -130,6 +131,7 @@ internal fun ExtensionPageBody(id: String, loaded: Result<PageContent?>?, hosts:
                             settings.mediaPlaybackRequiresUserGesture = true
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                             settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                            suppressRequestedWithHeader()
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                             setBackgroundColor(android.graphics.Color.BLACK)
                             webViewClient = SandboxClient(hosts, network, any)

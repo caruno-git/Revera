@@ -52,6 +52,25 @@ class MixedPlaylistQueueTest {
         assertEquals("ytmusic:track:vidAAAAAAA1", MixedQueuePlan("list", "List", listOf(ytm), 0).currentUri())
     }
 
+    @Test fun ytmQueuesKeepOrderAndManualDuplicatesAcrossProviderChanges() {
+        fun ytm(id: String) = spotifySong(1, "").copy(url = "catalog:ytmusic:track:$id")
+        val a = ytm("fnZ-34AQTVE")
+        val b = ytm("ABCDEFGHIJK")
+        val c = ytm("12345678901")
+        val plan = MixedQueuePlan("ytmusic:playlist:list", "YTM", listOf(a, b, c), 0) { it == b }
+        assertEquals(listOf(a, b, c), MixedQueuePlan.playableEntries(plan.entries))
+        plan.enqueue(listOf(c, c), next = true)
+        assertTrue(plan.queued(1))
+        assertEquals(c, plan.stepForward(0))
+        assertEquals(c, plan.stepForward(0))
+        assertEquals(b, plan.stepForward(0))
+        assertTrue(plan.isLocal(b))
+        assertEquals(c, plan.stepForward(0))
+        assertNull(plan.stepForward(0))
+        assertEquals(a, plan.stepForward(1))
+        assertEquals("ytmusic:track:fnZ-34AQTVE", plan.currentUri())
+    }
+
     @Test fun streamingDoesNotPreloadPastTheCurrentSongInADownloadPriorityQueue() {
         val saved = spotifySong(1, "saved")
         val a = spotifySong(2, "a")
