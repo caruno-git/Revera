@@ -44,9 +44,12 @@ object ProfileCache {
                 while (true) {
                     val requestGeneration = generation.get()
                     MyspotiRuntime.api.ready.first { it }
+                    val host = MyspotiRuntime.host
+                    val profile = host.profile
+                    val epoch = host.geckoSessionGeneration
                     val me = runCatching { MyspotiRuntime.api.users.me() }.getOrNull()
                     // The session was lost meanwhile: this profile may be the account before, the next one's is read.
-                    if (generation.get() != requestGeneration) continue
+                    if (generation.get() != requestGeneration || host.profile != profile || host.geckoSessionGeneration != epoch || host.accounts.list.value.active != profile) continue
                     // No account (an anonymous token): nothing is kept, the next session's is read.
                     if (me == null || me.username.isBlank()) return@launch
                     name = me.name
@@ -56,8 +59,6 @@ object ProfileCache {
                     // The accounts kept on the phone: this profile's name and picture, under the opaque key
                     // of its downloads (no id, no e-mail). The same account in another profile is one account.
                     val key = com.music.spotui.data.offline.OfflineAccounts.keyOf(me.username)
-                    val host = MyspotiRuntime.host
-                    val profile = host.profile
                     var duplicates = emptyList<String>()
                     host.accounts.update { list ->
                         list.signedIn(profile, key, me.name, imageUrl, System.currentTimeMillis()).also { duplicates = it.second }.first
