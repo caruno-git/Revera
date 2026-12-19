@@ -1,0 +1,93 @@
+package app.myspoti.host.android
+
+import android.content.Context
+import android.widget.FrameLayout
+import app.myspoti.engine.android.GeckoRuntimeHolder
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebRequestError
+
+/** Visible browser with its own session, no privileged message delegate and no raw cookie access. */
+class GeckoBrowserView(
+    context: Context,
+    private val scopeId: String,
+    private val onCallback: (String) -> Boolean = { false },
+    private val onLocation: (String) -> Unit = {},
+    private val onFailure: () -> Unit = {},
+) : FrameLayout(context) {
+    private val runtime = GeckoRuntimeHolder.runtime(context)
+    private val gecko = GeckoView(context)
+    private val session = GeckoSession(GeckoSessionSettings.Builder().contextId(scopeId).usePrivateMode(false).build())
+    private var disposed = false
+    private var completed = false
+    private var back = false
+    private fun finishIfCallback(url: String): Boolean {
+        if (disposed || completed) return true
+        if (!onCallback(url)) return false
+        completed = true
+        return true
+    }
+    private fun fail() { if (!disposed && !completed) { completed = true; onFailure() } }
+    init {
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) { if (!disposed) back = canGoBack }
+            override fun onLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny> {
+                val url = request.uri
+                if (finishIfCallback(url) || !GeckoScopePolicy.webUrl(url)) return GeckoResult.fromValue(AllowOrDeny.DENY)
+                if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
+                    // Keep the new destination in this same isolated session. No external intent or popup profile.
+                    post { if (!disposed && !completed) session.loadUri(url) }
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
+            override fun onLocationChange(session: GeckoSession, url: String?, perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
+                val address = url ?: return
+                if (!finishIfCallback(address) && GeckoScopePolicy.webUrl(address)) onLocation(address)
+            }
+            override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
+                if (uri == null || !finishIfCallback(uri)) fail()
+                return null
+            }
+        }
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onCrash(session: GeckoSession) { fail() }
+        }
+        GeckoBrowserScopes.requireActive(scopeId)
+        GeckoBrowserScopes.register(scopeId, this)
+        try {
+            session.open(runtime)
+            gecko.setSession(session)
+            addView(gecko, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        } catch (e: Exception) {
+            dispose()
+            throw e
+        }
+    }
+    fun load(url: String) {
+        if (disposed || completed) return
+        if (finishIfCallback(url)) return
+        if (!GeckoScopePolicy.webUrl(url)) { fail(); return }
+        session.loadUri(url)
+    }
+    fun goBackIfPossible(): Boolean {
+        if (disposed || completed || !back) return false
+        session.goBack(); return true
+    }
+    internal fun retire() {
+        if (disposed) return
+        val notify = !completed
+        dispose()
+        if (notify) onFailure()
+    }
+    fun dispose() {
+        if (disposed) return
+        disposed = true
+        GeckoBrowserScopes.unregister(scopeId, this)
+        runCatching { gecko.releaseSession() }.onFailure { AppLog.d("gecko: auxiliary view release failed") }
+        runCatching { if (session.isOpen) session.close() }.onFailure { AppLog.d("gecko: auxiliary session close failed") }
+    }
+}
