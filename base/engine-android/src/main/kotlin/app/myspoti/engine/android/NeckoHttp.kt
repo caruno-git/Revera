@@ -49,15 +49,18 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
     }
 
     override suspend fun request(request: HttpRequest): HttpResponse {
-        val isSeektable = request.method.equals("GET", true) && request.url.contains("seektables.spotifycdn.com")
+        val uri = parseRequestUri(request.url)
+        val hostname = checkNotNull(uri.host).lowercase(java.util.Locale.ROOT)
+        val host = "${uri.scheme.lowercase(java.util.Locale.ROOT)}://$hostname:${if (uri.port != -1) uri.port else if (uri.scheme.equals("https", true)) 443 else 80}"
+        val isSeektable = request.method.equals("GET", true) && uri.scheme.equals("https", true) &&
+            (uri.port == -1 || uri.port == 443) && hostname == "seektables.spotifycdn.com"
         if (isSeektable) {
             seektableCache[request.url]?.let { return it }
         }
 
         val exec = executor()
         val headers = uploadHeaders(request)
-        val host = hostOf(request.url)
-        val baseFlags = if (isCookieFreeHost(request.url)) {
+        val baseFlags = if (isCookieFreeHost(uri)) {
             GeckoWebExecutor.FETCH_FLAGS_NONE
         } else {
             GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS
@@ -166,15 +169,21 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
         return out
     }
 
-    private fun hostOf(url: String): String {
-        val start = url.indexOf("://").let { if (it < 0) 0 else it + 3 }
-        val end = url.indexOf('/', start).let { if (it < 0) url.length else it }
-        return url.substring(start, end).lowercase()
+    private fun parseRequestUri(url: String): java.net.URI {
+        val uri = try { java.net.URI(url) } catch (e: java.net.URISyntaxException) {
+            throw IOException("Invalid HTTP request URI", e)
+        }
+        if ((!uri.scheme.equals("https", true) && !uri.scheme.equals("http", true)) ||
+            uri.host == null || uri.rawUserInfo != null) throw IOException("Invalid HTTP request origin")
+        return uri
     }
 
-    private fun isCookieFreeHost(url: String): Boolean =
-        url.contains("spotifycdn.com", ignoreCase = true) ||
-            url.contains("apresolve.spotify.com", ignoreCase = true)
+    private fun isCookieFreeHost(uri: java.net.URI): Boolean {
+        if (!uri.scheme.equals("https", true) || (uri.port != -1 && uri.port != 443)) return false
+        val host = uri.host.lowercase(java.util.Locale.ROOT)
+        return host == "spotifycdn.com" || host.endsWith(".spotifycdn.com") ||
+            host == "apresolve.spotify.com"
+    }
 
     private fun uploadHeaders(r: HttpRequest): Map<String, String> {
         val h = r.headers.filterKeys { !it.equals("accept-encoding", true) }
