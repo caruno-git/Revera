@@ -6,7 +6,11 @@ plugins {
 
 android {
     namespace = "app.myspoti.host.android"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         minSdk = 26
@@ -35,5 +39,5 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     // The real org.json in unit tests (android.jar only has stubs).
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20261213")
 }

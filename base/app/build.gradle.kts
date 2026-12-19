@@ -42,7 +42,11 @@ android {
         }
     }
     namespace = "app.myspoti.engine"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     // Two channels that install side by side: betas ("2.0.0-beta.3") stay "app.orpheon.beta",
     // signed with the first key, as "Orpheon Beta"; releases are "app.orpheon",
@@ -195,12 +199,12 @@ dependencies {
     // Jam: scan the invite QR code (Google code scanner, no camera permission).
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     // Myspoti TV: the support links as QR codes (Apache-2.0), the encoder alone.
-    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.zxing:core:3.5.4")
     testImplementation("junit:junit:4.13.2")
     // Virtual time for the tests of timed coroutines (graces, timeouts): no real waits.
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test-jvm:1.11.0")
     // The real org.json in unit tests (android.jar only has stubs).
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20261213")
     // A real XML pull parser in unit tests (the TTML lyrics parser; the tests skip themselves without it).
     testImplementation("net.sf.kxml:kxml2:2.3.0")
     // Roborazzi asks for kotlinx-io 0.3.3; Ktor (removed) had raised it to 0.9.1, the version the unit tests ran with.
@@ -226,38 +230,39 @@ dependencies {
     debugImplementation(libs.compose.ui.tooling)
 
     // Native UI (ported from Spotui, GPL-3.0)
-    implementation("androidx.navigation:navigation-compose:2.9.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.0")
+    implementation("androidx.navigation:navigation-compose:2.10.2")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("com.github.bumptech.glide:compose:1.0.0-beta10")
     // Used directly (Glide, GlideUrl, the disk cache...): beta10 only brings it at runtime.
     implementation("com.github.bumptech.glide:glide:5.0.9")
-    implementation("androidx.palette:palette-ktx:1.0.0")
+    implementation("androidx.palette:palette-ktx:1.1.0")
     // Frosted (blurred) bars of the Immersive look. Apache-2.0.
-    implementation("dev.chrisbanes.haze:haze:1.3.1")
+    implementation("dev.chrisbanes.haze:haze:2.2.0")
+    implementation("dev.chrisbanes.haze:haze-blur:2.2.0")
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     // Awaiting the watch link's tasks (Data Layer channels).
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0")
     implementation(libs.serialization.json)
     // Looping Spotify Canvas video on the now-playing screen
-    implementation("androidx.media3:media3-exoplayer:1.8.0")
-    implementation("androidx.media3:media3-exoplayer-dash:1.8.0")
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.dash)
     // HLS (.m3u8) Live Radio streams, which most big broadcasters use.
-    implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
+    implementation(libs.media3.hls)
     // Installs the Baseline Profiles shipped by Compose & co. on sideloaded builds
     // (faster start, less jank; Play does this itself for store installs).
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     // YouTube music videos (search + streams), as in Spotui / NewPipe.
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")
     implementation(libs.okhttp)
-    implementation("androidx.media3:media3-ui:1.8.0")
-    implementation("androidx.media3:media3-datasource:1.8.0")
-    implementation("androidx.media3:media3-database:1.8.0")
+    implementation(libs.media3.ui)
+    implementation(libs.media3.datasource)
+    implementation(libs.media3.database)
 
     // Screenshots of the TV screens on the computer (TvScreenshotTest): Robolectric draws them, Roborazzi saves them.
-    testImplementation("org.robolectric:robolectric:4.14.1")
-    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.40.1")
-    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.40.1")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.82.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.82.0")
     testImplementation(platform(libs.compose.bom))
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

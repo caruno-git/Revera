@@ -24,6 +24,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * A real ExoPlayer with the engine's audio renderer, muted: the song is loaded as it plays (the
@@ -37,7 +38,8 @@ class MirrorPlayerLoadTest {
     private val seconds = 30
     private val rate = 8_000
     private val wav = wav(seconds, rate)
-    private var loaded = 0L
+    private val loadedBytes = AtomicLong()
+    private val loaded: Long get() = loadedBytes.get()
     private val decoder = FakeDecoderForPlayer()
     private val mirror = MirrorAudioRenderer(decoder)
     private lateinit var player: ExoPlayer
@@ -54,7 +56,7 @@ class MirrorPlayerLoadTest {
     }
 
     @Test fun mutedTheSongIsLoadedAsItPlaysAndEnds() {
-        val source = DataSource.Factory { Counting(ByteArrayDataSource(wav)) { loaded += it } }
+        val source = DataSource.Factory { Counting(ByteArrayDataSource(wav)) { bytes -> loadedBytes.addAndGet(bytes.toLong()) } }
         player = ExoPlayer.Builder(RuntimeEnvironment.getApplication(), RenderersFactory { _, _, _, _, _ -> arrayOf(mirror) })
             .setLooper(Looper.getMainLooper())
             // The engine's pacing, scaled to this small file: a few seconds ahead, checked often.
@@ -78,8 +80,20 @@ class MirrorPlayerLoadTest {
         assertEquals(12_000.0, player.currentPosition.toDouble(), 300.0)
         assertTrue("loaded $loaded", loaded > early + 8 * bytesPerSecond)
         assertTrue("loaded $loaded", loaded >= player.currentPosition / 1000 * bytesPerSecond)
-        advance(19_000)
-        assertEquals(Player.STATE_ENDED, player.playbackState)
+        // The fake clock and the real loader thread advance independently.
+        // Pump both loopers until the end is reported, with a hard time limit.
+        var remainingMs = 23_000L
+        while (player.playbackState != Player.STATE_ENDED && player.playerError == null && remainingMs > 0) {
+            advance(100)
+            remainingMs -= 100
+        }
+        assertEquals(
+            "Expected end of stream: state=${player.playbackState}, position=${player.currentPosition} ms, " +
+                "duration=${player.duration} ms, buffered=${player.bufferedPosition} ms, bytes=$loaded/${wav.size}, " +
+                "mirrorEnded=${mirror.isEnded()}, mirrorStreamEnded=${mirror.hasReadStreamToEnd()}, " +
+                "playerError=${player.playerError?.errorCodeName}",
+            Player.STATE_ENDED, player.playbackState,
+        )
         assertEquals(wav.size.toLong(), loaded)
         // Played through without the decoding renderer.
         assertEquals(0, decoder.enables)
@@ -87,7 +101,7 @@ class MirrorPlayerLoadTest {
     }
 
     @Test fun unmutedMidSongTheDecoderTakesTheSongOnWithoutAJump() {
-        val source = DataSource.Factory { Counting(ByteArrayDataSource(wav)) { loaded += it } }
+        val source = DataSource.Factory { Counting(ByteArrayDataSource(wav)) { bytes -> loadedBytes.addAndGet(bytes.toLong()) } }
         player = ExoPlayer.Builder(RuntimeEnvironment.getApplication(), RenderersFactory { _, _, _, _, _ -> arrayOf(mirror) })
             .setLooper(Looper.getMainLooper()).build()
         player.createMessage(mirror).setType(MirrorAudioRenderer.MSG_SET_SILENT).setPayload(true).send()
@@ -153,7 +167,7 @@ internal class FakeDecoderForPlayer : androidx.media3.exoplayer.BaseRenderer(and
     override fun supportsFormat(format: androidx.media3.common.Format) = androidx.media3.exoplayer.RendererCapabilities.create(androidx.media3.common.C.FORMAT_HANDLED)
     override fun getMediaClock(): androidx.media3.exoplayer.MediaClock = this
     override fun onEnabled(joining: Boolean, mayRenderStartOfStream: Boolean) { enables++; formatRead = false; firstSampleUs = androidx.media3.common.C.TIME_UNSET }
-    override fun onPositionReset(positionUs: Long, joining: Boolean) { resetUs = positionUs; startedAtUs = androidx.media3.common.C.TIME_UNSET; ended = false }
+    override fun onPositionReset(positionUs: Long, joining: Boolean, sampleStreamIsResetToKeyFrame: Boolean) { resetUs = positionUs; startedAtUs = androidx.media3.common.C.TIME_UNSET; ended = false }
 
     override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
         nowUs = elapsedRealtimeUs

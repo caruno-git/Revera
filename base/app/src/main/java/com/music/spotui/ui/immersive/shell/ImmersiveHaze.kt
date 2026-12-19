@@ -20,10 +20,12 @@ import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.shell.backdrop.backdrops.LayerBackdrop
 import com.music.spotui.ui.immersive.shell.backdrop.backdrops.layerBackdrop
 import dev.chrisbanes.haze.ExperimentalHazeApi
-import dev.chrisbanes.haze.HazeInputScale
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazePerformanceMode
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.blur.hazeBlur
 import dev.chrisbanes.haze.hazeSource
 
 /**
@@ -94,12 +96,22 @@ internal fun Modifier.immersiveFrost(
 }
 
 @OptIn(ExperimentalHazeApi::class)
-private fun Modifier.hazeFrost(state: HazeState, tint: Color, blur: Float): Modifier = hazeEffect(state) {
-    inputScale = HazeInputScale.Fixed(0.33f)
-    backgroundColor = Immersive.Page
-    tints = listOf(HazeTint(tint))
-    blurRadius = blur.dp
-    noiseFactor = 0f
+@Composable
+private fun Modifier.hazeFrost(state: HazeState, tint: Color, blur: Float): Modifier {
+    val background = Immersive.Page
+    val style = remember(tint, blur, background) {
+        HazeBlurStyle {
+            backgroundColor(background)
+            colorEffects(listOf(HazeColorEffect.tint(tint)))
+            blurRadius(blur.dp)
+            noiseFactor(0f)
+        }
+    }
+    return hazeBlur(
+        input = HazeInput.Sources(state),
+        style = style,
+        performanceMode = HazePerformanceMode.Fixed(0.33f),
+    )
 }
 
 /**

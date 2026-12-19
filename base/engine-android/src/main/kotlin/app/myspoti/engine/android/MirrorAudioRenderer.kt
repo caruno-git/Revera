@@ -128,8 +128,8 @@ class MirrorAudioRenderer(
     override fun isCurrentStreamFinal() = active.isCurrentStreamFinal
     override fun maybeThrowStreamError() = active.maybeThrowStreamError()
 
-    override fun resetPosition(positionUs: Long) {
-        active.resetPosition(positionUs)
+    override fun resetPosition(positionUs: Long, sampleStreamIsResetToKeyFrame: Boolean) {
+        active.resetPosition(positionUs, sampleStreamIsResetToKeyFrame)
         clock.reset(positionUs)
     }
 
@@ -290,7 +290,7 @@ class SilentAudioRenderer : BaseRenderer(C.TRACK_TYPE_AUDIO) {
     override fun supportsFormat(format: Format): Int =
         RendererCapabilities.create(if (androidx.media3.common.MimeTypes.isAudio(format.sampleMimeType)) C.FORMAT_HANDLED else C.FORMAT_UNSUPPORTED_TYPE)
 
-    override fun onPositionReset(positionUs: Long, joining: Boolean) {
+    override fun onPositionReset(positionUs: Long, joining: Boolean, sampleStreamIsResetToKeyFrame: Boolean) {
         this.positionUs = positionUs
         inputEnded = false
         lastSampleUs = C.TIME_UNSET
@@ -320,7 +320,11 @@ class SilentAudioRenderer : BaseRenderer(C.TRACK_TYPE_AUDIO) {
             // A look first: a sample ahead of the position stays on the stream until its time.
             when (readSource(formatHolder, buffer, SampleStream.FLAG_PEEK or SampleStream.FLAG_OMIT_SAMPLE_DATA)) {
                 C.RESULT_FORMAT_READ -> continue
-                C.RESULT_NOTHING_READ -> return
+                C.RESULT_NOTHING_READ -> {
+                    if (!buffer.isEndOfStream) return
+                    // Media3 suppresses non-final EOS and a peek does not advance its reading position.
+                    // The read below lets ExoPlayer see that the stream was consumed and mark it final.
+                }
             }
             if (!buffer.isEndOfStream && buffer.timeUs > positionUs) return
             formatHolder.clear()

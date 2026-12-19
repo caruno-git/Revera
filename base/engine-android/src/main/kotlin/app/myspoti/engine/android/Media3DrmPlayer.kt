@@ -515,13 +515,14 @@ class Media3DrmPlayer(
 
     /** Media3's DRM requests, run on its DRM request thread: blocking there is what it expects. */
     private inner class LicenceCallback : MediaDrmCallback {
-        override fun executeKeyRequest(uuid: java.util.UUID, request: ExoMediaDrm.KeyRequest): ByteArray {
+        override fun executeKeyRequest(uuid: java.util.UUID, request: ExoMediaDrm.KeyRequest): MediaDrmCallback.Response {
             val channel = licence ?: throw failure("no licence channel", null)
             val t0 = System.currentTimeMillis()
             return try {
-                runBlocking { channel.licence(request.data) }.also {
+                val response = runBlocking { channel.licence(request.data) }.also {
                     log("licence: challenge ${request.data.size} B -> licence ${it.size} B in ${System.currentTimeMillis() - t0} ms")
                 }
+                MediaDrmCallback.Response(response)
             } catch (e: Exception) {
                 log("licence refused after ${System.currentTimeMillis() - t0} ms: ${e.message}")
                 throw failure("licence", e)
@@ -529,13 +530,13 @@ class Media3DrmPlayer(
         }
 
         /** Device provisioning goes to Google's server named by the CDM, as Media3's HttpMediaDrmCallback does it. */
-        override fun executeProvisionRequest(uuid: java.util.UUID, request: ExoMediaDrm.ProvisionRequest): ByteArray {
+        override fun executeProvisionRequest(uuid: java.util.UUID, request: ExoMediaDrm.ProvisionRequest): MediaDrmCallback.Response {
             val url = request.defaultUrl + "&signedRequest=" + String(request.data, Charsets.UTF_8)
             log("widevine: provisioning the device")
             return try {
                 val r = runBlocking { http.request(HttpRequest("POST", url, emptyMap())) }
                 if (r.status !in 200..299) throw java.io.IOException("HTTP ${r.status}")
-                r.body
+                MediaDrmCallback.Response(r.body)
             } catch (e: Exception) {
                 log("widevine: provisioning failed: ${e.message}")
                 throw failure("provisioning", e)

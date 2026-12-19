@@ -43,10 +43,10 @@ class MirrorAudioRendererTest {
     private val silent = SilentAudioRenderer()
     private val renderer = MirrorAudioRenderer(decoder, silent).apply { init(0, PlayerId.UNSET, time) }
 
-    private fun enable(at: Long = 0L) {
+    private fun enable(at: Long = 0L, finalStream: Boolean = true) {
         renderer.enable(RendererConfiguration.DEFAULT, arrayOf(AAC), stream, at, false, true, at, 0L, MediaSource.MediaPeriodId(Any()))
         // One song per item: the player marks its stream as the last one, so its end is read.
-        renderer.setCurrentStreamFinal()
+        if (finalStream) renderer.setCurrentStreamFinal()
         renderer.start()
     }
 
@@ -106,6 +106,22 @@ class MirrorAudioRendererTest {
         assertTrue(silent.samplesTaken > 0)
     }
 
+    @Test fun nonFinalStreamReportsReadToEndBeforePlayerMarksItFinal() {
+        renderer.handleMessage(MirrorAudioRenderer.MSG_SET_SILENT, true)
+        enable(finalStream = false)
+        play(9_000)
+        assertFalse(renderer.hasReadStreamToEnd())
+        play(1_200)
+        assertTrue("The player needs a consumed stream before it can mark it final", renderer.hasReadStreamToEnd())
+        assertFalse(renderer.isEnded())
+        renderer.setCurrentStreamFinal()
+        play(10)
+        assertTrue(renderer.isEnded())
+        assertEquals(frames.size, silent.samplesTaken)
+        assertEquals(0, stream.dataReads)
+        assertEquals(0, decoder.enables)
+    }
+
     @Test fun theStreamEndIsTheSongEnd() {
         renderer.handleMessage(MirrorAudioRenderer.MSG_SET_SILENT, true)
         enable()
@@ -162,7 +178,7 @@ class MirrorAudioRendererTest {
         enable()
         play(1_000)
         stream.seekTo(6_000_000)
-        renderer.resetPosition(6_000_000)
+        renderer.resetPosition(6_000_000, true)
         play(500)
         assertEquals(6_500_000.0, position().toDouble(), 20_000.0)
     }
@@ -229,7 +245,7 @@ class MirrorAudioRendererTest {
         override fun getMediaClock(): MediaClock = this
         override fun onEnabled(joining: Boolean, mayRenderStartOfStream: Boolean) { enables++; formatRead = false; firstSampleUs = C.TIME_UNSET }
         override fun onDisabled() { disables++ }
-        override fun onPositionReset(positionUs: Long, joining: Boolean) { heardUs = positionUs }
+        override fun onPositionReset(positionUs: Long, joining: Boolean, sampleStreamIsResetToKeyFrame: Boolean) { heardUs = positionUs }
 
         override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
             renders++
