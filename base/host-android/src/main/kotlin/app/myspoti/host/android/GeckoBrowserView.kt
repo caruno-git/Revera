@@ -26,11 +26,32 @@ class GeckoBrowserView(
     private var back = false
     private fun finishIfCallback(url: String): Boolean {
         if (disposed || completed) return true
-        if (!onCallback(url)) return false
+        val handled = try { onCallback(url) } catch (e: Exception) {
+            AppLog.d("gecko: auxiliary callback failed")
+            fail()
+            return true
+        }
+        if (disposed || completed) return true
+        if (!handled) return false
         completed = true
         return true
     }
-    private fun fail() { if (!disposed && !completed) { completed = true; onFailure() } }
+    private fun notifyFailure() {
+        runCatching { onFailure() }.onFailure { AppLog.d("gecko: auxiliary failure callback failed") }
+    }
+    private fun fail() {
+        if (disposed || completed) return
+        completed = true
+        dispose()
+        notifyFailure()
+    }
+    private fun loadChecked(url: String) {
+        if (disposed || completed) return
+        try { session.loadUri(url) } catch (e: Exception) {
+            AppLog.d("gecko: auxiliary navigation failed")
+            fail()
+        }
+    }
     init {
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) { if (!disposed) back = canGoBack }
@@ -39,14 +60,19 @@ class GeckoBrowserView(
                 if (finishIfCallback(url) || !GeckoScopePolicy.webUrl(url)) return GeckoResult.fromValue(AllowOrDeny.DENY)
                 if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
                     // Keep the new destination in this same isolated session. No external intent or popup profile.
-                    post { if (!disposed && !completed) session.loadUri(url) }
+                    post { loadChecked(url) }
                     return GeckoResult.fromValue(AllowOrDeny.DENY)
                 }
                 return GeckoResult.fromValue(AllowOrDeny.ALLOW)
             }
             override fun onLocationChange(session: GeckoSession, url: String?, perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
                 val address = url ?: return
-                if (!finishIfCallback(address) && GeckoScopePolicy.webUrl(address)) onLocation(address)
+                if (!finishIfCallback(address) && GeckoScopePolicy.webUrl(address)) {
+                    try { onLocation(address) } catch (e: Exception) {
+                        AppLog.d("gecko: auxiliary location callback failed")
+                        fail()
+                    }
+                }
             }
             override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
                 if (uri == null || !finishIfCallback(uri)) fail()
@@ -74,24 +100,28 @@ class GeckoBrowserView(
         val notify = !completed
         completed = true
         dispose()
-        if (notify) onFailure()
+        if (notify) notifyFailure()
     }
 
     fun load(url: String) {
         if (disposed || completed) return
         if (finishIfCallback(url)) return
         if (!GeckoScopePolicy.webUrl(url)) { fail(); return }
-        session.loadUri(url)
+        loadChecked(url)
     }
     fun goBackIfPossible(): Boolean {
         if (disposed || completed || !back) return false
-        session.goBack(); return true
+        return try { session.goBack(); true } catch (e: Exception) {
+            AppLog.d("gecko: auxiliary back navigation failed")
+            fail()
+            false
+        }
     }
     internal fun retire() {
         if (disposed) return
         val notify = !completed
         dispose()
-        if (notify) onFailure()
+        if (notify) notifyFailure()
     }
     fun dispose() {
         if (disposed) return
