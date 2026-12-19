@@ -142,7 +142,6 @@ object DiagnosticReport {
         // The player's page URL tells which Spotify screen the app was on; read only when the
         // runtime started, or the not-yet-initialized host would crash the export.
         val pageUrl = if (MyspotiRuntime.isStarted) runCatching { MyspotiRuntime.host.url.value }.getOrNull() else null
-        val webView = runCatching { android.webkit.WebView.getCurrentWebViewPackage() }.getOrNull()
         val widevine = if (MyspotiRuntime.isStarted) runCatching {
             if (MyspotiRuntime.spotify.player.drmMissing.value) "missing (nothing Spotify streams can play)" else null
         }.getOrNull() else null
@@ -150,7 +149,7 @@ object DiagnosticReport {
             add("app" to "$versionName ($versionCode)")
             add("android" to "${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})")
             add("device" to "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
-            add("webview" to (webView?.let { "${it.packageName} ${it.versionName}" } ?: "?"))
+            add("browser" to "GeckoView / Necko (Spotify player)")
             add("locale" to Locale.getDefault().toLanguageTag())
             if (!pageUrl.isNullOrEmpty()) add("page" to pageUrl)
             for (key in FACT_ORDER) facts[key]?.let { add(key to it) }

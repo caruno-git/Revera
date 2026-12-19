@@ -94,14 +94,13 @@ fun LoginHelpDialog(onClose: () -> Unit) {
 /** Under a wait that lasts (the loading screen after the sign-in), the same way to a report. */
 fun copyLoginError(context: android.content.Context) {
     MyspotiRuntime.host.noteLoginPage {
-        val webview = android.webkit.WebView.getCurrentWebViewPackage()?.versionName ?: "unknown"
         val tail = DiagnosticReport.recent(context).lineSequence().toList().takeLast(80).joinToString("\n")
         val report = buildString {
             append("Revera ").append(app.myspoti.engine.BuildConfig.VERSION_NAME)
                 .append(" (").append(app.myspoti.engine.BuildConfig.VERSION_CODE).append(")\n")
             append("Android ").append(android.os.Build.VERSION.RELEASE)
                 .append(" / SDK ").append(android.os.Build.VERSION.SDK_INT).append('\n')
-            append("WebView ").append(webview)
+            append("GeckoView / Necko")
                 .append(" (multiProfile=").append(MyspotiRuntime.host.multiProfile).append(")\n")
             append(app.myspoti.host.android.LoginErrorDetails.summary())
             if (tail.isNotBlank()) {
