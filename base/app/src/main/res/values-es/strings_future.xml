@@ -15,7 +15,7 @@
     <string name="settings_local_files_shown_detail">La fila Archivos locales de tu biblioteca. Desactivado: oculta; no se toca ningún archivo.</string>
     <string name="pass_section">Otros dispositivos</string>
     <string name="pass_send">Enviar a otro dispositivo</string>
-    <string name="pass_send_detail">Escanea el código de tu TV, ordenador u otro teléfono: recibe tus ajustes, extensiones y sesión.</string>
+    <string name="pass_send_detail">Escanea el código de tu TV, ordenador u otro teléfono: recibe tus ajustes y extensiones. Inicia sesión por separado en ese dispositivo.</string>
     <string name="pass_receive">Recibir de otro dispositivo</string>
     <string name="pass_receive_detail">Muestra un código para escanear con tu teléfono.</string>
     <string name="pass_receive_title">Escanea este código con tu teléfono</string>
@@ -23,13 +23,13 @@
     <string name="pass_no_network">Sin Wi-Fi: conecta este dispositivo a la misma Wi-Fi que tu teléfono.</string>
     <string name="pass_received">Recibido de %1$s. La app se reinicia.</string>
     <string name="pass_confirm_title">¿Enviar a %1$s?</string>
-    <string name="pass_confirm_text">Tus ajustes, extensiones y sesión de Spotify se copian a este dispositivo, directamente por tu Wi-Fi y cifrados. Envíalos solo a tus propios dispositivos.</string>
+    <string name="pass_confirm_text">Tus ajustes y extensiones se transfieren cifrados por Wi-Fi. Inicia sesión por separado en el dispositivo receptor. Envíalos solo a tus dispositivos.</string>
     <string name="pass_send_action">Enviar</string>
     <string name="pass_sent">Enviado a %1$s</string>
     <string name="pass_failed">No enviado: %1$s</string>
     <string name="pass_not_invite">No es un código de esta app.</string>
     <string name="pass_scan_unavailable">No hay lector de códigos en este teléfono (servicios de Google Play).</string>
-    <string name="pass_sign_in_with_device">Iniciar sesión con tu teléfono</string>
+    <string name="pass_sign_in_with_device">Importar configuración del teléfono</string>
     <string name="pass_link_warning">Abierto desde un enlace. Envía solo si acabas de escanear este código en la pantalla de tu propio dispositivo.</string>
     <string name="pass_need_sign_in">Inicia sesión primero en este teléfono y luego vuelve a escanear el código.</string>
     <string name="settings_genius_title">Genius</string>

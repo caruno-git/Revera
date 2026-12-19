@@ -15,7 +15,7 @@
     <string name="settings_local_files_shown_detail">媒体库中的“本地文件”一行。关闭：隐藏，不会改动任何文件。</string>
     <string name="pass_section">其他设备</string>
     <string name="pass_send">发送到其他设备</string>
-    <string name="pass_send_detail">扫描电视、电脑或其他手机上显示的二维码：它会收到你的设置、扩展和登录。</string>
+    <string name="pass_send_detail">扫描电视、电脑或其他手机上的二维码：它会收到你的设置和扩展。请在该设备上单独登录。</string>
     <string name="pass_receive">从其他设备接收</string>
     <string name="pass_receive_detail">显示一个二维码供手机扫描。</string>
     <string name="pass_receive_title">用手机扫描此二维码</string>
@@ -23,13 +23,13 @@
     <string name="pass_no_network">没有 Wi-Fi：请将此设备连接到与手机相同的 Wi-Fi。</string>
     <string name="pass_received">已从 %1$s 接收。应用将重新启动。</string>
     <string name="pass_confirm_title">发送到 %1$s？</string>
-    <string name="pass_confirm_text">你的设置、扩展和 Spotify 登录将通过 Wi-Fi 直接加密复制到此设备。只发送给你自己的设备。</string>
+    <string name="pass_confirm_text">你的设置和扩展将通过 Wi-Fi 加密传输。请在接收设备上单独登录。只发送给自己的设备。</string>
     <string name="pass_send_action">发送</string>
     <string name="pass_sent">已发送到 %1$s</string>
     <string name="pass_failed">未发送：%1$s</string>
     <string name="pass_not_invite">这不是本应用的二维码。</string>
     <string name="pass_scan_unavailable">此手机没有扫码器（Google Play 服务）。</string>
-    <string name="pass_sign_in_with_device">用手机登录</string>
+    <string name="pass_sign_in_with_device">从手机导入设置</string>
     <string name="pass_link_warning">通过链接打开。只有在你刚刚扫描了自己设备屏幕上的这个代码时才发送。</string>
     <string name="pass_need_sign_in">请先在这台手机上登录，然后重新扫描代码。</string>
     <string name="settings_genius_title">Genius</string>

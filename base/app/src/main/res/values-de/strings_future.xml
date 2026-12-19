@@ -15,7 +15,7 @@
     <string name="settings_local_files_shown_detail">Die Zeile „Lokale Dateien“ in deiner Bibliothek. Aus: ausgeblendet, keine Datei wird verändert.</string>
     <string name="pass_section">Andere Geräte</string>
     <string name="pass_send">An ein anderes Gerät senden</string>
-    <string name="pass_send_detail">Scanne den Code auf deinem Fernseher, Computer oder anderen Handy: Er erhält deine Einstellungen, Erweiterungen und Anmeldung.</string>
+    <string name="pass_send_detail">Scanne den Code auf deinem Fernseher, Computer oder anderen Handy: Einstellungen und Erweiterungen werden übertragen. Melde dich dort separat an.</string>
     <string name="pass_receive">Von einem anderen Gerät empfangen</string>
     <string name="pass_receive_detail">Zeigt einen Code, den dein Handy scannt.</string>
     <string name="pass_receive_title">Scanne diesen Code mit deinem Handy</string>
@@ -23,13 +23,13 @@
     <string name="pass_no_network">Kein WLAN: Verbinde dieses Gerät mit demselben WLAN wie dein Handy.</string>
     <string name="pass_received">Von %1$s empfangen. Die App startet neu.</string>
     <string name="pass_confirm_title">An %1$s senden?</string>
-    <string name="pass_confirm_text">Deine Einstellungen, Erweiterungen und Spotify-Anmeldung werden direkt über dein WLAN und verschlüsselt auf dieses Gerät kopiert. Sende sie nur an deine eigenen Geräte.</string>
+    <string name="pass_confirm_text">Deine Einstellungen und Erweiterungen werden verschlüsselt über WLAN übertragen. Melde dich auf dem empfangenden Gerät separat an. Sende nur an deine eigenen Geräte.</string>
     <string name="pass_send_action">Senden</string>
     <string name="pass_sent">An %1$s gesendet</string>
     <string name="pass_failed">Nicht gesendet: %1$s</string>
     <string name="pass_not_invite">Das ist kein Code dieser App.</string>
     <string name="pass_scan_unavailable">Kein Code-Scanner auf diesem Handy (Google Play-Dienste).</string>
-    <string name="pass_sign_in_with_device">Mit dem Handy anmelden</string>
+    <string name="pass_sign_in_with_device">Einrichtung vom Handy importieren</string>
     <string name="pass_link_warning">Über einen Link geöffnet. Sende nur, wenn du diesen Code gerade auf dem Bildschirm deines eigenen Geräts gescannt hast.</string>
     <string name="pass_need_sign_in">Melde dich zuerst auf diesem Handy an und scanne den Code dann erneut.</string>
     <string name="settings_genius_title">Genius</string>

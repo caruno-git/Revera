@@ -15,7 +15,7 @@
     <string name="settings_local_files_shown_detail">라이브러리의 로컬 파일 행. 끄기: 숨김; 파일이 터치되지 않았습니다.</string>
     <string name="pass_section">기타 장치</string>
     <string name="pass_send">다른 장치로 보내기</string>
-    <string name="pass_send_detail">TV, 컴퓨터 또는 기타 휴대전화에 표시된 코드를 스캔하세요. 설정, 확장 프로그램, 로그인 정보를 가져옵니다.</string>
+    <string name="pass_send_detail">TV, 컴퓨터 또는 다른 휴대폰에 표시된 코드를 스캔하세요. 설정과 확장 프로그램이 전송됩니다. 해당 기기에서 별도로 로그인하세요.</string>
     <string name="pass_receive">다른 장치에서 수신</string>
     <string name="pass_receive_detail">스캔할 휴대전화의 코드를 보여주세요.</string>
     <string name="pass_receive_title">휴대전화로이 코드를 스캔하세요.</string>
@@ -23,13 +23,13 @@
     <string name="pass_no_network">Wi-Fi 네트워크 없음:이 장치를 휴대폰과 동일한 Wi-Fi에 연결합니다.</string>
     <string name="pass_received">%1$s 에서 수신되었습니다. 앱이 다시 시작됩니다.</string>
     <string name="pass_confirm_title">%1$s로 보내시겠습니까?</string>
-    <string name="pass_confirm_text">설정, 확장 프로그램, Spotify 로그인이 Wi-Fi를 통해 바로이 기기에 복사되고 암호화됩니다. 자신의 장치에만 보내십시오.</string>
+    <string name="pass_confirm_text">설정과 확장 프로그램이 Wi-Fi를 통해 암호화되어 전송됩니다. 수신 기기에서 별도로 로그인하세요. 본인의 기기에만 전송하세요.</string>
     <string name="pass_send_action">보내다</string>
     <string name="pass_sent">%1$s로 보냄</string>
     <string name="pass_failed">전송되지 않음:%1$s</string>
     <string name="pass_not_invite">이 앱의 코드가 아닙니다.</string>
     <string name="pass_scan_unavailable">이 휴대전화에는 코드 스캐너가 없습니다(Google Play 서비스).</string>
-    <string name="pass_sign_in_with_device">휴대전화로 로그인</string>
+    <string name="pass_sign_in_with_device">휴대폰에서 설정 가져오기</string>
     <string name="pass_link_warning">링크에서 열었습니다. 자신의 기기 화면에서이 코드를 스캔한 경우에만 전송하세요.</string>
     <string name="pass_need_sign_in">먼저이 휴대전화에 로그인한 후 코드를 다시 스캔하세요.</string>
     <string name="settings_genius_detail">노래의 의미와 대사의 주석, 다른 소스에 없는 경우 Genius 가사. 꺼짐: Genius에 대해 아무것도 요청하지 않습니다.</string>

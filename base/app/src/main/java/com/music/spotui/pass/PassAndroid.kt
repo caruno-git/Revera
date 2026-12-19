@@ -5,13 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
-import app.myspoti.host.android.MyspotiRuntime
-import app.myspoti.pass.PassCookie
 import app.myspoti.pass.PassExtension
 import app.myspoti.pass.PassPayload
 import app.myspoti.pass.PassPref
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.completeWith
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -24,12 +20,12 @@ import java.util.Base64
 
 /**
  * The Android side of passing the setup between the user's devices (`:pass`): what this app sends
- * (its settings, its extensions, its Spotify session) and how it takes what another device sent.
+ * (its settings and extensions) and how it takes what another device sent.
  */
 object PassAndroid {
     /** Preferences of this device only (its state, its ids, the web view's own), never sent. */
     private val NOT_SENT = setOf(
-        "WebViewChromiumPrefs", "AwOriginVisitLoggerPrefs", "last_exit", "web_player", "library_outbox",
+        "gecko_browser_scopes", "gecko_migration", "WebViewChromiumPrefs", "AwOriginVisitLoggerPrefs", "last_exit", "web_player", "library_outbox",
         "extension_answers", "extension_isrcs", "catalog_scripts", "myspoti_last_track", "support_reminder",
         "new_releases", "RecentItems",
     )
@@ -39,12 +35,12 @@ object PassAndroid {
     private fun extensionsDir(c: Context) = File(c.filesDir, "extensions")
 
     /** Keys of a sent file that stay this device's own: whether its permissions were asked here. */
-    private val OWN_KEYS = mapOf("myspoti_prefs" to setOf("SetupDone"))
+    private val OWN_KEYS = mapOf("myspoti_prefs" to setOf("SetupDone", "LoggedIn", "CurrentAccountName"))
     private fun sentKey(file: String, key: String) = key !in OWN_KEYS[file].orEmpty()
 
     private fun sent(name: String) = name !in NOT_SENT && NOT_SENT_PARTS.none { name.contains(it, ignoreCase = true) }
 
-    /** Everything this app passes, read now. Off the main thread (the cookies are read on it). */
+    /** Everything this app passes, read now. Off the main thread. */
     suspend fun collect(c: Context): PassPayload {
         val prefs = prefsDir(c).listFiles { f -> f.name.endsWith(".xml") }.orEmpty().map { it.name.removeSuffix(".xml") }.filter(::sent).associateWith { name ->
             c.getSharedPreferences(name, Context.MODE_PRIVATE).all.mapNotNull { (k, v) ->
@@ -64,18 +60,13 @@ object PassAndroid {
         val files = root.walkTopDown().filter { it.isFile && !it.relativeTo(root).path.startsWith("cache") && it.name != "log.txt" }
             .associate { it.relativeTo(root).path to b64.encodeToString(it.readBytes()) }
         val extensions = extensions(c)
-        val cookies = onMain {
-            MyspotiRuntime.host.cookies().getCookie(SPOTIFY).orEmpty().split(';').mapNotNull { part ->
-                val name = part.substringBefore('=').trim()
-                if (name.isEmpty() || !part.contains('=')) null else PassCookie(name, part.substringAfter('=').trim())
-            }
-        }
-        return PassPayload(from = android.os.Build.MODEL.orEmpty(), prefs = prefs, extensions = extensions, extensionFiles = files, cookies = cookies)
+        // Gecko account credentials are not portable setup data. The receiving device signs in normally.
+        return PassPayload(from = android.os.Build.MODEL.orEmpty(), prefs = prefs, extensions = extensions, extensionFiles = files, cookies = emptyList())
     }
 
     /**
      * Takes what another device sent: its settings over these, its extensions in place of these,
-     * its session in this app's web view. The app then starts again ([restart]) to read it all.
+     * the local account stays on this device. The app then starts again ([restart]) to read it all.
      */
     /** The extensions installed here, each with its package, grants, state, store and settings. */
     fun extensions(c: Context): List<PassExtension> {
@@ -125,19 +116,7 @@ object PassAndroid {
             root.deleteRecursively()
             fresh.renameTo(root)
         }
-        if (p.cookies.isNotEmpty()) {
-            val done = java.util.concurrent.CountDownLatch(1)
-            Handler(Looper.getMainLooper()).post {
-                runCatching {
-                    val jar = MyspotiRuntime.host.cookies()
-                    for (cookie in p.cookies) jar.setCookie(SPOTIFY, "${cookie.name}=${cookie.value}; Domain=.spotify.com; Path=/; Max-Age=31536000; Secure")
-                    jar.flush()
-                }
-                done.countDown()
-            }
-            done.await(5, java.util.concurrent.TimeUnit.SECONDS)
-        }
-        AppLog.d("pass: received from ${p.from.take(30)}: ${p.prefs.size} settings files, ${p.extensions.size} extensions, session ${if (p.cookies.isEmpty()) "no" else "yes"}")
+        AppLog.d("pass: received settings and extensions; sign-in stays on the receiving device")
         return true
     }
 
@@ -151,11 +130,4 @@ object PassAndroid {
         }, 600)
     }
 
-    private suspend fun <T> onMain(block: () -> T): T {
-        val r = CompletableDeferred<T>()
-        Handler(Looper.getMainLooper()).post { r.completeWith(runCatching(block)) }
-        return r.await()
-    }
-
-    private const val SPOTIFY = "https://open.spotify.com"
 }

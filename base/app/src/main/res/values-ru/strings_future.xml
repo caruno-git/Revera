@@ -15,7 +15,7 @@
     <string name="settings_local_files_shown_detail">Строка «Локальные файлы» в медиатеке. Выкл.: скрыта, файлы не затрагиваются.</string>
     <string name="pass_section">Другие устройства</string>
     <string name="pass_send">Отправить на другое устройство</string>
-    <string name="pass_send_detail">Отсканируйте код на ТВ, компьютере или другом телефоне: он получит настройки, расширения и вход.</string>
+    <string name="pass_send_detail">Отсканируйте код на телевизоре, компьютере или другом телефоне: настройки и расширения будут перенесены. Войдите на этом устройстве отдельно.</string>
     <string name="pass_receive">Получить с другого устройства</string>
     <string name="pass_receive_detail">Показывает код для сканирования телефоном.</string>
     <string name="pass_receive_title">Отсканируйте этот код телефоном</string>
@@ -23,13 +23,13 @@
     <string name="pass_no_network">Нет Wi-Fi: подключите устройство к той же сети, что и телефон.</string>
     <string name="pass_received">Получено с %1$s. Приложение перезапускается.</string>
     <string name="pass_confirm_title">Отправить на %1$s?</string>
-    <string name="pass_confirm_text">Настройки, расширения и вход в Spotify копируются на это устройство напрямую по Wi-Fi и в зашифрованном виде. Отправляйте только на свои устройства.</string>
+    <string name="pass_confirm_text">Настройки и расширения передаются по Wi-Fi в зашифрованном виде. Войдите на принимающем устройстве отдельно. Отправляйте только на свои устройства.</string>
     <string name="pass_send_action">Отправить</string>
     <string name="pass_sent">Отправлено на %1$s</string>
     <string name="pass_failed">Не отправлено: %1$s</string>
     <string name="pass_not_invite">Это не код этого приложения.</string>
     <string name="pass_scan_unavailable">На телефоне нет сканера кодов (сервисы Google Play).</string>
-    <string name="pass_sign_in_with_device">Войти с помощью телефона</string>
+    <string name="pass_sign_in_with_device">Импортировать настройки с телефона</string>
     <string name="pass_link_warning">Открыто по ссылке. Отправляйте, только если вы сами только что отсканировали этот код с экрана своего устройства.</string>
     <string name="pass_need_sign_in">Сначала войдите в аккаунт на этом телефоне, затем снова отсканируйте код.</string>
     <string name="settings_genius_title">Genius</string>

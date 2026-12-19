@@ -15,7 +15,7 @@
     <string name="settings_local_files_shown_detail">Wiersz Pliki lokalne w bibliotece. Wyłączone: ukryty, żaden plik nie jest zmieniany.</string>
     <string name="pass_section">Inne urządzenia</string>
     <string name="pass_send">Wyślij na inne urządzenie</string>
-    <string name="pass_send_detail">Zeskanuj kod z telewizora, komputera lub innego telefonu: otrzyma ustawienia, rozszerzenia i logowanie.</string>
+    <string name="pass_send_detail">Zeskanuj kod na telewizorze, komputerze lub innym telefonie: ustawienia i rozszerzenia zostaną przeniesione. Zaloguj się osobno na tym urządzeniu.</string>
     <string name="pass_receive">Odbierz z innego urządzenia</string>
     <string name="pass_receive_detail">Pokazuje kod do zeskanowania telefonem.</string>
     <string name="pass_receive_title">Zeskanuj ten kod telefonem</string>
@@ -23,13 +23,13 @@
     <string name="pass_no_network">Brak Wi-Fi: połącz to urządzenie z tą samą siecią co telefon.</string>
     <string name="pass_received">Odebrano z %1$s. Aplikacja uruchamia się ponownie.</string>
     <string name="pass_confirm_title">Wysłać na %1$s?</string>
-    <string name="pass_confirm_text">Ustawienia, rozszerzenia i logowanie Spotify są kopiowane na to urządzenie, bezpośrednio przez Wi-Fi i zaszyfrowane. Wysyłaj je tylko na własne urządzenia.</string>
+    <string name="pass_confirm_text">Ustawienia i rozszerzenia są przesyłane przez Wi-Fi w postaci zaszyfrowanej. Zaloguj się osobno na urządzeniu odbierającym. Wysyłaj tylko na własne urządzenia.</string>
     <string name="pass_send_action">Wyślij</string>
     <string name="pass_sent">Wysłano na %1$s</string>
     <string name="pass_failed">Nie wysłano: %1$s</string>
     <string name="pass_not_invite">To nie jest kod tej aplikacji.</string>
     <string name="pass_scan_unavailable">Brak skanera kodów w tym telefonie (usługi Google Play).</string>
-    <string name="pass_sign_in_with_device">Zaloguj się telefonem</string>
+    <string name="pass_sign_in_with_device">Importuj konfigurację z telefonu</string>
     <string name="pass_link_warning">Otwarte z linku. Wyślij tylko, jeśli właśnie zeskanowano ten kod z ekranu własnego urządzenia.</string>
     <string name="pass_need_sign_in">Najpierw zaloguj się na tym telefonie, a potem zeskanuj kod ponownie.</string>
     <string name="settings_genius_title">Genius</string>
