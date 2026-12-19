@@ -14,6 +14,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.net.URI
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -48,6 +49,16 @@ class HiddenPageHost(
     private val documentStartScript: String? = null,
 ) : PageHost, SessionCookies {
     private val appContext = context.applicationContext
+
+    private fun sameOrigin(url: String, expected: String = origin): Boolean = runCatching {
+        val actual = URI(url)
+        val allowed = URI(expected)
+        fun effectivePort(uri: URI) = if (uri.port == -1) 443 else uri.port
+        actual.scheme.equals("https", true) && allowed.scheme.equals("https", true) &&
+            actual.rawUserInfo == null && allowed.rawUserInfo == null &&
+            actual.host != null && actual.host.equals(allowed.host, true) &&
+            effectivePort(actual) == effectivePort(allowed)
+    }.getOrDefault(false)
     private val main = Handler(Looper.getMainLooper())
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 256)
@@ -97,7 +108,7 @@ class HiddenPageHost(
         }
         webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                if (url.startsWith(origin) && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                if (sameOrigin(url) && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                     documentStartScript?.let { view.evaluateJavascript(it, null) }
                 }
                 channel?.let { it.newPage(); view.evaluateJavascript(it.shim(), null) }
@@ -105,12 +116,13 @@ class HiddenPageHost(
 
             override fun onPageFinished(view: WebView, url: String) {
                 channel?.let { view.evaluateJavascript(it.shim(), null) }
-                if (url.startsWith(origin)) { loaded = true; _loads.tryEmit(url) }
+                if (_view === view && sameOrigin(url)) { loaded = true; _loads.tryEmit(url) }
             }
 
             // Links out of the provider's site are not followed in the hidden page.
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                !request.url.toString().startsWith(origin) && !request.url.toString().startsWith("https://accounts.google.com") && request.isForMainFrame
+                request.isForMainFrame && !sameOrigin(request.url.toString()) &&
+                    !sameOrigin(request.url.toString(), "https://accounts.google.com")
 
             // A WebView whose renderer is gone can never be reused, and Android kills the app if one
             // is still used after this returns false: true, and the page is made again at once.
@@ -144,8 +156,8 @@ class HiddenPageHost(
     @SuppressLint("JavascriptInterface")
     private fun exposeChannel(v: WebView): PlayerChannel? {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            WebViewCompat.addWebMessageListener(v, CHANNEL, setOf(origin)) { _, message, _, isMainFrame, _ ->
-                if (isMainFrame) message.data?.let { _messages.tryEmit(it) }
+            WebViewCompat.addWebMessageListener(v, CHANNEL, setOf(origin)) { _, message, sourceOrigin, isMainFrame, _ ->
+                if (_view === v && isMainFrame && sameOrigin(sourceOrigin.toString())) message.data?.let { _messages.tryEmit(it) }
             }
             return null
         }
@@ -246,7 +258,7 @@ class HiddenPageHost(
             var reported = false
             webViewClient = object : WebViewClient() {
                 override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                    if (reported || !finished(url)) return
+                    if (reported || !sameOrigin(url) || !finished(url)) return
                     reported = true
                     val c = cookies()
                     c.flush()
