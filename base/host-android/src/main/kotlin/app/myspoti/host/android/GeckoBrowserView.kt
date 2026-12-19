@@ -54,7 +54,8 @@ class GeckoBrowserView(
             }
         }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
-            override fun onCrash(session: GeckoSession) { fail() }
+            override fun onCrash(session: GeckoSession) = rendererTerminated(session, "crash")
+            override fun onKill(session: GeckoSession) = rendererTerminated(session, "os_kill")
         }
         GeckoBrowserScopes.requireActive(scopeId)
         GeckoBrowserScopes.register(scopeId, this)
@@ -67,6 +68,15 @@ class GeckoBrowserView(
             throw e
         }
     }
+    private fun rendererTerminated(dead: GeckoSession, reason: String) {
+        if (disposed || dead !== session) return
+        AppLog.d("gecko: auxiliary renderer terminated reason=$reason")
+        val notify = !completed
+        completed = true
+        dispose()
+        if (notify) onFailure()
+    }
+
     fun load(url: String) {
         if (disposed || completed) return
         if (finishIfCallback(url)) return
