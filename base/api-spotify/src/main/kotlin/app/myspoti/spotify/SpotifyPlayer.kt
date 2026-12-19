@@ -428,6 +428,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** The user plays (a pick, a skip, play): repairs may run again. */
     private fun userPlays() {
+        cancelContinuation()
         playbackReset = false
         resetPause?.cancel()
         resetPause = null
@@ -467,6 +468,14 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         scope.launch {
             bridge.ready.collect {
                 if (!it) {
+                    if (_adPlaying.value) {
+                        // Retiring a document during a break is not proof that the old song should replay.
+                        _adPlaying.value = false
+                        lastTrackState = null; lastSong = null; playingAtLoss = null; lossFence = null
+                        setPageState(null)
+                    }
+                    lastMedia = null
+                    resetTransition()
                     // The page's queue went with it, and the ad due in it.
                     app.myspoti.spotify.bridge.AdSchedule.clear()
                     // The page went away (reloaded by Android, the WebView or the host): what
@@ -1035,6 +1044,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             val media = read.getOrNull()
             lastMedia = media
             lastMediaAt = now
+            if (remoteActive && !_playsElsewhere.value) cancelContinuation()
             _playsElsewhere.value = remoteActive
             if (media != null) repeatOnRead()
             val s = _state.value
@@ -1616,7 +1626,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             beforeAd != null && songBeforeAd != null && songBeforeAd.kind == ItemKind.TRACK &&
             s != null && s.item?.kind == ItemKind.TRACK && s.item?.uri != songBeforeAd.uri) {
             bridge.logger?.invoke("ad break over: repeat one, ${songBeforeAd.name} played again instead of ${s.item?.name}")
-            scope.launch {
+            transitionJob = scope.launch {
+                kotlinx.coroutines.yield()
+                if (!ownsEnd()) return@launch
                 runCatching { playAgain(beforeAd, origin = "repeat one after an ad") }
                     .onFailure { bridge.logger?.invoke("repeat one after the ad refused: ${it.message}") }
             }
@@ -1649,12 +1661,26 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 } else {
                     bridge.logger?.invoke("song picked before the ad not played: asked again")
                     // With the order it was picked in: a sorted list or a smart shuffle is not the list's own.
-                    scope.launch { runCatching { playAsked(pick.context, trackUri = pick.track, index = pick.index, positionMs = pick.positionMs, order = pick.order, origin = "pick asked again after the ad") } }
+                    transitionJob = scope.launch {
+                        kotlinx.coroutines.yield()
+                        if (!ownsEnd()) return@launch
+                        try {
+                            playAsked(pick.context, trackUri = pick.track, index = pick.index,
+                                positionMs = pick.positionMs, order = pick.order, origin = "pick asked again after the ad")
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) {
+                            if (endGeneration == playlistActionGeneration.get() && endFence.page == bridge.pagesGone)
+                                transitionNotice("selection was not confirmed")
+                        }
+                    }
                 }
             }
         }
         shufflePending?.takeIf { clock() - it.second < PICK_REPLAY_MS }?.let { (on, _) ->
-            if (adJustEnded && s?.shuffle != on) scope.launch { runCatching { setShuffle(on) } }
+            if (adJustEnded && s?.shuffle != on) scope.launch {
+                kotlinx.coroutines.yield()
+                if (ownsEnd() && shufflePending?.first == on) runCatching { setShuffle(on) }
+            }
         }
         // A paused successor is resumed only if the page, device and queue still agree.
         if (adJustEnded && pick == null && completedWindow.active() && s != null && s.isPaused && targetAtEnd != null &&
@@ -2032,6 +2058,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         disarmCrossfade()
         crossfadeTimer?.cancel(); crossfadeTimer = null
         fadeBack?.cancel(); fadeBack = null
+        resetTransition()
         _adPlaying.value = false; _stalled.value = false
         _state.value = null; _queue.value = null
         publish()
@@ -2044,6 +2071,10 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** True while the user is controlling another Spotify Connect device (e.g. PC): commands go to the page, not local AccountAudio. */
     @Volatile var remoteControl: Boolean = false
+        set(value) {
+            if (field != value) cancelContinuation()
+            field = value
+        }
 
     /** The native engine plays the account's songs now (not the page's element). */
     private fun engineHolds(): Boolean =
@@ -2647,6 +2678,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      */
     suspend fun setMirroring(on: Boolean) {
         if (mirroring == on) return
+        cancelContinuation()
         mirroring = on
         publish()
         if (bridge.ready.value) applyAudioQuality()
