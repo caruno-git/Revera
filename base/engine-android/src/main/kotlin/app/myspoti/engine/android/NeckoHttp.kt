@@ -150,8 +150,13 @@ class NeckoHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
         }
         val finalResponse = response ?: throw (lastError ?: IOException("Necko fetch failed"))
 
-        val bodyBytes = withContext(Dispatchers.IO) {
-            finalResponse.body?.use { it.readBytes() } ?: ByteArray(0)
+        // Own the stream before dispatching: cancellation may prevent the IO block
+        // from ever running. Closing outside withContext also covers that path.
+        val body = finalResponse.body
+        val bodyBytes = try {
+            withContext(Dispatchers.IO) { body?.readBytes() ?: ByteArray(0) }
+        } finally {
+            runCatching { body?.close() }
         }
         val lowerHeaders = LinkedHashMap<String, String>(finalResponse.headers.size)
         for ((k, v) in finalResponse.headers) {
