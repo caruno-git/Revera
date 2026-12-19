@@ -6,7 +6,7 @@ import android.util.Log
 import app.myspoti.engine.EngineEvent
 import app.myspoti.engine.NativeEngine
 import app.myspoti.engine.android.AndroidEnvironment
-import app.myspoti.engine.android.ChromiumHttp
+import app.myspoti.engine.android.NeckoHttp
 import app.myspoti.engine.android.Media3DrmPlayer
 import app.myspoti.engine.android.OkHttpWebSockets
 import kotlinx.coroutines.CoroutineScope
@@ -61,7 +61,7 @@ object WatchEngine : app.myspoti.spotify.sync.MirrorEngine {
         val app = context.applicationContext
         init(app)
         val link = PhoneLink(app)
-        val http = ChromiumHttp(app)
+        val http = NeckoHttp(app)
         val p = Media3DrmPlayer(app, http, log = { Log.d(TAG, "native: $it") }).also { player = it }
         val e = NativeEngine(http, link, OkHttpWebSockets(), p, AndroidEnvironment, link.config(), scope)
         // A pause the player made itself (the headphones gone, another sound) is told to the account.
