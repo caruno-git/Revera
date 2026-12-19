@@ -83,6 +83,10 @@
       if (key && key.description) byName[key.description] = key;
     }
     const get = name => {
+      if (!byName[name]) {
+        // PlayerSDK may be registered after the initial bridge handshake.
+        for (const key of registry._map.keys()) if (key?.description === name) byName[name] = key;
+      }
       if (!byName[name]) throw new Error(`service ${name} not found`);
       return registry.resolve(byName[name]);
     };
@@ -455,7 +459,12 @@
       };
     },
     'player.setAudioQuality': async a => {
-      const sdk = need().resolve('PlayerSDK');
+      let sdk;
+      try { sdk = need().resolve('PlayerSDK'); }
+      catch (e) {
+        if (e?.message === 'service PlayerSDK not found') throw new Error('no audio quality setting');
+        throw e;
+      }
       const harmony = sdk && sdk.harmony;
       // The page's own streamer first: the public entry refuses while Spotify Connect
       // calls another device the active one ("remote player"), yet this page plays.
