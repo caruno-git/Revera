@@ -1,13 +1,7 @@
 package com.music.spotui.connect
 
-import android.annotation.SuppressLint
 import android.content.Intent
-import android.graphics.Bitmap
 import android.os.Bundle
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -47,6 +41,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import app.myspoti.engine.R
 import app.myspoti.host.android.MyspotiRuntime
+import app.myspoti.host.android.GeckoBrowserView
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.tone
@@ -166,52 +161,18 @@ private fun ConsentPage(o: DesktopConsent.Open) {
         AndroidView(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             factory = { ctx -> consentView(ctx, o) { h -> host = h } },
-            onRelease = { it.stopLoading(); it.destroy() },
+            onRelease = { it.dispose() },
         )
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
-private fun consentView(ctx: android.content.Context, o: DesktopConsent.Open, onHost: (String) -> Unit): WebView {
-    // The active account's profile, before anything else: its cookies are the Web Player's, so the
-    // account is signed in already (the default profile is another account's once there are several).
-    val view = WebView(ctx)
-    MyspotiRuntime.host.useProfile(view)
-    view.settings.apply {
-        javaScriptEnabled = true
-        domStorageEnabled = true
-        allowFileAccess = false
-        allowContentAccess = false
-        setGeolocationEnabled(false)
-        // The same browser as the Web Player's page, for accounts.spotify.com.
-        userAgentString = MyspotiRuntime.host.userAgent
-    }
-    if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST))
-        androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(view.settings, emptySet())
-
-    /** The desktop redirect, reached by a redirect or a link: the page closes on it (nothing listens there). */
-    fun reached(url: String): Boolean {
-        if (CodeExchange.redirected(url) == null) return false
-        ConnectCode.log("consent: redirect reached")
-        DesktopConsent.finish(o, url)
-        return true
-    }
-
-    view.webViewClient = object : WebViewClient() {
-        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-            reached(request.url.toString()) || request.url.scheme != "https"
-
-        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-            if (reached(url)) { view.stopLoading(); return }
-            runCatching { java.net.URI(url).host }.getOrNull()?.let(onHost)
-        }
-
-        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-            if (!request.isForMainFrame || reached(request.url.toString())) return
-            ConnectCode.log("consent: page error ${request.url.host} ${error.errorCode}")
-            DesktopConsent.finish(o, null)
-        }
-    }
-    view.loadUrl(o.url)
-    return view
-}
+private fun consentView(ctx: android.content.Context, o: DesktopConsent.Open, onHost: (String) -> Unit): GeckoBrowserView =
+    GeckoBrowserView(ctx, MyspotiRuntime.host.geckoContextId,
+        onCallback = { url ->
+            if (DesktopConsent.open.value === o && CodeExchange.redirected(url) != null) {
+                DesktopConsent.finish(o, url); true
+            } else false
+        },
+        onLocation = { url -> runCatching { java.net.URI(url).host }.getOrNull()?.let(onHost) },
+        onFailure = { DesktopConsent.finish(o, null) },
+    ).also { it.load(o.url) }
