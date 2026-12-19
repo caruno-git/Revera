@@ -75,6 +75,7 @@ class GeckoBrowserView(
                 }
             }
             override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
+                if (!disposed) GeckoRuntimeHolder.diagnostic("error", "auxiliary load error code=${error.code}")
                 if (uri == null || !finishIfCallback(uri)) fail()
                 return null
             }
@@ -96,14 +97,15 @@ class GeckoBrowserView(
     }
     private fun rendererTerminated(dead: GeckoSession, reason: String) {
         if (disposed || dead !== session) return
-        AppLog.d("gecko: auxiliary renderer terminated reason=$reason")
+        GeckoRuntimeHolder.diagnostic("error", "auxiliary renderer terminated reason=$reason")
         val notify = !completed
         completed = true
+        // Release the dead view and unregister before notifying the owner. Never replay auth URLs.
         dispose()
         if (notify) notifyFailure()
     }
-
     fun load(url: String) {
+        if (!disposed) GeckoRuntimeHolder.diagnostic("detail", "auxiliary load requested")
         if (disposed || completed) return
         if (finishIfCallback(url)) return
         if (!GeckoScopePolicy.webUrl(url)) { fail(); return }

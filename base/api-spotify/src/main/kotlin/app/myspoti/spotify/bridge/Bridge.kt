@@ -10,8 +10,10 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -60,7 +62,14 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
             // A message the bridge did not write (another script, a future page) must never
             // end this collector: it runs on the main thread, where a throw kills the app.
             host.messages.collect { raw ->
-                runCatching { handle(raw) }.onFailure { logger?.invoke("page message dropped: ${it.message}") }
+                val generation = pagesGone
+                try {
+                    val message = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        json.parseToJsonElement(raw) as? JsonObject
+                    } ?: return@collect
+                    acceptMessage(generation, raw, message)
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { logger?.invoke("page message dropped: ${e.javaClass.simpleName}") }
             }
         }
     }
@@ -105,8 +114,29 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
         _events.tryEmit("licence" to msg)
     }
 
-    private fun handle(raw: String) {
-        val msg = runCatching { json.parseToJsonElement(raw) }.getOrNull() as? JsonObject ?: return
+    /** Native browser observation, already scoped to the active top-level session by its host. */
+    @Synchronized fun observeAudioLicence(status: Int) {
+        if (status !in 100..599) return
+        licenceNote(JsonObject(mapOf(
+            "url" to JsonPrimitive("/widevine-license/v1/audio/license"),
+            "status" to JsonPrimitive(status),
+        )))
+    }
+
+    @Volatile private var documentTagsRequired = false
+
+    @Synchronized private fun acceptMessage(receivedGeneration: Int, raw: String, msg: JsonObject) {
+        if (receivedGeneration != pagesGone) return
+        val type = (msg["type"] as? JsonPrimitive)?.contentOrNull
+        val tag = (msg["page"] as? JsonPrimitive)?.intOrNull
+        // The host relay's separate refusal reporter does not use this bridge's document tag.
+        // Keep its existing path unchanged; all messages sent by the player bridge carry a tag.
+        if (tag != null && tag != pagesGone) return
+        if (documentTagsRequired && type != "refused" && tag == null) return
+        handle(raw, msg)
+    }
+
+    private fun handle(raw: String, msg: JsonObject) {
         // Lenient reads: a field of an unexpected type counts as missing.
         fun field(name: String) = msg[name] as? JsonPrimitive
         val type = field("type")?.contentOrNull
@@ -127,7 +157,7 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
                 // Results are logged by call(); never write their values (tokens) here.
             } else if (type == "net" && !netWorthLogging(msg)) {
                 // A playback request that went through, or a licence answer (counted in the 402 summary).
-            } else if (type != "queue") log("page $type: " + raw.take(300))
+            } else if (type != "queue") log("page $type: " + LogMask.shown(raw, 300))
         }
         when (type) {
             "ready" -> { gone = false; _ready.value = true }
@@ -139,7 +169,7 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
             }
             "state" -> _events.tryEmit("state" to (msg["state"] ?: JsonNull))
             "queue" -> _events.tryEmit("queue" to (msg["queue"] ?: JsonNull))
-            // Spotify refused a playback command (HTTP 402/403 on Connect), see ControlRelay.
+            // Spotify refused a playback command (HTTP 402/403 on Connect).
             "refused" -> _events.tryEmit("refused" to msg)
             // The page's EME probe (see player-bridge.js): whether Widevine works in this WebView.
             "drm" -> _events.tryEmit("drm" to msg)
@@ -148,21 +178,28 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
     }
 
     /** Injects the bridge into the current page. Hosts call this after each page load. */
+    private val injectionLock = kotlinx.coroutines.sync.Mutex()
+
     suspend fun inject() {
-        // onPageFinished can fire twice for one page load (a redirect settling): a second
-        // injection into the SAME page must not announce "ready" again, or every ready
-        // collector (state refresh, web token, audio quality, volume) runs twice. The page
-        // re-announces only when the host is not ready (a page it thought it had lost).
-        // The page's generation goes in with it: a call made for a page that went away is refused
-        // by the next one (see [call]) instead of running there.
-        host.evaluate("window.__mspPage = $pagesGone; window.__mspReannounce = ${!_ready.value}; ${BridgeScript.source}")
+        val generation = pagesGone
+        injectionLock.withLock {
+            if (generation != pagesGone) return@withLock
+            documentTagsRequired = true
+            // onPageFinished can fire twice for one page load (a redirect settling): a second
+            // injection into the SAME page must not announce "ready" again, or every ready
+            // collector (state refresh, web token, audio quality, volume) runs twice. The page
+            // re-announces only when the host is not ready (a page it thought it had lost).
+            // The page's generation goes in with it: a call made for a page that went away is refused
+            // by the next one (see [call]) instead of running there.
+            host.evaluate("window.__mspPage = $generation; window.__mspReannounce = ${!_ready.value}; ${BridgeScript.source}")
+        }
     }
 
     /**
      * The page is going away (a reload or a new load started): not ready until the bridge is
      * injected again, and the calls still waiting fail now instead of each timing out.
      */
-    fun pageGone() {
+    @Synchronized fun pageGone() {
         pagesGone++
         gone = true
         PageDevice.pageGone()
@@ -181,7 +218,23 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
      * True when the page answers a trivial call within [timeoutMs]. `bridge.version` is
      * synchronous in the page: no answer means the page itself is frozen, not the player busy.
      */
-    suspend fun ping(timeoutMs: Long = 3_000): Boolean = runCatching { call("bridge.version", timeoutMs = timeoutMs) }.isSuccess
+    suspend fun ping(timeoutMs: Long = 3_000): Boolean = try {
+        // Only an account-independent, read-only probe may cross a page generation here.
+        // A mutation or a user/account-specific read must remain bound to its original page.
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            val page = pagesGone
+            try {
+                call("bridge.version", timeoutMs = timeoutMs)
+            } catch (e: BridgeException) {
+                if (page == pagesGone && !gone) throw e
+                ready.first { it }
+                call("bridge.version", timeoutMs = timeoutMs)
+            }
+            true
+        } ?: false
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) { false }
 
     /**
      * Calls [method] in the page. [quiet]: a poll made every few seconds, only its failures are
@@ -225,6 +278,7 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
                         try { waiter.await() } finally { sent.cancel() }
                     }
                 } ?: throw BridgeException("timeout after $timeoutMs ms: $method")
+                if (gone || pagesGone != page || (expectedPage != null && !_ready.value)) throw BridgeException("page reloaded")
                 result.also {
                     if (quiet || !verbose) return@also
                     val shown = if (method == "token.get") "(token hidden)" else LogMask.shown(it.toString())

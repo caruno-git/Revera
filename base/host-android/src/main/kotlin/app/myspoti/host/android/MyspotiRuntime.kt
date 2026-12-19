@@ -14,8 +14,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import java.util.Locale
 
 /**
- * The app's single Spotify session: one WebView host and one [SpotifyApi] for the process.
- * Created on the main thread (WebView requirement), usually from Application.onCreate.
+ * The app's single Spotify session: one GeckoView host and one [SpotifyApi] for the process.
+ * Created on the main thread (GeckoView requirement), usually from Application.onCreate.
  */
 object MyspotiRuntime {
     lateinit var host: WebPlayerHost
@@ -70,19 +70,36 @@ object MyspotiRuntime {
      */
     fun start(context: Context, loadPage: Boolean = true, held: Boolean = false) {
         if (isStarted) return
+        val startupAt = android.os.SystemClock.elapsedRealtime()
+        fun startupStage(stage: String) = AppLog.d("startup $stage: ${android.os.SystemClock.elapsedRealtime() - startupAt} ms")
         appContext = context.applicationContext
         val updater = app.myspoti.spotify.gql.GqlOpsUpdater(apiHttp, java.io.File(context.filesDir, "spotify/gql-ops.json"))
         host = WebPlayerHost(context)
         AudioModeWatch.install(context.applicationContext)
         spotify = SpotifyApi(host, scope, http = apiHttp, language = Locale.getDefault().language, ops = updater.load(), deviceId = clientDeviceId(context, host.accounts.list.value.active), userAgent = host.userAgent,
             tokenStore = clientTokens(context))
+        host.onAudioLicenceStatus = { status -> spotify.bridge.observeAudioLicence(status) }
         spotify.bridge.logger = { line -> AppLog.d(line) }
         // Each call to the page and its answer (up to a few thousand characters): dev builds only.
         spotify.bridge.verbose = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         pageHeld = held
         spotify.bridge.onCallUnready = { loadOnDemand() }
-        host.onPageLoaded = { scope.launch { spotify.onPageLoaded() } }
-        host.onPageStarting = { spotify.onPageStarting() }
+        var navigationStartedAt: Long? = null
+        var navigationNumber = 0L
+        host.onPageLoaded = {
+            val elapsed = navigationStartedAt?.let { android.os.SystemClock.elapsedRealtime() - it }
+            AppLog.d("navigation #$navigationNumber page loaded: ${elapsed?.let { "$it ms" } ?: "start not observed"}")
+            navigationStartedAt = null
+            scope.launch { spotify.onPageLoaded() }
+        }
+        host.onPageStarting = {
+            navigationNumber++
+            navigationStartedAt = android.os.SystemClock.elapsedRealtime()
+            AppLog.d("navigation #$navigationNumber page starting")
+            spotify.onPageStarting()
+        }
+        startupStage("runtime configured")
+        scope.launch { spotify.ready.first { it }; startupStage("first bridge ready") }
         spotify.player.reloadHost = { host.reload() }
         spotify.player.recoverFrozenHost = { host.recoverFrozenPage() }
         // Repairs wait while Spotify limits playback, and while a Spotify sign-in page is open:
@@ -91,8 +108,7 @@ object MyspotiRuntime {
         // And while the phone is offline (airplane mode): a stalled song got a seek, a skip, then
         // a reload whose page could not load, so the music on screen was thrown away for nothing.
         // Downloads and extension audio play outside the page and never ask this.
-        // Chromium runs the page at full speed only while it is of use; else it throttles it as
-        // a background tab (see WebPlayerHost.setUseful). A command wakes it on its own.
+        // Keep the Gecko player session active while needed; unload remains the explicit data-saver boundary.
         scope.launch {
             kotlinx.coroutines.flow.combine(spotify.ready, spotify.player.state, spotify.player.adPlaying, spotify.player.playsElsewhere, host.loginRequired) { ready, s, ad, elsewhere, login ->
                 // The native engine playing the account's songs: the page is their remote only, idle
@@ -101,7 +117,7 @@ object MyspotiRuntime {
                 !ready || login || ad || elsewhere || (s != null && !s.isPaused && !engine)
             }.distinctUntilChanged().collect { host.setUseful(it) }
         }
-        spotify.player.recoveryHeld = { host.licenseLimited() || host.loginRequired.value || !host.online.value }
+        spotify.player.recoveryHeld = { host.licenseLimited() || host.loginRequired.value || !host.online.value || PhoneCall.busy }
         spotify.player.playbackHeld = { host.licenseLimited() }
         // Spotify limiting this client: stop asking (a paused player requests no licence).
         scope.launch {
@@ -152,12 +168,14 @@ object MyspotiRuntime {
                         planAskedAt = now
                         // The account asked about: a switch while the answer comes leaves the next one's plan unknown.
                         val profile = host.profile
+                        val epoch = host.geckoSessionGeneration
                         runCatching {
                             val answer = spotify.raw.gql("accountAttributes", kotlinx.serialization.json.buildJsonObject { })
                             val a = ((answer as kotlinx.serialization.json.JsonObject)["data"] as kotlinx.serialization.json.JsonObject)
                                 .let { (it["me"] as kotlinx.serialization.json.JsonObject)["account"] as kotlinx.serialization.json.JsonObject }
                             val attrs = a["attributes"] as? kotlinx.serialization.json.JsonObject
                             fun v(o: kotlinx.serialization.json.JsonObject?, k: String) = (o?.get(k) as? kotlinx.serialization.json.JsonPrimitive)?.content
+                            if (host.profile != profile || host.geckoSessionGeneration != epoch || host.accounts.list.value.active != profile) return@runCatching
                             val plan = AccountPlan.fromAnswer(answer)
                             host.accounts.update { it.plan(profile, plan) }
                             if (host.profile == profile) AccountPlan.set(plan)
@@ -180,7 +198,9 @@ object MyspotiRuntime {
                     AccountPlan.set(null)
                 }
                 val line = "status ready=${spotify.ready.value} session=$session " +
-                    "track=${s?.item?.name} paused=${s?.isPaused} buffering=${s?.isBuffering} url=${host.url.value.take(60)}"
+                    "track=${s?.item?.name} paused=${s?.isPaused} buffering=${s?.isBuffering} " +
+                    "pageDeviceJoined=${app.myspoti.spotify.bridge.PageDevice.joined.value} " +
+                    "registrationRejected=${app.myspoti.spotify.bridge.PageDevice.registrationRejected.value} url=${host.url.value.take(60)}"
                 if (line != last) {
                     last = line
                     AppLog.d(line)
@@ -206,7 +226,14 @@ object MyspotiRuntime {
      * True when the Web Player holds a signed-in user's token (not an anonymous one), and never
      * while a Spotify sign-in page is open: whatever a token says, the user is mid sign-in.
      */
-    suspend fun isSignedIn(): Boolean = !host.loginRequired.value && spotify.isSignedIn()
+    suspend fun isSignedIn(): Boolean {
+        if (host.loginRequired.value) return false
+        val page = spotify.bridge.pagesGone
+        val signedIn = spotify.isSignedIn()
+        if (host.loginRequired.value || page != spotify.bridge.pagesGone || !spotify.ready.value)
+            throw app.myspoti.spotify.bridge.BridgeException("session check: page changed")
+        return signedIn
+    }
 
     /**
      * Waits for a signed-in session (a non-anonymous token) up to [timeoutMs]. The login flow is
@@ -214,12 +241,18 @@ object MyspotiRuntime {
      * it for ever is what left the spinner running (see MainActivity.watchLoginReturn).
      */
     suspend fun awaitSignedIn(timeoutMs: Long): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (runCatching { isSignedIn() }.getOrDefault(false)) return true
-            kotlinx.coroutines.delay(500)
-        }
-        return runCatching { isSignedIn() }.getOrDefault(false)
+        return kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            while (true) {
+                if (host.loginRequired.value) return@withTimeoutOrNull false
+                val signedIn = try { isSignedIn() }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { false }
+                if (signedIn) return@withTimeoutOrNull true
+                kotlinx.coroutines.delay(500)
+            }
+            @Suppress("UNREACHABLE_CODE")
+            false
+        } ?: false
     }
 
     /** When the account's plan was last asked for (AccountPlan), so a failed or unknown answer is asked again later; 0: at once. */

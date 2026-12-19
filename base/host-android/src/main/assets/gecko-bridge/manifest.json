@@ -12,7 +12,6 @@
     "nativeMessaging",
     "nativeMessagingFromContent",
     "geckoViewAddons",
-    "cookies",
     "webRequest",
     "webRequestBlocking",
     "https://*.spotify.com/*",

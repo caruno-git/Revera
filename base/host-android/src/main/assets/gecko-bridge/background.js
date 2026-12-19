@@ -19,10 +19,6 @@ if (browser.webRequest && browser.webRequest.onBeforeSendHeaders) {
 // 1. Strips Spotify CSP on main/sub frames ONLY (zero overhead on scripts/styles/API).
 // 2. Patches Access-Control-Allow-Headers on CORS preflight OPTIONS responses for
 //    *.spotify.com, *.spotifycdn.com, and *.scdn.co to allow 'user-agent'.
-// 3. Seeds migrated Spotify cookies via browser.cookies.set on first GeckoView boot.
-
-let nativePort = null;
-let reconnectTimer = null;
 
 if (browser.webRequest && browser.webRequest.onHeadersReceived) {
   // Listener 1: strip CSP only on HTML documents (1-2 requests per load).
@@ -70,73 +66,24 @@ if (browser.webRequest && browser.webRequest.onHeadersReceived) {
     },
     ["blocking", "responseHeaders"]
   );
-  // Listener 3: drop non-essential visual/beacon assets inside the hidden open.spotify.com
-  // player tab only (never touches accounts.spotify.com login or NeckoHttp tabId=-1 requests).
-  if (browser.webRequest.onBeforeRequest) {
-    browser.webRequest.onBeforeRequest.addListener(
-      (details) => {
-        if (details.tabId < 0) return {};
-        const doc = details.documentUrl || details.originUrl || "";
-        if (!doc.startsWith("https://open.spotify.com/")) return {};
-        return { cancel: true };
-      },
-      {
-        urls: ["https://*.scdn.co/*", "https://*.spotifycdn.com/*", "https://*.spotify.com/*"],
-        types: ["image", "font", "beacon"]
-      },
-      ["blocking"]
-    );
-  }
 }
 
-async function seedCookies(cookies) {
-  if (!browser.cookies || !Array.isArray(cookies) || cookies.length === 0) {
-    if (nativePort) try { nativePort.postMessage({ type: "cookies_seeded", count: 0 }); } catch (_) {}
-    return;
-  }
-  let count = 0;
-  const expirationDate = Math.floor(Date.now() / 1000) + 365 * 24 * 3600;
-  for (const c of cookies) {
-    if (!c || !c.name || !c.value) continue;
+
+// Observe only completed audio-licence HTTP status. No header, body, URL query or cookie is forwarded.
+if (browser.webRequest && browser.webRequest.onCompleted) {
+  browser.webRequest.onCompleted.addListener((d) => {
+    if (d.tabId < 0 || !d.documentUrl || d.frameId !== 0) return;
     try {
-      await browser.cookies.set({
-        url: c.url || "https://open.spotify.com/",
-        name: String(c.name),
-        value: String(c.value),
-        domain: c.domain || ".spotify.com",
-        path: c.path || "/",
-        secure: true,
-        httpOnly: c.name === "sp_dc" || c.name === "sp_key",
-        sameSite: "no_restriction",
-        expirationDate,
-      });
-      count++;
+      const url = new URL(d.url);
+      const page = new URL(d.documentUrl);
+      if (page.origin !== "https://open.spotify.com" || url.protocol !== "https:" ||
+          !(url.hostname === "spotify.com" || url.hostname.endsWith(".spotify.com")) ||
+          url.pathname !== "/widevine-license/v1/audio/license" ||
+          !Number.isInteger(d.statusCode) || d.statusCode < 100 || d.statusCode > 599) return;
+      browser.tabs.sendMessage(d.tabId, {
+        type: "revera_audio_licence_status", status: d.statusCode,
+        page: page.href, at: d.timeStamp
+      }, { frameId: 0 }).catch(() => {});
     } catch (_) {}
-  }
-  if (nativePort) try { nativePort.postMessage({ type: "cookies_seeded", count }); } catch (_) {}
+  }, { urls: ["https://*.spotify.com/widevine-license/v1/audio/license*"] });
 }
-
-function connectNative() {
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-  }
-  try {
-    const port = browser.runtime.connectNative("revera_bridge");
-    nativePort = port;
-    port.onMessage.addListener((msg) => {
-      if (msg && msg.type === "seed_cookies") {
-        seedCookies(msg.cookies);
-      }
-    });
-    port.onDisconnect.addListener(() => {
-      if (nativePort === port) nativePort = null;
-      reconnectTimer = setTimeout(connectNative, 500);
-    });
-  } catch (_) {
-    nativePort = null;
-    reconnectTimer = setTimeout(connectNative, 500);
-  }
-}
-
-connectNative();
