@@ -1,6 +1,5 @@
 // Android side of the native playback engine (:engine): the platform seams on Android and Wear OS.
-// Http over Chromium's stack (the platform's HttpEngine on Android 14+, Cronet from Play services
-// before), the dealer WebSocket over OkHttp, and a Widevine DrmPlayer on Media3 ExoPlayer.
+// HTTP over Necko, native WebSockets over OkHttp, and a Widevine DrmPlayer on Media3 ExoPlayer.
 // Nothing here knows the WebView, the phone UI or :host-android, so a Wear OS app can use it as is;
 // tokens come from whoever builds the engine (TokenSource). See docs/api/NATIVE-PLAYBACK.md.
 plugins {
@@ -30,7 +29,6 @@ dependencies {
     // come with it. No DASH, HLS or Cronet data source: the CDN is read by SegmentDataSource.
     implementation(libs.media3.exoplayer)
     implementation(libs.okhttp)
-    implementation(libs.play.services.cronet)
     api(libs.geckoview)
     implementation(libs.coroutines.core)
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")

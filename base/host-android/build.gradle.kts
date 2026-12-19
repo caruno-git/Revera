@@ -1,4 +1,4 @@
-// Android host: runs the Web Player in a WebView and exposes it as a MyspotiApi, plus the
+// Android host: runs the Spotify Web Player in GeckoView and exposes it as a MyspotiApi, plus the
 // playback service (media session, notification, Android Auto browsing).
 plugins {
     alias(libs.plugins.android.library)
@@ -31,7 +31,6 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.okhttp.brotli)
     implementation(libs.okhttp.zstd)
-    implementation(libs.play.services.cronet)
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 
     testImplementation("junit:junit:4.13.2")
