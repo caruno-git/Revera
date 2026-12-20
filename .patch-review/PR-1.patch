@@ -1,0 +1,49 @@
+diff --git a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/Mappers.kt b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/Mappers.kt
+index f676b6f52718bc0d56c7ee937fe668a0802b0ba6..ed13be173e479560559a3c88ecd80c65bbe9457b 100644
+--- a/base/api-spotify/src/main/kotlin/app/myspoti/spotify/Mappers.kt
++++ b/base/api-spotify/src/main/kotlin/app/myspoti/spotify/Mappers.kt
+@@ -194,7 +194,7 @@ internal fun playerState(s: JsonElement?): PlayerState? {
+ }
+ 
+ internal fun queue(q: JsonElement?): Queue? {
+-    if (q == null) return null
++    if (q !is kotlinx.serialization.json.JsonObject) return null
+     return Queue(
+         current = nowPlaying(q.obj("current")),
+         queued = q.list("queued").mapNotNull(::nowPlaying),
+diff --git a/base/api-spotify/src/main/resources/bridge/player-bridge.js b/base/api-spotify/src/main/resources/bridge/player-bridge.js
+index 1e7e5b8e1fae570480404b765329c85f60861632..62c7f59266f108fcff01d7124d2fb7d971eac5f5 100644
+--- a/base/api-spotify/src/main/resources/bridge/player-bridge.js
++++ b/base/api-spotify/src/main/resources/bridge/player-bridge.js
+@@ -347,11 +347,21 @@
+     return services;
+   };
+ 
++  // Standalone players can expose getQueue but reject it. Unknown is not an empty queue.
++  const readQueueSafely = player => {
++    if (typeof player?.getQueue !== 'function') return null;
++    try { return mapQueue(player.getQueue()); }
++    catch (e) {
++      if (/not supported/i.test(String(e?.message || e))) return null;
++      throw e;
++    }
++  };
++
+   const commands = {
+     'bridge.version': () => VERSION,
+ 
+     'player.state': () => mapState(need().player.getState()),
+-    'player.queue': () => mapQueue(need().player.getQueue()),
++    'player.queue': () => readQueueSafely(need().player),
+     // {contextUri, trackUri?, trackUid?, index?, positionMs?}
+     'player.play': a => {
+       const skipTo = {};
+@@ -647,7 +657,7 @@
+   };
+ 
+   const pushQueue = () => {
+-    if (services) post({ type: 'queue', queue: mapQueue(services.player.getQueue()) });
++    if (services) { const queue = readQueueSafely(services.player); if (queue != null) post({ type: 'queue', queue }); }
+   };
+ 
+   const attach = () => {
