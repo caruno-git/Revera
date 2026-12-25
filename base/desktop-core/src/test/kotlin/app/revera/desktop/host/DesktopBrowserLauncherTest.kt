@@ -31,11 +31,15 @@ class DesktopBrowserLauncherTest {
     )
 
     @Test
-    fun `builds headless Chromium launch arguments with isolated profile and required flags`(
+    fun `builds headless Chromium launch arguments on non-native platforms with isolated profile`(
         @TempDir tempDir: File,
     ) {
         val profileDir = File(tempDir, "spotify")
-        val launcher = DesktopBrowserLauncher(OkHttpClient(), RecordingDesktopLogger())
+        val launcher = DesktopBrowserLauncher(
+            httpClient = OkHttpClient(),
+            logger = RecordingDesktopLogger(),
+            nativeWindowHidingSupported = { false },
+        )
         val config = BrowserLaunchConfig(
             browser = testBrowser,
             profileDir = profileDir,
@@ -54,18 +58,49 @@ class DesktopBrowserLauncherTest {
         assertTrue("--autoplay-policy=no-user-gesture-required" in cmd)
         assertTrue("--disable-backgrounding-occluded-windows" in cmd)
         assertTrue("--disable-renderer-backgrounding" in cmd)
+        assertTrue("--disable-blink-features=AutomationControlled" in cmd)
         assertTrue("--headless=new" in cmd)
-        assertTrue("--mute-audio=false" in cmd)
+        assertFalse(cmd.any { it.startsWith("--mute-audio") })
         assertTrue("https://open.spotify.com/" in cmd)
         assertFalse(cmd.any { it.startsWith("--app=") })
     }
 
     @Test
-    fun `builds interactive Chromium launch arguments with app window and default dimensions`(
+    fun `builds native hidden background Chrome command without headless flag when native hiding is available`(
+        @TempDir tempDir: File,
+    ) {
+        val profileDir = File(tempDir, "spotify-win")
+        val launcher = DesktopBrowserLauncher(
+            httpClient = OkHttpClient(),
+            logger = RecordingDesktopLogger(),
+            nativeWindowHidingSupported = { true },
+        )
+        val config = BrowserLaunchConfig(
+            browser = testBrowser,
+            profileDir = profileDir,
+            startUrl = "https://open.spotify.com/",
+            headless = true,
+        )
+
+        val cmd = launcher.buildCommand(config, port = 43211)
+
+        assertFalse("--headless=new" in cmd)
+        assertTrue("--window-position=-32000,-32000" in cmd)
+        assertTrue("--window-size=1100,760" in cmd)
+        assertFalse(cmd.any { it.startsWith("--mute-audio") })
+        assertTrue("https://open.spotify.com/" in cmd)
+    }
+
+    @Test
+    fun `builds interactive Chromium launch arguments as a full browser window instead of stripped app mode`(
         @TempDir tempDir: File,
     ) {
         val profileDir = File(tempDir, "ytmusic")
-        val launcher = DesktopBrowserLauncher(OkHttpClient(), RecordingDesktopLogger())
+        val launcher = DesktopBrowserLauncher(
+            httpClient = OkHttpClient(),
+            logger = RecordingDesktopLogger(),
+            nativeWindowHidingSupported = { true },
+        )
         val config = BrowserLaunchConfig(
             browser = testBrowser,
             profileDir = profileDir,
@@ -75,7 +110,8 @@ class DesktopBrowserLauncherTest {
 
         val cmd = launcher.buildCommand(config, port = 51234)
 
-        assertTrue("--app=https://music.youtube.com/" in cmd)
+        assertFalse(cmd.any { it.startsWith("--app=") })
+        assertTrue("https://music.youtube.com/" in cmd)
         assertTrue("--window-size=1100,760" in cmd)
         assertFalse("--headless=new" in cmd)
     }

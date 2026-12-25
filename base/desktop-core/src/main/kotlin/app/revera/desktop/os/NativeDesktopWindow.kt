@@ -15,6 +15,14 @@ object NativeDesktopWindow {
         darkMode: Boolean,
     ): Boolean
 
+    private external fun setProcessWindowsVisibleNative(
+        pid: Long,
+        visible: Boolean,
+    ): Boolean
+
+    val supportsNativeWindowHiding: Boolean
+        get() = isWindows && NativeDesktopDecoder.isAvailable
+
     fun rgbToBgr(rgb: Int): Int {
         val r = (rgb ushr 16) and 0xFF
         val g = (rgb ushr 8) and 0xFF
@@ -38,6 +46,17 @@ object NativeDesktopWindow {
                 textBgr = rgbToBgr(textRgb),
                 darkMode = darkMode,
             )
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
+    }
+
+    fun setProcessWindowsVisible(pid: Long, visible: Boolean): Boolean {
+        if (pid <= 0L || !isWindows || !NativeDesktopDecoder.isAvailable) {
+            return false
+        }
+        return try {
+            setProcessWindowsVisibleNative(pid = pid, visible = visible)
         } catch (_: UnsatisfiedLinkError) {
             false
         }

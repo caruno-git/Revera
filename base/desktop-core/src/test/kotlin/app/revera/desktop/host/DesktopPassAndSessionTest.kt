@@ -430,6 +430,7 @@ class DesktopPassAndSessionTest {
                     if (launchIndex.incrementAndGet() == 1) interactiveHandle else headlessHandle
                 },
                 orphanCleaner = {},
+                nativeWindowHidingSupported = { false },
             )
             val manager = createTestSessionManager(
                 paths = paths,

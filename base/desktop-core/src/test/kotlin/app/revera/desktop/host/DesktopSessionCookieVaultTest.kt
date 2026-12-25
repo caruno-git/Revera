@@ -8,12 +8,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
 class DesktopSessionCookieVaultTest {
@@ -94,6 +98,91 @@ class DesktopSessionCookieVaultTest {
                 assertTrue(applyAttempted.get())
                 assertTrue(result is DesktopAuthState.AwaitingLogin)
                 assertTrue(handle.isAlive)
+            } finally {
+                manager.close()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `native window hiding keeps single browser for interactive login without launching a second Chrome`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val paths = createTestPaths(tempDir)
+        val logger = RecordingDesktopLogger()
+        val settings = InMemorySettingsStore()
+        val cookieVault = DesktopSessionCookieVault(paths, logger)
+        val discovery = BrowserDiscovery(
+            FakeBrowserEnvironment(
+                osName = "Windows 11",
+                envVars = mapOf("PROGRAMFILES" to "C:\\Program Files"),
+                executablePaths = setOf("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"),
+            ),
+        )
+        val httpClient = createTestHttpClient()
+        val singleHandle = FakeBrowserProcessHandle(aliveInitially = true, pid = 4242L)
+        val launchedCommands = CopyOnWriteArrayList<List<String>>()
+        val visibilityCalls = CopyOnWriteArrayList<Pair<Long, Boolean>>()
+        val profile = DesktopAuthState.Connected(
+            mode = DesktopAccountMode.SPOTIFY,
+            accountName = "Komarov",
+            accountHandle = "komarov",
+            isPremium = true,
+        )
+        val session = FakeSpotifyCdpSession(scope = scope, connectedProfile = profile)
+
+        ReadyCdpServer().use { cdpServer ->
+            val launcher = DesktopBrowserLauncher(
+                httpClient = httpClient,
+                logger = logger,
+                portAllocator = { cdpServer.port },
+                processStarter = { cmd ->
+                    launchedCommands += cmd
+                    singleHandle
+                },
+                orphanCleaner = {},
+                nativeWindowHidingSupported = { true },
+                windowVisibilityController = { pid, visible ->
+                    visibilityCalls += pid to visible
+                    true
+                },
+            )
+            val manager = createTestSessionManager(
+                paths = paths,
+                settingsStore = settings,
+                logger = logger,
+                scope = scope,
+                httpClient = httpClient,
+                browserDiscovery = discovery,
+                browserLauncher = launcher,
+                cdpConnector = FakeDesktopCdpConnector(spotifyFactory = { session }),
+                cookieVault = cookieVault,
+            )
+            try {
+                val awaiting = manager.signInSpotify(interactive = true)
+                assertTrue(awaiting is DesktopAuthState.AwaitingLogin)
+                assertEquals(1, launchedCommands.size)
+                assertTrue(SPOTIFY_LOGIN_URL in launchedCommands[0])
+                assertFalse(launchedCommands[0].any { it.startsWith("--app=") })
+                assertEquals(0, session.reloadCount.get())
+
+                session.completeInteractiveLogin(listOf(PassCookie("sp_dc", "single-browser-sp-dc")))
+
+                val deadline = System.currentTimeMillis() + 5_000L
+                while (
+                    (manager.state.value !is DesktopAuthState.Connected || visibilityCalls.isEmpty()) &&
+                    System.currentTimeMillis() < deadline
+                ) {
+                    delay(20L)
+                }
+
+                assertEquals(1, launchedCommands.size)
+                assertTrue(singleHandle.isAlive)
+                assertSame(session.api, manager.spotifyApi.value)
+                assertEquals(listOf(4242L to false), visibilityCalls)
+                assertEquals(listOf("sp_dc"), cookieVault.loadSpotifyCookies().map { it.name })
             } finally {
                 manager.close()
                 scope.cancel()

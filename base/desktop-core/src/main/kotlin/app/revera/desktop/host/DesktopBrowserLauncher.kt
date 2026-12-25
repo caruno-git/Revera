@@ -3,6 +3,7 @@ package app.revera.desktop.host
 
 import app.revera.desktop.contracts.DesktopBrowserInfo
 import app.revera.desktop.contracts.DesktopLogger
+import app.revera.desktop.os.NativeDesktopWindow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -47,6 +48,8 @@ data class BrowserLaunchConfig(
 interface BrowserProcessHandle {
     val isAlive: Boolean
     val exitCode: Int?
+    val pid: Long?
+        get() = null
 
     fun terminate(graceMs: Long = DEFAULT_GRACE_MS)
 
@@ -63,6 +66,9 @@ class JvmBrowserProcessHandle(
 
     override val exitCode: Int?
         get() = if (process.isAlive) null else process.exitValue()
+
+    override val pid: Long
+        get() = process.pid()
 
     override fun terminate(graceMs: Long) {
         if (!process.isAlive) return
@@ -98,6 +104,8 @@ class LaunchedBrowser(
     val headless: Boolean,
     private val process: BrowserProcessHandle,
     private val logger: DesktopLogger,
+    val usesNativeHiddenWindow: Boolean = false,
+    private val windowVisibilityController: (Long, Boolean) -> Boolean = NativeDesktopWindow::setProcessWindowsVisible,
 ) : Closeable {
     private val stopped = AtomicBoolean(false)
 
@@ -106,6 +114,40 @@ class LaunchedBrowser(
 
     val exitCode: Int?
         get() = process.exitCode
+
+    val pid: Long?
+        get() = process.pid
+
+    suspend fun hideWindow(): Boolean {
+        val processId = process.pid ?: return false
+        return withContext(Dispatchers.IO) {
+            var hidden = false
+            for (attempt in 0 until HIDE_RETRY_ATTEMPTS) {
+                if (windowVisibilityController(processId, false)) {
+                    hidden = true
+                    break
+                }
+                if (attempt + 1 < HIDE_RETRY_ATTEMPTS) {
+                    delay(HIDE_RETRY_DELAY_MS)
+                }
+            }
+            if (hidden) {
+                logger.debug(TAG, "Hid ${browser.name} window in place (pid=$processId)")
+            }
+            hidden
+        }
+    }
+
+    suspend fun showWindow(): Boolean {
+        val processId = process.pid ?: return false
+        return withContext(Dispatchers.IO) {
+            val shown = windowVisibilityController(processId, true)
+            if (shown) {
+                logger.debug(TAG, "Showed ${browser.name} window (pid=$processId)")
+            }
+            shown
+        }
+    }
 
     suspend fun stop() {
         if (!stopped.compareAndSet(false, true)) return
@@ -123,6 +165,8 @@ class LaunchedBrowser(
 
     companion object {
         private const val TAG = "BrowserLauncher"
+        private const val HIDE_RETRY_ATTEMPTS = 6
+        private const val HIDE_RETRY_DELAY_MS = 100L
     }
 }
 
@@ -134,9 +178,12 @@ class DesktopBrowserLauncher(
     private val clock: () -> Long = System::currentTimeMillis,
     private val orphanCleaner: (File) -> Unit = ::cleanupOrphanedProfileProcesses,
     private val profileLockRetryDelayMs: Long = DEFAULT_PROFILE_LOCK_RETRY_DELAY_MS,
+    private val nativeWindowHidingSupported: () -> Boolean = { NativeDesktopWindow.supportsNativeWindowHiding },
+    private val windowVisibilityController: (Long, Boolean) -> Boolean = NativeDesktopWindow::setProcessWindowsVisible,
 ) {
     fun buildCommand(config: BrowserLaunchConfig, port: Int): List<String> {
-        val args = ArrayList<String>(14)
+        val nativeBackgroundWindow = nativeWindowHidingSupported()
+        val args = ArrayList<String>(16)
         args += config.browser.executablePath
         args += "--user-data-dir=${config.profileDir.absolutePath}"
         args += "--remote-debugging-port=$port"
@@ -146,15 +193,19 @@ class DesktopBrowserLauncher(
         args += "--autoplay-policy=no-user-gesture-required"
         args += "--disable-backgrounding-occluded-windows"
         args += "--disable-renderer-backgrounding"
-        if (config.headless) {
+        args += "--disable-blink-features=AutomationControlled"
+        // Never pass --mute-audio=false: Chromium checks HasSwitch("mute-audio") as a boolean
+        // flag and mutes all audio output whenever the switch name is present.
+        if (config.headless && !nativeBackgroundWindow) {
             args += "--headless=new"
-            args += "--mute-audio=false"
-            if (config.startUrl.isNotBlank()) {
-                args += config.startUrl
-            }
-        } else {
-            args += "--app=${config.startUrl}"
+        } else if (config.headless) {
+            args += "--window-position=-32000,-32000"
             args += "--window-size=${config.windowWidth},${config.windowHeight}"
+        } else {
+            args += "--window-size=${config.windowWidth},${config.windowHeight}"
+        }
+        if (config.startUrl.isNotBlank()) {
+            args += config.startUrl
         }
         return args
     }
@@ -191,7 +242,8 @@ class DesktopBrowserLauncher(
                     timeoutMs = config.readyTimeoutMs,
                     pollIntervalMs = config.pollIntervalMs,
                 )
-                return LaunchedBrowser(
+                val usesNativeHidden = nativeWindowHidingSupported()
+                val launched = LaunchedBrowser(
                     browser = config.browser,
                     profileDir = config.profileDir,
                     debuggingPort = port,
@@ -199,7 +251,13 @@ class DesktopBrowserLauncher(
                     headless = config.headless,
                     process = handle,
                     logger = logger,
+                    usesNativeHiddenWindow = usesNativeHidden,
+                    windowVisibilityController = windowVisibilityController,
                 )
+                if (config.headless && usesNativeHidden) {
+                    launched.hideWindow()
+                }
+                return launched
             } catch (e: CancellationException) {
                 withContext(NonCancellable + Dispatchers.IO) {
                     handle.terminate()

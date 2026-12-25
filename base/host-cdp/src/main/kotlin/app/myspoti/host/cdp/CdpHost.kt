@@ -120,6 +120,10 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         return seen.entries.map { it.key to it.value }
     }
 
+    suspend fun navigate(url: String) {
+        send("Page.navigate", buildJsonObject { put("url", url) })
+    }
+
     suspend fun reload() {
         send("Page.reload", EMPTY_OBJECT)
     }
@@ -240,18 +244,36 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             return true
         }
 
+        /**
+         * Selects the existing Spotify or blank page target to reuse so login and playback stay in
+         * one single browser tab instead of spawning duplicate tabs.
+         */
+        fun selectTargetPage(targets: List<JsonObject>): JsonObject? {
+            val pages = targets.filter { it["type"]?.jsonPrimitive?.contentOrNull == "page" }
+            return pages.firstOrNull { target ->
+                val url = target["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                url.startsWith("https://open.spotify.com")
+            } ?: pages.firstOrNull { target ->
+                val url = target["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                url.startsWith("https://accounts.spotify.com")
+            } ?: pages.firstOrNull { target ->
+                val url = target["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                url.isBlank() || url == "about:blank" || url.startsWith("chrome://newtab")
+            }
+        }
+
         /** Attaches to the Web Player tab of the Chrome listening on [cdpUrl]. */
         suspend fun connect(cdpUrl: String = "http://localhost:9222", http: OkHttpClient = defaultHttp): CdpHost {
             val targets = withContext(Dispatchers.IO) {
                 http.newCall(Request.Builder().url("$cdpUrl/json/list").build()).execute().use { it.body.string() }
             }
-            val page = json.parseToJsonElement(targets).jsonArray.map { it.jsonObject }.firstOrNull {
-                it["type"]?.jsonPrimitive?.content == "page" && it["url"]!!.jsonPrimitive.content.startsWith("https://open.spotify.com")
-            } ?: withContext(Dispatchers.IO) {
+            val parsedTargets = json.parseToJsonElement(targets).jsonArray.map { it.jsonObject }
+            val page = selectTargetPage(parsedTargets) ?: withContext(Dispatchers.IO) {
                 val created = http.newCall(Request.Builder().url("$cdpUrl/json/new?https://open.spotify.com/").put(okhttp3.RequestBody.EMPTY).build())
                     .execute().use { it.body.string() }
                 json.parseToJsonElement(created).jsonObject
             }
+            val currentUrl = page["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val wsUrl = page["webSocketDebuggerUrl"]!!.jsonPrimitive.content
             val listener = Listener()
             val socket = http.newWebSocket(Request.Builder().url(wsUrl).build(), listener)
@@ -263,6 +285,21 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                     async { host.send("Page.enable", EMPTY_OBJECT) },
                     async { host.send("Runtime.addBinding", buildJsonObject { put("name", BINDING) }) },
                     async {
+                        host.send(
+                            "Page.addScriptToEvaluateOnNewDocument",
+                            buildJsonObject { put("source", CdpEmeAudioSync.DOCUMENT_START_SCRIPT) },
+                        )
+                    },
+                    async {
+                        host.send(
+                            "Runtime.evaluate",
+                            buildJsonObject {
+                                put("expression", CdpEmeAudioSync.DOCUMENT_START_SCRIPT)
+                                put("awaitPromise", false)
+                            },
+                        )
+                    },
+                    async {
                         host.send("Fetch.enable", buildJsonObject {
                             put("patterns", buildJsonArray {
                                 AdBlock.hosts.forEach { h -> add(buildJsonObject { put("urlPattern", "*://$h/*") }) }
@@ -271,6 +308,9 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                         })
                     },
                 ).awaitAll()
+            }
+            if (currentUrl.isBlank() || currentUrl == "about:blank" || currentUrl.startsWith("chrome://newtab")) {
+                host.navigate("https://open.spotify.com/")
             }
             return host
         }

@@ -12,6 +12,7 @@ import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.contracts.DesktopSettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,11 +36,13 @@ class DesktopAudioEngineImpl(
     paths: DesktopPaths,
     settingsStore: DesktopSettingsStore,
     logger: DesktopLogger,
-    private val scope: CoroutineScope,
+    scope: CoroutineScope,
     httpClient: OkHttpClient,
     private val streamResolver: suspend (DesktopAudioTrack, Boolean) -> DesktopAudioTrack = { track, _ -> track },
     private val sinkFactory: (Int, Int) -> AudioOutputSink = { sr, ch -> JavaSoundAudioSink(sr, ch) },
 ) : DesktopAudioEngine {
+    private val engineJob = SupervisorJob(scope.coroutineContext[Job])
+    private val engineScope = CoroutineScope(scope.coroutineContext + engineJob)
     private val streamCache = DesktopStreamCache(paths.streamCacheDir)
     private val streamSource = StreamMediaSource(httpClient, streamCache)
     private val prefetcher = DesktopQueuePrefetcher(
@@ -47,7 +50,7 @@ class DesktopAudioEngineImpl(
         streamSource = streamSource,
         streamResolver = streamResolver,
         logger = logger,
-        scope = scope,
+        scope = engineScope,
     )
     private val dspChain = DesktopDspChain()
     private val crossfadeMixer = DesktopCrossfadeMixer()
@@ -404,13 +407,16 @@ class DesktopAudioEngineImpl(
             playbackJob = null
             wakeSignal.close()
             prefetcher.close()
+            engineJob.cancel()
             try {
                 activeSink?.close()
             } catch (_: IOException) {
                 // Best-effort close on engine shutdown.
             }
             activeSink = null
-            audioExecutor.shutdownNow()
+            engineJob.invokeOnCompletion {
+                audioExecutor.shutdownNow()
+            }
         }
     }
 
@@ -467,7 +473,7 @@ class DesktopAudioEngineImpl(
         }
         triggerPrefetchLocked()
 
-        playbackJob = scope.launch(audioDispatcher) {
+        playbackJob = engineScope.launch(audioDispatcher) {
             previousJob?.join()
             playbackLoop.run(index, track, initialPositionMs)
         }

@@ -33,6 +33,7 @@ import app.revera.desktop.host.DesktopAuthSessionManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,6 +86,7 @@ class DesktopPlaybackControllerImpl(
     private val usingRemoteSpotify = AtomicBoolean(false)
     private val routingToExtension = AtomicBoolean(false)
     private var lyricsJob: Job? = null
+    private var remoteVolumeJob: Job? = null
     private var lastLyricsTrackKey: String? = null
 
     init {
@@ -102,7 +104,7 @@ class DesktopPlaybackControllerImpl(
         val hasLocalOrStream = !enriched.localPath.isNullOrBlank() ||
             !enriched.streamUrl.isNullOrBlank() ||
             !enriched.dashManifest.isNullOrBlank()
-        if (!hasLocalOrStream && tryPlayRemoteSpotify(enriched.uri, enriched.uri, "Spotify CDP playback")) return
+        if (!hasLocalOrStream && tryPlayRemoteSpotify(enriched.uri, null, "Spotify CDP playback")) return
 
         usingRemoteSpotify.set(false)
         val queueList = if (contextTracks.isNotEmpty()) contextTracks.map(::enrichTrackWithDownload) else listOf(enriched)
@@ -161,16 +163,28 @@ class DesktopPlaybackControllerImpl(
 
     override suspend fun setVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
-        if (usingRemoteSpotify.get()) mirrorToRemote { it.setVolume(clamped.toDouble()) }
         audioEngine.setVolume(clamped)
+        if (usingRemoteSpotify.get()) {
+            _playback.value = _playback.value.copy(volume = clamped)
+            scheduleRemoteVolume(clamped.toDouble())
+        }
     }
 
     override suspend fun setMuted(muted: Boolean) {
-        if (usingRemoteSpotify.get()) {
-            val target = if (muted) 0.0 else _playback.value.volume.toDouble()
-            mirrorToRemote { it.setVolume(target) }
-        }
         audioEngine.setMuted(muted)
+        if (usingRemoteSpotify.get()) {
+            _playback.value = _playback.value.copy(muted = muted)
+            val target = if (muted) 0.0 else _playback.value.volume.toDouble()
+            scheduleRemoteVolume(target)
+        }
+    }
+
+    private fun scheduleRemoteVolume(targetLevel: Double) {
+        remoteVolumeJob?.cancel()
+        remoteVolumeJob = scope.launch {
+            delay(REMOTE_VOLUME_DEBOUNCE_MS)
+            mirrorToRemote { it.setVolume(targetLevel) }
+        }
     }
 
     override suspend fun setShuffle(enabled: Boolean) {
@@ -303,6 +317,7 @@ class DesktopPlaybackControllerImpl(
 
     override fun close() {
         lyricsJob?.cancel()
+        remoteVolumeJob?.cancel()
         sleepTimer.close()
         jamCoordinator.close()
         (auth as? DesktopAuthSessionManager)?.listenSyncBridge?.detachHost()
@@ -383,7 +398,16 @@ class DesktopPlaybackControllerImpl(
                 launch { api.devices.devices.collect { _devices.value = it } }
                 launch {
                     api.player.state.collect { remote ->
-                        if (!usingRemoteSpotify.get() || remote == null) return@collect
+                        if (remote == null) return@collect
+                        if (!usingRemoteSpotify.get()) {
+                            val localEmpty = audioEngine.state.value.currentTrack == null &&
+                                !audioEngine.state.value.isPlaying
+                            if (localEmpty && extensions.audioSourceIds().isEmpty() && remote.item != null) {
+                                usingRemoteSpotify.set(true)
+                            } else {
+                                return@collect
+                            }
+                        }
                         val nextState = mapRemoteSpotifyPlaybackState(remote, _playback.value.volume, _playback.value.muted)
                         publishPlaybackState(nextState, usingRemote = true)
                     }
@@ -526,5 +550,6 @@ class DesktopPlaybackControllerImpl(
     companion object {
         private const val TAG = "DesktopPlayback"
         private const val HLS_MIME_TYPE = "application/vnd.apple.mpegurl"
+        private const val REMOTE_VOLUME_DEBOUNCE_MS = 120L
     }
 }

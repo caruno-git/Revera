@@ -454,6 +454,26 @@ mod desktop_jni {
         }))
         .unwrap_or(JNI_FALSE)
     }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_os_NativeDesktopWindow_setProcessWindowsVisibleNative(
+        _env: JNIEnv,
+        _class: JClass,
+        pid: jlong,
+        visible: jboolean,
+    ) -> jboolean {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if pid <= 0 || pid > u32::MAX as i64 {
+                return JNI_FALSE;
+            }
+            if desktop_window::set_process_windows_visible(pid as u32, visible != JNI_FALSE) {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            }
+        }))
+        .unwrap_or(JNI_FALSE)
+    }
 }
 
 #[cfg(test)]

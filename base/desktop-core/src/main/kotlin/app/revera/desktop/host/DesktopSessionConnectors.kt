@@ -10,6 +10,7 @@ import app.myspoti.ytmusic.Ytm
 import app.myspoti.ytmusic.YtmAccount
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAuthState
+import app.revera.desktop.contracts.DesktopLogger
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -24,6 +25,8 @@ internal interface SpotifyCdpSession {
     suspend fun applyCookies(cookies: List<PassCookie>)
 
     suspend fun exportCookies(): List<PassCookie>
+
+    suspend fun navigate(url: String)
 
     suspend fun reload()
 
@@ -65,7 +68,9 @@ internal interface DesktopCdpConnector {
     ): YtmCdpSession
 }
 
-internal class DefaultDesktopCdpConnector : DesktopCdpConnector {
+internal class DefaultDesktopCdpConnector(
+    private val logger: DesktopLogger? = null,
+) : DesktopCdpConnector {
     override suspend fun connectSpotify(
         cdpUrl: String,
         httpClient: OkHttpClient,
@@ -75,6 +80,9 @@ internal class DefaultDesktopCdpConnector : DesktopCdpConnector {
         val apiScope = CoroutineScope(parentScope.coroutineContext + apiJob)
         val host = CdpHost.connect(cdpUrl, httpClient)
         val api = SpotifyApi(host, apiScope, httpClient)
+        logger?.let { log ->
+            api.bridge.logger = { message -> log.debug("SpotifyBridge", message) }
+        }
         return RealSpotifyCdpSession(host, api, apiJob)
     }
 
@@ -102,12 +110,20 @@ private class RealSpotifyCdpSession(
     override val api: SpotifyApi,
     private val apiJob: CompletableJob,
 ) : SpotifyCdpSession {
+    init {
+        api.player.reloadHost = { cdpHost.reload() }
+    }
+
     override suspend fun applyCookies(cookies: List<PassCookie>) {
         DesktopPassReceiver.applyCookies(cdpHost, cookies)
     }
 
     override suspend fun exportCookies(): List<PassCookie> =
         cdpHost.getCookies().map { (name, value) -> PassCookie(name = name, value = value) }
+
+    override suspend fun navigate(url: String) {
+        cdpHost.navigate(url)
+    }
 
     override suspend fun reload() {
         cdpHost.reload()

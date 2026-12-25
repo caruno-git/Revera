@@ -115,6 +115,7 @@ internal class FakeBrowserEnvironment(
 internal class FakeBrowserProcessHandle(
     aliveInitially: Boolean = true,
     private val exitCodeWhenDead: Int = 0,
+    override val pid: Long? = null,
 ) : BrowserProcessHandle {
     private val alive = AtomicBoolean(aliveInitially)
     val terminateCalls = AtomicInteger(0)
@@ -250,6 +251,7 @@ internal class FakeSpotifyCdpSession(
     override val api = SpotifyApi(bridgeHost, scope, OkHttpClient())
     override val cdpHost: CdpHost? = null
     val reloadCount = AtomicInteger(0)
+    val navigatedUrls = CopyOnWriteArrayList<String>()
     val signInCheckCount = AtomicInteger(0)
     val exportCookiesCount = AtomicInteger(0)
     val closedCount = AtomicInteger(0)
@@ -262,6 +264,7 @@ internal class FakeSpotifyCdpSession(
         currentCookies.clear()
         currentCookies.addAll(cookies)
         signedIn = true
+        loads.tryEmit(Unit)
     }
 
     override suspend fun applyCookies(cookies: List<PassCookie>) {
@@ -276,6 +279,10 @@ internal class FakeSpotifyCdpSession(
     override suspend fun exportCookies(): List<PassCookie> {
         exportCookiesCount.incrementAndGet()
         return currentCookies.toList()
+    }
+
+    override suspend fun navigate(url: String) {
+        navigatedUrls += url
     }
 
     override suspend fun reload() {
