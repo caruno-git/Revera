@@ -1,0 +1,99 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+package app.revera.desktop.contracts
+
+import app.myspoti.spotify.SpotifyApi
+import app.myspoti.ytmusic.YtmAccount
+import kotlinx.coroutines.flow.StateFlow
+import java.io.Closeable
+
+enum class DesktopBrowserKind(val displayName: String) {
+    CHROME("Google Chrome"),
+    CHROMIUM("Chromium"),
+    EDGE("Microsoft Edge"),
+    BRAVE("Brave"),
+    CUSTOM("Custom Browser"),
+}
+
+data class DesktopBrowserInfo(
+    val kind: DesktopBrowserKind,
+    val name: String,
+    val executablePath: String,
+    val version: String? = null,
+)
+
+sealed interface DesktopAuthState {
+    data object SignedOut : DesktopAuthState
+
+    data class LaunchingBrowser(
+        val mode: DesktopAccountMode,
+        val browserName: String,
+        val message: String,
+    ) : DesktopAuthState
+
+    data class AwaitingLogin(
+        val mode: DesktopAccountMode,
+        val browserName: String,
+        val loginUrl: String,
+    ) : DesktopAuthState
+
+    data class AwaitingPassQr(
+        val inviteUri: String,
+        val deviceName: String,
+        val hostAddress: String,
+    ) : DesktopAuthState
+
+    data class Connected(
+        val mode: DesktopAccountMode,
+        val accountName: String,
+        val accountHandle: String,
+        val avatarUrl: String? = null,
+        val isPremium: Boolean = false,
+    ) : DesktopAuthState
+
+    data class Error(
+        val mode: DesktopAccountMode,
+        val message: String,
+        val recoverable: Boolean = true,
+    ) : DesktopAuthState
+}
+
+data class DesktopLicenceGuardSnapshot(
+    val stormActive: Boolean = false,
+    val holdRemainingMs: Long = 0L,
+    val failureCount: Int = 0,
+    val lastFailureReason: String? = null,
+)
+
+data class DesktopListenSyncSnapshot(
+    val enabled: Boolean = false,
+    val running: Boolean = false,
+    val provider: String = "",
+    val activeUri: String? = null,
+    val note: String? = null,
+    val licenceGuard: DesktopLicenceGuardSnapshot = DesktopLicenceGuardSnapshot(),
+)
+
+interface DesktopAuthSession : Closeable {
+    val state: StateFlow<DesktopAuthState>
+    val accountMode: StateFlow<DesktopAccountMode>
+    val spotifyApi: StateFlow<SpotifyApi?>
+    val ytmAccount: StateFlow<YtmAccount?>
+    val listenSyncStatus: StateFlow<DesktopListenSyncSnapshot>
+    val detectedBrowsers: StateFlow<List<DesktopBrowserInfo>>
+
+    suspend fun discoverBrowsers(): List<DesktopBrowserInfo>
+
+    suspend fun signInSpotify(interactive: Boolean = true): DesktopAuthState
+
+    suspend fun signInYouTubeMusic(interactive: Boolean = true): DesktopAuthState
+
+    suspend fun useNoAccountMode(): DesktopAuthState
+
+    suspend fun startPassQrReceive(deviceName: String): String
+
+    suspend fun cancelPassQrReceive()
+
+    suspend fun reconnect(): DesktopAuthState
+
+    suspend fun signOut()
+}

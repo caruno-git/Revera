@@ -32,6 +32,8 @@ val zeroWarningModules = setOf(
     "pass",
     "api-web",
     "host-cdp",
+    "desktop-core",
+    "desktop",
 )
 
 val promotedKotlinErrorDiagnostics = listOf(
