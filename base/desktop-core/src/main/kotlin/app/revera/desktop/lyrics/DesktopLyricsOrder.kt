@@ -5,6 +5,18 @@ package app.revera.desktop.lyrics
  * Pure lyrics provider ordering helpers matching Revera's provider ranking contract.
  */
 object DesktopLyricsOrder {
+    val DEFAULT_ORDER: List<String> = listOf(
+        "spotify",
+        "amll",
+        "betterlyrics",
+        "lyricsplus",
+        "lrcred",
+        "kugou",
+        "lrclib",
+        "netease",
+        "genius",
+    )
+
     val WORD_TIER2_IDS: List<String> = listOf("betterlyrics", "lyricsplus", "lrcred", "kugou", "netease")
 
     fun rank(sourceId: String, order: List<String>): Int {
@@ -40,6 +52,9 @@ object DesktopLyricsOrder {
     fun preferSpotifyOverLrclib(order: List<String>): Boolean =
         order.isEmpty() || rank("spotify", order) <= rank("lrclib", order)
 
-    fun shouldQueryOptIn(sourceId: String, extraSources: Boolean, order: List<String>): Boolean =
-        extraSources || rank(sourceId, order) < Int.MAX_VALUE
+    fun shouldQueryOptIn(sourceId: String, extraSources: Boolean, order: List<String>): Boolean {
+        if (extraSources) return true
+        if (order == DEFAULT_ORDER) return false
+        return rank(sourceId, order) < Int.MAX_VALUE
+    }
 }

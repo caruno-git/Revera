@@ -1,12 +1,23 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.lyrics
 
+import app.myspoti.extensions.LyricsResult
 import app.myspoti.extensions.Outcome
 import app.myspoti.extensions.SourceCooldown
+import app.myspoti.extensions.TrackInfo
+import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopLogger
+import app.revera.desktop.contracts.DesktopLyricLine
+import app.revera.desktop.contracts.DesktopLyricWord
 import app.revera.desktop.contracts.DesktopLyrics
 import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.extensions.DesktopAtomicFiles
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -14,6 +25,78 @@ import java.security.MessageDigest
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Tracks whether at least one lyrics provider was checked and whether any transient error occurred
+ * during a multi-provider resolution pass.
+ */
+internal class DesktopLyricsLookupContext {
+    val checkedAny = AtomicBoolean(false)
+    val hadTransientFailure = AtomicBoolean(false)
+}
+
+/**
+ * Cancellation-safe single-flight deduplicator for concurrent lyrics lookups on the same `trackKey`.
+ */
+internal class DesktopLyricsSingleFlight(
+    dispatcher: CoroutineDispatcher,
+) {
+    private class Entry(
+        val deferred: Deferred<DesktopLyrics?>,
+        var waiters: Int = 1,
+    )
+
+    private val lock = Any()
+    private val active = HashMap<String, Entry>()
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+
+    suspend fun awaitOrRun(
+        trackKey: String,
+        block: suspend () -> DesktopLyrics?,
+    ): DesktopLyrics? {
+        val entry: Entry
+        val isCreator: Boolean
+        synchronized(lock) {
+            val existing = active[trackKey]
+            if (existing != null) {
+                existing.waiters += 1
+                entry = existing
+                isCreator = false
+            } else {
+                val deferred = scope.async(start = CoroutineStart.LAZY) { block() }
+                val created = Entry(deferred = deferred, waiters = 1)
+                active[trackKey] = created
+                deferred.invokeOnCompletion {
+                    synchronized(lock) {
+                        active.remove(trackKey, created)
+                    }
+                }
+                entry = created
+                isCreator = true
+            }
+        }
+        if (isCreator) {
+            entry.deferred.start()
+        }
+        return try {
+            entry.deferred.await()
+        } finally {
+            val shouldCancel = synchronized(lock) {
+                entry.waiters -= 1
+                if (entry.waiters <= 0 && !entry.deferred.isCompleted) {
+                    active.remove(trackKey, entry)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldCancel) {
+                entry.deferred.cancel()
+            }
+        }
+    }
+}
 
 /**
  * Per-provider failure cooldown and per-track miss tracking for lyrics resolution.
@@ -72,7 +155,7 @@ internal class DesktopLyricsHealth(
 }
 
 /**
- * Two-tier (in-memory LRU + bounded disk JSON) cache for resolved [DesktopLyrics].
+ * Two-tier (in-memory LRU + bounded disk JSON) cache with bounded negative-lookup TTL for resolved [DesktopLyrics].
  */
 internal class DesktopLyricsCache(
     private val paths: DesktopPaths,
@@ -92,6 +175,7 @@ internal class DesktopLyricsCache(
                 size > MAX_MEMORY_ENTRIES
         },
     )
+    private val negativeCache = ConcurrentHashMap<String, Long>()
     private var writes = 0
 
     fun get(trackKey: String): DesktopLyrics? {
@@ -99,16 +183,34 @@ internal class DesktopLyricsCache(
         return readDisk(trackKey)?.also { memory[trackKey] = it }
     }
 
+    fun isNegativeCached(trackKey: String): Boolean {
+        val recordedAt = negativeCache[trackKey] ?: return false
+        if (clock() - recordedAt < NEGATIVE_TTL_MS) return true
+        negativeCache.remove(trackKey, recordedAt)
+        return false
+    }
+
+    fun putNegative(trackKey: String) {
+        if (negativeCache.size > MAX_NEGATIVE_ENTRIES) {
+            val now = clock()
+            negativeCache.entries.removeIf { now - it.value >= NEGATIVE_TTL_MS }
+        }
+        negativeCache[trackKey] = clock()
+    }
+
     fun putMemory(trackKey: String, lyrics: DesktopLyrics) {
+        negativeCache.remove(trackKey)
         memory[trackKey] = lyrics
     }
 
     fun put(trackKey: String, lyrics: DesktopLyrics) {
+        negativeCache.remove(trackKey)
         memory[trackKey] = lyrics
         writeDisk(trackKey, lyrics)
     }
 
     fun clear() {
+        negativeCache.clear()
         memory.clear()
         paths.lyricsCacheDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
             ?.forEach { it.delete() }
@@ -160,8 +262,90 @@ internal class DesktopLyricsCache(
         private const val LOG_TAG = "DesktopLyricsCache"
         private const val MAX_MEMORY_ENTRIES = 120
         private const val MAX_DISK_FILES = 300
+        private const val MAX_NEGATIVE_ENTRIES = 500
         private const val DISK_MAX_AGE_MS = 14L * 24L * 3_600_000L
         private const val PRUNE_INTERVAL = 20
+        const val NEGATIVE_TTL_MS = 10 * 60_000L
         private val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     }
 }
+
+internal fun loadLocalSidecarLyrics(track: DesktopAudioTrack, trackKey: String): DesktopLyrics? {
+    val localPath = track.localPath?.takeIf { it.isNotBlank() } ?: return null
+    val audioFile = File(localPath)
+    val parent = audioFile.parentFile ?: return null
+    val baseName = audioFile.nameWithoutExtension
+    val direct = File(parent, "$baseName.lrc")
+    val sidecar = if (direct.isFile) {
+        direct
+    } else {
+        parent.listFiles { f ->
+            f.isFile && f.extension.equals("lrc", ignoreCase = true) &&
+                f.nameWithoutExtension.equals(baseName, ignoreCase = true)
+        }?.firstOrNull()
+    } ?: return null
+
+    val content = runCatching { sidecar.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+    val syncedLines = DesktopLyricsParsers.parseLrc(content)
+    if (syncedLines.isNotEmpty()) {
+        return DesktopLyrics(
+            trackKey = trackKey,
+            provider = "Local LRC",
+            synced = true,
+            wordSynced = syncedLines.any { it.words.isNotEmpty() },
+            lines = syncedLines,
+        )
+    }
+    val plainLines = content.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .map { DesktopLyricLine(0L, text = it) }
+        .toList()
+    if (plainLines.isEmpty()) return null
+    return DesktopLyrics(trackKey = trackKey, provider = "Local LRC", synced = false, wordSynced = false, lines = plainLines)
+}
+
+internal fun mapExtensionLyricsResult(
+    trackKey: String,
+    result: LyricsResult,
+    trustedColors: Boolean,
+): DesktopLyrics {
+    val lines = result.lines.map { line ->
+        DesktopLyricLine(
+            startMs = if (result.synced) line.startMs else 0L,
+            endMs = if (result.synced) line.endMs else null,
+            text = line.text,
+            words = if (result.synced) {
+                line.words.orEmpty().map { w -> DesktopLyricWord(w.startMs, w.endMs, w.text) }
+            } else {
+                emptyList()
+            },
+            translation = line.translation,
+            romanization = line.romanization,
+            voice = line.voice,
+            background = line.background,
+        )
+    }
+    return DesktopLyrics(
+        trackKey = trackKey,
+        provider = result.provider,
+        synced = result.synced,
+        wordSynced = result.synced && lines.any { it.words.isNotEmpty() },
+        lines = lines,
+        language = result.language,
+        translationLanguage = result.translationLanguage,
+        colors = result.colors?.takeIf { trustedColors && it.size == 3 },
+    )
+}
+
+internal fun toExtensionTrackInfo(track: DesktopAudioTrack): TrackInfo = TrackInfo(
+    id = track.id,
+    uri = track.uri,
+    title = track.title,
+    artist = track.artist,
+    artists = track.artists.ifEmpty { if (track.artist.isBlank()) emptyList() else listOf(track.artist) },
+    album = track.album,
+    durationMs = track.durationMs,
+    isrc = track.isrc,
+    cover = track.coverUrl,
+)

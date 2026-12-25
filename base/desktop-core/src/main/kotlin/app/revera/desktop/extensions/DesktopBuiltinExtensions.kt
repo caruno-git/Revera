@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Loads, authenticates, and seeds the 9 publisher-signed built-in lyrics packages bundled on the
@@ -38,10 +39,13 @@ object DesktopBuiltinExtensions {
     )
 
     private val lock = Any()
+    private val verifiedDigests = ConcurrentHashMap.newKeySet<String>()
     @Volatile
     private var cachedPublicKey: String = ""
     @Volatile
     private var cachedPackages: List<BundledPackage>? = null
+
+    internal val diskSeedWrites = AtomicInteger(0)
 
     fun id(source: String): String = PREFIX + source
 
@@ -67,11 +71,15 @@ object DesktopBuiltinExtensions {
 
     /** Verifies publisher authenticity for any reserved `app.revera.builtin.*` package. */
     fun verify(pkg: ExtensionPackage) {
-        if (!pkg.manifest.id.startsWith(RESERVED_PREFIX)) return
-        if (!contains(pkg.manifest.id)) {
-            throw ExtensionException("Unknown reserved built-in identity: ${pkg.manifest.id}")
+        val manifestId = pkg.manifest.id
+        if (!manifestId.startsWith(RESERVED_PREFIX)) return
+        if (!contains(manifestId)) {
+            throw ExtensionException("Unknown reserved built-in identity: $manifestId")
         }
+        val digestKey = "$manifestId:${pkg.sha256}"
+        if (verifiedDigests.contains(digestKey)) return
         PublisherSignature.verify(pkg, publicKey())
+        verifiedDigests.add(digestKey)
     }
 
     /** Loads and verifies all 9 signed built-in lyrics packages from classpath resources. */
@@ -89,7 +97,11 @@ object DesktopBuiltinExtensions {
             if (pkg.manifest.id != expectedId) {
                 throw ExtensionException("Built-in manifest id mismatch: expected $expectedId, got ${pkg.manifest.id}")
             }
-            PublisherSignature.verify(pkg, key)
+            val digestKey = "$expectedId:${pkg.sha256}"
+            if (!verifiedDigests.contains(digestKey)) {
+                PublisherSignature.verify(pkg, key)
+                verifiedDigests.add(digestKey)
+            }
             loadedById[expectedId] = BundledPackage(source, expectedId, zipBytes, pkg)
         }
         val ordered = SOURCES.mapNotNull { loadedById[id(it)] }
@@ -102,8 +114,8 @@ object DesktopBuiltinExtensions {
     }
 
     /**
-     * Seeds verified built-ins into [extensionsDir] without replacing a newer valid external update
-     * or re-enabling a built-in the user previously disabled.
+     * Seeds verified built-ins into [extensionsDir] without re-writing unchanged on-disk packages,
+     * replacing a newer valid external update, or re-enabling a built-in the user previously disabled.
      */
     suspend fun seedInto(
         extensionsDir: File,
@@ -118,6 +130,13 @@ object DesktopBuiltinExtensions {
             val existing = updated.find(item.id)
             val packageFile = File(File(extensionsDir, item.id), "package.zip")
             if (existing != null && packageFile.isFile) {
+                if (existing.sha256 == item.pkg.sha256 &&
+                    existing.versionCode == item.pkg.manifest.versionCode &&
+                    packageFile.length() == item.zipBytes.size.toLong()
+                ) {
+                    packageCache[item.id] = item.pkg
+                    continue
+                }
                 val installedPkg = packageCache[item.id] ?: runCatching {
                     ExtensionPackage.read(packageFile.readBytes())
                 }.getOrNull()?.also { packageCache[item.id] = it }
@@ -129,6 +148,7 @@ object DesktopBuiltinExtensions {
                 }
             }
             DesktopAtomicFiles.writeBytes(packageFile, item.zipBytes)
+            diskSeedWrites.incrementAndGet()
             packageCache[item.id] = item.pkg
             val manifest = item.pkg.manifest
             val installed = DesktopInstalledExtension(

@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -22,6 +24,12 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.time.Instant
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class DesktopAppLog(
     private val paths: DesktopPaths,
@@ -32,12 +40,26 @@ class DesktopAppLog(
     private val maxBackupFiles: Int = DEFAULT_MAX_BACKUP_FILES,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clockMs: () -> Long = System::currentTimeMillis,
-) : DesktopLogger {
+    private val minFileLevel: DesktopLogLevel = DesktopLogLevel.INFO,
+    private val flushIntervalMs: Long = DEFAULT_FLUSH_INTERVAL_MS,
+    private val flushBufferBytes: Int = DEFAULT_FLUSH_BUFFER_BYTES,
+) : DesktopLogger, Closeable {
 
-    private val lock = Any()
+    private val ringLock = Any()
+    private val pendingLock = Any()
+    private val writeLock = Any()
+    private val closed = AtomicBoolean(false)
     private val ringBuffer = ArrayDeque<DesktopLogEntry>(maxEntries.coerceAtLeast(1))
     private val entriesState = MutableStateFlow<List<DesktopLogEntry>>(emptyList())
-    private var fileWriteErrorCount = 0
+    private val pendingLines = ArrayDeque<ByteArray>()
+    private var pendingBytes = 0
+    private var delayedFlushScheduled = false
+    private var immediateFlushScheduled = false
+    private val fileWriteErrorCount = AtomicInteger(0)
+
+    private val writerExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "revera-log-writer").apply { isDaemon = true }
+    }
 
     override val entries: StateFlow<List<DesktopLogEntry>> = entriesState.asStateFlow()
 
@@ -65,26 +87,84 @@ class DesktopAppLog(
             tag = safeTag,
             message = combinedMessage,
         )
-        val formattedLine = formatEntryLine(entry)
 
-        synchronized(lock) {
+        synchronized(ringLock) {
             val capacity = maxEntries.coerceAtLeast(1)
             while (ringBuffer.size >= capacity) {
                 ringBuffer.removeFirst()
             }
             ringBuffer.addLast(entry)
             entriesState.value = ringBuffer.toList()
-            appendToRollingFile(formattedLine)
+        }
+
+        if (closed.get() || level.ordinal < minFileLevel.ordinal) {
+            return
+        }
+
+        val lineBytes = (formatEntryLine(entry) + "\n").toByteArray(Charsets.UTF_8)
+        if (level == DesktopLogLevel.ERROR || flushIntervalMs <= 0L) {
+            synchronized(pendingLock) {
+                pendingLines.addLast(lineBytes)
+                pendingBytes += lineBytes.size
+            }
+            flush()
+            return
+        }
+
+        var triggerImmediate = false
+        var triggerDelayed = false
+        val threshold = flushBufferBytes.coerceAtLeast(256)
+        synchronized(pendingLock) {
+            if (closed.get()) return
+            pendingLines.addLast(lineBytes)
+            pendingBytes += lineBytes.size
+            if (pendingBytes >= threshold) {
+                if (!immediateFlushScheduled) {
+                    immediateFlushScheduled = true
+                    triggerImmediate = true
+                }
+            } else if (!delayedFlushScheduled && !immediateFlushScheduled) {
+                delayedFlushScheduled = true
+                triggerDelayed = true
+            }
+        }
+
+        if (triggerImmediate) {
+            scheduleTask(delayMs = 0L) { drainToDisk() }
+        } else if (triggerDelayed) {
+            scheduleTask(delayMs = flushIntervalMs) {
+                synchronized(pendingLock) {
+                    delayedFlushScheduled = false
+                }
+                drainToDisk()
+            }
         }
     }
 
-    override suspend fun exportDiagnostics(destination: File): File {
-        val snapshotEntries: List<DesktopLogEntry>
-        val writeErrors: Int
-        synchronized(lock) {
-            snapshotEntries = ringBuffer.toList()
-            writeErrors = fileWriteErrorCount
+    fun flush() {
+        drainToDisk()
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        flush()
+        writerExecutor.shutdown()
+        try {
+            writerExecutor.awaitTermination(2, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
         }
+        flush()
+    }
+
+    override suspend fun exportDiagnostics(destination: File): File {
+        withContext(ioDispatcher) {
+            flush()
+        }
+        val snapshotEntries: List<DesktopLogEntry> = synchronized(ringLock) {
+            ringBuffer.toList()
+        }
+        val writeErrors = fileWriteErrorCount.get()
         val settingsSnapshot = try {
             settingsProvider()
         } catch (e: CancellationException) {
@@ -106,28 +186,77 @@ class DesktopAppLog(
         return destination
     }
 
-    private fun appendToRollingFile(line: String) {
+    private fun scheduleTask(delayMs: Long, action: () -> Unit) {
+        try {
+            if (delayMs <= 0L) {
+                writerExecutor.execute(action)
+            } else {
+                writerExecutor.schedule(action, delayMs, TimeUnit.MILLISECONDS)
+            }
+        } catch (_: RejectedExecutionException) {
+            drainToDisk()
+        }
+    }
+
+    private fun drainToDisk() {
+        synchronized(writeLock) {
+            while (true) {
+                val batch: List<ByteArray>
+                synchronized(pendingLock) {
+                    if (pendingLines.isEmpty()) {
+                        immediateFlushScheduled = false
+                        return
+                    }
+                    batch = ArrayList(pendingLines)
+                    pendingLines.clear()
+                    pendingBytes = 0
+                    immediateFlushScheduled = false
+                }
+                writeBatchLocked(batch)
+            }
+        }
+    }
+
+    private fun writeBatchLocked(batch: List<ByteArray>) {
         try {
             val dir = paths.logsDir
             if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
                 return
             }
-            val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
             val target = logFile
             val limit = maxFileBytes.coerceAtLeast(MIN_ROTATE_BYTES)
-            if (target.isFile && target.length() + bytes.size > limit) {
-                rotateLogFiles(dir)
+            var currentLen = if (target.isFile) target.length() else 0L
+            val initialCap = batch.sumOf { it.size }.coerceIn(128, 65_536)
+            val chunk = ByteArrayOutputStream(initialCap)
+
+            for (lineBytes in batch) {
+                val projected = currentLen + chunk.size() + lineBytes.size
+                if (projected > limit && (currentLen > 0L || chunk.size() > 0)) {
+                    if (chunk.size() > 0) {
+                        appendBytes(target, chunk.toByteArray())
+                        chunk.reset()
+                    }
+                    rotateLogFiles(dir)
+                    currentLen = 0L
+                }
+                chunk.write(lineBytes)
             }
-            Files.write(
-                target.toPath(),
-                bytes,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.WRITE,
-                StandardOpenOption.APPEND,
-            )
+            if (chunk.size() > 0) {
+                appendBytes(target, chunk.toByteArray())
+            }
         } catch (_: IOException) {
-            fileWriteErrorCount++
+            fileWriteErrorCount.incrementAndGet()
         }
+    }
+
+    private fun appendBytes(target: File, bytes: ByteArray) {
+        Files.write(
+            target.toPath(),
+            bytes,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE,
+            StandardOpenOption.APPEND,
+        )
     }
 
     private fun rotateLogFiles(logsDir: File) {
@@ -231,6 +360,8 @@ class DesktopAppLog(
         const val DEFAULT_MAX_ENTRIES = 2_000
         const val DEFAULT_MAX_FILE_BYTES = 4L * 1024L * 1024L
         const val DEFAULT_MAX_BACKUP_FILES = 3
+        const val DEFAULT_FLUSH_INTERVAL_MS = 500L
+        const val DEFAULT_FLUSH_BUFFER_BYTES = 8_192
         private const val MIN_ROTATE_BYTES = 256L
         private const val BYTES_PER_MIB = 1024L * 1024L
         private const val HIDDEN = "(hidden)"

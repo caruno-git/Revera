@@ -3,16 +3,13 @@ package app.revera.desktop.lyrics
 
 import app.myspoti.catalog.HttpFetch
 import app.myspoti.catalog.LrcLib
-import app.myspoti.extensions.LyricsResult
 import app.myspoti.extensions.Outcome
 import app.myspoti.extensions.Romanize
 import app.myspoti.extensions.SafeNet
-import app.myspoti.extensions.TrackInfo
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopExtensionHost
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopLyricLine
-import app.revera.desktop.contracts.DesktopLyricWord
 import app.revera.desktop.contracts.DesktopLyrics
 import app.revera.desktop.contracts.DesktopLyricsResolver
 import app.revera.desktop.contracts.DesktopPaths
@@ -22,16 +19,18 @@ import app.revera.desktop.extensions.DesktopExtensionHostImpl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
-import java.io.File
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Desktop lyrics resolver implementing:
  * 1. Local `.lrc` sidecar next to local/downloaded audio files
- * 2. Memory + disk JSON cache (`paths.lyricsCacheDir`)
- * 3. Enabled lyrics extensions in `settings.lyricsOrder` (word-synced first when enabled)
- * 4. `:catalog` [LrcLib] fallback
- * Plus optional romanization via `Hook.LYRICS_ROMANIZE` extensions.
+ * 2. Memory + disk JSON cache (`paths.lyricsCacheDir`) and 10-minute negative cache
+ * 3. Bounded-parallel wave queries across enabled lyrics extensions in `settings.lyricsOrder`
+ *    with per-provider timeout and immediate early-exit
+ * 4. `:catalog` [LrcLib] fallback and optional `Hook.LYRICS_ROMANIZE` enrichment.
  */
 class DesktopLyricsResolverImpl(
     paths: DesktopPaths,
@@ -41,10 +40,15 @@ class DesktopLyricsResolverImpl(
     private val lrcLib: LrcLib = LrcLib(HttpFetch(SafeNet.client, USER_AGENT, paceMs = 250L)),
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     clock: () -> Long = System::currentTimeMillis,
+    private val providerTimeoutMs: Long = DEFAULT_PROVIDER_TIMEOUT_MS,
+    private val pinnedProviderTimeoutMs: Long = PINNED_PROVIDER_TIMEOUT_MS,
 ) : DesktopLyricsResolver {
+
+    private class TimedValue<out T>(val value: T)
 
     private val cache = DesktopLyricsCache(paths, logger, clock)
     private val health = DesktopLyricsHealth(clock)
+    private val singleFlight = DesktopLyricsSingleFlight(dispatcher)
 
     override suspend fun resolve(
         track: DesktopAudioTrack,
@@ -55,7 +59,7 @@ class DesktopLyricsResolverImpl(
         val pinned = preferredProvider?.trim()?.takeIf { it.isNotEmpty() }
 
         if (pinned == null || pinned == LOCAL_PROVIDER_ID) {
-            loadLocalSidecar(track, trackKey)?.let { sidecar ->
+            loadLocalSidecarLyrics(track, trackKey)?.let { sidecar ->
                 val enriched = maybeRomanize(track, sidecar)
                 cache.putMemory(trackKey, enriched)
                 return@withContext enriched
@@ -63,25 +67,33 @@ class DesktopLyricsResolverImpl(
             if (pinned == LOCAL_PROVIDER_ID) return@withContext null
         }
 
-        if (pinned == null && !forceRefresh) {
-            cached(trackKey)?.let { hit ->
-                val enriched = maybeRomanize(track, hit)
-                if (enriched !== hit) {
-                    cache.put(trackKey, enriched)
-                }
-                return@withContext enriched
-            }
+        if (pinned != null) {
+            val resolved = resolveFromSpecificProvider(track, trackKey, pinned) ?: return@withContext null
+            val enriched = maybeRomanize(track, resolved)
+            cache.put(trackKey, enriched)
+            return@withContext enriched
         }
 
-        val resolved = if (pinned != null) {
-            resolveFromSpecificProvider(track, trackKey, pinned)
-        } else {
-            resolveAcrossProviders(track, trackKey, forceRefresh)
-        } ?: return@withContext null
+        if (forceRefresh) {
+            return@withContext performFullLookup(track, trackKey, bypassHealth = true)
+        }
 
-        val enriched = maybeRomanize(track, resolved)
-        cache.put(trackKey, enriched)
-        enriched
+        cached(trackKey)?.let { hit ->
+            val enriched = maybeRomanize(track, hit)
+            if (enriched !== hit) cache.put(trackKey, enriched)
+            return@withContext enriched
+        }
+        if (cache.isNegativeCached(trackKey)) return@withContext null
+
+        singleFlight.awaitOrRun(trackKey) {
+            cached(trackKey)?.let { hit ->
+                val enriched = maybeRomanize(track, hit)
+                if (enriched !== hit) cache.put(trackKey, enriched)
+                return@awaitOrRun enriched
+            }
+            if (cache.isNegativeCached(trackKey)) return@awaitOrRun null
+            performFullLookup(track, trackKey, bypassHealth = false)
+        }
     }
 
     override fun cached(trackKey: String): DesktopLyrics? = cache.get(trackKey)
@@ -98,17 +110,44 @@ class DesktopLyricsResolverImpl(
         health.clearAll()
     }
 
+    private suspend fun performFullLookup(
+        track: DesktopAudioTrack,
+        trackKey: String,
+        bypassHealth: Boolean,
+    ): DesktopLyrics? {
+        val ctx = DesktopLyricsLookupContext()
+        val resolved = resolveAcrossProviders(track, trackKey, bypassHealth, providerTimeoutMs, ctx)
+        if (resolved == null) {
+            if (ctx.checkedAny.get() && !ctx.hadTransientFailure.get()) {
+                cache.putNegative(trackKey)
+            }
+            return null
+        }
+        val enriched = maybeRomanize(track, resolved)
+        cache.put(trackKey, enriched)
+        return enriched
+    }
+
     private suspend fun resolveFromSpecificProvider(
         track: DesktopAudioTrack,
         trackKey: String,
         providerId: String,
     ): DesktopLyrics? {
         val normalized = toProviderId(providerId)
-        val extId = toExtensionId(normalized)
-        val fromExt = queryExtension(track, trackKey, normalized, extId, mode = null, bypassHealth = true)
+        val ctx = DesktopLyricsLookupContext()
+        val fromExt = queryExtension(
+            track = track,
+            trackKey = trackKey,
+            providerId = normalized,
+            extensionId = toExtensionId(normalized),
+            mode = null,
+            bypassHealth = true,
+            timeoutMs = pinnedProviderTimeoutMs,
+            ctx = ctx,
+        )
         if (fromExt != null) return fromExt
         if (normalized == "lrclib" || normalized == CATALOG_LRCLIB_ID) {
-            return queryCatalogLrcLib(track, trackKey)
+            return queryCatalogLrcLib(track, trackKey, pinnedProviderTimeoutMs, ctx)
         }
         return null
     }
@@ -117,11 +156,13 @@ class DesktopLyricsResolverImpl(
         track: DesktopAudioTrack,
         trackKey: String,
         bypassHealth: Boolean,
+        timeoutMs: Long,
+        ctx: DesktopLyricsLookupContext,
     ): DesktopLyrics? {
         val settings = settingsStore.current()
         val order = settings.lyricsOrder
-        val enabledProviderIds = extensions.lyricsSourceIds().map(::toProviderId).distinct()
-        val ordered = DesktopLyricsOrder.sortByOrder(enabledProviderIds, order) { it }
+        val enabledIds = extensions.lyricsSourceIds().map(::toProviderId).distinct()
+        val ordered = DesktopLyricsOrder.sortByOrder(enabledIds, order) { it }
         val filtered = ordered.filter { id ->
             if (id in OPT_IN_PROVIDERS) {
                 DesktopLyricsOrder.shouldQueryOptIn(id, settings.lyricsExtraSources, order)
@@ -129,27 +170,37 @@ class DesktopLyricsResolverImpl(
                 true
             }
         }
+        val syncedCapable = filtered.filter { it !in PLAIN_ONLY_PROVIDERS }
+        val allowGenius = "genius" in filtered
 
         val fromExtensions = if (settings.wordSyncedLyrics) {
-            resolveWordSyncedFirst(track, trackKey, filtered, order, bypassHealth)
+            resolveWordSyncedFirst(track, trackKey, syncedCapable, order, bypassHealth, timeoutMs, ctx)
         } else {
-            resolveInOrder(track, trackKey, filtered, bypassHealth)
+            resolveInOrder(track, trackKey, syncedCapable, bypassHealth, timeoutMs, ctx)
         }
-        if (fromExtensions != null) return fromExtensions
+        if (fromExtensions != null && fromExtensions.synced) return fromExtensions
 
-        if ("genius" in enabledProviderIds && "genius" !in filtered) {
-            val lastResort = queryExtension(
-                track,
-                trackKey,
-                "genius",
-                DesktopBuiltinExtensions.id("genius"),
+        val catalogResult = if (bypassHealth || !health.isMissing(trackKey, "lrclib")) {
+            queryCatalogLrcLib(track, trackKey, timeoutMs, ctx)
+        } else {
+            null
+        }
+        if (catalogResult != null && catalogResult.synced) return catalogResult
+
+        val plainCandidate = fromExtensions ?: catalogResult
+        if (plainCandidate == null && allowGenius) {
+            return queryExtension(
+                track = track,
+                trackKey = trackKey,
+                providerId = "genius",
+                extensionId = DesktopBuiltinExtensions.id("genius"),
                 mode = null,
                 bypassHealth = bypassHealth,
+                timeoutMs = timeoutMs,
+                ctx = ctx,
             )
-            if (lastResort != null) return lastResort
         }
-
-        return queryCatalogLrcLib(track, trackKey)
+        return plainCandidate
     }
 
     private suspend fun resolveWordSyncedFirst(
@@ -158,44 +209,85 @@ class DesktopLyricsResolverImpl(
         providers: List<String>,
         order: List<String>,
         bypassHealth: Boolean,
+        timeoutMs: Long,
+        ctx: DesktopLyricsLookupContext,
     ): DesktopLyrics? {
-        val spotify = if ("spotify" in providers && track.id.isNotBlank()) {
-            queryExtension(track, trackKey, "spotify", DesktopBuiltinExtensions.id("spotify"), null, bypassHealth)
-        } else {
-            null
-        }
-        if (spotify != null && spotify.wordSynced && DesktopLyricsOrder.spotifyWinsWordEarly(order)) {
-            return spotify
+        val wantSpotify = "spotify" in providers && track.id.isNotBlank()
+        val wantAmll = "amll" in providers && track.id.isNotBlank()
+        var spotify: DesktopLyrics? = null
+        var amll: DesktopLyrics? = null
+
+        if (wantSpotify || wantAmll) {
+            coroutineScope {
+                val amllDeferred = if (wantAmll) {
+                    async {
+                        queryExtension(
+                            track, trackKey, "amll", DesktopBuiltinExtensions.id("amll"),
+                            "spotify-lyrics", bypassHealth, timeoutMs, ctx,
+                        )
+                    }
+                } else {
+                    null
+                }
+                val spotifyDeferred = if (wantSpotify) {
+                    async {
+                        queryExtension(
+                            track, trackKey, "spotify", DesktopBuiltinExtensions.id("spotify"),
+                            null, bypassHealth, timeoutMs, ctx,
+                        )
+                    }
+                } else {
+                    null
+                }
+                if (spotifyDeferred != null && DesktopLyricsOrder.spotifyWinsWordEarly(order)) {
+                    spotify = spotifyDeferred.await()
+                    if (spotify?.wordSynced == true) {
+                        amllDeferred?.cancel()
+                        return@coroutineScope
+                    }
+                }
+                if (spotify == null && spotifyDeferred != null) {
+                    spotify = spotifyDeferred.await()
+                }
+                amll = amllDeferred?.await()
+            }
         }
 
-        val amll = if ("amll" in providers && track.id.isNotBlank()) {
-            queryExtension(track, trackKey, "amll", DesktopBuiltinExtensions.id("amll"), "spotify-lyrics", bypassHealth)
-        } else {
-            null
+        val resolvedSpotify = spotify
+        if (resolvedSpotify != null && resolvedSpotify.wordSynced && DesktopLyricsOrder.spotifyWinsWordEarly(order)) {
+            return resolvedSpotify
         }
-        if (amll != null && amll.wordSynced && DesktopLyricsOrder.amllWinsWordEarly(order, spotify?.wordSynced == true)) {
-            val aligned = DesktopLyricsMatch.alignToReference(amll, spotify) ?: amll
-            return aligned.copy(colors = spotify?.colors ?: aligned.colors)
+        val resolvedAmll = amll
+        if (resolvedAmll != null &&
+            resolvedAmll.wordSynced &&
+            DesktopLyricsOrder.amllWinsWordEarly(order, resolvedSpotify?.wordSynced == true)
+        ) {
+            val aligned = DesktopLyricsMatch.alignToReference(resolvedAmll, resolvedSpotify) ?: resolvedAmll
+            return aligned.copy(colors = resolvedSpotify?.colors ?: aligned.colors)
         }
 
         val wordCandidates = ArrayList<Pair<String, DesktopLyrics?>>()
-        wordCandidates.add("spotify" to spotify?.takeIf { it.wordSynced })
-        wordCandidates.add("amll" to amll?.takeIf { it.wordSynced })
+        wordCandidates.add("spotify" to resolvedSpotify?.takeIf { it.wordSynced })
+        wordCandidates.add("amll" to resolvedAmll?.takeIf { it.wordSynced })
 
         val lineCandidates = ArrayList<Pair<String, DesktopLyrics?>>()
-        if (spotify != null) lineCandidates.add("spotify" to spotify)
+        if (resolvedSpotify != null) lineCandidates.add("spotify" to resolvedSpotify)
+        if (resolvedAmll != null && !resolvedAmll.wordSynced) lineCandidates.add("amll" to resolvedAmll)
 
-        for (providerId in providers) {
-            if (providerId == "spotify" || providerId == "amll") continue
-            val extId = toExtensionId(providerId)
-            val mode = if (providerId == "netease") "word" else null
-            val found = queryExtension(track, trackKey, providerId, extId, mode, bypassHealth) ?: continue
-            if (found.wordSynced) {
-                wordCandidates.add(providerId to found)
-                if (DesktopLyricsOrder.rank(providerId, order) == 0) break
-            } else {
-                lineCandidates.add(providerId to found)
+        val wordProviders = providers.filter { it != "spotify" && it != "amll" && it !in LINE_ONLY_PROVIDERS }
+        for (wave in wordProviders.chunked(WAVE_SIZE)) {
+            val waveResults = queryWave(track, trackKey, wave, wordMode = true, earlyExitOnSynced = false, bypassHealth, timeoutMs, ctx)
+            var foundWord = false
+            for ((providerId, found) in waveResults) {
+                if (found == null) continue
+                if (found.wordSynced) {
+                    wordCandidates.add(providerId to found)
+                    foundWord = true
+                } else {
+                    lineCandidates.add(providerId to found)
+                }
             }
+            if (foundWord) break
         }
 
         val bestWord = DesktopLyricsOrder.pickPreferred(wordCandidates, order)
@@ -203,21 +295,37 @@ class DesktopLyricsResolverImpl(
             val base = if (bestWord.first == "spotify") {
                 bestWord.second
             } else {
-                (DesktopLyricsMatch.alignToReference(bestWord.second, spotify) ?: bestWord.second)
-                    .copy(colors = spotify?.colors ?: bestWord.second.colors)
+                (DesktopLyricsMatch.alignToReference(bestWord.second, resolvedSpotify) ?: bestWord.second)
+                    .copy(colors = resolvedSpotify?.colors ?: bestWord.second.colors)
             }
             val secondary = lineCandidates.firstOrNull { it.first != bestWord.first }?.second
             return DesktopLyricsMatch.carryExtras(base, secondary)
         }
 
-        if (spotify != null && DesktopLyricsOrder.preferSpotifyOverLrclib(order)) {
+        if (resolvedSpotify != null && resolvedSpotify.synced && DesktopLyricsOrder.preferSpotifyOverLrclib(order)) {
             val other = lineCandidates.firstOrNull { it.first != "spotify" }?.second
-            return DesktopLyricsMatch.carryExtras(spotify, other)
+            return DesktopLyricsMatch.carryExtras(resolvedSpotify, other)
+        }
+
+        val existingSyncedRank = DesktopLyricsOrder.pickPreferred(
+            lineCandidates.filter { it.second?.synced == true },
+            order,
+        )?.let { DesktopLyricsOrder.rank(it.first, order) } ?: Int.MAX_VALUE
+
+        val remainingLineProviders = providers.filter {
+            it in LINE_ONLY_PROVIDERS && DesktopLyricsOrder.rank(it, order) < existingSyncedRank
+        }
+        for (wave in remainingLineProviders.chunked(WAVE_SIZE)) {
+            val waveResults = queryWave(track, trackKey, wave, wordMode = false, earlyExitOnSynced = true, bypassHealth, timeoutMs, ctx)
+            for ((providerId, found) in waveResults) {
+                if (found != null) lineCandidates.add(providerId to found)
+            }
+            if (waveResults.any { it.second?.synced == true }) break
         }
 
         val syncedLines = lineCandidates.filter { it.second?.synced == true }
         DesktopLyricsOrder.pickPreferred(syncedLines, order)?.let { return it.second }
-        return DesktopLyricsOrder.pickPreferred(lineCandidates, order)?.second ?: spotify
+        return DesktopLyricsOrder.pickPreferred(lineCandidates, order)?.second ?: resolvedSpotify
     }
 
     private suspend fun resolveInOrder(
@@ -225,16 +333,68 @@ class DesktopLyricsResolverImpl(
         trackKey: String,
         providers: List<String>,
         bypassHealth: Boolean,
+        timeoutMs: Long,
+        ctx: DesktopLyricsLookupContext,
     ): DesktopLyrics? {
         var plainFallback: DesktopLyrics? = null
-        for (providerId in providers) {
-            val extId = toExtensionId(providerId)
-            val mode = if (providerId == "netease") "line" else null
-            val found = queryExtension(track, trackKey, providerId, extId, mode, bypassHealth) ?: continue
-            if (found.synced) return found
-            if (plainFallback == null) plainFallback = found
+        for (wave in providers.chunked(WAVE_SIZE)) {
+            val waveResults = queryWave(track, trackKey, wave, wordMode = false, earlyExitOnSynced = true, bypassHealth, timeoutMs, ctx)
+            for ((_, found) in waveResults) {
+                if (found == null) continue
+                if (found.synced) return found
+                if (plainFallback == null) plainFallback = found
+            }
         }
         return plainFallback
+    }
+
+    private suspend fun queryWave(
+        track: DesktopAudioTrack,
+        trackKey: String,
+        wave: List<String>,
+        wordMode: Boolean,
+        earlyExitOnSynced: Boolean,
+        bypassHealth: Boolean,
+        timeoutMs: Long,
+        ctx: DesktopLyricsLookupContext,
+    ): List<Pair<String, DesktopLyrics?>> {
+        if (wave.isEmpty()) return emptyList()
+        if (wave.size == 1) {
+            val id = wave[0]
+            return listOf(id to queryProviderInWave(track, trackKey, id, wordMode, bypassHealth, timeoutMs, ctx))
+        }
+        return coroutineScope {
+            val firstId = wave[0]
+            val secondId = wave[1]
+            val firstDeferred = async { queryProviderInWave(track, trackKey, firstId, wordMode, bypassHealth, timeoutMs, ctx) }
+            val secondDeferred = async { queryProviderInWave(track, trackKey, secondId, wordMode, bypassHealth, timeoutMs, ctx) }
+            val first = firstDeferred.await()
+            val firstWins = first != null && (if (earlyExitOnSynced) first.synced else first.wordSynced)
+            if (firstWins) {
+                secondDeferred.cancel()
+                listOf(firstId to first)
+            } else {
+                listOf(firstId to first, secondId to secondDeferred.await())
+            }
+        }
+    }
+
+    private suspend fun queryProviderInWave(
+        track: DesktopAudioTrack,
+        trackKey: String,
+        providerId: String,
+        wordMode: Boolean,
+        bypassHealth: Boolean,
+        timeoutMs: Long,
+        ctx: DesktopLyricsLookupContext,
+    ): DesktopLyrics? {
+        if ((providerId == "spotify" || providerId == "amll") && track.id.isBlank()) return null
+        val mode = when {
+            providerId == "amll" && wordMode -> "spotify-lyrics"
+            providerId == "netease" -> if (wordMode) "word" else "line"
+            else -> null
+        }
+        return queryExtension(track, trackKey, providerId, toExtensionId(providerId), mode, bypassHealth, timeoutMs, ctx)
     }
 
     private suspend fun queryExtension(
@@ -244,25 +404,46 @@ class DesktopLyricsResolverImpl(
         extensionId: String,
         mode: String?,
         bypassHealth: Boolean,
+        timeoutMs: Long,
+        ctx: DesktopLyricsLookupContext,
     ): DesktopLyrics? {
         if (!bypassHealth) {
-            if (health.cooldownReason(providerId) != null) return null
-            if (health.isMissing(trackKey, providerId)) return null
-        }
-        val trackInfo = toTrackInfo(track)
-        return try {
-            val result = if (extensions is DesktopExtensionHostImpl && mode != null) {
-                extensions.resolveLyricsWithMode(trackInfo, extensionId, mode)
-            } else {
-                extensions.resolveLyrics(trackInfo, extensionId)
+            if (health.cooldownReason(providerId) != null) {
+                ctx.checkedAny.set(true)
+                ctx.hadTransientFailure.set(true)
+                return null
             }
+            if (health.isMissing(trackKey, providerId)) {
+                ctx.checkedAny.set(true)
+                return null
+            }
+        }
+        ctx.checkedAny.set(true)
+        val trackInfo = toExtensionTrackInfo(track)
+        return try {
+            val timed = withTimeoutOrNull(timeoutMs) {
+                val resolved = if (extensions is DesktopExtensionHostImpl && mode != null) {
+                    extensions.resolveLyricsWithMode(trackInfo, extensionId, mode)
+                } else {
+                    extensions.resolveLyrics(trackInfo, extensionId)
+                }
+                TimedValue(resolved)
+            }
+            if (timed == null) {
+                ctx.hadTransientFailure.set(true)
+                health.recordFailed(providerId, network = true)
+                logger?.debug(LOG_TAG, "Lyrics provider $providerId timed out after ${timeoutMs}ms")
+                return null
+            }
+            val result = timed.value
             if (result != null && result.lines.any { it.text.isNotBlank() }) {
                 health.recordAnswered(providerId)
-                fromLyricsResult(trackKey, result, trustedColors = providerId == "spotify")
+                mapExtensionLyricsResult(trackKey, result, trustedColors = providerId == "spotify")
             } else {
                 val hostOutcome = (extensions as? DesktopExtensionHostImpl)?.lastOutcome(extensionId)
                 when (hostOutcome) {
                     is Outcome.Network, is Outcome.ServerDown, is Outcome.RateLimited -> {
+                        ctx.hadTransientFailure.set(true)
                         health.recordFailed(providerId, network = hostOutcome is Outcome.Network)
                     }
                     else -> {
@@ -275,20 +456,41 @@ class DesktopLyricsResolverImpl(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            ctx.hadTransientFailure.set(true)
             health.recordFailed(providerId, network = true)
             logger?.debug(LOG_TAG, "Lyrics provider $providerId failed: ${e.message ?: e.javaClass.simpleName}")
             null
         }
     }
 
-    private suspend fun queryCatalogLrcLib(track: DesktopAudioTrack, trackKey: String): DesktopLyrics? {
+    private suspend fun queryCatalogLrcLib(
+        track: DesktopAudioTrack,
+        trackKey: String,
+        timeoutMs: Long,
+        ctx: DesktopLyricsLookupContext,
+    ): DesktopLyrics? {
         if (track.title.isBlank() || track.artist.isBlank()) return null
-        if (health.cooldownReason(CATALOG_LRCLIB_ID) != null) return null
+        if (health.cooldownReason(CATALOG_LRCLIB_ID) != null) {
+            ctx.checkedAny.set(true)
+            ctx.hadTransientFailure.set(true)
+            return null
+        }
+        ctx.checkedAny.set(true)
         return try {
             val cleanTitle = DesktopLyricsMatch.cleanTitle(track.title)
             val primaryArtist = track.artist.substringBefore(',').trim()
-            val found = lrcLib.lyrics(cleanTitle, primaryArtist, track.album.ifBlank { null }, track.durationMs)
+            val album = track.album.ifBlank { null }
+            val timed = withTimeoutOrNull(timeoutMs) {
+                TimedValue(withContext(dispatcher) { lrcLib.lyrics(cleanTitle, primaryArtist, album, track.durationMs) })
+            }
+            if (timed == null) {
+                ctx.hadTransientFailure.set(true)
+                health.recordFailed(CATALOG_LRCLIB_ID, network = true)
+                logger?.debug(LOG_TAG, "Catalog LRCLIB timed out after ${timeoutMs}ms")
+                return null
+            }
             health.recordAnswered(CATALOG_LRCLIB_ID)
+            val found = timed.value
             if (found == null || found.instrumental) return null
             val synced = found.synced?.takeIf { it.isNotBlank() }
             if (synced != null) {
@@ -315,6 +517,7 @@ class DesktopLyricsResolverImpl(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            ctx.hadTransientFailure.set(true)
             health.recordFailed(CATALOG_LRCLIB_ID, network = true)
             logger?.debug(LOG_TAG, "Catalog LRCLIB fallback failed: ${e.message ?: e.javaClass.simpleName}")
             null
@@ -328,7 +531,7 @@ class DesktopLyricsResolverImpl(
         val wanted = Romanize.wanted(lyrics.lines, { it.text }, { !it.romanization.isNullOrBlank() })
         if (wanted.isEmpty()) return lyrics
         val romanized = try {
-            host.romanizeLyrics(toTrackInfo(track), lyrics.language, wanted)
+            host.romanizeLyrics(toExtensionTrackInfo(track), lyrics.language, wanted)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -343,9 +546,7 @@ class DesktopLyricsResolverImpl(
                     Romanize.needs(line.text) &&
                     DesktopLyricsMatch.key(it) != DesktopLyricsMatch.key(line.text)
             }
-            if (candidate == null) {
-                line
-            } else {
+            if (candidate == null) line else {
                 changed = true
                 line.copy(romanization = candidate)
             }
@@ -353,108 +554,24 @@ class DesktopLyricsResolverImpl(
         return if (changed) lyrics.copy(lines = updatedLines) else lyrics
     }
 
-    private fun loadLocalSidecar(track: DesktopAudioTrack, trackKey: String): DesktopLyrics? {
-        val localPath = track.localPath?.takeIf { it.isNotBlank() } ?: return null
-        val audioFile = File(localPath)
-        val parent = audioFile.parentFile ?: return null
-        val baseName = audioFile.nameWithoutExtension
-        val direct = File(parent, "$baseName.lrc")
-        val sidecar = if (direct.isFile) {
-            direct
-        } else {
-            parent.listFiles { f ->
-                f.isFile && f.extension.equals("lrc", ignoreCase = true) &&
-                    f.nameWithoutExtension.equals(baseName, ignoreCase = true)
-            }?.firstOrNull()
-        } ?: return null
-
-        val content = runCatching { sidecar.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
-        val syncedLines = DesktopLyricsParsers.parseLrc(content)
-        if (syncedLines.isNotEmpty()) {
-            return DesktopLyrics(
-                trackKey = trackKey,
-                provider = "Local LRC",
-                synced = true,
-                wordSynced = syncedLines.any { it.words.isNotEmpty() },
-                lines = syncedLines,
-            )
-        }
-        val plainLines = content.lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .map { DesktopLyricLine(0L, text = it) }
-            .toList()
-        if (plainLines.isEmpty()) return null
-        return DesktopLyrics(
-            trackKey = trackKey,
-            provider = "Local LRC",
-            synced = false,
-            wordSynced = false,
-            lines = plainLines,
-        )
-    }
-
     private fun toProviderId(extensionId: String): String =
         DesktopBuiltinExtensions.shortName(extensionId) ?: extensionId.removePrefix("ext:")
 
     private fun toExtensionId(providerId: String): String =
-        if (providerId in DesktopBuiltinExtensions.SOURCES) {
-            DesktopBuiltinExtensions.id(providerId)
-        } else {
-            providerId.removePrefix("ext:")
-        }
-
-    private fun fromLyricsResult(
-        trackKey: String,
-        result: LyricsResult,
-        trustedColors: Boolean,
-    ): DesktopLyrics {
-        val lines = result.lines.map { line ->
-            DesktopLyricLine(
-                startMs = if (result.synced) line.startMs else 0L,
-                endMs = if (result.synced) line.endMs else null,
-                text = line.text,
-                words = if (result.synced) {
-                    line.words.orEmpty().map { w -> DesktopLyricWord(w.startMs, w.endMs, w.text) }
-                } else {
-                    emptyList()
-                },
-                translation = line.translation,
-                romanization = line.romanization,
-                voice = line.voice,
-                background = line.background,
-            )
-        }
-        return DesktopLyrics(
-            trackKey = trackKey,
-            provider = result.provider,
-            synced = result.synced,
-            wordSynced = result.synced && lines.any { it.words.isNotEmpty() },
-            lines = lines,
-            language = result.language,
-            translationLanguage = result.translationLanguage,
-            colors = result.colors?.takeIf { trustedColors && it.size == 3 },
-        )
-    }
-
-    private fun toTrackInfo(track: DesktopAudioTrack): TrackInfo = TrackInfo(
-        id = track.id,
-        uri = track.uri,
-        title = track.title,
-        artist = track.artist,
-        artists = track.artists.ifEmpty { if (track.artist.isBlank()) emptyList() else listOf(track.artist) },
-        album = track.album,
-        durationMs = track.durationMs,
-        isrc = track.isrc,
-        cover = track.coverUrl,
-    )
+        if (providerId in DesktopBuiltinExtensions.SOURCES) DesktopBuiltinExtensions.id(providerId)
+        else providerId.removePrefix("ext:")
 
     companion object {
+        const val DEFAULT_PROVIDER_TIMEOUT_MS = 3_800L
+        const val PINNED_PROVIDER_TIMEOUT_MS = 10_000L
+        private const val WAVE_SIZE = 2
         private const val LOG_TAG = "DesktopLyrics"
         private const val LOCAL_PROVIDER_ID = "local"
         private const val CATALOG_LRCLIB_ID = "catalog:lrclib"
         private const val USER_AGENT = "Revera-Desktop/1.0 (https://revera.caruno.wtf/carunodev/Revera)"
         private val OPT_IN_PROVIDERS = setOf("netease", "genius")
+        private val LINE_ONLY_PROVIDERS = setOf("lrclib")
+        private val PLAIN_ONLY_PROVIDERS = setOf("genius")
 
         fun trackKeyOf(track: DesktopAudioTrack): String =
             track.id.ifBlank {

@@ -33,6 +33,8 @@ class DesktopTrayManager(
     private val started = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private val lastShowTriggerMs = AtomicLong(0L)
+    @Volatile
+    private var lastAppliedTooltip: String = DEFAULT_TOOLTIP
     private var trayIcon: TrayIcon? = null
 
     val supported: Boolean
@@ -95,6 +97,8 @@ class DesktopTrayManager(
     fun updatePlayingState(title: String, artist: String, isPlaying: Boolean) {
         val icon = synchronized(lock) { trayIcon } ?: return
         val tooltip = formatTooltip(title = title, artist = artist, isPlaying = isPlaying)
+        if (tooltip == lastAppliedTooltip) return
+        lastAppliedTooltip = tooltip
         EventQueue.invokeLater {
             try {
                 icon.toolTip = tooltip
@@ -118,6 +122,7 @@ class DesktopTrayManager(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        lastAppliedTooltip = DEFAULT_TOOLTIP
         val icon = synchronized(lock) {
             val current = trayIcon
             trayIcon = null

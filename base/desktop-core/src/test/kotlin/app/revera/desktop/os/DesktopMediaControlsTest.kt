@@ -18,8 +18,15 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 
 class DesktopMediaControlsTest {
 
@@ -91,6 +98,76 @@ class DesktopMediaControlsTest {
         )
         assertNull(WindowsSmtcBridge.parseEventLine("not json"))
         assertNull(WindowsSmtcBridge.parseEventLine("""{"type":"command","command":"UNKNOWN"}"""))
+    }
+
+    @Test
+    fun windowsSmtcDeduplicatesSteadyPlaybackAndPausedTicksAndIncludesWorkingSetTrim() {
+        assertTrue(WindowsSmtcBridge.SMTC_POWERSHELL_SCRIPT.contains("SetProcessWorkingSetSize"))
+        assertTrue(WindowsSmtcBridge.SMTC_POWERSHELL_SCRIPT.contains("TrimMemory"))
+        assertTrue(WindowsSmtcBridge.SMTC_POWERSHELL_SCRIPT.contains("lastMetaKey"))
+        assertTrue(WindowsSmtcBridge.SMTC_POWERSHELL_SCRIPT.contains("lastCoverUrl"))
+
+        var nowMs = 10_000L
+        val fakeProcess = FakeSmtcProcess()
+        val bridge = WindowsSmtcBridge(
+            processStarter = { fakeProcess },
+            clockMs = { nowMs },
+        )
+
+        try {
+            bridge.start()
+            val base = DesktopMediaMetadata(
+                trackId = "track-42",
+                title = "Starlight",
+                artist = "Muse",
+                album = "Black Holes and Revelations",
+                coverUrl = "https://example.org/cover.jpg",
+                durationMs = 240_000L,
+                positionMs = 5_000L,
+                isPlaying = true,
+                canNext = true,
+                canPrevious = true,
+            )
+
+            // Initial payload writes once.
+            bridge.updateMetadata(base)
+            assertEquals(1, fakeProcess.writtenLines().size)
+
+            // Steady playing ticks within +-1.5s of elapsed wall clock are skipped completely.
+            nowMs += 1_000L
+            bridge.updateMetadata(base.copy(positionMs = 6_100L))
+            nowMs += 4_000L
+            bridge.updateMetadata(base.copy(positionMs = 9_900L))
+            assertEquals(1, fakeProcess.writtenLines().size)
+
+            // User seek (+60s jump) exceeds 1.5s drift and flushes immediately.
+            nowMs += 500L
+            bridge.updateMetadata(base.copy(positionMs = 75_000L))
+            assertEquals(2, fakeProcess.writtenLines().size)
+
+            // Transition to paused flushes immediately.
+            nowMs += 200L
+            val paused = base.copy(positionMs = 75_200L, isPlaying = false)
+            bridge.updateMetadata(paused)
+            assertEquals(3, fakeProcess.writtenLines().size)
+
+            // Repeated paused ticks within 1s tolerance are skipped.
+            nowMs += 5_000L
+            bridge.updateMetadata(paused.copy(positionMs = 75_200L))
+            bridge.updateMetadata(paused.copy(positionMs = 76_000L))
+            assertEquals(3, fakeProcess.writtenLines().size)
+
+            // Paused seek >= 1s flushes immediately.
+            bridge.updateMetadata(paused.copy(positionMs = 120_000L))
+            assertEquals(4, fakeProcess.writtenLines().size)
+
+            // Track change flushes immediately even at same position.
+            bridge.updateMetadata(paused.copy(trackId = "track-43", title = "Supermassive Black Hole", positionMs = 120_000L))
+            assertEquals(5, fakeProcess.writtenLines().size)
+        } finally {
+            bridge.close()
+            fakeProcess.closeStreams()
+        }
     }
 
     @Test
@@ -312,6 +389,42 @@ class DesktopMediaControlsTest {
         seekJob.cancel()
         integration.close()
         assertTrue(fakeMedia.closed)
+    }
+
+    private class FakeSmtcProcess : Process() {
+        private val stdinCapture = ByteArrayOutputStream()
+        private val stdoutWriter = PipedOutputStream()
+        private val stdoutStream = PipedInputStream(stdoutWriter)
+        private val stderrStream = ByteArrayInputStream(ByteArray(0))
+        @Volatile
+        private var alive = true
+
+        override fun getOutputStream(): OutputStream = stdinCapture
+        override fun getInputStream(): InputStream = stdoutStream
+        override fun getErrorStream(): InputStream = stderrStream
+        override fun waitFor(): Int = 0
+        override fun waitFor(timeout: Long, unit: TimeUnit): Boolean = !alive
+        override fun exitValue(): Int = 0
+        override fun destroy() {
+            alive = false
+            closeStreams()
+        }
+        override fun destroyForcibly(): Process {
+            destroy()
+            return this
+        }
+        override fun isAlive(): Boolean = alive
+
+        fun writtenLines(): List<String> =
+            stdinCapture.toString(Charsets.UTF_8.name())
+                .lineSequence()
+                .filter { it.isNotBlank() }
+                .toList()
+
+        fun closeStreams() {
+            runCatching { stdoutWriter.close() }
+            runCatching { stdoutStream.close() }
+        }
     }
 
     private class FakeMediaController : OsMediaController {

@@ -547,7 +547,7 @@ class DesktopExtensionHostImpl(
         private const val SLOW_LOAD_MS = 10_000L
         private const val START_AUDIO_WAIT_MS = 5_000L
         private const val START_WAIT_MS = 20_000L
-        private const val BUILTIN_LYRICS_MS = 30_000L
+        internal const val BUILTIN_LYRICS_MS = 8_000L
         private val JSON = Json { ignoreUnknownKeys = true }
     }
 }

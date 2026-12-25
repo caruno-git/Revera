@@ -4,19 +4,31 @@ package app.revera.desktop.lyrics
 import app.myspoti.catalog.Fetch
 import app.myspoti.catalog.LrcLib
 import app.myspoti.catalog.Response
+import app.myspoti.extensions.AudioStream
 import app.myspoti.extensions.ExtensionPackage
+import app.myspoti.extensions.LyricsResult
+import app.myspoti.extensions.TrackInfo
 import app.revera.desktop.contracts.DesktopAudioTrack
+import app.revera.desktop.contracts.DesktopExtensionHost
+import app.revera.desktop.contracts.DesktopExtensionLogEntry
+import app.revera.desktop.contracts.DesktopExtensionRecord
 import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.contracts.DesktopSettings
 import app.revera.desktop.contracts.DesktopSettingsStore
 import app.revera.desktop.contracts.DesktopTrackSource
+import app.revera.desktop.extensions.DesktopBuiltinExtensions
 import app.revera.desktop.extensions.DesktopExtensionHostImpl
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -33,6 +45,10 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Path
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.DeflaterOutputStream
 
 class DesktopLyricsTest {
@@ -51,6 +67,34 @@ class DesktopLyricsTest {
             state.value = DesktopSettings()
             return state.value
         }
+    }
+
+    private class StubLyricsHost(
+        private val sourceIds: List<String>,
+        private val handler: suspend (String) -> LyricsResult?,
+    ) : DesktopExtensionHost {
+        override val extensions: StateFlow<List<DesktopExtensionRecord>> = MutableStateFlow(emptyList())
+        override val logs: StateFlow<List<DesktopExtensionLogEntry>> = MutableStateFlow(emptyList())
+        override val ready: StateFlow<Boolean> = MutableStateFlow(true)
+        override suspend fun initialize() = Unit
+        override suspend fun installZip(zipFile: File, grantAll: Boolean): DesktopExtensionRecord =
+            throw UnsupportedOperationException()
+        override suspend fun installBytes(zipBytes: ByteArray, source: String, grantAll: Boolean): DesktopExtensionRecord =
+            throw UnsupportedOperationException()
+        override suspend fun uninstall(extensionId: String) = Unit
+        override suspend fun setEnabled(extensionId: String, enabled: Boolean) = Unit
+        override fun getSetting(extensionId: String, key: String): String? = null
+        override fun setSetting(extensionId: String, key: String, jsonValue: String) = Unit
+        override suspend fun resolveAudio(track: TrackInfo, ahead: Boolean, preferredExtensionId: String?): AudioStream? = null
+        override suspend fun resolveDownload(track: TrackInfo, preferredExtensionId: String?): List<Pair<String, AudioStream>> =
+            emptyList()
+        override suspend fun resolveLyrics(track: TrackInfo, extensionId: String): LyricsResult? = handler(extensionId)
+        override fun audioSourceIds(): List<String> = emptyList()
+        override fun downloadSourceIds(): List<String> = emptyList()
+        override fun lyricsSourceIds(): List<String> = sourceIds
+        override fun logsFor(extensionId: String): List<DesktopExtensionLogEntry> = emptyList()
+        override fun clearLogs(extensionId: String?) = Unit
+        override fun close() = Unit
     }
 
     private fun testPaths(root: File): DesktopPaths = DesktopPaths(
@@ -84,6 +128,9 @@ class DesktopLyricsTest {
         assertTrue(DesktopLyricsOrder.preferSpotifyOverLrclib(defaultOrder))
 
         assertFalse(DesktopLyricsOrder.shouldQueryOptIn("netease", extraSources = false, order = defaultOrder))
+        assertFalse(DesktopLyricsOrder.shouldQueryOptIn("netease", extraSources = false, order = DesktopLyricsOrder.DEFAULT_ORDER))
+        assertFalse(DesktopLyricsOrder.shouldQueryOptIn("genius", extraSources = false, order = DesktopLyricsOrder.DEFAULT_ORDER))
+        assertTrue(DesktopLyricsOrder.shouldQueryOptIn("netease", extraSources = true, order = DesktopLyricsOrder.DEFAULT_ORDER))
         assertTrue(DesktopLyricsOrder.shouldQueryOptIn("netease", extraSources = true, order = defaultOrder))
         assertTrue(DesktopLyricsOrder.shouldQueryOptIn("netease", extraSources = false, order = listOf("netease")))
 
@@ -98,7 +145,6 @@ class DesktopLyricsTest {
     fun lyricsCodecParsesTtmlLrcYrcKrcLrclibAndMatchingHelpers() {
         val json = Json { ignoreUnknownKeys = true }
 
-        // Clean title and sameSong matching.
         assertEquals("\"Starlight\"", DesktopLyricsCodec.call("clean", """{"body":"Starlight (feat. Guest) - 2020 Remaster"}"""))
         assertEquals(
             "true",
@@ -120,7 +166,6 @@ class DesktopLyricsTest {
             DesktopLyricsCodec.call("resolveUrl", """{"base":"https://example.com/a/index","body":"b.ttml"}"""),
         )
 
-        // TTML with word spans, duet voice, backing vocals, and head translation.
         val ttmlXml = """
             <tt xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">
               <head>
@@ -143,7 +188,7 @@ class DesktopLyricsTest {
             </tt>
         """.trimIndent()
         val ttmlOut = json.parseToJsonElement(
-            DesktopLyricsCodec.call("ttml", JsonObject(mapOf("body" to kotlinx.serialization.json.JsonPrimitive(ttmlXml))).toString()),
+            DesktopLyricsCodec.call("ttml", JsonObject(mapOf("body" to JsonPrimitive(ttmlXml))).toString()),
         ).jsonObject
         assertTrue(ttmlOut["synced"]?.jsonPrimitive?.boolean == true)
         assertEquals("es", ttmlOut["translationLanguage"]?.jsonPrimitive?.content)
@@ -155,11 +200,9 @@ class DesktopLyricsTest {
         assertEquals("echo", firstLine?.get("background")?.jsonPrimitive?.content)
         assertEquals(2, firstLine?.get("words")?.jsonArray?.size)
 
-        // XXE/DOCTYPE must be rejected safely.
         val xxeXml = """<!DOCTYPE foo [<!ENTITY xxe "bad">]><tt><body><p begin="1s">&xxe;</p></body></tt>"""
-        assertEquals("null", DesktopLyricsCodec.call("ttml", JsonObject(mapOf("body" to kotlinx.serialization.json.JsonPrimitive(xxeXml))).toString()))
+        assertEquals("null", DesktopLyricsCodec.call("ttml", JsonObject(mapOf("body" to JsonPrimitive(xxeXml))).toString()))
 
-        // Enhanced word-synced LRC parsing + round-trip formatting.
         val enhancedLrc = "[00:05.00] <00:05.00>One <00:05.50>two <00:06.00>\n[00:10.25] Second line"
         val parsedLrc = DesktopLyricsParsers.parseLrc(enhancedLrc)
         assertEquals(2, parsedLrc.size)
@@ -169,7 +212,6 @@ class DesktopLyricsTest {
         assertEquals(5500L, parsedLrc[0].words[0].endMs)
         assertEquals(10250L, parsedLrc[1].startMs)
 
-        // NetEase YRC + translation.
         val neteaseBody = """
             {
               "yrc": { "lyric": "[1000,2000](1000,500,0)Good (1500,500,0)day" },
@@ -181,8 +223,8 @@ class DesktopLyricsTest {
                 "netease",
                 JsonObject(
                     mapOf(
-                        "body" to kotlinx.serialization.json.JsonPrimitive(neteaseBody),
-                        "words" to kotlinx.serialization.json.JsonPrimitive(true),
+                        "body" to JsonPrimitive(neteaseBody),
+                        "words" to JsonPrimitive(true),
                     ),
                 ).toString(),
             ),
@@ -192,19 +234,17 @@ class DesktopLyricsTest {
         assertEquals("Good day", neLine?.get("text")?.jsonPrimitive?.content)
         assertEquals("Buen dia", neLine?.get("translation")?.jsonPrimitive?.content)
 
-        // LRCLIB JSON parsing.
         val lrclibBody = """{"syncedLyrics":"[00:02.50] Line A\n[00:05.00] Line B"}"""
         val lrclibOut = json.parseToJsonElement(
-            DesktopLyricsCodec.call("lrclib", JsonObject(mapOf("body" to kotlinx.serialization.json.JsonPrimitive(lrclibBody))).toString()),
+            DesktopLyricsCodec.call("lrclib", JsonObject(mapOf("body" to JsonPrimitive(lrclibBody))).toString()),
         ).jsonObject
         assertEquals("LRCLIB", lrclibOut["provider"]?.jsonPrimitive?.content)
         assertEquals(2, lrclibOut["lines"]?.jsonArray?.size)
 
-        // KuGou encrypted KRC decoding.
         val plainKrc = "[1000,1000]<0,500,0>Hi <500,500,0>there\n[2000,1000]<0,500,0>Line <500,500,0>two\n[3000,1000]<0,500,0>Line <500,500,0>three\n"
         val encodedKrc = encodeKrc(plainKrc)
         val krcOut = json.parseToJsonElement(
-            DesktopLyricsCodec.call("krc", JsonObject(mapOf("body" to kotlinx.serialization.json.JsonPrimitive(encodedKrc))).toString()),
+            DesktopLyricsCodec.call("krc", JsonObject(mapOf("body" to JsonPrimitive(encodedKrc))).toString()),
         ).jsonObject
         assertEquals("Kugou", krcOut["provider"]?.jsonPrimitive?.content)
         assertEquals(3, krcOut["lines"]?.jsonArray?.size)
@@ -216,7 +256,6 @@ class DesktopLyricsTest {
         val settings = FakeSettingsStore(DesktopSettings(showLyricsRomanization = true))
         val host = DesktopExtensionHostImpl(paths = paths, settingsStore = settings, loadBuiltins = false)
 
-        // Install a synthetic romanizer extension to verify romanization hook integration.
         val romanizerZip = ExtensionPackage.packFiles(
             mapOf(
                 "manifest.json" to """
@@ -265,7 +304,6 @@ class DesktopLyricsTest {
                 lrcLib = LrcLib(fakeFetch),
             )
 
-            // 1. Local .lrc sidecar resolves first without hitting network.
             val musicDir = File(tempDir.toFile(), "music").apply { mkdirs() }
             val audioFile = File(musicDir, "Artist - Local Song.wav").apply { writeBytes(ByteArray(16)) }
             File(musicDir, "Artist - Local Song.lrc").writeText("[00:01.50] Sidecar line\n", Charsets.UTF_8)
@@ -283,7 +321,6 @@ class DesktopLyricsTest {
             assertEquals("Sidecar line", localResult?.lines?.firstOrNull()?.text)
             assertEquals(0, fetchCount)
 
-            // 2. Remote track falls back to catalog LrcLib, enriches romanization, and caches to disk.
             val remoteTrack = DesktopAudioTrack(
                 id = "remote-1",
                 uri = "spotify:track:remote-1",
@@ -299,7 +336,6 @@ class DesktopLyricsTest {
             assertNull(remoteResult?.lines?.get(1)?.romanization)
             assertEquals(1, fetchCount)
 
-            // Second resolver instance reads from disk cache without another LrcLib fetch.
             val freshResolver = DesktopLyricsResolverImpl(
                 paths = paths,
                 settingsStore = settings,
@@ -315,6 +351,193 @@ class DesktopLyricsTest {
         } finally {
             host.close()
         }
+    }
+
+    @Test
+    fun resolverEarlyExitsOnWaveWordMatchWithoutPollingSlowTailOrOptInSources(@TempDir tempDir: Path) = runBlocking {
+        val paths = testPaths(tempDir.toFile())
+        val settings = FakeSettingsStore(DesktopSettings(wordSyncedLyrics = true, lyricsExtraSources = false))
+        val calls = ConcurrentHashMap<String, AtomicInteger>()
+        val lyricsPlusCancelled = AtomicBoolean(false)
+        var catalogCalls = 0
+
+        val allBuiltins = DesktopBuiltinExtensions.SOURCES.map(DesktopBuiltinExtensions::id)
+        val host = StubLyricsHost(allBuiltins) { extId ->
+            val short = DesktopBuiltinExtensions.shortName(extId) ?: extId
+            calls.computeIfAbsent(short) { AtomicInteger(0) }.incrementAndGet()
+            when (short) {
+                "spotify" -> LyricsResult(
+                    provider = "Spotify",
+                    synced = true,
+                    lines = listOf(LyricsResult.Line(1_000L, 3_000L, "Hello world", null)),
+                    colors = listOf(0x112233, 0x445566, 0x778899),
+                )
+                "amll" -> null
+                "betterlyrics" -> LyricsResult(
+                    provider = "BetterLyrics",
+                    synced = true,
+                    lines = listOf(
+                        LyricsResult.Line(
+                            startMs = 1_000L,
+                            endMs = 3_000L,
+                            text = "Hello world",
+                            words = listOf(
+                                LyricsResult.Word(1_000L, 1_800L, "Hello "),
+                                LyricsResult.Word(1_800L, 3_000L, "world"),
+                            ),
+                        ),
+                    ),
+                )
+                "lyricsplus" -> {
+                    try {
+                        delay(3_000L)
+                        null
+                    } catch (e: CancellationException) {
+                        lyricsPlusCancelled.set(true)
+                        throw e
+                    }
+                }
+                else -> LyricsResult(
+                    provider = short,
+                    synced = true,
+                    lines = listOf(LyricsResult.Line(1_000L, 2_000L, "Should not be queried", null)),
+                )
+            }
+        }
+
+        val resolver = DesktopLyricsResolverImpl(
+            paths = paths,
+            settingsStore = settings,
+            extensions = host,
+            lrcLib = LrcLib(Fetch { catalogCalls++; Response(404, "") }),
+            providerTimeoutMs = 2_500L,
+        )
+
+        val track = DesktopAudioTrack(
+            id = "sp-track-1",
+            uri = "spotify:track:sp-track-1",
+            title = "Hello World",
+            artist = "Nova",
+            durationMs = 180_000L,
+            source = DesktopTrackSource.SPOTIFY_WEB,
+        )
+
+        val startedMs = System.currentTimeMillis()
+        val result = resolver.resolve(track)
+        val elapsedMs = System.currentTimeMillis() - startedMs
+
+        assertNotNull(result)
+        assertEquals("BetterLyrics", result?.provider)
+        assertTrue(result?.wordSynced == true)
+        assertEquals(listOf(0x112233, 0x445566, 0x778899), result?.colors)
+        assertTrue(lyricsPlusCancelled.get(), "Expected slow wave peer lyricsplus to be cancelled immediately")
+        assertTrue(elapsedMs < 2_000L, "Expected immediate cancellation before 2.5s timeout, took ${elapsedMs}ms")
+
+        assertEquals(0, calls["lrcred"]?.get() ?: 0)
+        assertEquals(0, calls["kugou"]?.get() ?: 0)
+        assertEquals(0, calls["lrclib"]?.get() ?: 0)
+        assertEquals(0, calls["netease"]?.get() ?: 0)
+        assertEquals(0, calls["genius"]?.get() ?: 0)
+        assertEquals(0, catalogCalls)
+    }
+
+    @Test
+    fun resolverEnforcesProviderTimeoutDeduplicatesInFlightAndCachesNegativeMisses(@TempDir tempDir: Path) = runBlocking {
+        val paths = testPaths(tempDir.toFile())
+        val settings = FakeSettingsStore(DesktopSettings(wordSyncedLyrics = true, lyricsExtraSources = false))
+        val nowMs = AtomicLong(1_000_000L)
+        val calls = ConcurrentHashMap<String, AtomicInteger>()
+        val catalogCalls = AtomicInteger(0)
+
+        val allBuiltins = DesktopBuiltinExtensions.SOURCES.map(DesktopBuiltinExtensions::id)
+        val host = StubLyricsHost(allBuiltins) { extId ->
+            val short = DesktopBuiltinExtensions.shortName(extId) ?: extId
+            calls.computeIfAbsent(short) { AtomicInteger(0) }.incrementAndGet()
+            when {
+                short == "betterlyrics" -> {
+                    delay(2_000L)
+                    null
+                }
+                else -> {
+                    delay(25L)
+                    null
+                }
+            }
+        }
+
+        val resolver = DesktopLyricsResolverImpl(
+            paths = paths,
+            settingsStore = settings,
+            extensions = host,
+            lrcLib = LrcLib(Fetch { catalogCalls.incrementAndGet(); Response(404, "") }),
+            clock = nowMs::get,
+            providerTimeoutMs = 70L,
+        )
+
+        // Track 1: betterlyrics times out at 70ms (transient failure -> NOT negative cached).
+        val timedOutTrack = DesktopAudioTrack(
+            id = "timeout-track",
+            uri = "spotify:track:timeout-track",
+            title = "Hung Upstream",
+            artist = "Tester",
+            durationMs = 200_000L,
+            source = DesktopTrackSource.SPOTIFY_WEB,
+        )
+        val startedMs = System.currentTimeMillis()
+        assertNull(resolver.resolve(timedOutTrack))
+        val elapsedMs = System.currentTimeMillis() - startedMs
+        assertTrue(elapsedMs < 800L, "Expected per-provider timeout to cap hung provider, took ${elapsedMs}ms")
+        assertEquals(0, calls["netease"]?.get() ?: 0)
+        assertEquals(0, calls["genius"]?.get() ?: 0)
+
+        // Track 2: clean not-found across enabled providers deduplicates in-flight and negative-caches for 10m.
+        calls.clear()
+        catalogCalls.set(0)
+        val cleanHost = StubLyricsHost(listOf(DesktopBuiltinExtensions.id("spotify"), DesktopBuiltinExtensions.id("lrclib"))) { extId ->
+            val short = DesktopBuiltinExtensions.shortName(extId) ?: extId
+            calls.computeIfAbsent(short) { AtomicInteger(0) }.incrementAndGet()
+            delay(40L)
+            null
+        }
+        val cleanResolver = DesktopLyricsResolverImpl(
+            paths = paths,
+            settingsStore = settings,
+            extensions = cleanHost,
+            lrcLib = LrcLib(Fetch { catalogCalls.incrementAndGet(); Response(404, "") }),
+            clock = nowMs::get,
+            providerTimeoutMs = 500L,
+        )
+        val missingTrack = DesktopAudioTrack(
+            id = "missing-track",
+            uri = "spotify:track:missing-track",
+            title = "Instrumental Piece",
+            artist = "Composer",
+            durationMs = 150_000L,
+            source = DesktopTrackSource.SPOTIFY_WEB,
+        )
+
+        val first = async { cleanResolver.resolve(missingTrack) }
+        val second = async { cleanResolver.resolve(missingTrack) }
+        assertNull(first.await())
+        assertNull(second.await())
+        assertEquals(1, calls["spotify"]?.get() ?: 0)
+        assertEquals(1, calls["lrclib"]?.get() ?: 0)
+        assertEquals(0, catalogCalls.get())
+
+        // Within 10-minute negative cache TTL: 0 provider calls.
+        nowMs.addAndGet(5 * 60_000L)
+        assertNull(cleanResolver.resolve(missingTrack))
+        assertEquals(1, calls["spotify"]?.get() ?: 0)
+        assertEquals(1, calls["lrclib"]?.get() ?: 0)
+
+        // forceRefresh bypasses negative cache immediately.
+        assertNull(cleanResolver.resolve(missingTrack, forceRefresh = true))
+        assertEquals(2, calls["spotify"]?.get() ?: 0)
+
+        // Advancing past 10-minute TTL expires negative cache naturally.
+        nowMs.addAndGet(DesktopLyricsCache.NEGATIVE_TTL_MS + 1_000L)
+        assertNull(cleanResolver.resolve(missingTrack))
+        assertEquals(3, calls["spotify"]?.get() ?: 0)
     }
 
     private fun encodeKrc(text: String): String {

@@ -90,6 +90,10 @@ class DesktopAppRuntime private constructor(
         }
     }
 
+    fun setWindowVisible(visible: Boolean) {
+        playbackController.setWindowVisible(visible)
+    }
+
     override fun close() {
         closeInternal(fromShutdownHook = false)
     }
@@ -174,6 +178,7 @@ class DesktopAppRuntime private constructor(
         runCatching { services.extensions.close() }
         runCatching { services.auth.close() }
         runCatching { services.os.close() }
+        runCatching { (services.logger as? Closeable)?.close() }
         scope.cancel()
     }
 

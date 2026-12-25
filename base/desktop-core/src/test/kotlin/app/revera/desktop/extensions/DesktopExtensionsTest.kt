@@ -82,7 +82,9 @@ class DesktopExtensionsTest {
     }
 
     @Test
-    fun loadsAndVerifiesAllNineSignedBuiltinsFromClasspath(@TempDir tempDir: Path) = runTest {
+    fun loadsAndVerifiesAllNineSignedBuiltinsAndSkipsRedundantWritesOnWarmStart(@TempDir tempDir: Path) = runTest {
+        assertEquals(8_000L, DesktopExtensionHostImpl.BUILTIN_LYRICS_MS)
+
         val bundled = DesktopBuiltinExtensions.loadAll()
         assertEquals(9, bundled.size)
         assertEquals(
@@ -92,6 +94,7 @@ class DesktopExtensionsTest {
 
         val paths = testPaths(tempDir.toFile())
         val settings = FakeSettingsStore()
+        val writesBeforeFirst = DesktopBuiltinExtensions.diskSeedWrites.get()
         val host = DesktopExtensionHostImpl(paths = paths, settingsStore = settings)
         try {
             host.initialize()
@@ -100,6 +103,7 @@ class DesktopExtensionsTest {
             assertEquals(9, records.size)
             assertTrue(records.all { it.builtin && it.enabled })
             assertEquals(9, host.lyricsSourceIds().size)
+            assertEquals(writesBeforeFirst + 9, DesktopBuiltinExtensions.diskSeedWrites.get())
 
             val lrclibId = DesktopBuiltinExtensions.id("lrclib")
             host.setEnabled(lrclibId, false)
@@ -108,14 +112,29 @@ class DesktopExtensionsTest {
             host.close()
         }
 
-        // Re-initializing preserves user disabled state and never re-enables disabled built-ins.
+        // Re-initializing skips all 9 package.zip rewrites and preserves user disabled state.
+        val writesBeforeWarm = DesktopBuiltinExtensions.diskSeedWrites.get()
         val reloaded = DesktopExtensionHostImpl(paths = paths, settingsStore = settings)
         try {
             reloaded.initialize()
+            assertEquals(writesBeforeWarm, DesktopBuiltinExtensions.diskSeedWrites.get())
             val lrclibId = DesktopBuiltinExtensions.id("lrclib")
             assertFalse(reloaded.extensions.value.first { it.id == lrclibId }.enabled)
         } finally {
             reloaded.close()
+        }
+
+        // Deleting a single package.zip self-heals exclusively that missing builtin (+1 write).
+        val spotifyZip = File(File(paths.extensionsDir, DesktopBuiltinExtensions.id("spotify")), "package.zip")
+        assertTrue(spotifyZip.delete())
+        val writesBeforeHeal = DesktopBuiltinExtensions.diskSeedWrites.get()
+        val healed = DesktopExtensionHostImpl(paths = paths, settingsStore = settings)
+        try {
+            healed.initialize()
+            assertEquals(writesBeforeHeal + 1, DesktopBuiltinExtensions.diskSeedWrites.get())
+            assertTrue(spotifyZip.isFile)
+        } finally {
+            healed.close()
         }
     }
 
@@ -262,39 +281,33 @@ class DesktopExtensionsTest {
             assertEquals(24, streamA?.bitDepth)
             assertEquals(96_000, streamA?.sampleRate)
 
-            // Per-track source override routes this track to Source B instead of Source A.
             host.setPerTrackSourceOverride("track42", "com.test.sourceb")
             val overridden = host.resolveAudio(track)
             assertEquals("com.test.sourceb", overridden?.providerId)
             assertEquals("https://alt.example.com/track42.mp3", overridden?.url)
 
-            // Download hook resolves files cleanly.
             val downloads = host.resolveDownload(track)
             assertEquals(1, downloads.size)
             assertEquals("com.test.sourcea", downloads[0].first)
             assertEquals("https://cdn.example.com/dl/track42.flac", downloads[0].second.url)
 
-            // Lyrics hook exercises DesktopLyricsCodec TTML parsing natively inside Rhino.
             val lyrics = host.resolveLyrics(track, "com.test.sourcea")
             assertNotNull(lyrics)
             assertEquals("Source A Lyrics", lyrics?.provider)
             assertTrue(lyrics?.wordSynced == true)
             assertEquals("Hello Desktop", lyrics?.lines?.firstOrNull()?.text)
 
-            // Persistent storage on disk tracks stored size accurately.
             val storageFile = File(File(paths.extensionsDir, "com.test.sourcea"), "storage.json")
             assertTrue(storageFile.isFile)
             val reopenedStorage = DesktopExtensionStorage(storageFile)
             assertEquals("\"1\"", reopenedStorage.get("hits"))
             assertTrue(reopenedStorage.size() > 0)
 
-            // Logs captured and clearable.
             val logs = host.logsFor("com.test.sourcea")
             assertTrue(logs.any { it.message.contains("audio requested for Midnight Test") })
             host.clearLogs("com.test.sourcea")
             assertTrue(host.logsFor("com.test.sourcea").isEmpty())
 
-            // Uninstalling removes runtime and disk directory.
             host.uninstall("com.test.sourceb")
             assertFalse(host.extensions.value.any { it.id == "com.test.sourceb" })
             assertNull(host.resolveAudio(track, preferredExtensionId = "com.test.sourceb"))

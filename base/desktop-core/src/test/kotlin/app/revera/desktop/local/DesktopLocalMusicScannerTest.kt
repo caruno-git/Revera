@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -40,7 +41,6 @@ class DesktopLocalMusicScannerTest {
 
         val pngCover = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 9, 8, 7, 6)
 
-        // Track 1: tagged FLAC with embedded PNG cover + .lrc sidecar.
         val flacFile = File(albumDir, "01 - Sunrise.flac").apply { writeBytes(buildFlacBytes(durationSec = 4)) }
         DesktopTagEmbedder.embed(
             flacFile,
@@ -53,10 +53,7 @@ class DesktopLocalMusicScannerTest {
             ),
         )
 
-        // Track 2: untagged WAV using "Artist - Title" filename + parent folder album fallback.
         val wavFile = File(albumDir, "Nova - Horizon.wav").apply { writeBytes(buildWavBytes(sampleRate = 44_100, durationSec = 1)) }
-
-        // Excluded track that must not appear in scan results.
         File(excludedDir, "Memo - Skip Me.wav").writeBytes(buildWavBytes(sampleRate = 44_100, durationSec = 1))
 
         val scanner = DesktopLocalMusicScannerImpl(paths = paths)
@@ -101,15 +98,63 @@ class DesktopLocalMusicScannerTest {
         assertEquals("Nova", artist.name)
         assertEquals(2, artist.trackCount)
 
-        // Cover art extracted directly from embedded FLAC PICTURE block.
         assertArrayEquals(pngCover, scanner.readCoverArt(scannedFlac.path))
 
-        // Cached index persists to local-library.json and reloads immediately in a fresh scanner.
         val cacheFile = File(paths.dataDir, "local-library.json")
         assertTrue(cacheFile.isFile)
         val reloaded = DesktopLocalMusicScannerImpl(paths = paths)
         assertEquals(2, reloaded.snapshot.value.tracks.size)
         assertEquals(1, reloaded.snapshot.value.albums.size)
+    }
+
+    @Test
+    fun incrementalRescanSkipsUnchangedTagReadsSkipsRedundantRewriteAndMatchesSidecarsInOneWalk(@TempDir tempDir: Path) = runTest {
+        val root = tempDir.toFile()
+        val paths = testPaths(root)
+        val musicDir = File(root, "incremental").apply { mkdirs() }
+
+        val trackA = File(musicDir, "Aurora - First Light.wav").apply {
+            writeBytes(buildWavBytes(sampleRate = 44_100, durationSec = 1))
+        }
+        File(musicDir, "Aurora - First Light.LRC").writeText("[00:00.50] Uppercase sidecar\n", Charsets.UTF_8)
+
+        val trackB = File(musicDir, "Aurora - Second Wave.wav").apply {
+            writeBytes(buildWavBytes(sampleRate = 44_100, durationSec = 1))
+        }
+
+        val scanner = DesktopLocalMusicScannerImpl(paths = paths)
+        val first = scanner.scan(directories = listOf(musicDir.absolutePath), excludedFolders = emptySet())
+        assertEquals(2, first.tracks.size)
+        assertEquals(2, scanner.lastScanTagReads.get())
+        assertEquals(1, scanner.cachePersistCount.get())
+
+        val firstA = first.tracks.first { it.title == "First Light" }
+        val firstB = first.tracks.first { it.title == "Second Wave" }
+        assertNotNull(firstA.lrcPath)
+        assertNull(firstB.lrcPath)
+
+        // Unchanged rescan: 0 audio files re-parsed and 0 redundant local-library.json rewrites.
+        val second = scanner.scan(directories = listOf(musicDir.absolutePath), excludedFolders = emptySet())
+        assertEquals(2, second.tracks.size)
+        assertEquals(0, scanner.lastScanTagReads.get())
+        assertEquals(1, scanner.cachePersistCount.get())
+
+        // Adding a new .lrc sidecar updates lrcPath without re-parsing the unchanged WAV header.
+        val addedSidecar = File(musicDir, "Aurora - Second Wave.lrc").apply {
+            writeText("[00:00.20] Newly dropped sidecar\n", Charsets.UTF_8)
+        }
+        val third = scanner.scan(directories = listOf(musicDir.absolutePath), excludedFolders = emptySet())
+        assertEquals(0, scanner.lastScanTagReads.get())
+        assertEquals(2, scanner.cachePersistCount.get())
+        assertEquals(addedSidecar.absolutePath, third.tracks.first { it.title == "Second Wave" }.lrcPath)
+
+        // Modifying only trackA re-parses exclusively trackA (1 tag read, not 2).
+        trackA.writeBytes(buildWavBytes(sampleRate = 44_100, durationSec = 2))
+        trackA.setLastModified(trackB.lastModified() + 5_000L)
+        val fourth = scanner.scan(directories = listOf(musicDir.absolutePath), excludedFolders = emptySet())
+        assertEquals(1, scanner.lastScanTagReads.get())
+        assertEquals(3, scanner.cachePersistCount.get())
+        assertEquals(2_000L, fourth.tracks.first { it.title == "First Light" }.durationMs)
     }
 
     private fun buildFlacBytes(durationSec: Int): ByteArray {

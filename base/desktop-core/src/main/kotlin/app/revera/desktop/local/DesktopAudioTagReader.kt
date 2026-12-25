@@ -4,6 +4,8 @@ package app.revera.desktop.local
 import app.revera.desktop.contracts.DesktopLocalTrack
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.pow
@@ -31,14 +33,43 @@ object DesktopAudioTagReader {
         file.isFile && file.extension.lowercase(Locale.ROOT) in SUPPORTED_EXTENSIONS
 
     fun readTrack(file: File): DesktopLocalTrack {
+        val attrs = runCatching {
+            Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+        }.getOrNull()
+        val sizeBytes = attrs?.size() ?: file.length()
+        val lastModifiedMs = attrs?.lastModifiedTime()?.toMillis() ?: file.lastModified()
+        return readTrack(
+            file = file,
+            canonicalPath = null,
+            sizeBytes = sizeBytes,
+            lastModifiedMs = lastModifiedMs,
+            sidecarLrcPath = null,
+            sidecarResolved = false,
+        )
+    }
+
+    fun readTrack(
+        file: File,
+        canonicalPath: String?,
+        sizeBytes: Long,
+        lastModifiedMs: Long,
+        sidecarLrcPath: String?,
+        sidecarResolved: Boolean,
+    ): DesktopLocalTrack {
         val tags = MutableAudioTags()
         val ext = file.extension.lowercase(Locale.ROOT)
-        runCatching { parseInto(file, ext, tags, wantCover = false) }
+        runCatching { parseInto(file, ext, sizeBytes, tags, wantCover = false) }
         applyFallbacks(file, ext, tags)
-        val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+        val resolvedCanonical = canonicalPath
+            ?: runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+        val resolvedLrc = if (sidecarResolved) {
+            sidecarLrcPath
+        } else {
+            findSidecarLrc(file)?.absolutePath
+        }
         return DesktopLocalTrack(
-            id = stableTrackId(canonical),
-            path = canonical,
+            id = stableTrackId(resolvedCanonical),
+            path = resolvedCanonical,
             title = tags.title,
             artist = tags.artist,
             album = tags.album,
@@ -51,17 +82,20 @@ object DesktopAudioTagReader {
             sampleRateHz = tags.sampleRateHz,
             bitDepth = tags.bitDepth,
             bitrateKbps = tags.bitrateKbps,
-            lrcPath = findSidecarLrc(file)?.absolutePath,
-            sizeBytes = file.length(),
-            lastModifiedMs = file.lastModified(),
+            lrcPath = resolvedLrc,
+            sizeBytes = sizeBytes,
+            lastModifiedMs = lastModifiedMs,
         )
     }
 
     fun readCoverArt(file: File): ByteArray? {
-        if (!file.isFile) return null
+        val attrs = runCatching {
+            Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+        }.getOrNull() ?: return null
+        if (!attrs.isRegularFile) return null
         val tags = MutableAudioTags()
         val ext = file.extension.lowercase(Locale.ROOT)
-        runCatching { parseInto(file, ext, tags, wantCover = true) }
+        runCatching { parseInto(file, ext, attrs.size(), tags, wantCover = true) }
         return tags.coverArt
     }
 
@@ -77,20 +111,25 @@ object DesktopAudioTagReader {
         }?.firstOrNull()
     }
 
-    private fun parseInto(file: File, ext: String, tags: MutableAudioTags, wantCover: Boolean) {
+    private fun parseInto(
+        file: File,
+        ext: String,
+        fileLen: Long,
+        tags: MutableAudioTags,
+        wantCover: Boolean,
+    ) {
         when (ext) {
-            "flac" -> parseFlac(file, tags, wantCover)
+            "flac" -> parseFlac(file, fileLen, tags, wantCover)
             "mp3" -> DesktopId3Parser.parseMp3(file, tags, wantCover)
-            "wav" -> parseWav(file, tags, wantCover)
-            "aiff", "aif" -> parseAiff(file, tags, wantCover)
+            "wav" -> parseWav(file, fileLen, tags, wantCover)
+            "aiff", "aif" -> parseAiff(file, fileLen, tags, wantCover)
             "ogg", "opus" -> DesktopContainerParsers.parseOggOrOpus(file, tags, wantCover)
             "m4a" -> DesktopContainerParsers.parseMp4(file, tags, wantCover)
             "aac" -> DesktopContainerParsers.parseAdtsAac(file, tags)
         }
     }
 
-    private fun parseFlac(file: File, tags: MutableAudioTags, wantCover: Boolean) {
-        val fileLen = file.length()
+    private fun parseFlac(file: File, fileLen: Long, tags: MutableAudioTags, wantCover: Boolean) {
         if (fileLen < 42L) return
         tags.codec = "FLAC"
         var frontCover: ByteArray? = null
@@ -160,8 +199,7 @@ object DesktopAudioTagReader {
         }
     }
 
-    private fun parseWav(file: File, tags: MutableAudioTags, wantCover: Boolean) {
-        val fileLen = file.length()
+    private fun parseWav(file: File, fileLen: Long, tags: MutableAudioTags, wantCover: Boolean) {
         if (fileLen < 44L) return
         tags.codec = "WAV"
         var byteRate = 0L
@@ -237,8 +275,7 @@ object DesktopAudioTagReader {
         }
     }
 
-    private fun parseAiff(file: File, tags: MutableAudioTags, wantCover: Boolean) {
-        val fileLen = file.length()
+    private fun parseAiff(file: File, fileLen: Long, tags: MutableAudioTags, wantCover: Boolean) {
         if (fileLen < 12L) return
         tags.codec = "AIFF"
         RandomAccessFile(file, "r").use { raf ->

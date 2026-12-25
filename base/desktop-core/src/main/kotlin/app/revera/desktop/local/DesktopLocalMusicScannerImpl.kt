@@ -18,11 +18,21 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.IOException
+import java.nio.file.FileVisitOption
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.EnumSet
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Recursive local music scanner with folder exclusion, incremental metadata caching
- * (`local-library.json`), album/artist/folder indexing, and embedded + folder cover-art loading.
+ * Recursive O(N) local music scanner with folder exclusion, single-pass `.lrc` sidecar indexing,
+ * incremental metadata caching (`local-library.json`), album/artist/folder grouping, and cover-art loading.
  */
 class DesktopLocalMusicScannerImpl(
     private val paths: DesktopPaths,
@@ -36,6 +46,22 @@ class DesktopLocalMusicScannerImpl(
         val lastScanMs: Long = 0L,
         val tracks: List<DesktopLocalTrack> = emptyList(),
     )
+
+    private data class DiscoveredAudioFile(
+        val file: File,
+        val parentKey: String,
+        val baseName: String,
+        val sizeBytes: Long,
+        val lastModifiedMs: Long,
+    )
+
+    private val metadataIndex = ConcurrentHashMap<String, DesktopLocalTrack>()
+    private val persistLock = Any()
+    @Volatile
+    private var lastPersistedTracks: List<DesktopLocalTrack>? = null
+
+    internal val lastScanTagReads = AtomicInteger(0)
+    internal val cachePersistCount = AtomicInteger(0)
 
     private val _snapshot = MutableStateFlow(DesktopLocalLibrarySnapshot())
     override val snapshot: StateFlow<DesktopLocalLibrarySnapshot> = _snapshot.asStateFlow()
@@ -53,65 +79,133 @@ class DesktopLocalMusicScannerImpl(
         val normalizedExcluded = excludedFolders
             .mapNotNull { normalizeFolderPath(it) }
             .toSet()
-        val previousByPath = _snapshot.value.tracks.associateBy { normalizeFileKey(it.path) }
 
         val visitedDirs = HashSet<String>()
-        val discoveredFiles = ArrayList<File>()
+        val discoveredFiles = ArrayList<DiscoveredAudioFile>()
+        val exactLrcByKey = HashMap<String, String>()
+        val foldedLrcByKey = HashMap<String, String>()
+
         for (dirPath in directories) {
             val trimmed = dirPath.trim()
             if (trimmed.isEmpty()) continue
             val rootDir = File(trimmed)
             if (rootDir.isDirectory) {
-                collectAudioFiles(rootDir, normalizedExcluded, visitedDirs, discoveredFiles)
+                walkDirectorySinglePass(
+                    rootDir = rootDir,
+                    excludedFolders = normalizedExcluded,
+                    visitedDirs = visitedDirs,
+                    audioOut = discoveredFiles,
+                    exactLrcOut = exactLrcByKey,
+                    foldedLrcOut = foldedLrcByKey,
+                )
             }
         }
 
-        val tracks = discoveredFiles.map { file ->
-            val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
-            val cached = previousByPath[normalizeFileKey(canonical)]
-            val lrcPath = DesktopAudioTagReader.findSidecarLrc(file)?.absolutePath
-            if (cached != null &&
-                cached.sizeBytes == file.length() &&
-                cached.lastModifiedMs == file.lastModified() &&
-                cached.lrcPath == lrcPath
+        var tagReads = 0
+        val nextIndex = HashMap<String, DesktopLocalTrack>(discoveredFiles.size)
+        val tracks = discoveredFiles.map { discovered ->
+            val canonical = runCatching { discovered.file.canonicalPath }.getOrElse { discovered.file.absolutePath }
+            val fileKey = normalizeFileKey(canonical)
+            val lrcPath = exactLrcByKey["${discovered.parentKey}/${discovered.baseName}"]
+                ?: foldedLrcByKey["${discovered.parentKey}/${discovered.baseName.lowercase(Locale.ROOT)}"]
+            val cached = metadataIndex[fileKey]
+            val resolved = if (cached != null &&
+                cached.sizeBytes == discovered.sizeBytes &&
+                cached.lastModifiedMs == discovered.lastModifiedMs
             ) {
-                cached
+                if (cached.lrcPath == lrcPath) cached else cached.copy(lrcPath = lrcPath)
             } else {
-                DesktopAudioTagReader.readTrack(file)
+                tagReads += 1
+                DesktopAudioTagReader.readTrack(
+                    file = discovered.file,
+                    canonicalPath = canonical,
+                    sizeBytes = discovered.sizeBytes,
+                    lastModifiedMs = discovered.lastModifiedMs,
+                    sidecarLrcPath = lrcPath,
+                    sidecarResolved = true,
+                )
             }
+            nextIndex[fileKey] = resolved
+            resolved
         }.sortedWith(TRACK_COMPARATOR)
+
+        lastScanTagReads.set(tagReads)
+        metadataIndex.putAll(nextIndex)
 
         val scanTimeMs = clock()
         val built = buildSnapshot(tracks, scanning = false, lastScanMs = scanTimeMs)
         _snapshot.value = built
-        persistLibrary(tracks, scanTimeMs)
+        persistLibraryIfChanged(tracks, scanTimeMs)
         built
     }
 
     override fun readCoverArt(trackPath: String): ByteArray? {
         if (trackPath.isBlank()) return null
         val file = File(trackPath)
-        if (!file.isFile) return null
         DesktopAudioTagReader.readCoverArt(file)?.takeIf { it.isNotEmpty() }?.let { return it }
         return readFolderCoverArt(file.parentFile)
     }
 
-    private fun collectAudioFiles(
-        dir: File,
+    private fun walkDirectorySinglePass(
+        rootDir: File,
         excludedFolders: Set<String>,
         visitedDirs: MutableSet<String>,
-        out: MutableList<File>,
+        audioOut: MutableList<DiscoveredAudioFile>,
+        exactLrcOut: MutableMap<String, String>,
+        foldedLrcOut: MutableMap<String, String>,
     ) {
-        val dirKey = normalizeFolderPath(dir.path) ?: return
-        if (isExcluded(dirKey, excludedFolders)) return
-        if (!visitedDirs.add(dirKey)) return
-
-        val children = dir.listFiles() ?: return
-        for (child in children) {
-            when {
-                child.isDirectory -> collectAudioFiles(child, excludedFolders, visitedDirs, out)
-                DesktopAudioTagReader.isSupportedAudioFile(child) -> out.add(child)
+        val visitor = object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                val dirKey = normalizeFolderPath(dir.toString()) ?: return FileVisitResult.SKIP_SUBTREE
+                if (isExcluded(dirKey, excludedFolders)) return FileVisitResult.SKIP_SUBTREE
+                if (!visitedDirs.add(dirKey)) return FileVisitResult.SKIP_SUBTREE
+                return FileVisitResult.CONTINUE
             }
+
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (!attrs.isRegularFile) return FileVisitResult.CONTINUE
+                val fileName = file.fileName?.toString() ?: return FileVisitResult.CONTINUE
+                val dotIdx = fileName.lastIndexOf('.')
+                if (dotIdx <= 0 || dotIdx >= fileName.lastIndex) return FileVisitResult.CONTINUE
+
+                val baseName = fileName.substring(0, dotIdx)
+                val rawExt = fileName.substring(dotIdx + 1)
+                val ext = rawExt.lowercase(Locale.ROOT)
+                val parentKey = normalizeFileKey(file.parent?.toString().orEmpty())
+
+                if (ext == LRC_EXT) {
+                    val absPath = file.toFile().absolutePath
+                    if (rawExt == LRC_EXT) {
+                        exactLrcOut["$parentKey/$baseName"] = absPath
+                    }
+                    foldedLrcOut.putIfAbsent("$parentKey/${baseName.lowercase(Locale.ROOT)}", absPath)
+                } else if (ext in DesktopAudioTagReader.SUPPORTED_EXTENSIONS) {
+                    audioOut.add(
+                        DiscoveredAudioFile(
+                            file = file.toFile(),
+                            parentKey = parentKey,
+                            baseName = baseName,
+                            sizeBytes = attrs.size(),
+                            lastModifiedMs = attrs.lastModifiedTime().toMillis(),
+                        ),
+                    )
+                }
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFileFailed(file: Path, exc: IOException?): FileVisitResult =
+                FileVisitResult.CONTINUE
+        }
+
+        runCatching {
+            Files.walkFileTree(
+                rootDir.toPath(),
+                EnumSet.of(FileVisitOption.FOLLOW_LINKS),
+                MAX_SCAN_DEPTH,
+                visitor,
+            )
+        }.onFailure { err ->
+            logger?.debug(LOG_TAG, "Directory walk failed for ${rootDir.path}: ${err.message}")
         }
     }
 
@@ -187,8 +281,11 @@ class DesktopLocalMusicScannerImpl(
         if (folder == null || !folder.isDirectory) return null
         for (candidate in FOLDER_COVER_NAMES) {
             val f = File(folder, candidate)
-            if (f.isFile && f.length() in 1L..MAX_FOLDER_COVER_BYTES) {
-                return runCatching { f.readBytes() }.getOrNull()
+            val attrs = runCatching {
+                Files.readAttributes(f.toPath(), BasicFileAttributes::class.java)
+            }.getOrNull() ?: continue
+            if (attrs.isRegularFile && attrs.size() in 1L..MAX_FOLDER_COVER_BYTES) {
+                return runCatching { Files.readAllBytes(f.toPath()) }.getOrNull()
             }
         }
         return null
@@ -200,20 +297,32 @@ class DesktopLocalMusicScannerImpl(
         val cached = runCatching {
             JSON.decodeFromString(CachedLocalLibrary.serializer(), file.readText(Charsets.UTF_8))
         }.getOrNull() ?: return
-        val existing = cached.tracks.filter { File(it.path).isFile }.sortedWith(TRACK_COMPARATOR)
-        _snapshot.value = buildSnapshot(existing, scanning = false, lastScanMs = cached.lastScanMs)
+        val sorted = cached.tracks.sortedWith(TRACK_COMPARATOR)
+        for (track in sorted) {
+            metadataIndex[normalizeFileKey(track.path)] = track
+        }
+        lastPersistedTracks = sorted
+        _snapshot.value = buildSnapshot(sorted, scanning = false, lastScanMs = cached.lastScanMs)
     }
 
-    private fun persistLibrary(tracks: List<DesktopLocalTrack>, lastScanMs: Long) {
-        runCatching {
-            paths.ensureDirectories()
-            val payload = JSON.encodeToString(
-                CachedLocalLibrary.serializer(),
-                CachedLocalLibrary(lastScanMs = lastScanMs, tracks = tracks),
-            )
-            DesktopAtomicFiles.writeText(File(paths.dataDir, CACHE_FILE), payload)
-        }.onFailure { err ->
-            logger?.warn(LOG_TAG, "Failed to persist local music cache", err)
+    private fun persistLibraryIfChanged(tracks: List<DesktopLocalTrack>, lastScanMs: Long) {
+        val cacheFile = File(paths.dataDir, CACHE_FILE)
+        synchronized(persistLock) {
+            if (tracks == lastPersistedTracks && cacheFile.isFile) {
+                return
+            }
+            runCatching {
+                paths.ensureDirectories()
+                val payload = JSON.encodeToString(
+                    CachedLocalLibrary.serializer(),
+                    CachedLocalLibrary(lastScanMs = lastScanMs, tracks = tracks),
+                )
+                DesktopAtomicFiles.writeText(cacheFile, payload)
+                lastPersistedTracks = tracks
+                cachePersistCount.incrementAndGet()
+            }.onFailure { err ->
+                logger?.warn(LOG_TAG, "Failed to persist local music cache", err)
+            }
         }
     }
 
@@ -226,13 +335,15 @@ class DesktopLocalMusicScannerImpl(
     }
 
     private fun normalizeFileKey(path: String): String {
-        val slashed = path.replace('\\', '/')
+        val slashed = path.replace('\\', '/').trimEnd('/')
         return if (IS_WINDOWS) slashed.lowercase(Locale.ROOT) else slashed
     }
 
     companion object {
         private const val LOG_TAG = "DesktopLocalMusic"
         private const val CACHE_FILE = "local-library.json"
+        private const val LRC_EXT = "lrc"
+        private const val MAX_SCAN_DEPTH = 32
         private const val MAX_FOLDER_COVER_BYTES = 4L * 1024L * 1024L
         private val IS_WINDOWS = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT).contains("win")
         private val FOLDER_COVER_NAMES = listOf("cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png")
