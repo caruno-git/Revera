@@ -55,15 +55,15 @@ import androidx.compose.ui.unit.sp
 import app.revera.desktop.ui.LocalReveraPalette
 
 // Alpha 0.56 over pure white keeps WCAG AA >= 4.9:1 for white text while letting blurred cover art glow through.
-internal val ReveraGlassBodyTint = Color(0x8F14141C)
+internal val ReveraGlassBodyTint = Color(0xA60E0E14)
 private val FallbackGlassRim = Color.White.copy(alpha = 0.14f)
 private val GlassShadowAmbient = Color.Black.copy(alpha = 0.42f)
 private val GlassShadowSpot = Color.Black.copy(alpha = 0.54f)
 private val TabTrackTint = Color.White.copy(alpha = 0.08f)
 private val TabActiveTint = Color.White.copy(alpha = 0.16f)
 private val TabChipHoverTint = Color.White.copy(alpha = 0.08f)
-private val DefaultLiquidGlassShape = RoundedCornerShape(24.dp)
-private val TabPillShape = RoundedCornerShape(999.dp)
+private val DefaultLiquidGlassShape = RoundedCornerShape(10.dp)
+private val TabPillShape = RoundedCornerShape(8.dp)
 
 private val GlassPressSpec = tween<Float>(durationMillis = 120)
 private val TabLabelColorSpec = tween<Color>(durationMillis = 140)

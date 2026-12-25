@@ -189,7 +189,7 @@ fun DesktopLiveRadioPage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                DesktopLiveRadioCover(size = 52.dp, shape = RoundedCornerShape(12.dp))
+                DesktopLiveRadioCover(size = 52.dp, shape = RoundedCornerShape(6.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Live Radio", color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
                     Spacer(Modifier.height(2.dp))
@@ -368,7 +368,7 @@ private fun RadioStationRow(
     val favInteraction = remember { MutableInteractionSource() }
     val favHovered by favInteraction.collectIsHoveredAsState()
     val bitmap = rememberDesktopArtwork(coverUrl = station.favicon.ifBlank { null }, localPath = null, services = services)
-    val rowShape = RoundedCornerShape(10.dp)
+    val rowShape = RoundedCornerShape(6.dp)
     val bg by animateColorAsState(
         targetValue = when {
             hovered -> palette.surfaceHover
@@ -404,10 +404,10 @@ private fun RadioStationRow(
                     bitmap = bitmap,
                     contentDescription = station.name,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)),
+                    modifier = Modifier.size(52.dp).clip(RoundedCornerShape(4.dp)),
                 )
             } else {
-                DesktopLiveRadioCover(size = 52.dp, shape = RoundedCornerShape(8.dp))
+                DesktopLiveRadioCover(size = 52.dp, shape = RoundedCornerShape(4.dp))
             }
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {

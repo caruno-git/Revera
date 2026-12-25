@@ -199,7 +199,8 @@ fun buildDesktopPalette(
             DesktopUiPalette(
                 outerFrame = Color.Black,
                 page = Color.Black,
-                pageFill = if (hasWallpaper) Color.Transparent else Color.Black,
+                // Transparent page lets the ambient artwork glow sit behind content and glass chrome.
+                pageFill = Color.Transparent,
                 sidebar = Color(0xFF0A0A0E),
                 surface = Color(0xFF15151A),
                 surfaceRaised = Color(0xFF1D1D23),

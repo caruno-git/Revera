@@ -316,16 +316,16 @@ private fun AuthStatusBlock(
         is DesktopAuthState.AwaitingPassQr -> Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(6.dp))
                 .background(palette.surfaceRaised)
-                .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                .border(1.dp, palette.border, RoundedCornerShape(6.dp))
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             DesktopQrCode(
                 data = authState.inviteUri,
-                modifier = Modifier.size(132.dp).clip(RoundedCornerShape(6.dp)).padding(4.dp),
+                modifier = Modifier.size(132.dp).clip(RoundedCornerShape(4.dp)).padding(4.dp),
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Scan from Revera Mobile", color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -366,9 +366,9 @@ private fun AuthStatusBlock(
         is DesktopAuthState.Error -> Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(4.dp))
                 .background(palette.destructive.copy(alpha = 0.12f))
-                .border(1.dp, palette.destructive.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                .border(1.dp, palette.destructive.copy(alpha = 0.4f), RoundedCornerShape(4.dp))
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),

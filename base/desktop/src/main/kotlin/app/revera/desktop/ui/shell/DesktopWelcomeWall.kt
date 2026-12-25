@@ -40,7 +40,7 @@ import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-private val CoverTileShape = RoundedCornerShape(10.dp)
+private val CoverTileShape = RoundedCornerShape(6.dp)
 private const val COVERS_PER_COLUMN = 6
 private const val SEAMLESS_CYCLES = 2
 

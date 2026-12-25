@@ -135,9 +135,9 @@ private fun ReorderableSourceCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(palette.surface)
-            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+            .border(1.dp, palette.border, RoundedCornerShape(6.dp))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -163,9 +163,9 @@ private fun ReorderableSourceCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(7.dp))
+                            .clip(RoundedCornerShape(4.dp))
                             .background(palette.surfaceRaised)
-                            .border(1.dp, palette.border.copy(alpha = 0.7f), RoundedCornerShape(7.dp))
+                            .border(1.dp, palette.border.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -295,9 +295,9 @@ internal fun ExtensionLogsView(
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(end = 12.dp, bottom = 16.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(palette.surface)
-                    .border(1.dp, palette.border, RoundedCornerShape(10.dp)),
+                    .border(1.dp, palette.border, RoundedCornerShape(6.dp)),
             ) {
                 LazyColumn(
                     state = listState,

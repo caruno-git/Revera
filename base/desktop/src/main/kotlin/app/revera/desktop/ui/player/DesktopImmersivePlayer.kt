@@ -73,8 +73,8 @@ import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val ImmersiveArtShape = RoundedCornerShape(16.dp)
-private val ImmersiveStageShape = RoundedCornerShape(22.dp)
+private val ImmersiveArtShape = RoundedCornerShape(8.dp)
+private val ImmersiveStageShape = RoundedCornerShape(10.dp)
 
 private enum class ImmersiveRightView {
     LYRICS,

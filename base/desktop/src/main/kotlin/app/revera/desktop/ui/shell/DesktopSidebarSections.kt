@@ -67,7 +67,7 @@ import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CoroutineScope
 
 private const val LIKED_SONGS_URI = "spotify:collection:tracks"
-private val PlaylistCoverShape = RoundedCornerShape(6.dp)
+private val PlaylistCoverShape = RoundedCornerShape(4.dp)
 private val PlaceholderTileColor = Color(0xFF28282E)
 private val NeutralTileBorderColor = Color.White.copy(alpha = 0.10f)
 private val PlaceholderTextColor = Color(0xFFF4F4F8)

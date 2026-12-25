@@ -145,9 +145,9 @@ fun DesktopExtensionsPage(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(end = 12.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(4.dp))
                     .background(palette.destructive.copy(alpha = 0.14f))
-                    .border(1.dp, palette.destructive.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                    .border(1.dp, palette.destructive.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -332,12 +332,12 @@ private fun ExtensionRecordCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(palette.surface)
             .border(
                 width = 1.dp,
                 color = if (record.lastError != null) palette.destructive.copy(alpha = 0.45f) else palette.border,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(6.dp),
             )
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -409,9 +409,9 @@ private fun ExtensionRecordCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(4.dp))
                     .background(palette.destructive.copy(alpha = 0.12f))
-                    .border(1.dp, palette.destructive.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                    .border(1.dp, palette.destructive.copy(alpha = 0.35f), RoundedCornerShape(4.dp))
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

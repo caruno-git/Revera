@@ -316,7 +316,7 @@ private fun LyricsControlHeader(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Box(modifier = Modifier.weight(1f, fill = false)) {
-                    val shape = RoundedCornerShape(8.dp)
+                    val shape = RoundedCornerShape(4.dp)
                     val pillSurface = Modifier
                         .clip(shape)
                         .background(if (transparent) Color.White.copy(alpha = 0.10f) else palette.surfaceRaised)
@@ -391,7 +391,7 @@ private fun LyricsControlHeader(
                 if (syncBadge != null) {
                     Surface(
                         color = Color.White.copy(alpha = 0.07f),
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(8.dp),
                     ) {
                         Text(
                             text = syncBadge,
@@ -496,7 +496,7 @@ private fun LyricsStatusPlaceholder(
             Row(
                 modifier = Modifier
                     .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = onRetry)
-                    .clip(RoundedCornerShape(999.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(palette.accent.copy(alpha = 0.14f))
                     .padding(horizontal = 14.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,

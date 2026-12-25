@@ -259,7 +259,7 @@ internal fun AppSystemSettingsSection(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(6.dp))
                                 .background(palette.page.copy(alpha = 0.65f))
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(5.dp),

@@ -221,7 +221,7 @@ fun DesktopSettingsPage(
                         .padding(start = 28.dp, end = 28.dp, bottom = bottomPadding)
                         .widthIn(max = 860.dp)
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp)),
+                        .clip(RoundedCornerShape(6.dp)),
                 ) {
                     DesktopExtensionsPage(
                         services = services,
@@ -387,7 +387,7 @@ private fun SettingsSearchPill(
     val palette = LocalReveraPalette.current
     val strings = LocalReveraStrings.current
     var focused by remember { mutableStateOf(false) }
-    val searchShape = RoundedCornerShape(10.dp)
+    val searchShape = RoundedCornerShape(6.dp)
     val surfaceModifier = Modifier
         .clip(searchShape)
         .background(if (focused) palette.surfaceHover else palette.surfaceRaised)

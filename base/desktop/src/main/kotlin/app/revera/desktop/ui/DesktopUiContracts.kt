@@ -115,6 +115,9 @@ class DesktopNavigator(initialRoute: DesktopRoute = DesktopRoute.Home) {
     private val _searchFocusSignal = MutableStateFlow(0)
     val searchFocusSignal: StateFlow<Int> = _searchFocusSignal.asStateFlow()
 
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
@@ -139,6 +142,7 @@ class DesktopNavigator(initialRoute: DesktopRoute = DesktopRoute.Home) {
         }
         forwardStack.clear()
         _currentRoute.value = route
+        if (route !is DesktopRoute.Search) _searchQuery.value = ""
         publishHistoryFlags()
     }
 
@@ -183,6 +187,14 @@ class DesktopNavigator(initialRoute: DesktopRoute = DesktopRoute.Home) {
             navigate(DesktopRoute.Search())
         }
         _searchFocusSignal.value += 1
+    }
+
+    /** Single shared live search text used by both the top bar field and the Search page. */
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
+        if (query.isNotBlank() && _currentRoute.value !is DesktopRoute.Search) {
+            navigate(DesktopRoute.Search())
+        }
     }
 
     fun showStatus(message: String) {

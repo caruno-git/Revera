@@ -152,7 +152,7 @@ internal fun SearchBrowseLanding(
                         subtitle = "Stream worldwide stations",
                         startColor = Color(0xFF1E3A8A),
                         endColor = Color(0xFF2563EB),
-                        leadingCover = { DesktopLiveRadioCover(size = 52.dp, shape = RoundedCornerShape(10.dp)) },
+                        leadingCover = { DesktopLiveRadioCover(size = 52.dp, shape = RoundedCornerShape(6.dp)) },
                         modifier = Modifier.weight(1f),
                         onClick = { navigator.navigate(DesktopRoute.LiveRadio) },
                     )
@@ -165,7 +165,7 @@ internal fun SearchBrowseLanding(
                             Box(
                                 modifier = Modifier
                                     .size(52.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(6.dp))
                                     .background(Color.White.copy(alpha = 0.16f)),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -180,7 +180,7 @@ internal fun SearchBrowseLanding(
                         subtitle = "Play lossless folders on disk",
                         startColor = Color(0xFF064E3B),
                         endColor = Color(0xFF059669),
-                        leadingCover = { DesktopLocalFilesCover(size = 52.dp, shape = RoundedCornerShape(10.dp)) },
+                        leadingCover = { DesktopLocalFilesCover(size = 52.dp, shape = RoundedCornerShape(6.dp)) },
                         modifier = Modifier.weight(1f),
                         onClick = { navigator.navigate(DesktopRoute.LocalFiles) },
                     )
@@ -237,7 +237,7 @@ private fun QuickBrowseFeatureCard(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(6.dp)
     val surfaceMod = Modifier.clip(shape).background(Brush.linearGradient(listOf(startColor, endColor)))
     Row(
         modifier = modifier
@@ -275,7 +275,7 @@ private fun BrowseCategoryTile(
             .height(112.dp)
             .reveraHoverLift(hovered = hovered, hoverScale = 1.025f, liteGpuMode = palette.liteGpuMode)
             .reveraPressable(pressedScale = 0.97f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(bgColor)
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand),
@@ -287,9 +287,9 @@ private fun BrowseCategoryTile(
                     .offset(x = 12.dp, y = 10.dp)
                     .size(76.dp)
                     .graphicsLayer { rotationZ = 22f }
-                    .shadow(8.dp, RoundedCornerShape(8.dp)),
+                    .shadow(8.dp, RoundedCornerShape(4.dp)),
             ) {
-                DesktopArtworkBox(category.imageUrl, null, services, category.title, Modifier.fillMaxSize(), RoundedCornerShape(8.dp))
+                DesktopArtworkBox(category.imageUrl, null, services, category.title, Modifier.fillMaxSize(), RoundedCornerShape(4.dp))
             }
         }
         Box(
@@ -333,8 +333,8 @@ internal fun TopResultHeroCard(
         ),
         label = "topResultFab",
     )
-    val artShape = if (item.kind == MediaKind.ARTIST) CircleShape else RoundedCornerShape(8.dp)
-    val cardShape = RoundedCornerShape(if (palette.isImmersive) 14.dp else 12.dp)
+    val artShape = if (item.kind == MediaKind.ARTIST) CircleShape else RoundedCornerShape(4.dp)
+    val cardShape = RoundedCornerShape(6.dp)
     val surfaceMod = Modifier.clip(cardShape).background(bg)
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -403,14 +403,14 @@ internal fun CompactSearchSongRow(
         modifier = Modifier
             .fillMaxWidth()
             .reveraPressable(pressedScale = 0.985f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(4.dp))
             .background(if (hovered) Color.White.copy(alpha = 0.08f) else Color.Transparent)
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(40.dp), RoundedCornerShape(6.dp), MediaKind.TRACK)
+        DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(40.dp), RoundedCornerShape(4.dp), MediaKind.TRACK)
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(track.title, color = if (isCurrent) palette.accent else palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)

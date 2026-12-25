@@ -79,8 +79,8 @@ internal val DESKTOP_ACCENT_PRESETS: List<AccentPreset> = listOf(
     AccentPreset("Violet", 0xFF8B5CF6L),
 )
 
-private val GroupShape = RoundedCornerShape(14.dp)
-private val BadgeShape = RoundedCornerShape(8.dp)
+private val GroupShape = RoundedCornerShape(6.dp)
+private val BadgeShape = RoundedCornerShape(4.dp)
 
 @Composable
 internal fun SettingsGroup(

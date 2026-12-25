@@ -258,7 +258,7 @@ private fun DspStatusAndBypassBlock(
     onToggleBypass: (Boolean) -> Unit,
 ) {
     val palette = LocalReveraPalette.current
-    val badgeShape = RoundedCornerShape(10.dp)
+    val badgeShape = RoundedCornerShape(6.dp)
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Surface(

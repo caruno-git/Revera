@@ -65,9 +65,9 @@ import app.revera.desktop.ui.look.DesktopReveraBrandLogo
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.reveraPressable
 
-private val TopBarSearchShape = RoundedCornerShape(999.dp)
-private val TopBarTooltipShape = RoundedCornerShape(6.dp)
-private val TopBarKeycapShape = RoundedCornerShape(5.dp)
+private val TopBarSearchShape = RoundedCornerShape(8.dp)
+private val TopBarTooltipShape = RoundedCornerShape(4.dp)
+private val TopBarKeycapShape = RoundedCornerShape(3.dp)
 
 @Composable
 internal fun TopBarBrandButton(onClick: () -> Unit) {

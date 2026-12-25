@@ -264,7 +264,7 @@ private fun RecentEntryRow(
         animationSpec = tween(150),
         label = "recentRowBg",
     )
-    val artShape = if (entry.kind == MediaKind.ARTIST) CircleShape else RoundedCornerShape(8.dp)
+    val artShape = if (entry.kind == MediaKind.ARTIST) CircleShape else RoundedCornerShape(4.dp)
     val typeBadge = entry.typeLabel?.takeIf { it.isNotBlank() } ?: mediaKindLabel(entry.kind)
     val timeLabel = remember(entry.playedAtMs) {
         if (entry.playedAtMs <= 0L) "" else Instant.ofEpochMilli(entry.playedAtMs).atZone(ZoneId.systemDefault()).format(RECENTS_TIME_FMT)
@@ -283,7 +283,7 @@ private fun RecentEntryRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(6.dp))
                 .background(bg)
                 .hoverable(interaction)
                 .clickable(onClick = onOpen)

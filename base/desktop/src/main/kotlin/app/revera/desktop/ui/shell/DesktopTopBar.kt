@@ -12,12 +12,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,9 +29,6 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.rememberDesktopArtwork
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 @Composable
 fun DesktopTopBar(
@@ -43,61 +38,24 @@ fun DesktopTopBar(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
-    val scope = rememberCoroutineScope()
     val strings = LocalReveraStrings.current
     val canGoBack by navigator.canGoBack.collectAsState()
     val canGoForward by navigator.canGoForward.collectAsState()
     val activePanel by navigator.rightPanel.collectAsState()
     val currentRoute by navigator.currentRoute.collectAsState()
     val settings by services.settings.settings.collectAsState()
-    val searchState by services.library.searchState.collectAsState()
     val whatsNew by services.library.whatsNew.collectAsState()
     val authState by services.auth.state.collectAsState()
     val accountMode by services.auth.accountMode.collectAsState()
 
-    var draftQuery by remember { mutableStateOf("") }
+    val draftQuery by navigator.searchQuery.collectAsState()
     var searchFocused by remember { mutableStateOf(false) }
 
-    LaunchedEffect(currentRoute, searchState.query) {
-        if (searchFocused) return@LaunchedEffect
-        draftQuery = if (currentRoute is DesktopRoute.Search) searchState.query else ""
-    }
-
-    LaunchedEffect(draftQuery) {
-        val trimmed = draftQuery.trim()
-        if (trimmed.isEmpty() || !searchFocused) return@LaunchedEffect
-        delay(240L)
-        try {
-            services.library.search(trimmed)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            services.logger.warn("DesktopTopBar", "Quick search failed: ${e.message}", e)
-        }
-    }
-
     val submitSearch: () -> Unit = {
-        val trimmed = draftQuery.trim()
-        navigator.navigate(DesktopRoute.Search(initialQuery = trimmed))
-        if (trimmed.isNotEmpty()) {
-            scope.launch {
-                try {
-                    services.library.search(trimmed)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    services.logger.warn("DesktopTopBar", "Search submit failed: ${e.message}", e)
-                }
-            }
-        }
+        navigator.navigate(DesktopRoute.Search())
     }
 
-    val onQueryChange: (String) -> Unit = { next ->
-        draftQuery = next
-        if (next.isNotBlank() && currentRoute !is DesktopRoute.Search) {
-            navigator.navigate(DesktopRoute.Search(initialQuery = next))
-        }
-    }
+    val onQueryChange: (String) -> Unit = { next -> navigator.updateSearchQuery(next) }
 
     val barHeight = if (palette.isImmersive) 48.dp else 56.dp
     val horizontalPad = if (palette.isImmersive) 12.dp else 14.dp
@@ -147,7 +105,7 @@ fun DesktopTopBar(
                     onFocusedChange = { searchFocused = it },
                     onQueryChange = onQueryChange,
                     onSubmit = submitSearch,
-                    onClear = { draftQuery = "" },
+                    onClear = { navigator.updateSearchQuery("") },
                     classicPill = true,
                     onBrowseClick = { navigator.navigate(DesktopRoute.Search("")) },
                     modifier = Modifier.widthIn(min = 240.dp, max = 460.dp).weight(1f, fill = false),
@@ -164,7 +122,7 @@ fun DesktopTopBar(
                     onFocusedChange = { searchFocused = it },
                     onQueryChange = onQueryChange,
                     onSubmit = submitSearch,
-                    onClear = { draftQuery = "" },
+                    onClear = { navigator.updateSearchQuery("") },
                     classicPill = false,
                     onBrowseClick = null,
                     modifier = Modifier.fillMaxWidth().widthIn(min = 180.dp, max = 440.dp),

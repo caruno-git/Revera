@@ -60,7 +60,7 @@ import kotlin.math.round
 private val LineFalloffAlpha = floatArrayOf(1.0f, 0.78f, 0.56f, 0.40f, 0.28f)
 private val LineFalloffBlur = arrayOf(0.dp, 1.0.dp, 1.3.dp, 1.7.dp, 2.0.dp)
 private val LyricHandoverEasing = CubicBezierEasing(0.41f, 0f, 0.12f, 0.99f)
-private val LyricRowShape = RoundedCornerShape(10.dp)
+private val LyricRowShape = RoundedCornerShape(6.dp)
 private val LyricRowHoverBackground = Color.White.copy(alpha = 0.08f)
 private val UnsungLyricWordColor = Color.White.copy(alpha = 0.42f)
 private const val LYRIC_SETTLE_MS = 400

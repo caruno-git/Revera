@@ -80,7 +80,7 @@ fun DesktopReveraBrandLogo(
 @Composable
 fun DesktopDownloadsCover(
     size: Dp,
-    shape: Shape = RoundedCornerShape(6.dp),
+    shape: Shape = RoundedCornerShape(4.dp),
     modifier: Modifier = Modifier,
 ) {
     DesktopPinnedCover(
@@ -94,7 +94,7 @@ fun DesktopDownloadsCover(
 @Composable
 fun DesktopLocalFilesCover(
     size: Dp,
-    shape: Shape = RoundedCornerShape(6.dp),
+    shape: Shape = RoundedCornerShape(4.dp),
     modifier: Modifier = Modifier,
 ) {
     DesktopPinnedCover(
@@ -108,7 +108,7 @@ fun DesktopLocalFilesCover(
 @Composable
 fun DesktopLiveRadioCover(
     size: Dp,
-    shape: Shape = RoundedCornerShape(6.dp),
+    shape: Shape = RoundedCornerShape(4.dp),
     modifier: Modifier = Modifier,
 ) {
     DesktopPinnedCover(

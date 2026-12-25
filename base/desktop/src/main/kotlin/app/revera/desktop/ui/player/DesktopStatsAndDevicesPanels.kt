@@ -105,7 +105,7 @@ fun DesktopStatsPanel(
                 if (!playbackError.isNullOrBlank()) {
                     Surface(
                         color = palette.destructive.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(4.dp),
                         border = BorderStroke(1.dp, palette.destructive.copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -495,7 +495,7 @@ internal fun DesktopTrackCreditsContent(
                                     contributors.forEach { person ->
                                         Surface(
                                             color = Color.White.copy(alpha = 0.10f),
-                                            shape = RoundedCornerShape(8.dp),
+                                            shape = RoundedCornerShape(4.dp),
                                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
                                         ) {
                                             Text(person, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))

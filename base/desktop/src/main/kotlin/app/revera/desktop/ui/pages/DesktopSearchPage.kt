@@ -98,10 +98,11 @@ fun DesktopSearchPage(
     val extensions by services.extensions.extensions.collectAsState()
     val focusSignal by navigator.searchFocusSignal.collectAsState()
 
-    var query by remember(route.initialQuery) { mutableStateOf(route.initialQuery) }
+    val liveQuery by navigator.searchQuery.collectAsState()
+    val query = liveQuery
+    val setQuery: (String) -> Unit = { navigator.updateSearchQuery(it) }
     var activeFilter by remember { mutableStateOf(DesktopSearchFilter.ALL) }
     var immediateNonce by remember { mutableIntStateOf(0) }
-    var immediateTerm by remember { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(accountMode, authState) {
@@ -126,27 +127,30 @@ fun DesktopSearchPage(
         if (focusSignal > 0) runCatching { focusRequester.requestFocus() }
     }
     LaunchedEffect(route.initialQuery) {
-        if (route.initialQuery.isBlank()) {
+        if (route.initialQuery.isNotBlank() && route.initialQuery != navigator.searchQuery.value) {
+            navigator.updateSearchQuery(route.initialQuery)
+        } else if (navigator.searchQuery.value.isBlank()) {
             runCatching { focusRequester.requestFocus() }
-        } else {
-            immediateTerm = route.initialQuery.trim()
-            immediateNonce += 1
         }
     }
+    // Live results while typing: each keystroke cancels the previous in-flight request.
     LaunchedEffect(query, immediateNonce) {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return@LaunchedEffect
-        val runNow = immediateTerm == trimmed
-        if (!runNow) delay(280L)
-        immediateTerm = null
+        delay(LIVE_SEARCH_DEBOUNCE_MS)
         try {
             services.library.search(trimmed)
-            recordRecentSearch(services, trimmed)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             navigator.showStatus(e.message ?: "Search request failed")
         }
+    }
+    LaunchedEffect(query) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return@LaunchedEffect
+        delay(RECENT_SEARCH_IDLE_MS)
+        recordRecentSearch(services, trimmed)
     }
 
     val localAudioTracks = remember(searchState.localTracks) { searchState.localTracks.map { it.toAudioTrack() } }
@@ -190,8 +194,7 @@ fun DesktopSearchPage(
     val listState = rememberLazyListState()
 
     val triggerQuery: (String) -> Unit = { term ->
-        query = term
-        immediateTerm = term.trim()
+        setQuery(term)
         immediateNonce += 1
     }
 
@@ -210,14 +213,13 @@ fun DesktopSearchPage(
         ) {
             DesktopSearchInput(
                 value = query,
-                onValueChange = { query = it },
+                onValueChange = setQuery,
                 placeholder = if (accountMode == DesktopAccountMode.NONE) strings.t("topbar.search_placeholder") else strings.t("search.placeholder"),
                 focusRequester = focusRequester,
                 onSubmit = { if (query.isNotBlank()) triggerQuery(query) },
-                onClear = { query = "" },
+                onClear = { setQuery("") },
                 modifier = Modifier.weight(1f),
             )
-            DesktopPrimaryButton(strings.t("search.title"), enabled = query.isNotBlank(), onClick = { if (query.isNotBlank()) triggerQuery(query) })
         }
         Spacer(Modifier.height(14.dp))
 
@@ -290,7 +292,7 @@ fun DesktopSearchPage(
                         "Check spelling or try a shorter artist, album, or track name."
                     },
                     actionLabel = if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) "Show All" else strings.t("settings.clear_search"),
-                    onAction = { if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) activeFilter = DesktopSearchFilter.ALL else query = "" },
+                    onAction = { if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) activeFilter = DesktopSearchFilter.ALL else setQuery("") },
                     icon = Icons.Rounded.Search,
                 )
 
@@ -438,6 +440,9 @@ fun DesktopSearchPage(
         }
     }
 }
+
+private const val LIVE_SEARCH_DEBOUNCE_MS = 180L
+private const val RECENT_SEARCH_IDLE_MS = 1_800L
 
 private suspend fun recordRecentSearch(services: DesktopAppServices, term: String) {
     if (term.length < 2) return

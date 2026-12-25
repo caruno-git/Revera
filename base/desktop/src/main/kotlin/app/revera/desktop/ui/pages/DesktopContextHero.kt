@@ -72,6 +72,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,8 +93,8 @@ import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val HeroMenuShape = RoundedCornerShape(10.dp)
-private val HeroTooltipShape = RoundedCornerShape(6.dp)
+private val HeroMenuShape = RoundedCornerShape(6.dp)
+private val HeroTooltipShape = RoundedCornerShape(4.dp)
 private val ISO_DATE_PATTERN = Regex("""\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?""")
 
 internal fun ReveraStrings.kindLabel(kind: MediaKind): String = when (kind) {
@@ -133,6 +134,7 @@ internal fun DesktopContextHero(
     onDeletePlaylist: () -> Unit,
     onRefresh: () -> Unit,
     onOpenArtist: ((uri: String?, name: String) -> Unit)? = null,
+    topInset: Dp = 0.dp,
 ) {
     val palette = LocalReveraPalette.current
     val strings = LocalReveraStrings.current
@@ -147,7 +149,7 @@ internal fun DesktopContextHero(
         label = "contextHeroTint",
     )
     val totalDurationMs = remember(page.tracks) { page.tracks.sumOf { it.durationMs.coerceAtLeast(0L) } }
-    val artworkShape = if (page.kind == MediaKind.ARTIST) CircleShape else RoundedCornerShape(12.dp)
+    val artworkShape = if (page.kind == MediaKind.ARTIST) CircleShape else RoundedCornerShape(6.dp)
     var showRenameDialog by remember(page.uri) { mutableStateOf(false) }
     var showDeleteDialog by remember(page.uri) { mutableStateOf(false) }
     var overflowExpanded by remember(page.uri) { mutableStateOf(false) }
@@ -172,7 +174,7 @@ internal fun DesktopContextHero(
                     1f to Color.Transparent,
                 ),
             )
-            .padding(start = 26.dp, end = 32.dp, top = 26.dp, bottom = 20.dp),
+            .padding(start = 26.dp, end = 32.dp, top = 26.dp + topInset, bottom = 20.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
@@ -548,7 +550,7 @@ fun DesktopCategoryPage(route: DesktopRoute.Category, services: DesktopAppServic
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     item(key = "cat-hero", span = { GridItemSpan(maxLineSpan) }) {
-                        val bannerMod = Modifier.clip(RoundedCornerShape(16.dp)).background(Brush.horizontalGradient(listOf(heroTint.copy(alpha = 0.72f), palette.surface)))
+                        val bannerMod = Modifier.clip(RoundedCornerShape(8.dp)).background(Brush.horizontalGradient(listOf(heroTint.copy(alpha = 0.72f), palette.surface)))
                         Column(modifier = Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 10.dp).then(bannerMod).padding(horizontal = 28.dp, vertical = 28.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(strings.t("kind.category").uppercase(strings.locale), color = palette.textPrimary.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                             Text(currentPage?.title?.ifBlank { route.title } ?: route.title, color = palette.textPrimary, fontSize = 36.sp, fontWeight = FontWeight.ExtraBold)

@@ -81,9 +81,9 @@ import java.util.Locale
 
 internal const val LIKED_SONGS_URI = "spotify:collection:tracks"
 
-private val ButtonShape = RoundedCornerShape(10.dp)
-private val InputShape = RoundedCornerShape(10.dp)
-private val FilterChipShape = RoundedCornerShape(8.dp)
+private val ButtonShape = RoundedCornerShape(6.dp)
+private val InputShape = RoundedCornerShape(6.dp)
+private val FilterChipShape = RoundedCornerShape(4.dp)
 
 @Composable
 internal fun DesktopPrimaryButton(

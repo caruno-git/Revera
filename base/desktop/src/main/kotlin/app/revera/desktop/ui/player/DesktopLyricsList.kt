@@ -179,7 +179,7 @@ internal fun LyricsSyncedList(
         )
 
         if (userScrolledAway && lyrics.synced && activeLineIndex >= 0) {
-            val pillShape = RoundedCornerShape(999.dp)
+            val pillShape = RoundedCornerShape(8.dp)
             Surface(
                 color = if (largeTypography || palette.isImmersive) {
                     Color(0xD816161C)

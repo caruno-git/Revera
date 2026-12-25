@@ -60,7 +60,7 @@ import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraBrandLogo
 import app.revera.desktop.ui.look.DesktopReveraIcons
 
-private val QrFrameShape = RoundedCornerShape(12.dp)
+private val QrFrameShape = RoundedCornerShape(6.dp)
 
 @Composable
 internal fun AuthProgressBanner(

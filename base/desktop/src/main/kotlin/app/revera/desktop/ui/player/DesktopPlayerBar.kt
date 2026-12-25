@@ -62,7 +62,7 @@ import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val PlayerCoverShape = RoundedCornerShape(10.dp)
+private val PlayerCoverShape = RoundedCornerShape(6.dp)
 
 @Composable
 fun DesktopPlayerBar(

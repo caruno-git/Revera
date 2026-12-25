@@ -77,9 +77,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
-private val CoverShape = RoundedCornerShape(12.dp)
-private val CardShape = RoundedCornerShape(14.dp)
-private val PillShape = RoundedCornerShape(999.dp)
+private val CoverShape = RoundedCornerShape(6.dp)
+private val CardShape = RoundedCornerShape(6.dp)
+private val PillShape = RoundedCornerShape(8.dp)
 
 private class NowPlayingArtistCache private constructor() {
     companion object {
@@ -407,7 +407,7 @@ private fun NowPlayingNextInQueueCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .reveraPressable(pressedScale = 0.98f, liteGpuMode = palette.liteGpuMode, onClick = onSkipToNext)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(4.dp))
                     .background(if (rowHovered) palette.surfaceHover else Color.Transparent)
                     .hoverable(rowInteraction).padding(6.dp),
                 verticalAlignment = Alignment.CenterVertically,

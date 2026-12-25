@@ -56,7 +56,7 @@ import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 
-private val FooterPillShape = RoundedCornerShape(12.dp)
+private val FooterPillShape = RoundedCornerShape(6.dp)
 private val AvatarBorderColor = Color.White.copy(alpha = 0.10f)
 
 internal data class AccountSummaryUi(

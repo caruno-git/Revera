@@ -65,7 +65,7 @@ internal fun NowPlayingQueueCard(
     services: DesktopAppServices,
 ) {
     val palette = LocalReveraPalette.current
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(6.dp)
     Surface(
         color = palette.surfaceRaised,
         shape = shape,
@@ -142,7 +142,7 @@ internal fun UpNextQueueRow(
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     val currentOnDragCancel by rememberUpdatedState(onDragCancel)
 
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(4.dp)
     val bgColor = when {
         isDragging -> palette.surfaceHover
         hovered -> palette.surfaceRaised
@@ -294,7 +294,7 @@ internal fun PreviousQueueRow(
     val palette = LocalReveraPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(4.dp)
 
     Row(
         modifier = Modifier

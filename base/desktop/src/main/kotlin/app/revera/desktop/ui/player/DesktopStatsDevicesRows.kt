@@ -119,7 +119,7 @@ internal fun SpotifyJamCard(
 
     Surface(
         color = palette.surfaceRaised.copy(alpha = 0.78f),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(6.dp),
         border = BorderStroke(1.dp, if (jam.active) palette.accent.copy(alpha = 0.6f) else palette.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -157,9 +157,9 @@ internal fun SpotifyJamCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(7.dp))
+                            .clip(RoundedCornerShape(4.dp))
                             .background(palette.page)
-                            .border(1.dp, palette.border, RoundedCornerShape(7.dp))
+                            .border(1.dp, palette.border, RoundedCornerShape(4.dp))
                             .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -220,9 +220,9 @@ internal fun SpotifyJamCard(
                         modifier = Modifier
                             .weight(1f)
                             .height(32.dp)
-                            .clip(RoundedCornerShape(7.dp))
+                            .clip(RoundedCornerShape(4.dp))
                             .background(palette.page)
-                            .border(1.dp, palette.border, RoundedCornerShape(7.dp))
+                            .border(1.dp, palette.border, RoundedCornerShape(4.dp))
                             .padding(horizontal = 9.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
@@ -297,7 +297,7 @@ private fun JamMemberRow(member: DesktopJamMember, services: DesktopAppServices)
         if (member.isHost) {
             Surface(
                 color = palette.accent.copy(alpha = 0.18f),
-                shape = RoundedCornerShape(999.dp),
+                shape = RoundedCornerShape(8.dp),
                 border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)),
             ) {
                 Text("Host", color = palette.accent, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
@@ -311,7 +311,7 @@ internal fun ConnectDeviceRow(device: Device, transferring: Boolean, onSelect: (
     val palette = LocalReveraPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(4.dp)
     val subtitleParts = buildList {
         if (device.type.isNotBlank()) add(device.type)
         if (device.local) add("This device")
@@ -392,7 +392,7 @@ internal fun AudioSourceOptionRow(
     val palette = LocalReveraPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(4.dp)
 
     Surface(
         color = when {

@@ -80,9 +80,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private val TrackRowShape = RoundedCornerShape(8.dp)
-private val TrackRowArtworkShape = RoundedCornerShape(6.dp)
-private val TrackOverflowMenuShape = RoundedCornerShape(10.dp)
+private val TrackRowShape = RoundedCornerShape(4.dp)
+private val TrackRowArtworkShape = RoundedCornerShape(4.dp)
+private val TrackOverflowMenuShape = RoundedCornerShape(6.dp)
 private val TrackRowHoverFill = Color.White.copy(alpha = 0.08f)
 private val TrackRowFocusBorder = Color.White.copy(alpha = 0.45f)
 private val TrackHeartHoverFill = Color.White.copy(alpha = 0.10f)

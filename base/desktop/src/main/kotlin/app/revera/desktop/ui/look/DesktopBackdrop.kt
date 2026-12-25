@@ -436,7 +436,7 @@ internal class DesktopBackdropGlassNode(
             val scaledSize = Size(scaledW.toFloat(), scaledH.toFloat())
             val minDp = size.minDimension / density
             val depth = ((minDp - THIN_SURFACE_DP) / (LARGE_SURFACE_DP - THIN_SURFACE_DP)).coerceIn(0f, 1f)
-            val blurSigma = lerpGlassFloat(4.5f, 14f, depth) * density * scaleFactor
+            val blurSigma = lerpGlassFloat(18f, 30f, depth) * density * scaleFactor
 
             if (lastEffectSize != scaledSize || lastEffectDensity != density ||
                 lastEffectRefraction != refraction || lastEffectShape != shape || lastEffectDir != layoutDirection
@@ -490,7 +490,7 @@ internal class DesktopBackdropGlassNode(
             if (!drawn) {
                 drawRect(color = tint.copy(alpha = (tint.alpha + 0.18f).coerceAtMost(0.92f)), size = size)
             } else {
-                val resolvedAlpha = if (adaptiveTint) lerpGlassFloat(tint.alpha, 0.66f, depth) else tint.alpha
+                val resolvedAlpha = if (adaptiveTint) lerpGlassFloat(tint.alpha, 0.52f, depth) else tint.alpha
                 drawRect(color = tint.copy(alpha = resolvedAlpha), size = size)
             }
         } else {

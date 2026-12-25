@@ -266,7 +266,7 @@ private fun DesktopIconButtonFrame(
         hovered -> palette.textPrimary
         else -> tint ?: palette.textSecondary
     }
-    val shape = if (glassSurface && !hasLabel) CircleShape else RoundedCornerShape(8.dp)
+    val shape = if (glassSurface && !hasLabel) CircleShape else RoundedCornerShape(4.dp)
     val surfaceModifier = if (glassSurface) {
         val bgColor = when {
             !enabled -> Color.White.copy(alpha = 0.04f)
@@ -346,7 +346,7 @@ private fun DesktopIconButtonFrame(
 @Composable
 private fun DesktopTooltipCard(text: String) {
     val palette = LocalReveraPalette.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(4.dp)
     Surface(
         color = palette.surfaceRaised,
         shape = shape,
@@ -376,7 +376,7 @@ internal fun DesktopQualityBadge(
     val palette = LocalReveraPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(6.dp)
+    val shape = RoundedCornerShape(4.dp)
     val isLossless = !isLive && isLosslessQualityLabel(label)
     val textColor = when {
         isLive -> LiveBadgeRed
@@ -442,7 +442,7 @@ internal fun DesktopCompactStatusPill(
     val palette = LocalReveraPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(999.dp)
+    val shape = RoundedCornerShape(8.dp)
     val bg = when {
         hovered -> palette.accent.copy(alpha = 0.24f)
         active -> palette.accent.copy(alpha = 0.16f)

@@ -87,9 +87,9 @@ internal fun ConfiguredFoldersBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(end = 12.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(palette.surface)
-            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+            .border(1.dp, palette.border, RoundedCornerShape(6.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -102,9 +102,9 @@ internal fun ConfiguredFoldersBar(
                 val shortName = File(dirPath).name.ifBlank { dirPath }
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(4.dp))
                         .background(palette.surfaceRaised)
-                        .border(1.dp, palette.border, RoundedCornerShape(6.dp))
+                        .border(1.dp, palette.border, RoundedCornerShape(4.dp))
                         .clickable { onRevealFolder(dirPath) }
                         .pointerHoverIcon(PointerIcon.Hand)
                         .padding(start = 9.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -159,12 +159,12 @@ internal fun ConfiguredFoldersBar(
                     val label = File(folderPath).name.ifBlank { folderPath }
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(4.dp))
                             .background(if (excluded) palette.destructive.copy(alpha = 0.12f) else palette.surfaceRaised)
                             .border(
                                 1.dp,
                                 if (excluded) palette.destructive.copy(alpha = 0.45f) else palette.border,
-                                RoundedCornerShape(6.dp),
+                                RoundedCornerShape(4.dp),
                             )
                             .clickable { onToggleExcludedFolder(folderPath) }
                             .pointerHoverIcon(PointerIcon.Hand)
@@ -260,7 +260,7 @@ internal fun LocalAlbumDetailDrawer(
                 localPath = album.coverTrackPath,
                 services = services,
                 fallbackLabel = album.name,
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(4.dp),
                 modifier = Modifier.size(116.dp),
             )
             Spacer(Modifier.width(18.dp))
@@ -357,9 +357,9 @@ internal fun LocalArtistsView(
             modifier = Modifier
                 .width(260.dp)
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(6.dp))
                 .background(palette.surface)
-                .border(1.dp, palette.border, RoundedCornerShape(10.dp)),
+                .border(1.dp, palette.border, RoundedCornerShape(6.dp)),
         ) {
             LazyColumn(
                 state = listState,
@@ -374,7 +374,7 @@ internal fun LocalArtistsView(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(7.dp))
+                            .clip(RoundedCornerShape(4.dp))
                             .background(
                                 when {
                                     selected -> palette.accent.copy(alpha = 0.16f)

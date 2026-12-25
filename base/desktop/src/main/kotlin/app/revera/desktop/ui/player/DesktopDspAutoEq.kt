@@ -106,7 +106,7 @@ internal fun AutoEqBrowserSection(
         if (filtered.size > MAX_VISIBLE_PROFILES) filtered.subList(0, MAX_VISIBLE_PROFILES) else filtered
     }
 
-    val containerShape = RoundedCornerShape(8.dp)
+    val containerShape = RoundedCornerShape(4.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -242,7 +242,7 @@ private fun AutoEqProfileRow(
     val palette = LocalReveraPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(6.dp)
+    val shape = RoundedCornerShape(4.dp)
 
     Row(
         modifier = Modifier
@@ -312,7 +312,7 @@ internal fun DesktopGraphicEqImportDialog(
     }
 
     Dialog(onDismissRequest = onDismiss) {
-        val dialogShape = RoundedCornerShape(12.dp)
+        val dialogShape = RoundedCornerShape(6.dp)
         Surface(
             color = palette.surface,
             shape = dialogShape,
@@ -363,10 +363,10 @@ internal fun DesktopGraphicEqImportDialog(
                     )
                     Surface(
                         color = palette.surfaceRaised,
-                        shape = RoundedCornerShape(7.dp),
+                        shape = RoundedCornerShape(4.dp),
                         border = BorderStroke(1.dp, palette.border),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
+                            .clip(RoundedCornerShape(4.dp))
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable(role = Role.Button) {
                                 scope.launch {
@@ -435,7 +435,7 @@ internal fun DesktopGraphicEqImportDialog(
                     }
                     Surface(
                         color = palette.surfaceRaised,
-                        shape = RoundedCornerShape(7.dp),
+                        shape = RoundedCornerShape(4.dp),
                         border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -484,7 +484,7 @@ internal fun DesktopGraphicEqImportDialog(
                     } else {
                         Surface(
                             color = palette.surfaceRaised,
-                            shape = RoundedCornerShape(7.dp),
+                            shape = RoundedCornerShape(4.dp),
                             border = BorderStroke(1.dp, palette.border.copy(alpha = 0.5f)),
                         ) {
                             Text(
@@ -514,7 +514,7 @@ private fun DesktopTextInputBox(
     trailingIcon: (@Composable () -> Unit)? = null,
 ) {
     val palette = LocalReveraPalette.current
-    val shape = RoundedCornerShape(7.dp)
+    val shape = RoundedCornerShape(4.dp)
 
     Row(
         modifier = modifier

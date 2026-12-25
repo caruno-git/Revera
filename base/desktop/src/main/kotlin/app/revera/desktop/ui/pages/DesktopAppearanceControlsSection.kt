@@ -80,7 +80,7 @@ private const val DEFAULT_UI_SCALE = 1.00f
 private const val MIN_WALLPAPER_DIM = 20
 private const val MAX_WALLPAPER_DIM = 92
 private const val MAX_WALLPAPER_BLUR_DP = 24
-private val ScaleResetShape = RoundedCornerShape(8.dp)
+private val ScaleResetShape = RoundedCornerShape(4.dp)
 
 @Composable
 internal fun AppearanceLanguageAndScaleRows(
@@ -197,7 +197,7 @@ internal fun AppearanceWallpaperRows(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (wallpaperBitmap != null) {
-                Image(wallpaperBitmap, strings.t("settings.wallpaper_title"), contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp, 30.dp).clip(RoundedCornerShape(6.dp)))
+                Image(wallpaperBitmap, strings.t("settings.wallpaper_title"), contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp, 30.dp).clip(RoundedCornerShape(4.dp)))
             }
             DesktopSecondaryButton(if (hasWallpaper) strings.t("settings.wallpaper_change") else strings.t("settings.wallpaper_pick"), icon = Icons.Rounded.Image, onClick = {
                 scope.launch {

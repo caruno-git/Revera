@@ -71,7 +71,7 @@ internal fun DesktopDspChip(
     val palette = LocalReveraPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(7.dp)
+    val shape = RoundedCornerShape(4.dp)
     val bg = when {
         !enabled -> palette.surfaceRaised.copy(alpha = 0.5f)
         selected -> palette.accent.copy(alpha = 0.18f)
@@ -112,7 +112,7 @@ internal fun DesktopDspActionButton(
     val palette = LocalReveraPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(7.dp)
+    val shape = RoundedCornerShape(4.dp)
     val bg = when {
         !enabled -> palette.surfaceRaised.copy(alpha = 0.5f)
         emphasized && hovered -> palette.accent.copy(alpha = 0.88f)
@@ -159,7 +159,7 @@ internal fun DesktopSleepTimerCard(
 
     Surface(
         color = palette.surfaceRaised.copy(alpha = 0.72f),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(6.dp),
         border = BorderStroke(1.dp, if (active) palette.accent.copy(alpha = 0.55f) else palette.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -224,7 +224,7 @@ internal fun DesktopAbLoopCard(
 
     Surface(
         color = palette.surfaceRaised.copy(alpha = 0.72f),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(6.dp),
         border = BorderStroke(1.dp, if (abLoop.active) palette.accent.copy(alpha = 0.55f) else palette.border),
         modifier = Modifier.fillMaxWidth(),
     ) {

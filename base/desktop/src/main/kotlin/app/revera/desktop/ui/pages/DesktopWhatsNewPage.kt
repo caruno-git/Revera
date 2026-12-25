@@ -296,7 +296,7 @@ private fun WhatsNewRow(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val rowShape = RoundedCornerShape(10.dp)
+    val rowShape = RoundedCornerShape(6.dp)
     val bg by animateColorAsState(
         targetValue = if (hovered) palette.surfaceHover else palette.surface,
         animationSpec = tween(150),
@@ -327,7 +327,7 @@ private fun WhatsNewRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(modifier = Modifier.size(64.dp)) {
-                DesktopArtworkBox(item.imageUrl, null, services, item.title, Modifier.fillMaxSize(), RoundedCornerShape(8.dp), item.kind)
+                DesktopArtworkBox(item.imageUrl, null, services, item.title, Modifier.fillMaxSize(), RoundedCornerShape(4.dp), item.kind)
                 if (showUnseenDot || item.unseen) {
                     Box(
                         modifier = Modifier

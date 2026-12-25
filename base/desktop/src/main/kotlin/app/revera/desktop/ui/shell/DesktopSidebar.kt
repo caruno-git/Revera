@@ -37,9 +37,9 @@ import kotlinx.coroutines.launch
 
 internal val SidebarExpandedDefaultWidth = 280.dp
 internal val SidebarCollapsedWidth = 72.dp
-internal val SidebarItemShape = RoundedCornerShape(8.dp)
-internal val SidebarChipShape = RoundedCornerShape(999.dp)
-internal val SidebarBadgeShape = RoundedCornerShape(10.dp)
+internal val SidebarItemShape = RoundedCornerShape(4.dp)
+internal val SidebarChipShape = RoundedCornerShape(8.dp)
+internal val SidebarBadgeShape = RoundedCornerShape(6.dp)
 
 internal enum class SidebarLibraryFilter {
     ALL,

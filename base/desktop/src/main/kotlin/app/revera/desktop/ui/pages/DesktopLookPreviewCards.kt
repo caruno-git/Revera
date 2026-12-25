@@ -53,8 +53,8 @@ import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.reveraHoverLift
 import app.revera.desktop.ui.look.reveraPressable
 
-private val LookCardShape = RoundedCornerShape(14.dp)
-private val MiniPreviewShape = RoundedCornerShape(10.dp)
+private val LookCardShape = RoundedCornerShape(6.dp)
+private val MiniPreviewShape = RoundedCornerShape(6.dp)
 
 @Composable
 internal fun DesktopLookPreviewCards(

@@ -85,10 +85,10 @@ import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val DialogCardShape = RoundedCornerShape(16.dp)
-private val DialogInputShape = RoundedCornerShape(10.dp)
-private val DialogRowShape = RoundedCornerShape(8.dp)
-private val DialogThumbShape = RoundedCornerShape(6.dp)
+private val DialogCardShape = RoundedCornerShape(8.dp)
+private val DialogInputShape = RoundedCornerShape(6.dp)
+private val DialogRowShape = RoundedCornerShape(4.dp)
+private val DialogThumbShape = RoundedCornerShape(4.dp)
 
 private sealed interface ActiveGlobalDialog {
     data class CreatePlaylist(val pendingTrack: DesktopAudioTrack?) : ActiveGlobalDialog

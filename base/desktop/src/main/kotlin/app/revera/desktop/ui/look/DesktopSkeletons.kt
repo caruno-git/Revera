@@ -44,9 +44,9 @@ import kotlinx.coroutines.launch
 private const val SHIMMER_PERIOD_MS = 1_350L
 private const val SHIMMER_STEP_MS = 32L
 
-private val SkeletonBlockShape = RoundedCornerShape(8.dp)
+private val SkeletonBlockShape = RoundedCornerShape(4.dp)
 private val SkeletonLineShape = RoundedCornerShape(4.dp)
-private val SkeletonCardShape = RoundedCornerShape(10.dp)
+private val SkeletonCardShape = RoundedCornerShape(6.dp)
 private val TitleFractions = listOf(0.72f, 0.54f, 0.64f, 0.78f, 0.58f, 0.68f)
 private val SubtitleFractions = listOf(0.42f, 0.34f, 0.48f, 0.36f, 0.44f, 0.32f)
 
@@ -174,7 +174,7 @@ fun DesktopHomeFeedSkeleton(modifier: Modifier = Modifier) {
                             ) {
                                 DesktopShimmerBox(
                                     modifier = Modifier.size(58.dp),
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                 )
                                 SkeletonTextLine(
                                     widthFraction = TitleFractions[(row * cols + col) % TitleFractions.size],
@@ -284,7 +284,7 @@ fun DesktopContextDetailSkeleton(
         ) {
             DesktopShimmerBox(
                 modifier = Modifier.size(200.dp),
-                shape = if (circularArtwork) CircleShape else RoundedCornerShape(12.dp),
+                shape = if (circularArtwork) CircleShape else RoundedCornerShape(6.dp),
             )
             Column(
                 modifier = Modifier.weight(1f),
@@ -309,7 +309,7 @@ fun DesktopContextDetailSkeleton(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    DesktopShimmerBox(modifier = Modifier.size(42.dp), shape = RoundedCornerShape(6.dp))
+                    DesktopShimmerBox(modifier = Modifier.size(42.dp), shape = RoundedCornerShape(4.dp))
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         SkeletonTextLine(widthFraction = TitleFractions[idx % TitleFractions.size], height = 13.dp)
                         SkeletonTextLine(widthFraction = SubtitleFractions[idx % SubtitleFractions.size], height = 11.dp)

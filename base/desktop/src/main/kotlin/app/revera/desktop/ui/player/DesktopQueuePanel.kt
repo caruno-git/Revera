@@ -271,7 +271,7 @@ fun DesktopQueuePanel(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(4.dp))
                                     .pointerHoverIcon(PointerIcon.Hand)
                                     .clickable(role = Role.Button) { showPrevious = !showPrevious }
                                     .padding(horizontal = 4.dp, vertical = 6.dp),

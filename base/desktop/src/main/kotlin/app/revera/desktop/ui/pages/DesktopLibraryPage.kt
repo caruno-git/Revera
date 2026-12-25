@@ -375,7 +375,7 @@ private fun LikedSongsHeroCard(
             if (tr.artist.isNotBlank()) "${tr.artist} - ${tr.title}" else tr.title
         }
     }
-    val cardShape = RoundedCornerShape(12.dp)
+    val cardShape = RoundedCornerShape(6.dp)
     val heroGradient = remember {
         Brush.linearGradient(listOf(Color(0xFF21161C), Color(0xFF151218), Color(0xFF101015)))
     }
@@ -404,7 +404,7 @@ private fun LikedSongsHeroCard(
             Column(modifier = Modifier.padding(end = 56.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(
-                        modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.28f)),
+                        modifier = Modifier.size(32.dp).clip(RoundedCornerShape(4.dp)).background(Color.Black.copy(alpha = 0.28f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(DesktopReveraIcons.FavoriteFilled, null, tint = palette.accent, modifier = Modifier.size(17.dp))

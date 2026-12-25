@@ -65,9 +65,9 @@ import kotlinx.coroutines.launch
 import java.awt.Cursor
 import kotlin.math.abs
 
-internal val FloatingPanelShape = RoundedCornerShape(22.dp)
-internal val ClassicCardShape = RoundedCornerShape(10.dp)
-private val ToastShape = RoundedCornerShape(14.dp)
+internal val FloatingPanelShape = RoundedCornerShape(10.dp)
+internal val ClassicCardShape = RoundedCornerShape(6.dp)
+private val ToastShape = RoundedCornerShape(6.dp)
 private val HorizontalResizeCursor = PointerIcon(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR))
 
 internal fun persistShellSetting(

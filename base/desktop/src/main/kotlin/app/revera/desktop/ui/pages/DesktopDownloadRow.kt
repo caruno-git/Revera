@@ -116,12 +116,12 @@ internal fun DownloadItemCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(6.dp))
                 .background(palette.surface)
                 .border(
                     width = 1.dp,
                     color = if (failed) palette.destructive.copy(alpha = 0.45f) else palette.border,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(6.dp),
                 )
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -135,7 +135,7 @@ internal fun DownloadItemCard(
                     localPath = item.outputPath,
                     services = services,
                     fallbackLabel = item.title,
-                    shape = RoundedCornerShape(7.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier.size(48.dp),
                 )
                 Spacer(Modifier.width(12.dp))
@@ -245,7 +245,7 @@ internal fun DownloadItemCard(
                             expanded = removeMenuOpen,
                             onDismissRequest = { removeMenuOpen = false },
                             containerColor = palette.surfaceRaised,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(4.dp),
                             border = BorderStroke(1.dp, palette.border),
                         ) {
                             val menuColors = MenuDefaults.itemColors(textColor = palette.textPrimary)
@@ -302,9 +302,9 @@ internal fun DownloadItemCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(7.dp))
+                        .clip(RoundedCornerShape(4.dp))
                         .background(palette.destructive.copy(alpha = 0.12f))
-                        .border(1.dp, palette.destructive.copy(alpha = 0.35f), RoundedCornerShape(7.dp))
+                        .border(1.dp, palette.destructive.copy(alpha = 0.35f), RoundedCornerShape(4.dp))
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -233,7 +233,7 @@ private fun FriendActivityCard(
     val ctxInteraction = remember { MutableInteractionSource() }
     val ctxHovered by ctxInteraction.collectIsHoveredAsState()
 
-    val cardShape = RoundedCornerShape(12.dp)
+    val cardShape = RoundedCornerShape(6.dp)
     val cardMod = Modifier
         .fillMaxWidth()
         .clip(cardShape)
@@ -298,7 +298,7 @@ private fun FriendActivityCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .reveraPressable(pressedScale = 0.98f, liteGpuMode = palette.liteGpuMode, onClick = onPlayTrack)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(4.dp))
                 .background(if (trackHovered) palette.surfaceHover else Color.Transparent)
                 .hoverable(trackInteraction)
                 .padding(horizontal = 6.dp, vertical = 5.dp),
@@ -352,7 +352,7 @@ private fun FriendActivityCard(
                     .reveraPressable(pressedScale = 0.98f, liteGpuMode = palette.liteGpuMode) {
                         onOpenContext(contextUri, contextName)
                     }
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(4.dp))
                     .background(if (ctxHovered) palette.surfaceHover.copy(alpha = 0.7f) else Color.Transparent)
                     .hoverable(ctxInteraction)
                     .padding(horizontal = 6.dp, vertical = 4.dp),
@@ -426,7 +426,7 @@ private fun FriendsEmptyState(
                         liteGpuMode = palette.liteGpuMode,
                         onClick = onRefresh,
                     )
-                    .clip(RoundedCornerShape(999.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(palette.accent.copy(alpha = 0.14f))
                     .padding(horizontal = 14.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,

@@ -371,7 +371,7 @@ internal fun SidebarQuickFilterBar(
                 modifier = Modifier
                     .weight(1f)
                     .height(30.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(4.dp))
                     .background(Color.White.copy(alpha = 0.08f))
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,

@@ -56,6 +56,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 class DesktopLibraryStoreImpl(
     paths: DesktopPaths,
@@ -100,6 +101,7 @@ class DesktopLibraryStoreImpl(
     private val _savedPodcasts = MutableStateFlow<List<DesktopMediaItem>>(emptyList())
     private val _libraryLoading = MutableStateFlow(false)
     private val _searchState = MutableStateFlow(DesktopSearchSnapshot())
+    private val searchGeneration = AtomicLong(0L)
     private val _recentSearchItems = MutableStateFlow<List<DesktopMediaItem>>(emptyList())
     private val _categories = MutableStateFlow<List<DesktopCategoryItem>>(emptyList())
     private val _whatsNew = MutableStateFlow(DesktopWhatsNewSnapshot())
@@ -227,17 +229,21 @@ class DesktopLibraryStoreImpl(
 
     override suspend fun search(query: String) {
         val trimmed = query.trim()
+        val generation = searchGeneration.incrementAndGet()
         if (trimmed.isEmpty()) { _searchState.value = DesktopSearchSnapshot(); return }
         val localMatches = DesktopLibraryMappers.filterLocalTracks(localLibrary.value, trimmed)
-        _searchState.value = DesktopSearchSnapshot(query = trimmed, loading = true, localTracks = localMatches)
-        recordRecentSearch(trimmed)
+        // Keep previous results on screen while the next keystroke's results load.
+        _searchState.value = _searchState.value.copy(query = trimmed, loading = true, error = null, localTracks = localMatches)
         try {
-            _searchState.value = DesktopLibraryMappers.searchRemote(
+            val result = DesktopLibraryMappers.searchRemote(
                 readySpotify(), signedInYtm(), catalogChain, trimmed, settingsStore.current().hidePodcasts, localMatches,
             )
+            if (generation == searchGeneration.get()) _searchState.value = result
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             logger.warn(TAG, "Search failed for '$trimmed': ${e.message}", e)
-            _searchState.value = DesktopSearchSnapshot(trimmed, loading = false, error = e.message ?: "Search failed", localTracks = localMatches)
+            if (generation == searchGeneration.get()) {
+                _searchState.value = DesktopSearchSnapshot(trimmed, loading = false, error = e.message ?: "Search failed", localTracks = localMatches)
+            }
         }
     }
 
@@ -573,12 +579,6 @@ class DesktopLibraryStoreImpl(
         _homeLoading.value = snapshot.loading; _homeError.value = snapshot.error
     }
 
-    private suspend fun recordRecentSearch(query: String) {
-        settingsStore.update { cur ->
-            cur.copy(recentSearches = (listOf(query) + cur.recentSearches.filterNot { it.equals(query, ignoreCase = true) }).take(MAX_RECENT_SEARCHES))
-        }
-    }
-
     private inline fun <T> guarded(op: String, fallback: T, block: () -> T): T = try { block() }
     catch (e: CancellationException) { throw e }
     catch (e: Exception) { logger.warn(TAG, "$op failed: ${e.message}", e); fallback }
@@ -593,6 +593,5 @@ class DesktopLibraryStoreImpl(
         private const val MAX_CACHED_LIKES = 512
         private const val TAG = "DesktopLibraryStore"
         private const val CATALOG_UA = "Revera-Desktop/1.1"
-        private const val MAX_RECENT_SEARCHES = 12
     }
 }

@@ -420,7 +420,7 @@ internal fun LibraryStorageSettingsSection(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(6.dp))
                                         .background(Color.White.copy(alpha = 0.06f))
                                         .padding(horizontal = 12.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,

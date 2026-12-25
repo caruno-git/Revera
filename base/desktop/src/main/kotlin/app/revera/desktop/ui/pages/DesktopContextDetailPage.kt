@@ -192,13 +192,14 @@ fun DesktopContextDetailPage(
                     contentPadding = PaddingValues(
                         start = startInset,
                         end = endInset,
-                        top = overlayInsets.calculateTopPadding(),
+                        top = 0.dp,
                         bottom = 36.dp + overlayInsets.calculateBottomPadding(),
                     ),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     item(key = "ctx-hero") {
                         DesktopContextHero(
+                            topInset = overlayInsets.calculateTopPadding(),
                             page = currentPage,
                             services = services,
                             isPlayingContext = isPlayingThisContext,
@@ -544,7 +545,7 @@ private fun ArtistAboutCard(page: DesktopContextPage) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 26.dp, end = 32.dp, top = 26.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(if (palette.isImmersive) palette.glassFill.copy(alpha = 0.55f) else palette.surface)
             .padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),

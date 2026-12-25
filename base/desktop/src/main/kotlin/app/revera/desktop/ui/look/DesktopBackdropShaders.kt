@@ -24,10 +24,10 @@ internal const val DESKTOP_GLASS_SCALE = 0.5f
 internal const val THIN_SURFACE_DP = 56f
 internal const val LARGE_SURFACE_DP = 200f
 internal const val SHADER_CACHE_MAX_ENTRIES = 32
-internal const val INLINE_BLUR_MAX_DEPTH = 0.35f
+internal const val INLINE_BLUR_MAX_DEPTH = 0f
 internal const val INLINE_BLUR_SPREAD = 0.85f
-private const val GLASS_BRIGHTNESS = -0.03f
-private const val GLASS_SATURATION = 1.60f
+private const val GLASS_BRIGHTNESS = -0.06f
+private const val GLASS_SATURATION = 1.25f
 private const val HIGHLIGHT_ANGLE_DEG = 45f
 private const val HIGHLIGHT_FALLOFF = 1.15f
 private val HIGHLIGHT_LIGHT_NORMAL_X: Float = cos(HIGHLIGHT_ANGLE_DEG * (PI / 180.0)).toFloat()
@@ -334,8 +334,9 @@ internal object DesktopLiquidGlassShaders {
         }
         val clampedDepth = depth.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
         val inlineBlur = clampedDepth < INLINE_BLUR_MAX_DEPTH
-        val refractionHeightDp = lerpGlassFloat((minDp * 0.42f).coerceAtMost(22f), 30f, clampedDepth)
-        val refractionAmountDp = refractionHeightDp * lerpGlassFloat(1.70f, 1.20f, clampedDepth)
+        // Calm Apple-style glass: strong frosted blur, refraction only in a thin edge band.
+        val refractionHeightDp = lerpGlassFloat((minDp * 0.22f).coerceAtMost(10f), 16f, clampedDepth)
+        val refractionAmountDp = refractionHeightDp * lerpGlassFloat(0.70f, 0.55f, clampedDepth)
         val refractionHeightPx = refractionHeightDp * scope.density * scaleFactor
         val refractionAmountPx = refractionAmountDp * scope.density * scaleFactor
         val key = GlassFilterCacheKey(
@@ -371,7 +372,7 @@ internal object DesktopLiquidGlassShaders {
                     uniform("invRefractionHeight", if (refractionHeightPx > 0f) 1f / refractionHeightPx else 0f)
                     uniform("refractionAmount", -refractionAmountPx)
                     uniform("depthEffect", 1f)
-                    uniform("dispersionScale", if (area > 0f) 1f / area else 0f)
+                    uniform("dispersionScale", if (area > 0f) 0.35f / area else 0f)
                     uniform("hasColorControls", 1f)
                     uniform("colorSaturation", GLASS_SATURATION)
                     uniform("colorBrightness", GLASS_BRIGHTNESS)

@@ -282,7 +282,7 @@ private fun RecapStatTile(
     val palette = LocalReveraPalette.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(
                 Brush.linearGradient(
                     listOf(
@@ -314,7 +314,7 @@ private fun RecapTopTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(4.dp))
             .background(when { hovered -> Color.White.copy(alpha = 0.08f); isCurrent -> palette.accent.copy(alpha = 0.12f); else -> Color.Transparent })
             .hoverable(interaction)
             .clickable(onClick = onPlay)
@@ -330,7 +330,7 @@ private fun RecapTopTrackRow(
                 else -> Text(rank.toString(), color = if (rank <= 3) palette.accent else palette.textSecondary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
         }
-        DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(44.dp), RoundedCornerShape(6.dp))
+        DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(44.dp), RoundedCornerShape(4.dp))
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1.6f)) {
             Text(track.title, color = if (isCurrent) palette.accent else palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -359,7 +359,7 @@ private fun LocalRecapCard(
     val palette = LocalReveraPalette.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(if (palette.isImmersive) palette.glassFill.copy(alpha = 0.55f) else palette.surface)
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -370,14 +370,14 @@ private fun LocalRecapCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(4.dp))
                     .clickable { onClickItem(summary) }
                     .pointerHoverIcon(PointerIcon.Hand)
                     .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("${idx + 1}", color = if (idx < 3) palette.accent else palette.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(24.dp))
-                DesktopArtworkBox(summary.coverUrl, null, services, summary.name, Modifier.size(38.dp), if (circularArt) CircleShape else RoundedCornerShape(6.dp))
+                DesktopArtworkBox(summary.coverUrl, null, services, summary.name, Modifier.size(38.dp), if (circularArt) CircleShape else RoundedCornerShape(4.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(summary.name, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)

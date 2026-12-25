@@ -107,7 +107,7 @@ import java.time.LocalTime
 
 private val JoinedChipStart = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 4.dp, bottomEnd = 4.dp)
 private val JoinedChipEnd = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 8.dp, bottomEnd = 8.dp)
-private val HomeTooltipShape = RoundedCornerShape(6.dp)
+private val HomeTooltipShape = RoundedCornerShape(4.dp)
 
 @Composable
 fun DesktopHomePage(
@@ -315,7 +315,7 @@ fun DesktopHomePage(
 
             if (isOfflineMode) {
                 item(key = "home-offline-strip") {
-                    val stripShape = RoundedCornerShape(12.dp)
+                    val stripShape = RoundedCornerShape(6.dp)
                     Row(
                         modifier = Modifier.fillMaxWidth().clip(stripShape).background(palette.surface).padding(horizontal = 18.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -500,14 +500,14 @@ private fun OfflineQuickTrackRow(
         modifier = Modifier
             .fillMaxWidth()
             .reveraPressable(pressedScale = 0.99f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(4.dp))
             .background(when { hovered -> palette.surfaceHover; isCurrent -> palette.accent.copy(alpha = 0.12f); else -> Color.Transparent })
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DesktopArtworkBox(item.coverUrl, item.outputPath, services, item.title, Modifier.size(42.dp), RoundedCornerShape(6.dp), MediaKind.TRACK)
+        DesktopArtworkBox(item.coverUrl, item.outputPath, services, item.title, Modifier.size(42.dp), RoundedCornerShape(4.dp), MediaKind.TRACK)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(item.title, color = if (isCurrent) palette.accent else palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)

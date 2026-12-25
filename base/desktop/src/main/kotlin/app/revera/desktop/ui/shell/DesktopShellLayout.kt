@@ -1,14 +1,20 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.shell
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -62,13 +68,17 @@ import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val FloatingTopBarShape = RoundedCornerShape(999.dp)
-private val FloatingPlayerShape = RoundedCornerShape(26.dp)
+private const val STARTUP_SPLASH_MAX_MS = 20_000L
+private const val STARTUP_FEED_WAIT_MS = 3_500L
+private val FloatingTopBarShape = RoundedCornerShape(4.dp)
+private val FloatingPlayerShape = RoundedCornerShape(6.dp)
 private val ClassicPlayerBarHeight = 82.dp
 private val FloatingPlayerBarHeight = 76.dp
 private val ZeroOverlayInsets = PaddingValues(0.dp)
@@ -125,12 +135,23 @@ fun DesktopAppShell(
     }
     var autoOpenedLoginForSession by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        delay(STARTUP_SPLASH_MAX_MS)
+        startupSettled = true
+    }
+
     LaunchedEffect(authState, accountMode, homeFeed.shelves.size) {
         when {
             accountMode == DesktopAccountMode.NONE -> startupSettled = true
             authState is DesktopAuthState.Connected -> {
-                startupSettled = true
                 autoOpenedLoginForSession = false
+                if (!startupSettled) {
+                    // Hold the splash briefly so Home fades in already filled instead of empty.
+                    withTimeoutOrNull(STARTUP_FEED_WAIT_MS) {
+                        services.library.homeFeed.first { it.shelves.isNotEmpty() }
+                    }
+                    startupSettled = true
+                }
             }
             authState is DesktopAuthState.AwaitingLogin || authState is DesktopAuthState.Error -> {
                 startupSettled = true
@@ -187,47 +208,31 @@ fun DesktopAppShell(
         val scaledDensity = remember(baseDensity, liveScale) { Density(baseDensity.density * liveScale, baseDensity.fontScale) }
         CompositionLocalProvider(LocalDensity provides scaledDensity) {
             val palette = LocalReveraPalette.current
-            val showStartupLoading = !showWelcome &&
-                !startupSettled &&
-                accountMode != DesktopAccountMode.NONE &&
-                (authState is DesktopAuthState.LaunchingBrowser || authState is DesktopAuthState.SignedOut)
+            val showStartupLoading = !showWelcome && !startupSettled && accountMode != DesktopAccountMode.NONE
             val screenStage = when {
                 showWelcome -> ShellScreenStage.WELCOME
                 showStartupLoading -> ShellScreenStage.STARTUP_CONNECTING
                 else -> ShellScreenStage.MAIN_SHELL
             }
-            Crossfade(
+            AnimatedContent(
                 targetState = screenStage,
-                animationSpec = tween(durationMillis = if (palette.liteGpuMode) 0 else 320),
+                transitionSpec = {
+                    if (palette.liteGpuMode) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        (fadeIn(tween(560, easing = FastOutSlowInEasing)) + scaleIn(tween(560, easing = FastOutSlowInEasing), initialScale = 0.985f)) togetherWith
+                            (fadeOut(tween(420)) + scaleOut(tween(420), targetScale = 1.015f))
+                    }
+                },
                 label = "welcomeToShellFade",
             ) { stage ->
                 if (stage == ShellScreenStage.WELCOME) {
                     DesktopWelcomeScreen(services, onDismissWelcome, settings.onboardingCompleted, onDismissWelcome, Modifier.fillMaxSize())
-                    return@Crossfade
+                    return@AnimatedContent
                 }
                 if (stage == ShellScreenStage.STARTUP_CONNECTING) {
-                    DesktopStartupLoadingScreen(
-                        authState = authState,
-                        accountMode = accountMode,
-                        onOpenWelcome = {
-                            startupSettled = true
-                            onOpenWelcome()
-                        },
-                        onContinueOffline = {
-                            startupSettled = true
-                            scope.launch {
-                                try {
-                                    services.auth.useNoAccountMode()
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    services.logger.warn("DesktopShell", "Offline switch failed: ${e.message}", e)
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    return@Crossfade
+                    DesktopStartupLoadingScreen(modifier = Modifier.fillMaxSize())
+                    return@AnimatedContent
                 }
 
                 var lastVisiblePanel by remember { mutableStateOf(DesktopRightPanel.QUEUE) }
@@ -316,6 +321,7 @@ fun DesktopAppShell(
                         Box(modifier = Modifier.fillMaxSize()) {
                             CompositionLocalProvider(LocalDesktopOverlayInsets provides immersiveInsets) {
                                 Box(Modifier.fillMaxSize().desktopBackdropSource(pageBackdrop, palette.page)) {
+                                    if (!palette.hasWallpaper) ImmersiveAmbientGlow(accent = palette.accent, modifier = Modifier.fillMaxSize())
                                     ReveraPageTransition(currentRoute, Modifier.fillMaxSize(), palette.liteGpuMode) { _ -> centerContent() }
                                 }
                             }
