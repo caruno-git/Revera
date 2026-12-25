@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.pages
 
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
+import app.revera.desktop.ui.look.LocalDesktopOverlayInsets
 
 @Composable
 fun DesktopPageContent(
@@ -15,6 +17,11 @@ fun DesktopPageContent(
     onOpenWelcome: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val overlayInsets = LocalDesktopOverlayInsets.current
+    val clearedModifier = modifier.padding(
+        top = overlayInsets.calculateTopPadding(),
+        bottom = overlayInsets.calculateBottomPadding(),
+    )
     when (route) {
         DesktopRoute.Home -> DesktopHomePage(
             services = services,
@@ -27,7 +34,7 @@ fun DesktopPageContent(
             route = route,
             services = services,
             navigator = navigator,
-            modifier = modifier,
+            modifier = clearedModifier,
         )
 
         is DesktopRoute.Library -> DesktopLibraryPage(
@@ -35,50 +42,50 @@ fun DesktopPageContent(
             services = services,
             navigator = navigator,
             onOpenWelcome = onOpenWelcome,
-            modifier = modifier,
+            modifier = clearedModifier,
         )
 
         DesktopRoute.WhatsNew -> DesktopWhatsNewPage(
             services = services,
             navigator = navigator,
             onOpenWelcome = onOpenWelcome,
-            modifier = modifier,
+            modifier = clearedModifier,
         )
 
         DesktopRoute.LiveRadio -> DesktopLiveRadioPage(
             services = services,
             navigator = navigator,
-            modifier = modifier,
+            modifier = clearedModifier,
         )
 
         DesktopRoute.Recents -> DesktopRecentsPage(
             services = services,
             navigator = navigator,
-            modifier = modifier,
+            modifier = clearedModifier,
         )
 
         DesktopRoute.Recap -> DesktopRecapPage(
             services = services,
             navigator = navigator,
-            modifier = modifier,
+            modifier = clearedModifier,
         )
 
         DesktopRoute.LocalFiles -> DesktopLocalFilesPage(
             services = services,
             navigator = navigator,
-            modifier = modifier,
+            modifier = clearedModifier,
         )
 
         DesktopRoute.Downloads -> DesktopDownloadsPage(
             services = services,
             navigator = navigator,
-            modifier = modifier,
+            modifier = clearedModifier,
         )
 
         DesktopRoute.Extensions -> DesktopExtensionsPage(
             services = services,
             navigator = navigator,
-            modifier = modifier,
+            modifier = clearedModifier,
         )
 
         DesktopRoute.Settings -> DesktopSettingsPage(
@@ -92,14 +99,14 @@ fun DesktopPageContent(
             route = route,
             services = services,
             navigator = navigator,
-            modifier = modifier,
+            modifier = clearedModifier,
         )
 
         is DesktopRoute.ContextDetail -> DesktopContextDetailPage(
             route = route,
             services = services,
             navigator = navigator,
-            modifier = modifier,
+            modifier = clearedModifier,
         )
     }
 }

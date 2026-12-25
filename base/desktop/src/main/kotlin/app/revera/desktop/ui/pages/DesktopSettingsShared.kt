@@ -61,7 +61,6 @@ import androidx.compose.ui.unit.sp
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopThinSlider
 import app.revera.desktop.ui.look.reveraHoverLift
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 
 internal data class AccentPreset(
@@ -91,26 +90,17 @@ internal fun SettingsGroup(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = LocalReveraPalette.current
-    val surfaceModifier = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(
-            shape = GroupShape,
-            tint = palette.glassFill.copy(alpha = 0.58f),
-            liteGpuMode = palette.liteGpuMode,
-        )
-    } else {
-        Modifier
-            .clip(GroupShape)
-            .background(palette.surface)
-    }
+    val surfaceModifier = Modifier
+        .clip(GroupShape)
+        .background(palette.surface)
 
     Column(modifier = modifier.fillMaxWidth()) {
         if (!title.isNullOrBlank()) {
             Text(
-                text = title.uppercase(),
+                text = title,
                 color = palette.textMuted,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.7.sp,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 6.dp, bottom = 7.dp),
             )
         }

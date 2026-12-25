@@ -14,7 +14,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -113,27 +112,27 @@ fun buildDesktopPalette(
     val hasWallpaper = !settings.wallpaperPath.isNullOrBlank() && settings.themeMode != DesktopThemeMode.AMOLED
     return when (settings.themeMode) {
         DesktopThemeMode.DARK -> {
-            val pageColor = Color(0xFF121212)
+            val pageColor = Color(0xFF111114)
             DesktopUiPalette(
-                outerFrame = Color(0xFF000000),
+                outerFrame = Color(0xFF0A0A0D),
                 page = pageColor,
                 pageFill = if (hasWallpaper) Color.Transparent else pageColor,
-                sidebar = Color(0xFF121212),
-                surface = Color(0xFF181818),
-                surfaceRaised = Color(0xFF242424),
-                surfaceHover = Color(0xFF2A2A2A),
-                border = Color(0xFF282828),
+                sidebar = Color(0xFF0A0A0D),
+                surface = Color(0xFF18181D),
+                surfaceRaised = Color(0xFF222229),
+                surfaceHover = Color(0xFF2B2B34),
+                border = Color.White.copy(alpha = 0.09f),
                 separator = Color.White.copy(alpha = 0.08f),
-                glassFill = Color(0xD81C1C22),
-                glassEdge = Color.White.copy(alpha = 0.10f),
+                glassFill = Color(0xE014141A),
+                glassEdge = Color.White.copy(alpha = 0.12f),
                 accent = userAccent,
                 onAccent = readableInkOn(userAccent),
                 textPrimary = Color.White,
-                textSecondary = Color(0xFFB3B3B3),
-                textMuted = Color(0xFF9A9AA2),
+                textSecondary = Color(0xFFC0C0CA),
+                textMuted = Color(0xFF9898A4),
                 destructive = Color(0xFFF15E6C),
                 warning = Color(0xFFF5A623),
-                playerBar = Color(0xFF000000),
+                playerBar = Color(0xFF0B0B0E),
                 isAmoled = false,
                 isImmersive = false,
                 liteGpuMode = settings.liteGpuMode,
@@ -173,30 +172,27 @@ fun buildDesktopPalette(
             } else {
                 userAccent
             }
-            // Keep surface tint restrained so text stays above WCAG AA contrast across bright covers.
-            val tint = if (settings.liteGpuMode) 0.02f else 0.055f
-            val pageColor = lerp(Color(0xFF0A0A0D), effectiveAccent, tint * 0.55f)
+            // Authentic Revera Immersive uses a pure black page ground; glass is reserved for floating chrome.
             DesktopUiPalette(
                 outerFrame = Color.Black,
-                page = pageColor,
-                // Keep pageFill transparent in Immersive mode so floating liquid-glass panels reveal the mesh backdrop.
-                pageFill = Color.Transparent,
-                sidebar = lerp(Color(0xFF0E0E13), effectiveAccent, tint * 0.45f),
-                surface = lerp(Color(0xFF16161C), effectiveAccent, tint * 0.70f),
-                surfaceRaised = lerp(Color(0xFF22222A), effectiveAccent, tint * 0.85f),
-                surfaceHover = lerp(Color(0xFF2B2B35), effectiveAccent, tint),
-                border = Color.White.copy(alpha = 0.16f),
-                separator = Color.White.copy(alpha = 0.11f),
-                glassFill = Color(0x88191926),
-                glassEdge = Color.White.copy(alpha = 0.24f),
+                page = Color.Black,
+                pageFill = if (hasWallpaper) Color.Transparent else Color.Black,
+                sidebar = Color(0xFF070709),
+                surface = Color(0xFF15151A),
+                surfaceRaised = Color(0xFF1D1D23),
+                surfaceHover = Color(0xFF27272F),
+                border = Color.White.copy(alpha = 0.10f),
+                separator = Color.White.copy(alpha = 0.08f),
+                glassFill = Color(0x9E121218),
+                glassEdge = Color.White.copy(alpha = 0.16f),
                 accent = effectiveAccent,
                 onAccent = readableInkOn(effectiveAccent),
                 textPrimary = Color.White,
-                textSecondary = Color(0xFFC8C8D4),
-                textMuted = Color(0xFFA2A2B0),
+                textSecondary = Color(0xFFC6C6D2),
+                textMuted = Color(0xFF9C9CA8),
                 destructive = Color(0xFFFF453A),
                 warning = Color(0xFFF5A623),
-                playerBar = Color(0xFF08080B),
+                playerBar = Color(0xFF0B0B0F),
                 isAmoled = false,
                 isImmersive = true,
                 liteGpuMode = settings.liteGpuMode,

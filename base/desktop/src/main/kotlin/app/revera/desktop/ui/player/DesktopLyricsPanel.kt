@@ -50,7 +50,6 @@ import app.revera.desktop.contracts.DesktopLyricsState
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraIcons
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -296,11 +295,10 @@ private fun LyricsControlHeader(
             ) {
                 Box(modifier = Modifier.weight(1f, fill = false)) {
                     val shape = RoundedCornerShape(8.dp)
-                    val pillSurface = if (transparent || palette.isImmersive) {
-                        Modifier.reveraLiquidGlass(shape = shape, liteGpuMode = palette.liteGpuMode)
-                    } else {
-                        Modifier.clip(shape).background(palette.surfaceRaised).border(1.dp, palette.border, shape)
-                    }
+                    val pillSurface = Modifier
+                        .clip(shape)
+                        .background(if (transparent) Color.White.copy(alpha = 0.10f) else palette.surfaceRaised)
+                        .border(1.dp, palette.border, shape)
                     Row(
                         modifier = Modifier
                             .reveraPressable(

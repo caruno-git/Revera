@@ -71,7 +71,6 @@ import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraIcons
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
@@ -138,9 +137,9 @@ fun DesktopTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(54.dp)
+            .height(48.dp)
             .background(Color.Transparent)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -240,21 +239,13 @@ private fun TopBarHistoryButton(
         hovered -> palette.textPrimary
         else -> palette.textSecondary
     }
-    val surfaceModifier = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(
-            shape = CircleShape,
-            tint = if (enabled) palette.glassFill else palette.glassFill.copy(alpha = 0.35f),
-            hovered = hovered && enabled,
-            liteGpuMode = palette.liteGpuMode,
-        )
-    } else {
-        val bg = when {
-            !enabled -> Color.Black.copy(alpha = 0.22f)
-            hovered -> Color.White.copy(alpha = 0.14f)
-            else -> Color.Black.copy(alpha = 0.42f)
-        }
-        Modifier.clip(CircleShape).background(bg)
+    val bg = when {
+        !enabled -> Color.Transparent
+        hovered -> Color.White.copy(alpha = 0.12f)
+        palette.isImmersive -> Color.White.copy(alpha = 0.06f)
+        else -> Color.White.copy(alpha = 0.07f)
     }
+    val surfaceModifier = Modifier.clip(CircleShape).background(bg)
 
     Box(
         contentAlignment = Alignment.Center,
@@ -287,17 +278,12 @@ private fun TopBarSearchPill(
     val hovered by interaction.collectIsHoveredAsState()
     val focusRequester = remember { FocusRequester() }
 
-    val surfaceModifier = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(
-            shape = CircleShape,
-            tint = if (focused) palette.glassFill else palette.glassFill.copy(alpha = 0.58f),
-            hovered = hovered || focused,
-            liteGpuMode = palette.liteGpuMode,
-        )
-    } else {
-        val bgColor = if (focused || hovered) palette.surfaceHover else palette.surfaceRaised
-        Modifier.clip(CircleShape).background(bgColor)
+    val bgColor = when {
+        focused || hovered -> Color.White.copy(alpha = if (palette.isImmersive) 0.14f else 0.13f)
+        palette.isImmersive -> Color.White.copy(alpha = 0.08f)
+        else -> palette.surfaceRaised
     }
+    val surfaceModifier = Modifier.clip(CircleShape).background(bgColor)
 
     Row(
         modifier = modifier
@@ -443,21 +429,12 @@ private fun TopBarActionIconButton(
         hovered -> palette.textPrimary
         else -> palette.textSecondary
     }
-    val surfaceModifier = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(
-            shape = CircleShape,
-            tint = if (active) palette.accent.copy(alpha = 0.20f) else palette.glassFill.copy(alpha = 0.45f),
-            hovered = hovered || active,
-            liteGpuMode = palette.liteGpuMode,
-        )
-    } else {
-        val bg = when {
-            active -> Color.White.copy(alpha = 0.13f)
-            hovered -> Color.White.copy(alpha = 0.09f)
-            else -> Color.Transparent
-        }
-        Modifier.clip(CircleShape).background(bg)
+    val bg = when {
+        active -> Color.White.copy(alpha = 0.14f)
+        hovered -> Color.White.copy(alpha = 0.10f)
+        else -> Color.Transparent
     }
+    val surfaceModifier = Modifier.clip(CircleShape).background(bg)
 
     Box(
         contentAlignment = Alignment.Center,
@@ -496,11 +473,9 @@ private fun TopBarAccountTrigger(
     val initial = connected?.accountName?.trim()?.firstOrNull()?.uppercaseChar()?.toString()
     val accentBg = if (connected != null) palette.accent else palette.surfaceRaised
     val label = if (connected != null) "Account: ${connected.accountName}. Open account switcher" else "Open account switcher"
-    val surfaceModifier = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(CircleShape, palette.glassFill.copy(alpha = 0.65f), hovered = hovered, liteGpuMode = palette.liteGpuMode)
-    } else {
-        Modifier.clip(CircleShape).background(if (hovered) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.35f))
-    }
+    val surfaceModifier = Modifier.clip(CircleShape).background(
+        if (hovered) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.07f),
+    )
 
     Box(
         contentAlignment = Alignment.Center,

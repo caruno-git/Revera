@@ -52,7 +52,6 @@ import androidx.compose.ui.unit.sp
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraGlyphSwap
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.isActive
 
@@ -225,19 +224,10 @@ private fun WallMotionToggleButton(
     var focused by remember { mutableStateOf(false) }
     val label = if (paused) "Resume cover wall motion" else "Pause cover wall motion"
 
-    val surfaceModifier = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(
-            shape = MotionControlShape,
-            tint = palette.glassFill,
-            hovered = hovered,
-            liteGpuMode = palette.liteGpuMode,
-        )
-    } else {
-        Modifier
-            .clip(MotionControlShape)
-            .background(if (hovered) palette.surfaceRaised else palette.surface.copy(alpha = 0.86f))
-            .border(1.dp, palette.border, MotionControlShape)
-    }
+    val surfaceModifier = Modifier
+        .clip(MotionControlShape)
+        .background(if (hovered) palette.surfaceRaised else palette.surface.copy(alpha = 0.88f))
+        .border(1.dp, palette.border, MotionControlShape)
 
     Row(
         modifier = modifier

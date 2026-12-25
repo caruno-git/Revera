@@ -34,9 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
@@ -56,114 +54,93 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.ui.LocalReveraPalette
 
-private val ElevatedGlassBody = Color(0x781A1A26)
-private val PanelGlassBody = Color(0x9A14141E)
-private val WarmSpecularWhite = Color(0xFFFFFAF2)
-private val LiteGlassBorder = Color.White.copy(alpha = 0.14f)
-private val GlassShadowAmbient = Color.Black.copy(alpha = 0.45f)
-private val GlassShadowSpot = Color.Black.copy(alpha = 0.55f)
-private val TrackGlassTint = Color(0x66101018)
-private val ActivePillBaseTint = Color(0x3EFFFFFF)
+// Alpha 0.60 over pure white keeps WCAG AA >= 4.9:1 for white text while letting blurred cover art glow through.
+internal val ReveraGlassBodyTint = Color(0x99121218)
+private val FallbackGlassRim = Color.White.copy(alpha = 0.14f)
+private val GlassShadowAmbient = Color.Black.copy(alpha = 0.42f)
+private val GlassShadowSpot = Color.Black.copy(alpha = 0.54f)
+private val TabTrackTint = Color.White.copy(alpha = 0.08f)
+private val TabActiveTint = Color.White.copy(alpha = 0.16f)
 private val TabPillShape = RoundedCornerShape(999.dp)
 
-private const val ACCENT_VIBRANCY_FRACTION = 0.04f
-
-private val GlassInteractionSpec = tween<Float>(durationMillis = 150)
-private val TabLabelColorSpec = tween<Color>(durationMillis = 150)
+private val GlassPressSpec = tween<Float>(durationMillis = 120)
+private val TabLabelColorSpec = tween<Color>(durationMillis = 140)
 private val TabSlideSpringSpec = spring<Dp>(
-    dampingRatio = 0.78f,
-    stiffness = 420f,
-)
-
-private val BottomBounceBrush = Brush.verticalGradient(
-    0.88f to Color.Transparent,
-    1f to WarmSpecularWhite.copy(alpha = 0.06f),
+    dampingRatio = 0.80f,
+    stiffness = 440f,
 )
 
 @Composable
 fun Modifier.reveraLiquidGlass(
-    shape: Shape = RoundedCornerShape(16.dp),
+    shape: Shape = RoundedCornerShape(24.dp),
     tint: Color? = null,
     elevated: Boolean = false,
     hovered: Boolean = false,
     pressed: Boolean = false,
     liteGpuMode: Boolean = false,
+    useBackdrop: Boolean = true,
+    refraction: Boolean = true,
+    rim: Boolean = true,
 ): Modifier {
     val palette = LocalReveraPalette.current
+    val backdrop = if (useBackdrop) LocalDesktopBackdrop.current else null
     val effectiveLite = liteGpuMode || palette.liteGpuMode
 
-    val baseBody = if (tint != null) {
-        tint
-    } else {
-        val neutralGlass = if (elevated) ElevatedGlassBody else PanelGlassBody
-        lerp(
-            start = neutralGlass,
-            stop = palette.accent.copy(alpha = neutralGlass.alpha),
-            fraction = ACCENT_VIBRANCY_FRACTION,
-        )
-    }
-    val glassBody = if (tint == null && (hovered || pressed)) {
-        val lift = if (pressed) 0.08f else 0.04f
+    val baseBody = tint ?: ReveraGlassBodyTint
+    val glassBody = if (hovered || pressed) {
+        val lift = if (pressed) 0.06f else 0.03f
         lerp(baseBody, Color.White.copy(alpha = baseBody.alpha), lift)
     } else {
         baseBody
     }
 
-    if (effectiveLite) {
+    if (effectiveLite || backdrop == null) {
+        val fallbackBody = if (tint != null) glassBody else Color(0xE014141A)
+        val shadowMod = if (elevated && !effectiveLite) {
+            Modifier.shadow(
+                elevation = 14.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = GlassShadowAmbient,
+                spotColor = GlassShadowSpot,
+            )
+        } else {
+            Modifier
+        }
         return this
+            .then(shadowMod)
             .clip(shape)
-            .background(glassBody, shape)
-            .border(width = 1.dp, color = LiteGlassBorder, shape = shape)
+            .background(fallbackBody, shape)
+            .border(width = 0.75.dp, color = FallbackGlassRim, shape = shape)
     }
 
-    val active = hovered || pressed
-    val rimTop by animateFloatAsState(
-        targetValue = if (active) 0.68f else 0.44f,
-        animationSpec = GlassInteractionSpec,
-        label = "reveraGlassRimTop",
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.985f else 1f,
+        animationSpec = GlassPressSpec,
+        label = "reveraGlassPressScale",
     )
-    val rimBottom by animateFloatAsState(
-        targetValue = if (active) 0.28f else 0.16f,
-        animationSpec = GlassInteractionSpec,
-        label = "reveraGlassRimBottom",
-    )
-    val topSheenAlpha by animateFloatAsState(
-        targetValue = if (active) 0.22f else 0.14f,
-        animationSpec = GlassInteractionSpec,
-        label = "reveraGlassSheenTop",
-    )
-
-    val topSheenBrush = Brush.verticalGradient(
-        0f to Color.White.copy(alpha = topSheenAlpha),
-        0.42f to Color.White.copy(alpha = 0.02f),
-        1f to Color.Black.copy(alpha = 0.14f),
-    )
-    val rimBrush = Brush.linearGradient(
-        0f to Color.White.copy(alpha = rimTop),
-        0.30f to Color.White.copy(alpha = 0.10f),
-        0.68f to Color.White.copy(alpha = 0.04f),
-        1f to Color.White.copy(alpha = rimBottom),
-    )
-
-    return this
-        .shadow(
-            elevation = if (elevated) 16.dp else 8.dp,
+    val shadowMod = if (elevated) {
+        Modifier.shadow(
+            elevation = 18.dp,
             shape = shape,
             clip = false,
             ambientColor = GlassShadowAmbient,
             spotColor = GlassShadowSpot,
         )
-        .clip(shape)
-        .background(glassBody, shape)
-        .drawWithContent {
-            drawRect(brush = topSheenBrush)
-            drawRect(brush = BottomBounceBrush)
-            drawContent()
-        }
-        .border(
-            width = 1.dp,
-            brush = rimBrush,
+    } else {
+        Modifier
+    }
+
+    return this
+        .then(shadowMod)
+        .desktopBackdropGlass(
+            backdrop = backdrop,
             shape = shape,
+            tint = glassBody,
+            adaptiveTint = tint == null,
+            refraction = refraction,
+            rim = rim,
+            pressScale = pressScale,
         )
 }
 
@@ -193,20 +170,16 @@ fun <T> DesktopGlassTabRow(
     val selectedMetric = if (selectedIndex >= 0) tabMetrics[selectedIndex] else null
     val slidingReady = selectedMetric != null && rowHeightPx > 0
     val activePillTint = lerp(
-        start = ActivePillBaseTint,
-        stop = palette.accent.copy(alpha = 0.34f),
-        fraction = 0.24f,
+        start = TabActiveTint,
+        stop = palette.accent.copy(alpha = 0.24f),
+        fraction = 0.20f,
     )
 
     Box(
         modifier = modifier
-            .reveraLiquidGlass(
-                shape = TabPillShape,
-                tint = TrackGlassTint,
-                elevated = false,
-                liteGpuMode = effectiveLite,
-            )
-            .padding(4.dp),
+            .clip(TabPillShape)
+            .background(TabTrackTint, TabPillShape)
+            .padding(3.dp),
     ) {
         if (selectedMetric != null && rowHeightPx > 0) {
             val targetLeft = with(density) { selectedMetric.leftPx.toDp() }
@@ -216,26 +189,26 @@ fun <T> DesktopGlassTabRow(
             val animatedLeft by animateDpAsState(
                 targetValue = targetLeft,
                 animationSpec = slideSpec,
-                label = "reveraGlassTabLeft",
+                label = "reveraTabLeft",
             )
             val animatedWidth by animateDpAsState(
                 targetValue = targetWidth,
                 animationSpec = slideSpec,
-                label = "reveraGlassTabWidth",
+                label = "reveraTabWidth",
             )
 
+            val thumbFill = if (hoveredIndex == selectedIndex) {
+                lerp(activePillTint, Color.White.copy(alpha = 0.22f), 0.35f)
+            } else {
+                activePillTint
+            }
             Box(
                 modifier = Modifier
                     .offset { IntOffset(animatedLeft.roundToPx(), 0) }
                     .width(animatedWidth)
                     .height(pillHeight)
-                    .reveraLiquidGlass(
-                        shape = TabPillShape,
-                        tint = activePillTint,
-                        elevated = true,
-                        hovered = hoveredIndex == selectedIndex,
-                        liteGpuMode = effectiveLite,
-                    ),
+                    .clip(TabPillShape)
+                    .background(thumbFill, TabPillShape),
             )
         }
 
@@ -249,7 +222,6 @@ fun <T> DesktopGlassTabRow(
                 GlassTabChip(
                     label = labelOf(item),
                     isSelected = isSelected,
-                    // Render the active glass pill inline on frame 0 before placement metrics arrive.
                     drawInitialPill = isSelected && !slidingReady,
                     activePillTint = activePillTint,
                     liteGpuMode = effectiveLite,
@@ -300,21 +272,17 @@ private fun GlassTabChip(
     val textColor by animateColorAsState(
         targetValue = when {
             isSelected -> Color.White
-            hovered -> Color.White.copy(alpha = 0.92f)
-            else -> Color.White.copy(alpha = 0.70f)
+            hovered -> Color.White.copy(alpha = 0.94f)
+            else -> Color.White.copy(alpha = 0.74f)
         },
         animationSpec = labelColorSpec,
-        label = "reveraGlassTabLabel",
+        label = "reveraTabLabel",
     )
 
     val chipBackground = when {
-        drawInitialPill -> Modifier.reveraLiquidGlass(
-            shape = TabPillShape,
-            tint = activePillTint,
-            elevated = true,
-            hovered = hovered,
-            liteGpuMode = liteGpuMode,
-        )
+        drawInitialPill -> Modifier
+            .clip(TabPillShape)
+            .background(activePillTint, TabPillShape)
 
         !isSelected && hovered -> Modifier
             .clip(TabPillShape)

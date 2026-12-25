@@ -84,7 +84,7 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopGlassTabRow
 import app.revera.desktop.ui.look.DesktopReveraIcons
-import app.revera.desktop.ui.look.reveraLiquidGlass
+import app.revera.desktop.ui.look.LocalDesktopOverlayInsets
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopFileImage
 import kotlinx.coroutines.Dispatchers
@@ -155,12 +155,21 @@ fun DesktopSettingsPage(
     var activeTab by remember { mutableStateOf(SettingsTab.APPEARANCE) }
     var searchQuery by remember { mutableStateOf("") }
     val scrollState = rememberScrollState()
+    val overlayInsets = LocalDesktopOverlayInsets.current
 
     LaunchedEffect(activeTab, searchQuery) { scrollState.scrollTo(0) }
 
     Box(modifier = modifier.fillMaxSize().background(palette.pageFill)) {
         Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 28.dp, vertical = 22.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(
+                    start = 28.dp,
+                    end = 28.dp,
+                    top = 20.dp + overlayInsets.calculateTopPadding(),
+                    bottom = 24.dp + overlayInsets.calculateBottomPadding(),
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(modifier = Modifier.fillMaxWidth().widthIn(max = 860.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -296,11 +305,7 @@ private fun SettingsSearchPill(
 ) {
     val palette = LocalReveraPalette.current
     var focused by remember { mutableStateOf(false) }
-    val surfaceModifier = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(CircleShape, if (focused) palette.glassFill else palette.glassFill.copy(alpha = 0.56f), hovered = focused, liteGpuMode = palette.liteGpuMode)
-    } else {
-        Modifier.clip(CircleShape).background(if (focused) palette.surfaceHover else palette.surfaceRaised)
-    }
+    val surfaceModifier = Modifier.clip(CircleShape).background(if (focused) palette.surfaceHover else palette.surfaceRaised)
 
     Row(
         modifier = modifier
@@ -379,7 +384,7 @@ private fun AppearanceSettingsSection(
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         if (showLook) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("THEME & LOOK", color = palette.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp, modifier = Modifier.padding(start = 6.dp))
+                Text("Theme and look", color = palette.textMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 6.dp))
                 DesktopLookPreviewCards(
                     selectedMode = settings.themeMode,
                     accentColor = palette.accent,

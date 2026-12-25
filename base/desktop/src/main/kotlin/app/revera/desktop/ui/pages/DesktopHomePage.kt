@@ -83,8 +83,8 @@ import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.LocalDesktopOverlayInsets
 import app.revera.desktop.ui.look.ReveraNowPlayingBars
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
@@ -197,22 +197,29 @@ fun DesktopHomePage(
     }
 
     val listState = rememberLazyListState()
+    val overlayInsets = LocalDesktopOverlayInsets.current
     val ambientAlpha = when {
-        palette.isAmoled -> 0.22f
-        palette.hasWallpaper -> 0.26f
-        else -> 0.36f
+        palette.isAmoled -> 0.14f
+        palette.isImmersive -> 0.16f
+        palette.hasWallpaper -> 0.22f
+        else -> 0.28f
     }
     Box(modifier = modifier.fillMaxSize().background(palette.pageFill)) {
         Box(
-            modifier = Modifier.fillMaxWidth().height(280.dp).background(
-                Brush.verticalGradient(0f to animatedAmbient.copy(alpha = ambientAlpha), 0.58f to animatedAmbient.copy(alpha = ambientAlpha * 0.32f), 1f to Color.Transparent),
+            modifier = Modifier.fillMaxWidth().height(260.dp).background(
+                Brush.verticalGradient(0f to animatedAmbient.copy(alpha = ambientAlpha), 0.56f to animatedAmbient.copy(alpha = ambientAlpha * 0.28f), 1f to Color.Transparent),
             ),
         )
 
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(start = 26.dp, end = 32.dp, top = 22.dp, bottom = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
+            contentPadding = PaddingValues(
+                start = 26.dp,
+                end = 30.dp,
+                top = 18.dp + overlayInsets.calculateTopPadding(),
+                bottom = 32.dp + overlayInsets.calculateBottomPadding(),
+            ),
+            verticalArrangement = Arrangement.spacedBy(26.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
             item(key = "home-top-bar") {
@@ -277,8 +284,8 @@ fun DesktopHomePage(
 
             if (isOfflineMode) {
                 item(key = "home-offline-strip") {
-                    val stripShape = RoundedCornerShape(14.dp)
-                    val stripSurface = if (palette.isImmersive) Modifier.reveraLiquidGlass(stripShape, liteGpuMode = palette.liteGpuMode) else Modifier.clip(stripShape).background(palette.surface)
+                    val stripShape = RoundedCornerShape(12.dp)
+                    val stripSurface = Modifier.clip(stripShape).background(palette.surface)
                     Row(
                         modifier = Modifier.fillMaxWidth().then(stripSurface).padding(horizontal = 18.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -372,7 +379,7 @@ private fun HomeFilterChipsRow(
                 DesktopFilterPill(chip.label, selected = activeFacet == chip.id, onClick = { onSelectFacet(if (activeFacet == chip.id) "" else chip.id) })
             }
         } else {
-            val resetMod = if (palette.isImmersive) Modifier.reveraLiquidGlass(CircleShape, liteGpuMode = palette.liteGpuMode) else Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.10f))
+            val resetMod = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.10f))
             Box(
                 modifier = Modifier.size(34.dp).reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode) { onSelectFacet("") }.then(resetMod).pointerHoverIcon(PointerIcon.Hand),
                 contentAlignment = Alignment.Center,

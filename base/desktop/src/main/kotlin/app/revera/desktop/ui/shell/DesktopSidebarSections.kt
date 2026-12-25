@@ -67,7 +67,6 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopDownloadsCover
 import app.revera.desktop.ui.look.DesktopLocalFilesCover
 import app.revera.desktop.ui.look.DesktopReveraIcons
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CoroutineScope
@@ -402,11 +401,7 @@ internal fun SidebarAccountFooter(
     val profileInteraction = remember { MutableInteractionSource() }
     val profileHovered by profileInteraction.collectIsHoveredAsState()
     var profileFocused by remember { mutableStateOf(false) }
-    val pillModifier = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(FooterPillShape, Color.White.copy(alpha = 0.06f), hovered = profileHovered, liteGpuMode = palette.liteGpuMode)
-    } else {
-        Modifier.clip(FooterPillShape).background(Color.White.copy(alpha = 0.04f))
-    }
+    val pillModifier = Modifier.clip(FooterPillShape).background(Color.White.copy(alpha = 0.05f))
 
     Row(
         modifier = Modifier

@@ -1,11 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.player
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollbarStyle
@@ -59,7 +54,6 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.DesktopThinSlider
 import app.revera.desktop.ui.look.ReveraGlyphSwap
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import java.awt.Toolkit
@@ -194,12 +188,13 @@ private fun DesktopIconButtonFrame(
     }
     val shape = if (glassSurface) CircleShape else RoundedCornerShape(8.dp)
     val surfaceModifier = if (glassSurface) {
-        val glassTint = when {
-            !enabled -> Color.White.copy(alpha = 0.05f)
+        val bgColor = when {
+            !enabled -> Color.White.copy(alpha = 0.04f)
             active -> resolvedActiveTint.copy(alpha = 0.24f)
-            else -> null
+            hovered -> Color.White.copy(alpha = 0.16f)
+            else -> Color.White.copy(alpha = 0.10f)
         }
-        Modifier.reveraLiquidGlass(shape = shape, tint = glassTint, hovered = hovered && enabled, liteGpuMode = effectiveLite)
+        Modifier.clip(shape).background(bgColor)
     } else {
         val bgColor = when {
             !enabled -> Color.Transparent
@@ -239,35 +234,24 @@ internal fun DesktopQualityBadge(
     val hovered by interactionSource.collectIsHoveredAsState()
     val shape = RoundedCornerShape(6.dp)
     val isLossless = !isLive && isLosslessQualityLabel(label)
-    val liveDotAlpha = if (isLive && !palette.liteGpuMode) {
-        val pulse = rememberInfiniteTransition(label = "liveDotPulse")
-        val animated by pulse.animateFloat(0.35f, 1f, infiniteRepeatable(tween(850), RepeatMode.Reverse), label = "liveDotAlpha")
-        animated
-    } else {
-        1f
-    }
     val textColor = when {
         isLive -> LiveBadgeRed
         active -> palette.accent
         isLossless -> palette.textPrimary
         else -> palette.textSecondary
     }
-    val surfaceMod = if (palette.isImmersive && !isLive) {
-        Modifier.reveraLiquidGlass(shape, tint = if (active) palette.accent.copy(alpha = 0.22f) else null, hovered = hovered, liteGpuMode = palette.liteGpuMode)
-    } else {
-        val bg = when {
-            isLive -> LiveBadgeRed.copy(alpha = if (hovered) 0.24f else 0.16f)
-            active -> palette.accent.copy(alpha = 0.16f)
-            hovered -> palette.surfaceHover
-            else -> palette.surfaceRaised
-        }
-        val borderColor = when {
-            isLive -> LiveBadgeRed.copy(alpha = 0.65f)
-            active -> palette.accent.copy(alpha = 0.7f)
-            else -> palette.border
-        }
-        Modifier.clip(shape).background(bg).border(1.dp, borderColor, shape)
+    val bg = when {
+        isLive -> LiveBadgeRed.copy(alpha = if (hovered) 0.24f else 0.16f)
+        active -> palette.accent.copy(alpha = 0.16f)
+        hovered -> palette.surfaceHover
+        else -> Color.White.copy(alpha = 0.08f)
     }
+    val borderColor = when {
+        isLive -> LiveBadgeRed.copy(alpha = 0.55f)
+        active -> palette.accent.copy(alpha = 0.65f)
+        else -> Color.White.copy(alpha = 0.12f)
+    }
+    val surfaceMod = Modifier.clip(shape).background(bg).border(1.dp, borderColor, shape)
 
     Row(
         modifier = modifier
@@ -280,7 +264,7 @@ internal fun DesktopQualityBadge(
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (isLive) {
-            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(LiveBadgeRed.copy(alpha = liveDotAlpha)))
+            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(LiveBadgeRed))
         } else if (isLossless) {
             Icon(DesktopReveraIcons.Lossless, null, tint = if (active) palette.accent else palette.textPrimary, modifier = Modifier.size(width = 17.dp, height = 9.dp))
         }

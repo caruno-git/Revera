@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.player
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.rounded.Loop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -35,6 +37,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -55,7 +58,10 @@ import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopGlassTabRow
 import app.revera.desktop.ui.look.DesktopMeshGradient
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.LocalDesktopBackdrop
 import app.revera.desktop.ui.look.ReveraAnimatedArtwork
+import app.revera.desktop.ui.look.desktopBackdropSource
+import app.revera.desktop.ui.look.rememberDesktopLayerBackdrop
 import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
@@ -127,6 +133,7 @@ fun DesktopImmersivePlayer(
         }
     }
 
+    val meshBackdrop = rememberDesktopLayerBackdrop()
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -141,17 +148,25 @@ fun DesktopImmersivePlayer(
                 }
             },
     ) {
-        DesktopMeshGradient(
-            colors = meshColors,
-            modifier = Modifier.fillMaxSize(),
-            trackKey = track?.id,
-            liteGpuMode = liteGpu,
-            continuous = false,
-            blurRadius = 72.dp,
-            scrimAlpha = 0.26f,
-        )
+        // MeshGradient is reserved strictly for Fullscreen Now Playing, refracted by floating glass chrome.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .desktopBackdropSource(backdrop = meshBackdrop, clearColor = Color.Black),
+        ) {
+            DesktopMeshGradient(
+                colors = meshColors,
+                modifier = Modifier.fillMaxSize(),
+                trackKey = track?.id,
+                liteGpuMode = liteGpu,
+                continuous = false,
+                blurRadius = 72.dp,
+                scrimAlpha = 0.30f,
+            )
+        }
 
-        Column(modifier = Modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalDesktopBackdrop provides meshBackdrop) {
+            Column(modifier = Modifier.fillMaxSize()) {
             ImmersiveTopBar(
                 qualityLabel = qualityPillLabel,
                 isLive = track?.isLive == true,
@@ -199,7 +214,8 @@ fun DesktopImmersivePlayer(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .reveraLiquidGlass(shape = ImmersiveArtShape, elevated = true, liteGpuMode = liteGpu),
+                                    .clip(ImmersiveArtShape)
+                                    .background(Color.White.copy(alpha = 0.08f)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
@@ -377,7 +393,10 @@ fun DesktopImmersivePlayer(
                         .fillMaxHeight()
                         .reveraLiquidGlass(
                             shape = ImmersiveStageShape,
+                            tint = Color(0x9E0D0D12),
                             elevated = true,
+                            refraction = true,
+                            rim = true,
                             liteGpuMode = liteGpu,
                         ),
                 ) {
@@ -391,6 +410,7 @@ fun DesktopImmersivePlayer(
                     }
                 }
             }
+        }
         }
     }
 }

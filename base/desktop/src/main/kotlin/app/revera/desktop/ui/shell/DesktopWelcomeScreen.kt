@@ -60,7 +60,6 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraBrandLogo
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.reveraHoverLift
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -442,24 +441,14 @@ private fun ProviderActionButton(
 
     val titleColor = if (emphasized) palette.onAccent else palette.textPrimary
     val subtitleColor = if (emphasized) palette.onAccent.copy(alpha = 0.92f) else palette.textSecondary
-    val cardSurface = if (palette.isImmersive && !emphasized) {
-        Modifier.reveraLiquidGlass(
-            shape = WelcomeCardShape,
-            tint = if (outlined) palette.glassFill.copy(alpha = 0.35f) else palette.glassFill,
-            hovered = hovered && enabled,
-            liteGpuMode = palette.liteGpuMode,
-        )
-    } else {
-        Modifier.clip(WelcomeCardShape).background(background)
-            .border(if (focused && enabled) 2.dp else 1.dp, borderColor, WelcomeCardShape)
-    }
+    val cardSurface = Modifier.clip(WelcomeCardShape).background(background)
+        .border(if (focused && enabled) 2.dp else 1.dp, borderColor, WelcomeCardShape)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .reveraHoverLift(hovered = hovered && enabled, hoverScale = 1.012f, liteGpuMode = palette.liteGpuMode)
             .then(cardSurface)
-            .then(if (focused && enabled && palette.isImmersive && !emphasized) Modifier.border(2.dp, palette.accent, WelcomeCardShape) else Modifier)
             .hoverable(interactionSource)
             .onFocusChanged { focused = it.isFocused }
             .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)

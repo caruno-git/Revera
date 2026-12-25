@@ -1,20 +1,30 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.look
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -180,6 +190,102 @@ class DesktopLookSystemTest {
                     Text(page, color = Color.White)
                 }
             }
+        }
+    }
+
+    @Test
+    fun skslLiquidGlassShadersCompileAndRefractBackdrop() {
+        assertTrue(
+            DesktopLiquidGlassShaders.isRefractionShaderAvailable(),
+            "RefractionWithDispersion SkSL shader must compile on Skiko",
+        )
+        assertTrue(
+            DesktopLiquidGlassShaders.isHighlightShaderAvailable(),
+            "DefaultHighlight SkSL shader must compile on Skiko",
+        )
+
+        val scene = ImageComposeScene(
+            width = 640,
+            height = 480,
+            density = Density(1f),
+        ) {
+            val backdrop = rememberDesktopLayerBackdrop()
+            val stripes = listOf(
+                Color(0xFF06B6D4),
+                Color(0xFFFF4F7B),
+                Color(0xFFF59E0B),
+                Color(0xFF10B981),
+            )
+            Box(modifier = Modifier.fillMaxSize()) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .desktopBackdropSource(backdrop = backdrop, clearColor = Color.Black),
+                ) {
+                    val stripeW = size.width / stripes.size
+                    stripes.forEachIndexed { index, color ->
+                        drawRect(
+                            color = color,
+                            topLeft = Offset(index * stripeW, 0f),
+                            size = Size(stripeW, size.height),
+                        )
+                    }
+                }
+                CompositionLocalProvider(LocalDesktopBackdrop provides backdrop) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 24.dp, vertical = 18.dp)
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .reveraLiquidGlass(
+                                shape = RoundedCornerShape(999.dp),
+                                elevated = true,
+                                refraction = true,
+                                rim = true,
+                            ),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 24.dp, vertical = 22.dp)
+                            .fillMaxWidth()
+                            .height(82.dp)
+                            .reveraLiquidGlass(
+                                shape = RoundedCornerShape(26.dp),
+                                elevated = true,
+                                refraction = true,
+                                rim = true,
+                            ),
+                    )
+                }
+            }
+        }
+        try {
+            scene.render(nanoTime = 0L)
+            val image = scene.render(nanoTime = 500_000_000L)
+            val data = image.encodeToData(EncodedImageFormat.PNG)
+            assertTrue(data != null && data.bytes.size > 1_024, "Expected non-empty glass PNG")
+
+            val pixels = image.toComposeImageBitmap().toPixelMap()
+            val cyanSample = pixels[90, 418]
+            val roseSample = pixels[240, 418]
+            val amberSample = pixels[400, 418]
+            // Samples across the bottom capsule must retain distinct hue energy from the underlying stripes.
+            assertTrue(
+                cyanSample.blue > cyanSample.red + 0.08f,
+                "Expected cyan stripe chroma transmitted through left glass edge (got $cyanSample)",
+            )
+            assertTrue(
+                roseSample.red > roseSample.green + 0.08f,
+                "Expected rose stripe chroma transmitted through center-left glass (got $roseSample)",
+            )
+            assertTrue(
+                amberSample.red > amberSample.blue + 0.08f,
+                "Expected amber stripe chroma transmitted through center-right glass (got $amberSample)",
+            )
+        } finally {
+            scene.close()
         }
     }
 

@@ -64,7 +64,6 @@ import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraGlyphSwap
 import app.revera.desktop.ui.look.ReveraNowPlayingBars
 import app.revera.desktop.ui.look.reveraHoverLift
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
@@ -379,16 +378,7 @@ private fun RadioStationRow(
         animationSpec = tween(150),
         label = "radioRowBg",
     )
-    val surfaceMod = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(
-            shape = rowShape,
-            tint = if (isCurrent) palette.accent.copy(alpha = 0.16f) else null,
-            hovered = hovered,
-            liteGpuMode = palette.liteGpuMode,
-        )
-    } else {
-        Modifier.clip(rowShape).background(bg)
-    }
+    val surfaceMod = Modifier.clip(rowShape).background(bg)
     val contextItems = remember(station.uuid, isFavorite, isPlaying) {
         listOf(
             ContextMenuItem(if (isPlaying) "Pause" else "Play Station") { onPlay() },

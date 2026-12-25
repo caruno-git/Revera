@@ -62,7 +62,6 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraBrandLogo
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraGlyphSwap
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -371,11 +370,10 @@ internal fun SidebarSectionLabel(
 ) {
     val palette = LocalReveraPalette.current
     Text(
-        text = text.uppercase(),
+        text = text,
         color = palette.textMuted,
-        fontSize = 10.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 0.8.sp,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
         maxLines = 1,
         modifier = modifier.padding(start = 10.dp, end = 8.dp, top = 2.dp, bottom = 4.dp),
     )
@@ -418,18 +416,9 @@ private fun SidebarNavItem(
         else -> palette.textSecondary
     }
     val rowHeight = if (primary) 38.dp else 32.dp
-    val surfaceModifier = if (selected && palette.isImmersive) {
-        Modifier.reveraLiquidGlass(
-            shape = SidebarItemShape,
-            tint = Color.White.copy(alpha = 0.12f),
-            hovered = hovered,
-            liteGpuMode = palette.liteGpuMode,
-        )
-    } else {
-        Modifier
-            .clip(SidebarItemShape)
-            .background(bgColor)
-    }
+    val surfaceModifier = Modifier
+        .clip(SidebarItemShape)
+        .background(bgColor)
 
     Box(
         modifier = Modifier

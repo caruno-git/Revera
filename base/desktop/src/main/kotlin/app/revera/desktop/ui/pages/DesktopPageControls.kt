@@ -69,7 +69,6 @@ import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.DesktopUiPalette
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraIcons
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
@@ -154,11 +153,7 @@ internal fun DesktopSecondaryButton(
         animationSpec = tween(140),
         label = "secondaryBtnBg",
     )
-    val surfaceMod = if (palette.isImmersive && !destructive && enabled) {
-        Modifier.reveraLiquidGlass(shape = CircleShape, hovered = hovered, liteGpuMode = palette.liteGpuMode)
-    } else {
-        Modifier.clip(CircleShape).background(container)
-    }
+    val surfaceMod = Modifier.clip(CircleShape).background(container)
 
     Row(
         modifier = modifier
@@ -202,11 +197,7 @@ internal fun DesktopFilterPill(
         label = "filterPillBg",
     )
     val textColor = if (selected) palette.onAccent else palette.textPrimary
-    val pillSurface = if (palette.isImmersive && !selected) {
-        Modifier.reveraLiquidGlass(shape = shape, hovered = hovered, liteGpuMode = palette.liteGpuMode)
-    } else {
-        Modifier.clip(shape).background(bg)
-    }
+    val pillSurface = Modifier.clip(shape).background(bg)
 
     Row(
         modifier = modifier
@@ -283,11 +274,7 @@ internal fun DesktopSearchInput(
         label = "searchInputBg",
     )
     val baseModifier = if (focusRequester != null) modifier.focusRequester(focusRequester) else modifier
-    val inputSurface = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(shape = CircleShape, hovered = focused, liteGpuMode = palette.liteGpuMode)
-    } else {
-        Modifier.clip(CircleShape).background(fillColor)
-    }
+    val inputSurface = Modifier.clip(CircleShape).background(fillColor)
 
     Row(
         modifier = baseModifier

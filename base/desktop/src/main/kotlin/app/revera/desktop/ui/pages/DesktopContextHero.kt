@@ -74,7 +74,6 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraGlyphSwap
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
@@ -241,11 +240,7 @@ private fun HeroCircleAction(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val surfaceMod = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(CircleShape, tint = if (active) palette.accent.copy(alpha = 0.28f) else null, hovered = hovered, liteGpuMode = palette.liteGpuMode)
-    } else {
-        Modifier.clip(CircleShape).background(when { active -> palette.accent.copy(alpha = 0.22f); hovered && enabled -> Color.White.copy(alpha = 0.16f); else -> Color.White.copy(alpha = 0.09f) })
-    }
+    val surfaceMod = Modifier.clip(CircleShape).background(when { active -> palette.accent.copy(alpha = 0.22f); hovered && enabled -> Color.White.copy(alpha = 0.16f); else -> Color.White.copy(alpha = 0.09f) })
     Box(
         modifier = Modifier
             .size(40.dp)
@@ -264,11 +259,7 @@ private fun HeroFollowButton(label: String, saved: Boolean, onClick: () -> Unit)
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val surfaceMod = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(CircleShape, tint = if (saved) palette.accent.copy(alpha = 0.22f) else null, hovered = hovered, liteGpuMode = palette.liteGpuMode)
-    } else {
-        Modifier.clip(CircleShape).background(if (hovered) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.09f))
-    }
+    val surfaceMod = Modifier.clip(CircleShape).background(if (saved) palette.accent.copy(alpha = 0.22f) else if (hovered) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.09f))
     Row(
         modifier = Modifier
             .height(38.dp)
@@ -389,11 +380,7 @@ fun DesktopCategoryPage(
                 ) {
                     item(key = "cat-hero", span = { GridItemSpan(maxLineSpan) }) {
                         val bannerShape = RoundedCornerShape(16.dp)
-                        val bannerMod = if (palette.isImmersive) {
-                            Modifier.reveraLiquidGlass(bannerShape, tint = heroTint.copy(alpha = 0.50f), liteGpuMode = palette.liteGpuMode)
-                        } else {
-                            Modifier.clip(bannerShape).background(Brush.horizontalGradient(listOf(heroTint.copy(alpha = 0.72f), palette.surface)))
-                        }
+                        val bannerMod = Modifier.clip(bannerShape).background(Brush.horizontalGradient(listOf(heroTint.copy(alpha = 0.72f), palette.surface)))
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 10.dp).then(bannerMod).padding(horizontal = 28.dp, vertical = 28.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),

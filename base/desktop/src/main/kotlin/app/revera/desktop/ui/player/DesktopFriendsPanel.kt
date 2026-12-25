@@ -59,7 +59,6 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraIcons
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
@@ -224,15 +223,11 @@ private fun FriendActivityCard(
     val ctxHovered by ctxInteraction.collectIsHoveredAsState()
 
     val cardShape = RoundedCornerShape(12.dp)
-    val cardMod = if (palette.isImmersive) {
-        Modifier.fillMaxWidth().reveraLiquidGlass(shape = cardShape, liteGpuMode = palette.liteGpuMode)
-    } else {
-        Modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(palette.surfaceRaised.copy(alpha = 0.72f))
-            .border(1.dp, palette.border.copy(alpha = 0.85f), cardShape)
-    }
+    val cardMod = Modifier
+        .fillMaxWidth()
+        .clip(cardShape)
+        .background(palette.surfaceRaised.copy(alpha = 0.72f))
+        .border(1.dp, palette.border.copy(alpha = 0.85f), cardShape)
 
     Column(
         modifier = cardMod.padding(12.dp),

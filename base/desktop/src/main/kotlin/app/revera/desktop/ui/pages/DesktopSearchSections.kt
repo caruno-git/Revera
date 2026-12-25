@@ -70,7 +70,6 @@ import app.revera.desktop.ui.look.DesktopLiveRadioCover
 import app.revera.desktop.ui.look.DesktopLocalFilesCover
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.reveraHoverLift
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -220,14 +219,7 @@ private fun QuickBrowseFeatureCard(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val shape = RoundedCornerShape(14.dp)
-    val surfaceMod = if (palette.isImmersive) {
-        Modifier
-            .clip(shape)
-            .background(Brush.linearGradient(listOf(startColor.copy(alpha = 0.72f), endColor.copy(alpha = 0.62f))))
-            .reveraLiquidGlass(shape = shape, tint = startColor.copy(alpha = 0.18f), hovered = hovered, liteGpuMode = palette.liteGpuMode)
-    } else {
-        Modifier.clip(shape).background(Brush.linearGradient(listOf(startColor, endColor)))
-    }
+    val surfaceMod = Modifier.clip(shape).background(Brush.linearGradient(listOf(startColor, endColor)))
     Row(
         modifier = modifier
             .height(84.dp)
@@ -323,12 +315,8 @@ internal fun TopResultHeroCard(
         label = "topResultFab",
     )
     val artShape = if (item.kind == MediaKind.ARTIST) CircleShape else RoundedCornerShape(8.dp)
-    val cardShape = RoundedCornerShape(if (palette.isImmersive) 16.dp else 12.dp)
-    val surfaceMod = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(shape = cardShape, hovered = hovered, liteGpuMode = palette.liteGpuMode)
-    } else {
-        Modifier.clip(cardShape).background(bg)
-    }
+    val cardShape = RoundedCornerShape(if (palette.isImmersive) 14.dp else 12.dp)
+    val surfaceMod = Modifier.clip(cardShape).background(bg)
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         DesktopSectionHeader("Top Result")

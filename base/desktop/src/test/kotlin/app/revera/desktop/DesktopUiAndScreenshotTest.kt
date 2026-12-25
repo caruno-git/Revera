@@ -3,6 +3,7 @@ package app.revera.desktop
 
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Density
 import app.revera.desktop.contracts.DesktopSettings
@@ -74,6 +75,13 @@ class DesktopUiAndScreenshotTest {
                 contrastRatio(palette.textMuted, palette.page) >= 4.5,
                 "$mode muted text contrast too low on page",
             )
+            if (mode == DesktopThemeMode.IMMERSIVE) {
+                val worstCaseGlassBg = palette.glassFill.compositeOver(Color.White)
+                assertTrue(
+                    contrastRatio(palette.textPrimary, worstCaseGlassBg) >= 4.5,
+                    "Immersive white text contrast too low on glass over white cover art",
+                )
+            }
         }
     }
 
@@ -158,6 +166,17 @@ class DesktopUiAndScreenshotTest {
                 onOpenWelcome = {},
             )
         }
+
+        renderScreenPng(File(outDir, "07_home_immersive_wide.png")) {
+            val nav = DesktopNavigator(DesktopRoute.Home)
+            ReveraDesktopRoot(
+                services = immersiveServices,
+                navigator = nav,
+                showWelcome = false,
+                onDismissWelcome = {},
+                onOpenWelcome = {},
+            )
+        }
     }
 
     private fun renderScreenPng(target: File, content: @androidx.compose.runtime.Composable () -> Unit) {
@@ -168,6 +187,8 @@ class DesktopUiAndScreenshotTest {
             content = content,
         )
         try {
+            // Render two frames so layout coordinates and recorded DesktopLayerBackdrop layers settle.
+            scene.render(nanoTime = 0L)
             val image = scene.render(nanoTime = 1_000_000_000L)
             val data = image.encodeToData(EncodedImageFormat.PNG)
             assertTrue(data != null, "PNG encoding failed for ${target.name}")

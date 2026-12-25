@@ -364,7 +364,7 @@ private fun LikedSongsHeroCard(
     val fabProgress by animateFloatAsState(if (hovered) 1f else 0f, tween(170), label = "likedHeroFab")
     val previewLine = remember(likedTracks) {
         likedTracks.take(5).joinToString("  •  ") { tr ->
-            if (tr.artist.isNotBlank()) "${tr.artist} — ${tr.title}" else tr.title
+            if (tr.artist.isNotBlank()) "${tr.artist} - ${tr.title}" else tr.title
         }
     }
     Box(

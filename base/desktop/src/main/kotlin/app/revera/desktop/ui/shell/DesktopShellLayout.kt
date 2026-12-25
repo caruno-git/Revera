@@ -17,6 +17,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -58,20 +60,25 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.DesktopUiPalette
 import app.revera.desktop.ui.LocalReveraPalette
-import app.revera.desktop.ui.look.DesktopMeshGradient
 import app.revera.desktop.ui.look.DesktopWallpaperLayer
+import app.revera.desktop.ui.look.LocalDesktopBackdrop
+import app.revera.desktop.ui.look.LocalDesktopOverlayInsets
 import app.revera.desktop.ui.look.ReveraPageTransition
+import app.revera.desktop.ui.look.desktopBackdropSource
+import app.revera.desktop.ui.look.rememberDesktopLayerBackdrop
 import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.delay
 
-private val ClassicPanelShape = RoundedCornerShape(10.dp)
-private val ImmersivePanelShape = RoundedCornerShape(18.dp)
-private val ImmersivePlayerBarShape = RoundedCornerShape(22.dp)
-private val RightPanelWidth = 360.dp
-private val PlayerBarHeight = 88.dp
-private val ToastShape = RoundedCornerShape(14.dp)
+private val FloatingTopBarShape = RoundedCornerShape(999.dp)
+private val FloatingPlayerShape = RoundedCornerShape(26.dp)
+private val RightPanelWidth = 356.dp
+private val ClassicPlayerBarHeight = 84.dp
+private val FloatingPlayerBarHeight = 76.dp
+private val ToastShape = RoundedCornerShape(12.dp)
+private val ImmersiveOverlayInsets = PaddingValues(top = 68.dp, bottom = 104.dp)
+private val ZeroOverlayInsets = PaddingValues(0.dp)
 private const val STATUS_BANNER_TIMEOUT_MS = 4_000L
 
 @Composable
@@ -104,13 +111,6 @@ fun DesktopAppShell(
             DesktopArtworkLoader.extractAccentColor(currentTrack?.uri, currentArtwork)
         } else {
             null
-        }
-    }
-    val ambientMeshColors = remember(settings.themeMode, currentTrack?.uri, currentArtwork) {
-        if (settings.themeMode == DesktopThemeMode.IMMERSIVE) {
-            DesktopArtworkLoader.extractMeshColors(currentTrack?.uri, currentArtwork)
-        } else {
-            emptyList()
         }
     }
 
@@ -148,7 +148,8 @@ fun DesktopAppShell(
             lastBannerMessage = currentBanner
         }
 
-        val panelGap = if (palette.isImmersive) 10.dp else 8.dp
+        val pageBackdrop = rememberDesktopLayerBackdrop()
+        val overlayInsets = if (palette.isImmersive) ImmersiveOverlayInsets else ZeroOverlayInsets
 
         Box(
             modifier = Modifier
@@ -164,30 +165,14 @@ fun DesktopAppShell(
                     liteGpuMode = palette.liteGpuMode,
                     modifier = Modifier.fillMaxSize(),
                 )
-            } else if (palette.isImmersive) {
-                DesktopMeshGradient(
-                    colors = ambientMeshColors,
-                    trackKey = currentTrack?.id,
-                    liteGpuMode = palette.liteGpuMode,
-                    continuous = !palette.liteGpuMode,
-                    blurRadius = 80.dp,
-                    scrimAlpha = 0.34f,
-                    modifier = Modifier.fillMaxSize(),
-                )
             }
 
             Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(start = panelGap, end = panelGap, top = panelGap),
-                    horizontalArrangement = Arrangement.spacedBy(panelGap),
-                ) {
+                Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .then(shellPanelSurface(palette = palette, fill = sidebarCardFill(palette), elevated = false)),
+                            .background(if (palette.hasWallpaper) palette.sidebar.copy(alpha = 0.84f) else palette.sidebar),
                     ) {
                         DesktopSidebar(
                             services = services,
@@ -196,25 +181,97 @@ fun DesktopAppShell(
                         )
                     }
 
-                    Column(
+                    Box(
                         modifier = Modifier
-                            .weight(1f)
+                            .width(1.dp)
                             .fillMaxHeight()
-                            .then(shellPanelSurface(palette = palette, fill = centerCardFill(palette), elevated = false)),
-                    ) {
-                        DesktopTopBar(
-                            services = services,
-                            navigator = navigator,
-                            onOpenAccountSwitcher = onOpenWelcome,
-                        )
-                        ReveraPageTransition(
-                            targetState = currentRoute,
+                            .background(palette.separator),
+                    )
+
+                    if (palette.isImmersive) {
+                        // Full-bleed scrolling page canvas recorded once; strictly 2 floating chrome capsules refract it.
+                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            CompositionLocalProvider(LocalDesktopOverlayInsets provides overlayInsets) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .desktopBackdropSource(
+                                            backdrop = pageBackdrop,
+                                            clearColor = palette.page,
+                                        ),
+                                ) {
+                                    ReveraPageTransition(
+                                        targetState = currentRoute,
+                                        modifier = Modifier.fillMaxSize(),
+                                        liteGpuMode = palette.liteGpuMode,
+                                    ) { _ ->
+                                        centerContent()
+                                    }
+                                }
+                            }
+
+                            CompositionLocalProvider(LocalDesktopBackdrop provides pageBackdrop) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .fillMaxWidth()
+                                        .padding(start = 16.dp, end = 16.dp, top = 12.dp)
+                                        .reveraLiquidGlass(
+                                            shape = FloatingTopBarShape,
+                                            tint = palette.glassFill,
+                                            elevated = true,
+                                            refraction = true,
+                                            rim = true,
+                                            liteGpuMode = palette.liteGpuMode,
+                                        ),
+                                ) {
+                                    DesktopTopBar(
+                                        services = services,
+                                        navigator = navigator,
+                                        onOpenAccountSwitcher = onOpenWelcome,
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+                                        .height(FloatingPlayerBarHeight)
+                                        .reveraLiquidGlass(
+                                            shape = FloatingPlayerShape,
+                                            tint = palette.glassFill,
+                                            elevated = true,
+                                            refraction = true,
+                                            rim = true,
+                                            liteGpuMode = palette.liteGpuMode,
+                                        ),
+                                ) {
+                                    playerBarContent()
+                                }
+                            }
+                        }
+                    } else {
+                        Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxWidth(),
-                            liteGpuMode = palette.liteGpuMode,
-                        ) { _ ->
-                            centerContent()
+                                .fillMaxHeight()
+                                .background(palette.pageFill),
+                        ) {
+                            DesktopTopBar(
+                                services = services,
+                                navigator = navigator,
+                                onOpenAccountSwitcher = onOpenWelcome,
+                            )
+                            CompositionLocalProvider(LocalDesktopOverlayInsets provides ZeroOverlayInsets) {
+                                ReveraPageTransition(
+                                    targetState = currentRoute,
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    liteGpuMode = palette.liteGpuMode,
+                                ) { _ ->
+                                    centerContent()
+                                }
+                            }
                         }
                     }
 
@@ -226,10 +283,16 @@ fun DesktopAppShell(
                     )
                 }
 
-                PlayerBarShellHost(
-                    palette = palette,
-                    content = playerBarContent,
-                )
+                if (!palette.isImmersive) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(ClassicPlayerBarHeight)
+                            .background(if (palette.hasWallpaper) palette.playerBar.copy(alpha = 0.90f) else palette.playerBar),
+                    ) {
+                        playerBarContent()
+                    }
+                }
             }
 
             DesktopGlobalDialogs(
@@ -237,6 +300,7 @@ fun DesktopAppShell(
                 navigator = navigator,
             )
 
+            val toastBottomOffset = if (palette.isImmersive) FloatingPlayerBarHeight + 28.dp else ClassicPlayerBarHeight + 16.dp
             AnimatedVisibility(
                 visible = statusBanner != null && lastBannerMessage.isNotBlank(),
                 enter = if (palette.liteGpuMode) {
@@ -251,7 +315,7 @@ fun DesktopAppShell(
                 },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 20.dp, bottom = PlayerBarHeight + 20.dp),
+                    .padding(end = 20.dp, bottom = toastBottomOffset),
             ) {
                 StatusToastBanner(
                     message = lastBannerMessage,
@@ -290,79 +354,6 @@ fun DesktopAppShell(
 }
 
 @Composable
-private fun shellPanelSurface(
-    palette: DesktopUiPalette,
-    fill: Color,
-    elevated: Boolean,
-): Modifier = if (palette.isImmersive) {
-    Modifier.reveraLiquidGlass(
-        shape = ImmersivePanelShape,
-        tint = fill,
-        elevated = elevated,
-        liteGpuMode = palette.liteGpuMode,
-    )
-} else {
-    Modifier
-        .clip(ClassicPanelShape)
-        .background(fill)
-}
-
-private fun sidebarCardFill(palette: DesktopUiPalette): Color = when {
-    palette.isImmersive -> palette.glassFill
-    palette.hasWallpaper -> palette.sidebar.copy(alpha = 0.78f)
-    else -> palette.sidebar
-}
-
-private fun centerCardFill(palette: DesktopUiPalette): Color = when {
-    palette.isImmersive -> if (palette.hasWallpaper) {
-        palette.page.copy(alpha = 0.44f)
-    } else {
-        palette.glassFill.copy(alpha = 0.46f)
-    }
-
-    palette.hasWallpaper -> palette.pageFill
-    else -> palette.page
-}
-
-private fun rightDrawerFill(palette: DesktopUiPalette): Color = when {
-    palette.isImmersive -> palette.glassFill
-    palette.hasWallpaper -> palette.sidebar.copy(alpha = 0.82f)
-    else -> palette.sidebar
-}
-
-@Composable
-private fun PlayerBarShellHost(
-    palette: DesktopUiPalette,
-    content: @Composable () -> Unit,
-) {
-    if (palette.isImmersive) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 10.dp)
-                .height(PlayerBarHeight)
-                .reveraLiquidGlass(
-                    shape = ImmersivePlayerBarShape,
-                    tint = palette.glassFill,
-                    elevated = true,
-                    liteGpuMode = palette.liteGpuMode,
-                ),
-        ) {
-            content()
-        }
-    } else {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(PlayerBarHeight)
-                .background(if (palette.hasWallpaper) palette.playerBar.copy(alpha = 0.88f) else palette.playerBar),
-        ) {
-            content()
-        }
-    }
-}
-
-@Composable
 private fun RightPanelContainer(
     visible: Boolean,
     panel: DesktopRightPanel,
@@ -371,7 +362,7 @@ private fun RightPanelContainer(
 ) {
     if (palette.liteGpuMode) {
         if (visible) {
-            RightPanelCard(
+            RightPanelRail(
                 panel = panel,
                 palette = palette,
                 content = content,
@@ -385,7 +376,7 @@ private fun RightPanelContainer(
         enter = expandHorizontally(animationSpec = tween(200), expandFrom = Alignment.End) + fadeIn(tween(160)),
         exit = shrinkHorizontally(animationSpec = tween(170), shrinkTowards = Alignment.End) + fadeOut(tween(130)),
     ) {
-        RightPanelCard(
+        RightPanelRail(
             panel = panel,
             palette = palette,
             content = content,
@@ -394,18 +385,26 @@ private fun RightPanelContainer(
 }
 
 @Composable
-private fun RightPanelCard(
+private fun RightPanelRail(
     panel: DesktopRightPanel,
     palette: DesktopUiPalette,
     content: @Composable (DesktopRightPanel) -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .width(RightPanelWidth)
-            .fillMaxHeight()
-            .then(shellPanelSurface(palette = palette, fill = rightDrawerFill(palette), elevated = true)),
-    ) {
-        content(panel)
+    Row(modifier = Modifier.fillMaxHeight()) {
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .fillMaxHeight()
+                .background(palette.separator),
+        )
+        Box(
+            modifier = Modifier
+                .width(RightPanelWidth)
+                .fillMaxHeight()
+                .background(if (palette.hasWallpaper) palette.playerBar.copy(alpha = 0.88f) else palette.playerBar),
+        ) {
+            content(panel)
+        }
     }
 }
 
@@ -416,30 +415,19 @@ private fun StatusToastBanner(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
-    val surfaceModifier = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(
-            shape = ToastShape,
-            tint = palette.glassFill.copy(alpha = 0.88f),
-            elevated = true,
-            liteGpuMode = palette.liteGpuMode,
-        )
-    } else {
-        Modifier
-            .clip(ToastShape)
-            .background(palette.surfaceRaised)
-            .border(1.dp, palette.glassEdge, ToastShape)
-    }
     Row(
         modifier = modifier
             .widthIn(min = 200.dp, max = 420.dp)
-            .then(surfaceModifier)
+            .clip(ToastShape)
+            .background(palette.surfaceRaised)
+            .border(1.dp, palette.border, ToastShape)
             .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(7.dp)
+                .size(6.dp)
                 .clip(CircleShape)
                 .background(palette.accent),
         )

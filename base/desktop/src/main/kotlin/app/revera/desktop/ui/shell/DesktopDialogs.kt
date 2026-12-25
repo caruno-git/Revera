@@ -82,7 +82,6 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraIcons
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
@@ -161,11 +160,7 @@ private fun DialogScrimFrame(
     val palette = LocalReveraPalette.current
     val scrimInteraction = remember { MutableInteractionSource() }
     val cardInteraction = remember { MutableInteractionSource() }
-    val surfaceModifier = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(DialogCardShape, palette.glassFill.copy(alpha = 0.88f), elevated = true, liteGpuMode = palette.liteGpuMode)
-    } else {
-        Modifier.clip(DialogCardShape).background(palette.surfaceRaised).border(1.dp, palette.glassEdge, DialogCardShape)
-    }
+    val surfaceModifier = Modifier.clip(DialogCardShape).background(palette.surfaceRaised).border(1.dp, palette.border, DialogCardShape)
 
     Box(
         contentAlignment = Alignment.Center,

@@ -79,7 +79,6 @@ import app.revera.desktop.ui.DesktopArtworkLoader
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.reveraHoverLift
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.launch
@@ -155,8 +154,16 @@ fun DesktopMediaCard(
     val isArtist = item.kind == MediaKind.ARTIST
     val isLiked = item.uri == LIKED_SONGS_URI
     val coverShape = if (isArtist) CircleShape else RoundedCornerShape(if (palette.isImmersive) 12.dp else 8.dp)
-    val cardShape = RoundedCornerShape(if (palette.isImmersive) 16.dp else 10.dp)
-    val cardBg by animateColorAsState(if (hovered) palette.surfaceHover else palette.surface, tween(160), label = "mediaCardBg")
+    val cardShape = RoundedCornerShape(if (palette.isImmersive) 14.dp else 10.dp)
+    val cardBg by animateColorAsState(
+        targetValue = when {
+            hovered && palette.isImmersive -> Color.White.copy(alpha = 0.06f)
+            hovered -> palette.surfaceHover
+            else -> Color.Transparent
+        },
+        animationSpec = tween(150),
+        label = "mediaCardBg",
+    )
     val fabProgress by animateFloatAsState(
         targetValue = if (hovered) 1f else 0f,
         animationSpec = if (palette.liteGpuMode) snap() else spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMediumLow),
@@ -170,11 +177,8 @@ fun DesktopMediaCard(
             add(ContextMenuItem("Copy URI") { copyToDesktopClipboard(item.uri) })
         }
     }
-    val surfaceModifier = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(shape = cardShape, hovered = hovered, liteGpuMode = palette.liteGpuMode)
-    } else {
-        Modifier.clip(cardShape).background(cardBg)
-    }
+    // Borderless covers sit directly on the ground plane; a quiet wash appears only on hover.
+    val surfaceModifier = Modifier.clip(cardShape).background(cardBg)
 
     Box(modifier = modifier) {
         ContextMenuArea(items = { contextMenuItems }) {
@@ -182,15 +186,15 @@ fun DesktopMediaCard(
                 horizontalAlignment = if (isArtist) Alignment.CenterHorizontally else Alignment.Start,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .reveraHoverLift(hovered = hovered, hoverScale = 1.022f, liteGpuMode = palette.liteGpuMode)
+                    .reveraHoverLift(hovered = hovered, hoverScale = 1.015f, liteGpuMode = palette.liteGpuMode)
                     .reveraPressable(pressedScale = 0.97f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
                     .then(surfaceModifier)
                     .hoverable(interaction)
                     .pointerHoverIcon(PointerIcon.Hand)
-                    .padding(12.dp),
+                    .padding(6.dp),
             ) {
                 Box(modifier = Modifier.fillMaxWidth().aspectRatio(1f)) {
-                    val artMod = Modifier.fillMaxSize().shadow(if (hovered) 10.dp else 4.dp, coverShape)
+                    val artMod = Modifier.fillMaxSize()
                     if (isLiked) {
                         DesktopLikedSongsCover(size = 156.dp, shape = coverShape, modifier = artMod)
                     } else {
@@ -289,7 +293,11 @@ fun DesktopShortcutTile(
 
     val tileCorner = if (palette.isImmersive) 10.dp else 6.dp
     val tileShape = RoundedCornerShape(tileCorner)
-    val tileBg by animateColorAsState(if (hovered) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.08f), tween(150), label = "shortcutTileBg")
+    val tileBg by animateColorAsState(
+        targetValue = if (hovered) palette.surfaceHover else palette.surfaceRaised,
+        animationSpec = tween(140),
+        label = "shortcutTileBg",
+    )
     val fabProgress by animateFloatAsState(
         targetValue = if (hovered) 1f else 0f,
         animationSpec = if (palette.liteGpuMode) snap() else spring(Spring.DampingRatioLowBouncy, Spring.StiffnessMediumLow),
@@ -302,11 +310,7 @@ fun DesktopShortcutTile(
             ContextMenuItem("Copy URI") { copyToDesktopClipboard(item.uri) },
         )
     }
-    val surfaceModifier = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(shape = tileShape, hovered = hovered, liteGpuMode = palette.liteGpuMode)
-    } else {
-        Modifier.clip(tileShape).background(tileBg)
-    }
+    val surfaceModifier = Modifier.clip(tileShape).background(tileBg)
 
     Box(modifier = modifier) {
         ContextMenuArea(items = { contextItems }) {
@@ -418,13 +422,14 @@ internal fun DesktopHorizontalShelf(
 @Composable
 private fun ShelfScrollArrow(icon: ImageVector, contentDescription: String, onClick: () -> Unit) {
     val palette = LocalReveraPalette.current
-    val baseMod = Modifier.size(36.dp).reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onClick).pointerHoverIcon(PointerIcon.Hand)
-    val styled = if (palette.isImmersive) {
-        baseMod.reveraLiquidGlass(shape = CircleShape, elevated = true, liteGpuMode = palette.liteGpuMode)
-    } else {
-        baseMod.shadow(6.dp, CircleShape).clip(CircleShape).background(palette.page.copy(alpha = 0.90f))
-    }
-    Box(modifier = styled, contentAlignment = Alignment.Center) {
+    val baseMod = Modifier
+        .size(36.dp)
+        .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+        .shadow(6.dp, CircleShape)
+        .clip(CircleShape)
+        .background(palette.surfaceRaised.copy(alpha = 0.94f))
+        .pointerHoverIcon(PointerIcon.Hand)
+    Box(modifier = baseMod, contentAlignment = Alignment.Center) {
         Icon(icon, contentDescription, tint = palette.textPrimary, modifier = Modifier.size(22.dp))
     }
 }
@@ -441,8 +446,8 @@ fun DesktopEmptyState(
     icon: ImageVector = Icons.Rounded.MusicNote,
 ) {
     val palette = LocalReveraPalette.current
-    val shape = RoundedCornerShape(16.dp)
-    val cardMod = if (palette.isImmersive) Modifier.reveraLiquidGlass(shape = shape, liteGpuMode = palette.liteGpuMode) else Modifier.clip(shape).background(palette.surface)
+    val shape = RoundedCornerShape(14.dp)
+    val cardMod = Modifier.clip(shape).background(palette.surface)
     Box(modifier = modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 24.dp), contentAlignment = Alignment.Center) {
         Column(modifier = Modifier.widthIn(max = 460.dp).then(cardMod).padding(horizontal = 28.dp, vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(icon, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(30.dp))
@@ -510,12 +515,12 @@ fun DesktopErrorState(
 }
 
 private val FALLBACK_GRADIENTS = listOf(
-    listOf(Color(0xFF1F2B3E), Color(0xFF39507A)),
-    listOf(Color(0xFF312142), Color(0xFF603E80)),
-    listOf(Color(0xFF3A2029), Color(0xFF7B3B52)),
-    listOf(Color(0xFF1C352E), Color(0xFF2D6B59)),
-    listOf(Color(0xFF3D2C1D), Color(0xFF7C5633)),
-    listOf(Color(0xFF1B2E3B), Color(0xFF2E5E7A)),
+    listOf(Color(0xFF0E4D64), Color(0xFF1D9A6C)),
+    listOf(Color(0xFF3E2470), Color(0xFFB4436C)),
+    listOf(Color(0xFF7B2D26), Color(0xFFD97236)),
+    listOf(Color(0xFF1A3A6E), Color(0xFF2E86AB)),
+    listOf(Color(0xFF4F3422), Color(0xFFC5944E)),
+    listOf(Color(0xFF14453D), Color(0xFF35A29F)),
 )
 
 private fun fallbackArtworkGradient(label: String, fallback: Color): List<Color> =

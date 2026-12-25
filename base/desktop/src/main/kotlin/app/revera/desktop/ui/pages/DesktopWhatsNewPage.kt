@@ -68,7 +68,6 @@ import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraGlyphSwap
 import app.revera.desktop.ui.look.reveraHoverLift
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -303,11 +302,7 @@ private fun WhatsNewRow(
         animationSpec = tween(150),
         label = "wnRowBg",
     )
-    val surfaceMod = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(shape = rowShape, hovered = hovered, liteGpuMode = palette.liteGpuMode)
-    } else {
-        Modifier.clip(rowShape).background(bg)
-    }
+    val surfaceMod = Modifier.clip(rowShape).background(bg)
     val dateLabel = remember(item.releaseLabel, item.releaseDateMs) {
         item.releaseLabel.ifBlank { formatWhatsNewDate(item.releaseDateMs) }
     }

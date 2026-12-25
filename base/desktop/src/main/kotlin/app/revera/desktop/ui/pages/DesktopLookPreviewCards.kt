@@ -49,7 +49,6 @@ import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopThemeMode
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.reveraHoverLift
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 
 private val LookCardShape = RoundedCornerShape(14.dp)
@@ -63,7 +62,7 @@ private data class LookOption(
 
 private val LOOK_OPTIONS = listOf(
     LookOption(DesktopThemeMode.DARK, "Classic", "Clean dark studio"),
-    LookOption(DesktopThemeMode.IMMERSIVE, "Immersive", "Liquid Glass + mesh"),
+    LookOption(DesktopThemeMode.IMMERSIVE, "Immersive", "Black canvas + Liquid Glass"),
     LookOption(DesktopThemeMode.AMOLED, "AMOLED", "Pure OLED black"),
 )
 
@@ -115,18 +114,9 @@ private fun LookPreviewCard(
         animationSpec = tween(animMs),
         label = "lookRing",
     )
-    val cardSurface = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(
-            shape = LookCardShape,
-            tint = if (selected) palette.accent.copy(alpha = 0.14f) else palette.glassFill.copy(alpha = 0.56f),
-            hovered = hovered,
-            liteGpuMode = liteGpuMode,
-        )
-    } else {
-        Modifier
-            .clip(LookCardShape)
-            .background(if (selected) palette.surfaceRaised else palette.surface)
-    }
+    val cardSurface = Modifier
+        .clip(LookCardShape)
+        .background(if (selected) palette.surfaceRaised else palette.surface)
 
     Column(
         modifier = modifier
@@ -223,56 +213,36 @@ private fun DrawScope.drawClassicMiniPreview(accent: Color) {
 private fun DrawScope.drawImmersiveMiniPreview(accent: Color) {
     val w = size.width
     val h = size.height
-    val pad = w * 0.036f
     val sidebarW = w * 0.24f
-    val playerH = h * 0.19f
-    val topH = h - playerH - pad * 3f
+    val pinkAccent = if (accent == Color(0xFF1DB954)) Color(0xFFFF4F7B) else accent
 
-    drawRect(Color(0xFF0C0A18))
-    // Four-blob live mesh glow preview behind the glass chrome.
-    drawCircle(
-        brush = Brush.radialGradient(listOf(Color(0xFFE11D74).copy(alpha = 0.85f), Color.Transparent), Offset(w * 0.18f, h * 0.22f), w * 0.55f),
-        radius = w * 0.55f,
-        center = Offset(w * 0.18f, h * 0.22f),
-    )
-    drawCircle(
-        brush = Brush.radialGradient(listOf(Color(0xFF7C3AED).copy(alpha = 0.85f), Color.Transparent), Offset(w * 0.82f, h * 0.26f), w * 0.58f),
-        radius = w * 0.58f,
-        center = Offset(w * 0.82f, h * 0.26f),
-    )
-    drawCircle(
-        brush = Brush.radialGradient(listOf(Color(0xFF0D9488).copy(alpha = 0.78f), Color.Transparent), Offset(w * 0.74f, h * 0.84f), w * 0.54f),
-        radius = w * 0.54f,
-        center = Offset(w * 0.74f, h * 0.84f),
-    )
-    drawCircle(
-        brush = Brush.radialGradient(listOf(Color(0xFFF59E0B).copy(alpha = 0.60f), Color.Transparent), Offset(w * 0.24f, h * 0.82f), w * 0.45f),
-        radius = w * 0.45f,
-        center = Offset(w * 0.24f, h * 0.82f),
-    )
+    // Pure black canvas with solid left rail and floating Liquid Glass top/bottom capsules over covers.
+    drawRect(Color.Black)
+    drawRect(Color(0xFF070709), Offset.Zero, Size(sidebarW, h))
+    drawLine(Color.White.copy(alpha = 0.08f), Offset(sidebarW, 0f), Offset(sidebarW, h), strokeWidth = 1f)
+    drawMiniSidebarDetails(0f, 0f, sidebarW, h, pinkAccent, Color.White.copy(alpha = 0.18f))
 
-    val glassFill = Color(0x78141422)
-    val glassRim = Color.White.copy(alpha = 0.34f)
-    val panelCorner = CornerRadius(9f, 9f)
-    val sidebarPos = Offset(pad, pad)
-    val sidebarSize = Size(sidebarW, topH)
-    drawGlassMiniPanel(sidebarPos, sidebarSize, panelCorner, glassFill, glassRim)
+    val contentX = sidebarW + w * 0.05f
+    val contentW = w - contentX - w * 0.05f
+    val gap = contentW * 0.05f
+    val cardW = (contentW - gap * 2f) / 3f
+    val coverColors = listOf(Color(0xFF0E4D64), Color(0xFF7B2D26), Color(0xFF3E2470))
+    for (idx in 0..2) {
+        val cx = contentX + idx * (cardW + gap)
+        drawRoundRect(coverColors[idx], Offset(cx, h * 0.28f), Size(cardW, h * 0.36f), CornerRadius(5f, 5f))
+        drawRoundRect(coverColors[(idx + 1) % 3], Offset(cx, h * 0.70f), Size(cardW, h * 0.28f), CornerRadius(5f, 5f))
+    }
 
-    val mainPos = Offset(pad * 2f + sidebarW, pad)
-    val mainSize = Size(w - sidebarW - pad * 3f, topH)
-    drawGlassMiniPanel(mainPos, mainSize, panelCorner, Color(0x62141422), glassRim)
+    val topPillPos = Offset(sidebarW + w * 0.04f, h * 0.08f)
+    val topPillSize = Size(w - sidebarW - w * 0.08f, h * 0.13f)
+    drawGlassMiniPanel(topPillPos, topPillSize, CornerRadius(topPillSize.height * 0.5f, topPillSize.height * 0.5f), Color(0xB3121218), Color.White.copy(alpha = 0.28f))
 
-    val pinkAccent = Color(0xFFFF4F7B)
-    drawMiniSidebarDetails(sidebarPos.x, sidebarPos.y, sidebarSize.width, sidebarSize.height, pinkAccent, Color.White.copy(alpha = 0.24f))
-    drawMiniCanvasCards(mainPos.x, mainPos.y, mainSize.width, mainSize.height, pinkAccent, Color.White.copy(alpha = 0.14f))
-
-    // Floating liquid-glass player capsule.
-    val capsulePos = Offset(pad, h - playerH - pad)
-    val capsuleSize = Size(w - pad * 2f, playerH)
-    drawGlassMiniPanel(capsulePos, capsuleSize, CornerRadius(playerH * 0.5f, playerH * 0.5f), Color(0x88161626), Color.White.copy(alpha = 0.42f))
-    drawCircle(accent, radius = playerH * 0.28f, center = Offset(w * 0.50f, capsulePos.y + playerH * 0.50f))
-    drawRoundRect(Color.White.copy(alpha = 0.34f), Offset(w * 0.24f, capsulePos.y + playerH * 0.46f), Size(w * 0.16f, 2.5f), CornerRadius(2f, 2f))
-    drawRoundRect(Color.White.copy(alpha = 0.34f), Offset(w * 0.60f, capsulePos.y + playerH * 0.46f), Size(w * 0.16f, 2.5f), CornerRadius(2f, 2f))
+    val capsulePos = Offset(sidebarW + w * 0.04f, h * 0.77f)
+    val capsuleSize = Size(w - sidebarW - w * 0.08f, h * 0.16f)
+    drawGlassMiniPanel(capsulePos, capsuleSize, CornerRadius(capsuleSize.height * 0.5f, capsuleSize.height * 0.5f), Color(0xB3121218), Color.White.copy(alpha = 0.32f))
+    drawCircle(pinkAccent, radius = capsuleSize.height * 0.26f, center = Offset(capsulePos.x + capsuleSize.width * 0.50f, capsulePos.y + capsuleSize.height * 0.50f))
+    drawRoundRect(Color.White.copy(alpha = 0.34f), Offset(capsulePos.x + capsuleSize.width * 0.14f, capsulePos.y + capsuleSize.height * 0.44f), Size(capsuleSize.width * 0.22f, 2f), CornerRadius(2f, 2f))
+    drawRoundRect(Color.White.copy(alpha = 0.34f), Offset(capsulePos.x + capsuleSize.width * 0.64f, capsulePos.y + capsuleSize.height * 0.44f), Size(capsuleSize.width * 0.22f, 2f), CornerRadius(2f, 2f))
 }
 
 private fun DrawScope.drawAmoledMiniPreview(accent: Color) {

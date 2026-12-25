@@ -11,6 +11,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -56,14 +57,12 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraAnimatedArtwork
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val ImmersiveCapsuleShape = RoundedCornerShape(22.dp)
-private val PlayerCoverShape = RoundedCornerShape(8.dp)
+private val PlayerCoverShape = RoundedCornerShape(10.dp)
 
 @Composable
 fun DesktopPlayerBar(
@@ -107,19 +106,15 @@ fun DesktopPlayerBar(
     val leftHoverSource = remember { MutableInteractionSource() }
     val leftHovered by leftHoverSource.collectIsHoveredAsState()
 
+    // Outer floating glass capsule is provided once by DesktopAppShell in Immersive mode.
     val barModifier = if (palette.isImmersive) {
         modifier
             .fillMaxWidth()
-            .height(88.dp)
-            .reveraLiquidGlass(
-                shape = ImmersiveCapsuleShape,
-                elevated = true,
-                liteGpuMode = palette.liteGpuMode,
-            )
+            .height(76.dp)
     } else {
         modifier
             .fillMaxWidth()
-            .height(88.dp)
+            .height(84.dp)
             .background(palette.playerBar)
     }
 
@@ -132,293 +127,311 @@ fun DesktopPlayerBar(
                     .background(palette.separator),
             )
         }
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // Left section: animated artwork, track metadata, quality/LIVE badge, heart, hover add-to-playlist.
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isWide = maxWidth >= 1080.dp
+            val isCompact = maxWidth < 820.dp
+            val leftWeight = if (isCompact) 0.34f else if (isWide) 0.29f else 0.31f
+            val centerWeight = if (isCompact) 0.38f else 0.35f
+            val rightWeight = if (isCompact) 0.28f else if (isWide) 0.36f else 0.34f
+            val coverSize = if (isCompact) 46.dp else 54.dp
+
             Row(
                 modifier = Modifier
-                    .weight(0.29f)
-                    .hoverable(leftHoverSource),
+                    .fillMaxSize()
+                    .padding(horizontal = if (isCompact) 12.dp else 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(11.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp),
             ) {
-                Box(
+                // Left section: animated artwork, track metadata, quality/LIVE badge, heart, hover add-to-playlist.
+                Row(
                     modifier = Modifier
-                        .size(56.dp)
-                        .reveraPressable(pressedScale = 0.94f, liteGpuMode = palette.liteGpuMode) {
-                            navigator.toggleImmersiveFullscreen()
-                        }
-                        .pointerHoverIcon(PointerIcon.Hand),
+                        .weight(leftWeight)
+                        .hoverable(leftHoverSource),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (isCompact) 9.dp else 11.dp),
                 ) {
-                    ReveraAnimatedArtwork(
-                        bitmap = coverBitmap,
-                        artworkKey = coverKey,
-                        isPlaying = state.isPlaying,
-                        contentDescription = if (track != null) {
-                            "Open fullscreen player for ${track.title}"
-                        } else {
-                            "Open fullscreen player"
-                        },
-                        shape = PlayerCoverShape,
+                    Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .border(
-                                width = 1.dp,
-                                color = if (palette.isImmersive) palette.glassEdge else palette.border.copy(alpha = 0.6f),
-                                shape = PlayerCoverShape,
-                            ),
-                        pauseShrink = false,
-                        liteGpuMode = palette.liteGpuMode,
+                            .size(coverSize)
+                            .reveraPressable(pressedScale = 0.94f, liteGpuMode = palette.liteGpuMode) {
+                                navigator.toggleImmersiveFullscreen()
+                            }
+                            .pointerHoverIcon(PointerIcon.Hand),
                     ) {
-                        Box(
-                            modifier = Modifier.fillMaxSize().background(palette.surfaceRaised),
-                            contentAlignment = Alignment.Center,
+                        ReveraAnimatedArtwork(
+                            bitmap = coverBitmap,
+                            artworkKey = coverKey,
+                            isPlaying = state.isPlaying,
+                            contentDescription = if (track != null) {
+                                "Open fullscreen player for ${track.title}"
+                            } else {
+                                "Open fullscreen player"
+                            },
+                            shape = PlayerCoverShape,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .border(
+                                    width = 1.dp,
+                                    color = if (palette.isImmersive) palette.glassEdge else palette.border.copy(alpha = 0.6f),
+                                    shape = PlayerCoverShape,
+                                ),
+                            pauseShrink = false,
+                            liteGpuMode = palette.liteGpuMode,
                         ) {
-                            Icon(
-                                imageVector = DesktopReveraIcons.ReveraLogo,
-                                contentDescription = null,
-                                tint = palette.textMuted,
-                                modifier = Modifier.size(24.dp),
-                            )
+                            Box(
+                                modifier = Modifier.fillMaxSize().background(palette.surfaceRaised),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = DesktopReveraIcons.ReveraLogo,
+                                    contentDescription = null,
+                                    tint = palette.textMuted,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
                         }
                     }
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Text(
-                        text = track?.title ?: "Nothing playing",
-                        color = if (track != null) palette.textPrimary else palette.textMuted,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Text(
-                            text = track?.artist?.ifBlank { track.album } ?: "Choose a track to start listening",
-                            color = palette.textSecondary,
-                            fontSize = 12.sp,
+                            text = track?.title ?: "Nothing playing",
+                            color = if (track != null) palette.textPrimary else palette.textMuted,
+                            fontSize = if (isCompact) 13.sp else 14.sp,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (track != null) {
-                            DesktopQualityBadge(
-                                label = track.qualityBadge(),
-                                active = activePanel == DesktopRightPanel.STATS,
-                                isLive = track.isLive,
-                                onClick = { navigator.toggleRightPanel(DesktopRightPanel.STATS) },
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Text(
+                                text = track?.artist?.ifBlank { track.album } ?: "Choose a track to start listening",
+                                color = palette.textSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
+                            if (track != null && !isCompact) {
+                                DesktopQualityBadge(
+                                    label = track.qualityBadge(),
+                                    active = activePanel == DesktopRightPanel.STATS,
+                                    isLive = track.isLive,
+                                    onClick = { navigator.toggleRightPanel(DesktopRightPanel.STATS) },
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        DesktopSwapIconButton(
+                            targetState = isLiked,
+                            iconFor = { liked -> if (liked) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite },
+                            contentDescriptionFor = { liked -> if (liked) "Remove from liked songs" else "Save to liked songs" },
+                            onClick = {
+                                val active = track ?: return@DesktopSwapIconButton
+                                scope.launch {
+                                    try {
+                                        isLiked = services.library.toggleLike(active)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        navigator.showStatus(
+                                            "Could not update liked status: ${e.message ?: "unknown error"}",
+                                        )
+                                    }
+                                }
+                            },
+                            active = isLiked,
+                            enabled = track != null,
+                            size = 30.dp,
+                            iconSize = 17.dp,
+                        )
+                        if (!isCompact) {
+                            AnimatedVisibility(
+                                visible = track != null && leftHovered,
+                                enter = fadeIn(),
+                                exit = fadeOut(),
+                            ) {
+                                DesktopIconButton(
+                                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                    contentDescription = "Add to playlist",
+                                    onClick = {
+                                        val active = track ?: return@DesktopIconButton
+                                        navigator.openAddToPlaylist(active)
+                                    },
+                                    size = 30.dp,
+                                    iconSize = 18.dp,
+                                )
+                            }
                         }
                     }
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+
+                // Center section: transport controls and thin scrubber.
+                Column(
+                    modifier = Modifier.weight(centerWeight),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    DesktopSwapIconButton(
-                        targetState = isLiked,
-                        iconFor = { liked -> if (liked) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite },
-                        contentDescriptionFor = { liked -> if (liked) "Remove from liked songs" else "Save to liked songs" },
-                        onClick = {
-                            val active = track ?: return@DesktopSwapIconButton
-                            scope.launch {
-                                try {
-                                    isLiked = services.library.toggleLike(active)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    navigator.showStatus(
-                                        "Could not update liked status: ${e.message ?: "unknown error"}",
-                                    )
-                                }
-                            }
+                    DesktopPlaybackTransport(
+                        isPlaying = state.isPlaying,
+                        isBuffering = state.isBuffering,
+                        shuffle = state.shuffle,
+                        repeat = state.repeat,
+                        hasTrack = track != null,
+                        primarySize = if (isCompact) 34.dp else 38.dp,
+                        onToggleShuffle = {
+                            scope.launch { services.playback.setShuffle(!state.shuffle) }
                         },
-                        active = isLiked,
-                        enabled = track != null,
-                        size = 32.dp,
-                        iconSize = 18.dp,
+                        onPrevious = {
+                            scope.launch { services.playback.previous() }
+                        },
+                        onTogglePlayPause = {
+                            scope.launch { services.playback.togglePlayPause() }
+                        },
+                        onNext = {
+                            scope.launch { services.playback.next() }
+                        },
+                        onCycleRepeat = {
+                            scope.launch { services.playback.setRepeat(nextRepeatMode(state.repeat)) }
+                        },
                     )
-                    AnimatedVisibility(
-                        visible = track != null && leftHovered,
-                        enter = fadeIn(),
-                        exit = fadeOut(),
-                    ) {
+                    DesktopSeekBar(
+                        trackKey = track?.id,
+                        positionMs = state.positionMs,
+                        durationMs = state.durationMs.takeIf { it > 0L } ?: (track?.durationMs ?: 0L),
+                        enabled = track != null,
+                        isLive = track?.isLive == true,
+                        isBuffering = state.isBuffering,
+                        idleHeight = 4.dp,
+                        activeHeight = 8.dp,
+                        activeColor = if (palette.isImmersive) Color.White else palette.accent,
+                        inactiveColor = Color.White.copy(alpha = 0.20f),
+                        showThumbOnHover = !palette.isImmersive,
+                        onSeek = { targetMs ->
+                            scope.launch { services.playback.seekTo(targetMs) }
+                        },
+                    )
+                }
+
+                // Right section: responsive cluster that keeps volume and fullscreen reachable at every width.
+                Row(
+                    modifier = Modifier.weight(rightWeight),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    if (isWide) {
+                        val sleepRemaining = sleepTimerRemainingMs
+                        if (sleepRemaining != null || sleepTimerEndOfTrack) {
+                            val sleepLabel = when {
+                                sleepRemaining != null -> formatDurationMs(sleepRemaining)
+                                else -> "End"
+                            }
+                            DesktopCompactStatusPill(
+                                icon = Icons.Rounded.Bedtime,
+                                label = sleepLabel,
+                                active = activePanel == DesktopRightPanel.DSP,
+                                onClick = { navigator.openRightPanel(DesktopRightPanel.DSP) },
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        if (abLoop.active) {
+                            DesktopCompactStatusPill(
+                                icon = Icons.Rounded.Loop,
+                                label = "A-B",
+                                active = activePanel == DesktopRightPanel.DSP,
+                                onClick = { navigator.openRightPanel(DesktopRightPanel.DSP) },
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
                         DesktopIconButton(
-                            icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                            contentDescription = "Add to playlist",
-                            onClick = {
-                                val active = track ?: return@DesktopIconButton
-                                navigator.openAddToPlaylist(active)
-                            },
+                            icon = DesktopReveraIcons.Friends,
+                            contentDescription = "Toggle friend activity panel",
+                            onClick = { navigator.toggleRightPanel(DesktopRightPanel.FRIENDS) },
+                            active = activePanel == DesktopRightPanel.FRIENDS,
                             size = 30.dp,
                             iconSize = 18.dp,
                         )
+                        Spacer(Modifier.width(1.dp))
                     }
-                }
-            }
 
-            // Center section: transport controls and thin scrubber.
-            Column(
-                modifier = Modifier.weight(0.35f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                DesktopPlaybackTransport(
-                    isPlaying = state.isPlaying,
-                    isBuffering = state.isBuffering,
-                    shuffle = state.shuffle,
-                    repeat = state.repeat,
-                    hasTrack = track != null,
-                    primarySize = 38.dp,
-                    onToggleShuffle = {
-                        scope.launch { services.playback.setShuffle(!state.shuffle) }
-                    },
-                    onPrevious = {
-                        scope.launch { services.playback.previous() }
-                    },
-                    onTogglePlayPause = {
-                        scope.launch { services.playback.togglePlayPause() }
-                    },
-                    onNext = {
-                        scope.launch { services.playback.next() }
-                    },
-                    onCycleRepeat = {
-                        scope.launch { services.playback.setRepeat(nextRepeatMode(state.repeat)) }
-                    },
-                )
-                DesktopSeekBar(
-                    trackKey = track?.id,
-                    positionMs = state.positionMs,
-                    durationMs = state.durationMs.takeIf { it > 0L } ?: (track?.durationMs ?: 0L),
-                    enabled = track != null,
-                    isLive = track?.isLive == true,
-                    isBuffering = state.isBuffering,
-                    idleHeight = 4.dp,
-                    activeHeight = 8.dp,
-                    activeColor = if (palette.isImmersive) Color.White else palette.accent,
-                    inactiveColor = Color.White.copy(alpha = 0.20f),
-                    showThumbOnHover = !palette.isImmersive,
-                    onSeek = { targetMs ->
-                        scope.launch { services.playback.seekTo(targetMs) }
-                    },
-                )
-            }
-
-            // Right section: active timer/loop pills, drawer toggles, volume bar, fullscreen.
-            Row(
-                modifier = Modifier.weight(0.36f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End,
-            ) {
-                val sleepRemaining = sleepTimerRemainingMs
-                if (sleepRemaining != null || sleepTimerEndOfTrack) {
-                    val sleepLabel = when {
-                        sleepRemaining != null -> formatDurationMs(sleepRemaining)
-                        else -> "End"
+                    if (!isCompact) {
+                        DesktopIconButton(
+                            icon = Icons.Rounded.Lyrics,
+                            contentDescription = "Toggle lyrics panel",
+                            onClick = { navigator.toggleRightPanel(DesktopRightPanel.LYRICS) },
+                            active = activePanel == DesktopRightPanel.LYRICS,
+                            size = 28.dp,
+                            iconSize = 17.dp,
+                        )
+                        Spacer(Modifier.width(1.dp))
+                        DesktopIconButton(
+                            icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                            contentDescription = "Toggle queue panel",
+                            onClick = { navigator.toggleRightPanel(DesktopRightPanel.QUEUE) },
+                            active = activePanel == DesktopRightPanel.QUEUE,
+                            size = 28.dp,
+                            iconSize = 17.dp,
+                        )
+                        Spacer(Modifier.width(1.dp))
                     }
-                    DesktopCompactStatusPill(
-                        icon = Icons.Rounded.Bedtime,
-                        label = sleepLabel,
-                        active = activePanel == DesktopRightPanel.DSP,
-                        onClick = { navigator.openRightPanel(DesktopRightPanel.DSP) },
-                    )
-                    Spacer(Modifier.width(4.dp))
-                }
-                if (abLoop.active) {
-                    DesktopCompactStatusPill(
-                        icon = Icons.Rounded.Loop,
-                        label = "A-B",
-                        active = activePanel == DesktopRightPanel.DSP,
-                        onClick = { navigator.openRightPanel(DesktopRightPanel.DSP) },
-                    )
-                    Spacer(Modifier.width(4.dp))
-                }
 
-                DesktopIconButton(
-                    icon = DesktopReveraIcons.Friends,
-                    contentDescription = "Toggle friend activity panel",
-                    onClick = { navigator.toggleRightPanel(DesktopRightPanel.FRIENDS) },
-                    active = activePanel == DesktopRightPanel.FRIENDS,
-                    size = 30.dp,
-                    iconSize = 18.dp,
-                )
-                Spacer(Modifier.width(1.dp))
-                DesktopIconButton(
-                    icon = Icons.Rounded.Lyrics,
-                    contentDescription = "Toggle lyrics panel",
-                    onClick = { navigator.toggleRightPanel(DesktopRightPanel.LYRICS) },
-                    active = activePanel == DesktopRightPanel.LYRICS,
-                    size = 30.dp,
-                    iconSize = 18.dp,
-                )
-                Spacer(Modifier.width(1.dp))
-                DesktopIconButton(
-                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                    contentDescription = "Toggle queue panel",
-                    onClick = { navigator.toggleRightPanel(DesktopRightPanel.QUEUE) },
-                    active = activePanel == DesktopRightPanel.QUEUE,
-                    size = 30.dp,
-                    iconSize = 18.dp,
-                )
-                Spacer(Modifier.width(1.dp))
-                val dspProcessing = !state.stats.dspBypassActive
-                DesktopIconButton(
-                    icon = Icons.Rounded.Equalizer,
-                    contentDescription = "Toggle audio and DSP panel",
-                    onClick = { navigator.toggleRightPanel(DesktopRightPanel.DSP) },
-                    active = activePanel == DesktopRightPanel.DSP,
-                    tint = if (dspProcessing) palette.accent.copy(alpha = 0.85f) else null,
-                    size = 30.dp,
-                    iconSize = 18.dp,
-                )
-                Spacer(Modifier.width(1.dp))
-                DesktopIconButton(
-                    icon = DesktopReveraIcons.Devices,
-                    contentDescription = "Toggle devices and Jam panel",
-                    onClick = { navigator.toggleRightPanel(DesktopRightPanel.DEVICES) },
-                    active = activePanel == DesktopRightPanel.DEVICES,
-                    showActiveDot = jam.active && activePanel != DesktopRightPanel.DEVICES,
-                    tint = if (jam.active) palette.accent else null,
-                    size = 30.dp,
-                    iconSize = 18.dp,
-                )
-                Spacer(Modifier.width(4.dp))
-                DesktopVolumeControl(
-                    volume = state.volume,
-                    muted = state.muted,
-                    onToggleMute = {
-                        scope.launch { services.playback.setMuted(!state.muted) }
-                    },
-                    onVolumeChange = { level ->
-                        scope.launch {
-                            if (state.muted && level > 0f) {
-                                services.playback.setMuted(false)
+                    val dspProcessing = !state.stats.dspBypassActive
+                    DesktopIconButton(
+                        icon = Icons.Rounded.Equalizer,
+                        contentDescription = "Toggle audio and DSP panel",
+                        onClick = { navigator.toggleRightPanel(DesktopRightPanel.DSP) },
+                        active = activePanel == DesktopRightPanel.DSP,
+                        tint = if (dspProcessing) palette.accent.copy(alpha = 0.85f) else null,
+                        size = 28.dp,
+                        iconSize = 17.dp,
+                    )
+                    if (!isCompact) {
+                        Spacer(Modifier.width(1.dp))
+                        DesktopIconButton(
+                            icon = DesktopReveraIcons.Devices,
+                            contentDescription = "Toggle devices and Jam panel",
+                            onClick = { navigator.toggleRightPanel(DesktopRightPanel.DEVICES) },
+                            active = activePanel == DesktopRightPanel.DEVICES,
+                            showActiveDot = jam.active && activePanel != DesktopRightPanel.DEVICES,
+                            tint = if (jam.active) palette.accent else null,
+                            size = 28.dp,
+                            iconSize = 17.dp,
+                        )
+                    }
+                    Spacer(Modifier.width(if (isCompact) 2.dp else 4.dp))
+                    DesktopVolumeControl(
+                        volume = state.volume,
+                        muted = state.muted,
+                        onToggleMute = {
+                            scope.launch { services.playback.setMuted(!state.muted) }
+                        },
+                        onVolumeChange = { level ->
+                            scope.launch {
+                                if (state.muted && level > 0f) {
+                                    services.playback.setMuted(false)
+                                }
+                                services.playback.setVolume(level)
                             }
-                            services.playback.setVolume(level)
-                        }
-                    },
-                    sliderWidth = 68.dp,
-                )
-                Spacer(Modifier.width(3.dp))
-                DesktopIconButton(
-                    icon = if (immersiveOpen) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
-                    contentDescription = if (immersiveOpen) "Exit fullscreen player" else "Expand fullscreen player",
-                    onClick = { navigator.toggleImmersiveFullscreen() },
-                    active = immersiveOpen,
-                    size = 30.dp,
-                    iconSize = 17.dp,
-                )
+                        },
+                        sliderWidth = if (isCompact) 48.dp else if (isWide) 68.dp else 56.dp,
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    DesktopIconButton(
+                        icon = if (immersiveOpen) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
+                        contentDescription = if (immersiveOpen) "Exit fullscreen player" else "Expand fullscreen player",
+                        onClick = { navigator.toggleImmersiveFullscreen() },
+                        active = immersiveOpen,
+                        size = 28.dp,
+                        iconSize = 16.dp,
+                    )
+                }
             }
         }
     }

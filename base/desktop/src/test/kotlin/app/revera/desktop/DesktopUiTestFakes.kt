@@ -86,6 +86,7 @@ internal fun createFakeDesktopServices(
     root: File,
     themeMode: DesktopThemeMode = DesktopThemeMode.DARK,
 ): DesktopAppServices {
+    DesktopUiTestArtwork.seedAll()
     val paths = DesktopPaths(
         configDir = File(root, "config"),
         dataDir = File(root, "data"),
@@ -106,6 +107,7 @@ internal fun createFakeDesktopServices(
             artist = "Kino Synth",
             album = "Northern Lights",
             durationMs = 234_000L,
+            coverUrl = DesktopUiTestArtwork.COVER_NORTHERN,
             source = DesktopTrackSource.LOCAL_FILE,
             codec = "flac",
             sampleRateHz = 96_000,
@@ -119,6 +121,7 @@ internal fun createFakeDesktopServices(
             artist = "Rust Wave",
             album = "Northern Lights",
             durationMs = 198_000L,
+            coverUrl = DesktopUiTestArtwork.COVER_ANALOG,
             source = DesktopTrackSource.DOWNLOAD,
             codec = "flac",
             sampleRateHz = 44_100,
@@ -283,34 +286,35 @@ internal fun createFakeDesktopServices(
         isShortcutGrid = true,
         items = listOf(
             DesktopMediaItem("spotify:collection:tracks", MediaKind.PLAYLIST, "Liked Songs", "128 tracks"),
-            DesktopMediaItem("spotify:playlist:demo1", MediaKind.PLAYLIST, "Night Coding", "Komarov"),
-            DesktopMediaItem("spotify:album:al1", MediaKind.ALBUM, "Northern Lights", "Kino Synth"),
-            DesktopMediaItem("spotify:artist:ar1", MediaKind.ARTIST, "Husky", "Artist"),
-            DesktopMediaItem("spotify:playlist:demo2", MediaKind.PLAYLIST, "Daily Mix 1", "Spotify"),
-            DesktopMediaItem("spotify:playlist:demo3", MediaKind.PLAYLIST, "Discover Weekly", "Spotify"),
-            DesktopMediaItem("spotify:album:al2", MediaKind.ALBUM, "Analog Drift", "Rust Wave"),
-            DesktopMediaItem("spotify:playlist:demo4", MediaKind.PLAYLIST, "Late Night Synth", "Revera"),
+            DesktopMediaItem("spotify:playlist:demo1", MediaKind.PLAYLIST, "Night Coding", "Komarov", DesktopUiTestArtwork.COVER_NIGHT_CODING),
+            DesktopMediaItem("spotify:album:al1", MediaKind.ALBUM, "Northern Lights", "Kino Synth", DesktopUiTestArtwork.COVER_NORTHERN),
+            DesktopMediaItem("spotify:artist:ar1", MediaKind.ARTIST, "Husky", "Artist", DesktopUiTestArtwork.COVER_HUSKY),
+            DesktopMediaItem("spotify:playlist:demo2", MediaKind.PLAYLIST, "Daily Mix 1", "Spotify", DesktopUiTestArtwork.COVER_DAILY_1),
+            DesktopMediaItem("spotify:playlist:demo3", MediaKind.PLAYLIST, "Discover Weekly", "Spotify", DesktopUiTestArtwork.COVER_DISCOVER),
+            DesktopMediaItem("spotify:album:al2", MediaKind.ALBUM, "Analog Drift", "Rust Wave", DesktopUiTestArtwork.COVER_ANALOG),
+            DesktopMediaItem("spotify:playlist:demo4", MediaKind.PLAYLIST, "Late Night Synth", "Revera", DesktopUiTestArtwork.COVER_RELEASE),
         ),
     )
     val jumpBackShelf = DesktopHomeShelf(
         id = "jump-back",
         title = "Jump back in",
         items = listOf(
-            DesktopMediaItem("spotify:album:al1", MediaKind.ALBUM, "Northern Lights", "Kino Synth"),
-            DesktopMediaItem("spotify:album:al2", MediaKind.ALBUM, "Analog Drift", "Rust Wave"),
-            DesktopMediaItem("spotify:artist:ar1", MediaKind.ARTIST, "Husky", "Artist"),
-            DesktopMediaItem("spotify:playlist:demo1", MediaKind.PLAYLIST, "Night Coding", "Komarov"),
-            DesktopMediaItem("spotify:album:al3", MediaKind.ALBUM, "Night Bus", "City Pulse"),
+            DesktopMediaItem("spotify:album:al1", MediaKind.ALBUM, "Northern Lights", "Kino Synth", DesktopUiTestArtwork.COVER_NORTHERN),
+            DesktopMediaItem("spotify:album:al2", MediaKind.ALBUM, "Analog Drift", "Rust Wave", DesktopUiTestArtwork.COVER_ANALOG),
+            DesktopMediaItem("spotify:artist:ar1", MediaKind.ARTIST, "Husky", "Artist", DesktopUiTestArtwork.COVER_HUSKY),
+            DesktopMediaItem("spotify:playlist:demo1", MediaKind.PLAYLIST, "Night Coding", "Komarov", DesktopUiTestArtwork.COVER_NIGHT_CODING),
+            DesktopMediaItem("spotify:album:al3", MediaKind.ALBUM, "Night Bus", "City Pulse", DesktopUiTestArtwork.COVER_NIGHT_BUS),
         ),
     )
     val madeForYouShelf = DesktopHomeShelf(
         id = "made-for-you",
         title = "Made For Komarov",
         items = listOf(
-            DesktopMediaItem("spotify:playlist:m1", MediaKind.PLAYLIST, "Daily Mix 1", "Kino Synth, Rust Wave"),
-            DesktopMediaItem("spotify:playlist:m2", MediaKind.PLAYLIST, "Release Radar", "Fresh drops every Friday"),
-            DesktopMediaItem("spotify:playlist:m3", MediaKind.PLAYLIST, "Discover Weekly", "Your weekly mixtape"),
-            DesktopMediaItem("spotify:playlist:m4", MediaKind.PLAYLIST, "On Repeat", "Songs you love right now"),
+            DesktopMediaItem("spotify:playlist:m1", MediaKind.PLAYLIST, "Daily Mix 1", "Kino Synth, Rust Wave", DesktopUiTestArtwork.COVER_DAILY_1),
+            DesktopMediaItem("spotify:playlist:m2", MediaKind.PLAYLIST, "Release Radar", "Fresh drops every Friday", DesktopUiTestArtwork.COVER_RELEASE),
+            DesktopMediaItem("spotify:playlist:m3", MediaKind.PLAYLIST, "Discover Weekly", "Your weekly mixtape", DesktopUiTestArtwork.COVER_DISCOVER),
+            DesktopMediaItem("spotify:playlist:m4", MediaKind.PLAYLIST, "On Repeat", "Songs you love right now", DesktopUiTestArtwork.COVER_ON_REPEAT),
+            DesktopMediaItem("spotify:album:al3b", MediaKind.ALBUM, "Night Bus", "City Pulse", DesktopUiTestArtwork.COVER_NIGHT_BUS),
         ),
     )
     val shelves = listOf(shortcutShelf, jumpBackShelf, madeForYouShelf)
@@ -355,8 +359,8 @@ internal fun createFakeDesktopServices(
         override val homeError = MutableStateFlow<String?>(null)
         override val playlists = MutableStateFlow(
             listOf(
-                DesktopPlaylistSummary("spotify:playlist:demo1", "Night Coding", owner = "Komarov", trackCount = 42, editable = true, pinned = true),
-                DesktopPlaylistSummary("spotify:playlist:demo2", "Lossless Reference", owner = "Komarov", trackCount = 19, editable = true),
+                DesktopPlaylistSummary("spotify:playlist:demo1", "Night Coding", owner = "Komarov", imageUrl = DesktopUiTestArtwork.COVER_NIGHT_CODING, trackCount = 42, editable = true, pinned = true),
+                DesktopPlaylistSummary("spotify:playlist:demo2", "Lossless Reference", owner = "Komarov", imageUrl = DesktopUiTestArtwork.COVER_NORTHERN, trackCount = 19, editable = true),
             ),
         )
         override val likedTracks = MutableStateFlow(sampleTracks)

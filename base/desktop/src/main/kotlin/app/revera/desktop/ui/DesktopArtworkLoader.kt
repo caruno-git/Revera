@@ -67,6 +67,15 @@ object DesktopArtworkLoader {
         },
     )
 
+    fun peekCached(coverUrl: String?, localPath: String?): ImageBitmap? {
+        val key = buildKey(coverUrl, localPath) ?: return null
+        return memoryCache[key]
+    }
+
+    internal fun seedArtworkCache(coverUrl: String, bitmap: ImageBitmap) {
+        memoryCache["url:$coverUrl"] = bitmap
+    }
+
     suspend fun load(
         coverUrl: String?,
         localPath: String?,
@@ -296,9 +305,13 @@ fun rememberDesktopArtwork(
     localPath: String? = null,
     services: DesktopAppServices,
 ): ImageBitmap? {
-    var bitmap by remember(coverUrl, localPath) { mutableStateOf<ImageBitmap?>(null) }
+    var bitmap by remember(coverUrl, localPath) {
+        mutableStateOf(DesktopArtworkLoader.peekCached(coverUrl, localPath))
+    }
     LaunchedEffect(coverUrl, localPath) {
-        bitmap = DesktopArtworkLoader.load(coverUrl, localPath, services)
+        if (bitmap == null) {
+            bitmap = DesktopArtworkLoader.load(coverUrl, localPath, services)
+        }
     }
     return bitmap
 }
