@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -24,11 +25,16 @@ class DesktopOsIntegrationImpl(
     override val paths: DesktopPaths = DesktopPlatformPaths.resolveForPlatform(platform),
     private val logger: DesktopLogger? = null,
     enableMediaControls: Boolean = true,
+    coverArtExtractor: ((String) -> ByteArray?)? = null,
+    httpClient: OkHttpClient? = null,
     private val trayManager: DesktopTrayManager = DesktopTrayManager(logger = logger),
     private val mediaController: OsMediaController = DesktopMediaControls.create(
         platform = platform,
         logger = logger,
         enabled = enableMediaControls,
+        cacheDir = paths.cacheDir,
+        coverArtExtractor = coverArtExtractor,
+        httpClient = httpClient,
     ),
     private val fileDialogs: DesktopFileDialogs = DesktopFileDialogs(
         platform = platform,

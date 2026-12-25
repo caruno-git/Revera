@@ -10,13 +10,16 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
 import java.io.BufferedReader
 import java.io.BufferedWriter
+import java.io.File
 import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
@@ -29,6 +32,7 @@ data class SmtcMetadataPayload(
     val album: String,
     val coverUrl: String? = null,
     val coverLocalPath: String? = null,
+    val coverImagePath: String? = null,
     val durationMs: Long = 0L,
     val positionMs: Long = 0L,
     val isPlaying: Boolean = false,
@@ -59,6 +63,10 @@ class WindowsSmtcBridge(
             .start()
     },
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val cacheDir: File? = null,
+    coverArtExtractor: ((String) -> ByteArray?)? = null,
+    httpClient: OkHttpClient? = null,
+    artworkDownloader: ((String, File) -> File?)? = null,
 ) : OsMediaController {
 
     private val lock = Any()
@@ -67,6 +75,16 @@ class WindowsSmtcBridge(
     private val available = AtomicBoolean(true)
     private val commandsFlow = MutableSharedFlow<DesktopMediaCommand>(extraBufferCapacity = 32)
     private val seekCommandsFlow = MutableSharedFlow<Long>(extraBufferCapacity = 16)
+    private val artworkCache = WindowsSmtcArtworkCache(
+        cacheDir = cacheDir,
+        logger = logger,
+        coverArtExtractor = coverArtExtractor,
+        httpClient = httpClient,
+        artworkDownloader = artworkDownloader,
+    )
+    private val artworkExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "revera-smtc-art").apply { isDaemon = true }
+    }
 
     private var process: Process? = null
     private var stdinWriter: BufferedWriter? = null
@@ -74,8 +92,10 @@ class WindowsSmtcBridge(
     private var stderrThread: Thread? = null
     private var lastMetadata: DesktopMediaMetadata? = null
     private var lastSentMetadata: DesktopMediaMetadata? = null
+    private var lastSentCoverImagePath: String? = null
     private var lastSentPosMs: Long = 0L
     private var lastSentAtMs: Long = 0L
+    private var pendingArtworkKey: String? = null
 
     override val supported: Boolean
         get() = !closed.get() && available.get()
@@ -123,20 +143,37 @@ class WindowsSmtcBridge(
     override fun updateMetadata(metadata: DesktopMediaMetadata) {
         if (closed.get()) return
         val nowMs = clockMs()
+        val cachedCoverPath = artworkCache.resolveCachedImageFile(
+            coverUrl = metadata.coverUrl,
+            coverLocalPath = metadata.coverLocalPath,
+        )?.absolutePath
+        var scheduleArtFetch = false
+        val artKey = artworkKeyFor(metadata)
+
         synchronized(lock) {
             lastMetadata = metadata
-            if (!available.get() || stdinWriter == null) return
-            if (shouldSkipUpdate(lastSentMetadata, lastSentPosMs, lastSentAtMs, metadata, nowMs)) {
-                return
+            if (cachedCoverPath == null && cacheDir != null && artKey.isNotEmpty() && artKey != pendingArtworkKey) {
+                pendingArtworkKey = artKey
+                scheduleArtFetch = true
             }
-            val payload = encodeMetadataPayload(metadata)
-            writePayloadLocked(payload, metadata, nowMs)
+            if (available.get() && stdinWriter != null) {
+                val coverChanged = cachedCoverPath != lastSentCoverImagePath
+                if (coverChanged || !shouldSkipUpdate(lastSentMetadata, lastSentPosMs, lastSentAtMs, metadata, nowMs)) {
+                    val payload = encodeMetadataPayload(metadata, coverImagePath = cachedCoverPath)
+                    writePayloadLocked(payload, metadata, cachedCoverPath, nowMs)
+                }
+            }
+        }
+
+        if (scheduleArtFetch) {
+            submitArtworkFetch(metadata, artKey)
         }
     }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         available.set(false)
+        artworkExecutor.shutdownNow()
         val procToStop: Process?
         val writerToClose: BufferedWriter?
         val outThread: Thread?
@@ -151,6 +188,8 @@ class WindowsSmtcBridge(
             readerThread = null
             stderrThread = null
             lastSentMetadata = null
+            lastSentCoverImagePath = null
+            pendingArtworkKey = null
         }
 
         try {
@@ -163,6 +202,34 @@ class WindowsSmtcBridge(
         }
         outThread?.interrupt()
         errThread?.interrupt()
+    }
+
+    private fun submitArtworkFetch(metadata: DesktopMediaMetadata, artKey: String) {
+        if (closed.get() || artworkExecutor.isShutdown) return
+        try {
+            artworkExecutor.execute {
+                if (closed.get()) return@execute
+                val fetched = artworkCache.fetchImageFile(metadata.coverUrl, metadata.coverLocalPath)
+                val nowMs = clockMs()
+                synchronized(lock) {
+                    if (pendingArtworkKey == artKey) {
+                        pendingArtworkKey = null
+                    }
+                    if (closed.get() || fetched == null || !available.get() || stdinWriter == null) return@synchronized
+                    val current = lastMetadata ?: return@synchronized
+                    if (artworkKeyFor(current) != artKey) return@synchronized
+                    val imagePath = fetched.absolutePath
+                    if (imagePath != lastSentCoverImagePath) {
+                        val payload = encodeMetadataPayload(current, coverImagePath = imagePath)
+                        writePayloadLocked(payload, current, imagePath, nowMs)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            synchronized(lock) {
+                if (pendingArtworkKey == artKey) pendingArtworkKey = null
+            }
+        }
     }
 
     private fun readStdoutLoop(proc: Process) {
@@ -207,9 +274,21 @@ class WindowsSmtcBridge(
                 if (event.available) {
                     logger?.info(TAG, "Windows SMTC bridge ready")
                     val nowMs = clockMs()
-                    synchronized(lock) {
-                        lastMetadata?.let { pending ->
-                            writePayloadLocked(encodeMetadataPayload(pending), pending, nowMs)
+                    val pending = synchronized(lock) { lastMetadata }
+                    if (pending != null) {
+                        val cachedCoverPath = artworkCache.resolveCachedImageFile(
+                            coverUrl = pending.coverUrl,
+                            coverLocalPath = pending.coverLocalPath,
+                        )?.absolutePath
+                        synchronized(lock) {
+                            lastMetadata?.let { current ->
+                                writePayloadLocked(
+                                    encodeMetadataPayload(current, coverImagePath = cachedCoverPath),
+                                    current,
+                                    cachedCoverPath,
+                                    nowMs,
+                                )
+                            }
                         }
                     }
                 } else {
@@ -228,6 +307,7 @@ class WindowsSmtcBridge(
     private fun writePayloadLocked(
         jsonLine: String,
         metadata: DesktopMediaMetadata,
+        coverImagePath: String?,
         nowMs: Long,
     ) {
         val writer = stdinWriter ?: return
@@ -236,12 +316,14 @@ class WindowsSmtcBridge(
             writer.newLine()
             writer.flush()
             lastSentMetadata = metadata
+            lastSentCoverImagePath = coverImagePath
             lastSentPosMs = metadata.positionMs.coerceAtLeast(0L)
             lastSentAtMs = nowMs
         } catch (e: IOException) {
             available.set(false)
             stdinWriter = null
             lastSentMetadata = null
+            lastSentCoverImagePath = null
             logger?.warn(TAG, "Failed to send metadata update to Windows SMTC bridge", e)
         }
     }
@@ -268,6 +350,12 @@ class WindowsSmtcBridge(
         private val json = Json {
             ignoreUnknownKeys = true
             encodeDefaults = true
+        }
+
+        private fun artworkKeyFor(metadata: DesktopMediaMetadata): String {
+            val local = metadata.coverLocalPath?.trim().orEmpty()
+            val url = metadata.coverUrl?.trim().orEmpty()
+            return if (local.isEmpty() && url.isEmpty()) "" else "$local|$url"
         }
 
         fun shouldSkipUpdate(
@@ -304,13 +392,17 @@ class WindowsSmtcBridge(
             return abs(curPos - expectedPosMs) <= PLAYING_DRIFT_TOLERANCE_MS
         }
 
-        fun toPayload(metadata: DesktopMediaMetadata): SmtcMetadataPayload = SmtcMetadataPayload(
+        fun toPayload(
+            metadata: DesktopMediaMetadata,
+            coverImagePath: String? = null,
+        ): SmtcMetadataPayload = SmtcMetadataPayload(
             trackId = metadata.trackId,
             title = metadata.title,
             artist = metadata.artist,
             album = metadata.album,
             coverUrl = metadata.coverUrl,
             coverLocalPath = metadata.coverLocalPath,
+            coverImagePath = coverImagePath,
             durationMs = metadata.durationMs.coerceAtLeast(0L),
             positionMs = metadata.positionMs.coerceAtLeast(0L),
             isPlaying = metadata.isPlaying,
@@ -318,8 +410,10 @@ class WindowsSmtcBridge(
             canPrevious = metadata.canPrevious,
         )
 
-        fun encodeMetadataPayload(metadata: DesktopMediaMetadata): String =
-            json.encodeToString(SmtcMetadataPayload.serializer(), toPayload(metadata))
+        fun encodeMetadataPayload(
+            metadata: DesktopMediaMetadata,
+            coverImagePath: String? = null,
+        ): String = json.encodeToString(SmtcMetadataPayload.serializer(), toPayload(metadata, coverImagePath))
 
         fun parseCommandName(raw: String): DesktopMediaCommand? =
             when (raw.trim().uppercase(Locale.ROOT)) {
@@ -373,155 +467,7 @@ class WindowsSmtcBridge(
             encodePowerShellScript(SMTC_POWERSHELL_SCRIPT),
         )
 
-        // WinRT invokes ButtonPressed on MTA threadpool threads where PowerShell scriptblocks lack a runspace,
-        // so a tiny inline C# sink handles callbacks safely, trims Roslyn's ~70 MB compilation working set,
-        // and emits JSON lines to stdout.
-        internal val SMTC_POWERSHELL_SCRIPT = """
-            ${'$'}ErrorActionPreference = 'Stop'
-            ${'$'}ProgressPreference = 'SilentlyContinue'
-            [Console]::InputEncoding = [System.Text.Encoding]::UTF8
-            [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-            try {
-                [void][Windows.Media.Playback.MediaPlayer, Windows.Media.Playback, ContentType=WindowsRuntime]
-                [void][Windows.Media.SystemMediaTransportControls, Windows.Media, ContentType=WindowsRuntime]
-                [void][Windows.Media.SystemMediaTransportControlsButtonPressedEventArgs, Windows.Media, ContentType=WindowsRuntime]
-                [void][Windows.Media.PlaybackPositionChangeRequestedEventArgs, Windows.Media, ContentType=WindowsRuntime]
-                [void][Windows.Media.MediaPlaybackType, Windows.Media, ContentType=WindowsRuntime]
-                [void][Windows.Media.MediaPlaybackStatus, Windows.Media, ContentType=WindowsRuntime]
-                [void][Windows.Media.SystemMediaTransportControlsTimelineProperties, Windows.Media, ContentType=WindowsRuntime]
-                [void][Windows.Storage.Streams.RandomAccessStreamReference, Windows.Storage.Streams, ContentType=WindowsRuntime]
-                [void][Windows.Foundation.TypedEventHandler`2, Windows.Foundation, ContentType=WindowsRuntime]
-                ${'$'}cs = @"
-            using System;
-            using System.Diagnostics;
-            using System.Runtime.InteropServices;
-            public sealed class ReveraSmtcSink {
-                private static readonly object OutLock = new object();
-                [DllImport("kernel32.dll", SetLastError = true)]
-                private static extern bool SetProcessWorkingSetSize(IntPtr proc, IntPtr min, IntPtr max);
-                public static void TrimMemory() {
-                    try {
-                        GC.Collect();
-                        GC.WaitForPendingFinalizers();
-                        GC.Collect();
-                        using (var proc = Process.GetCurrentProcess()) {
-                            SetProcessWorkingSetSize(proc.Handle, (IntPtr)(-1), (IntPtr)(-1));
-                        }
-                    } catch { }
-                }
-                public static void Emit(string jsonLine) {
-                    lock (OutLock) {
-                        Console.Out.WriteLine(jsonLine);
-                        Console.Out.Flush();
-                    }
-                }
-                public void OnButton(object sender, object args) {
-                    if (args == null) return;
-                    var prop = args.GetType().GetProperty("Button");
-                    if (prop == null) return;
-                    var val = prop.GetValue(args, null);
-                    if (val == null) return;
-                    string raw = val.ToString();
-                    string cmd = null;
-                    if (raw == "Play") cmd = "PLAY";
-                    else if (raw == "Pause") cmd = "PAUSE";
-                    else if (raw == "Next") cmd = "NEXT";
-                    else if (raw == "Previous") cmd = "PREVIOUS";
-                    else if (raw == "Stop") cmd = "STOP";
-                    if (cmd != null) Emit("{\"type\":\"command\",\"command\":\"" + cmd + "\"}");
-                }
-                public void OnSeek(object sender, object args) {
-                    if (args == null) return;
-                    var prop = args.GetType().GetProperty("RequestedPlaybackPosition");
-                    if (prop == null) return;
-                    var val = prop.GetValue(args, null);
-                    if (val is TimeSpan) {
-                        long ms = (long)((TimeSpan)val).TotalMilliseconds;
-                        if (ms < 0) ms = 0;
-                        Emit("{\"type\":\"seek\",\"positionMs\":" + ms + "}");
-                    }
-                }
-            }
-            "@
-                Add-Type -TypeDefinition ${'$'}cs
-                try { [ReveraSmtcSink]::TrimMemory() } catch { ${'$'}null = ${'$'}_ }
-                ${'$'}sink = New-Object ReveraSmtcSink
-                ${'$'}player = [Windows.Media.Playback.MediaPlayer]::new()
-                ${'$'}player.CommandManager.IsEnabled = ${'$'}false
-                ${'$'}smtc = ${'$'}player.SystemMediaTransportControls
-                ${'$'}smtc.IsEnabled = ${'$'}true
-                ${'$'}smtc.IsPlayEnabled = ${'$'}true
-                ${'$'}smtc.IsPauseEnabled = ${'$'}true
-                ${'$'}smtc.IsStopEnabled = ${'$'}true
-                ${'$'}smtc.IsNextEnabled = ${'$'}true
-                ${'$'}smtc.IsPreviousEnabled = ${'$'}true
-                ${'$'}btnType = [Windows.Foundation.TypedEventHandler[Windows.Media.SystemMediaTransportControls, Windows.Media.SystemMediaTransportControlsButtonPressedEventArgs]]
-                ${'$'}seekType = [Windows.Foundation.TypedEventHandler[Windows.Media.SystemMediaTransportControls, Windows.Media.PlaybackPositionChangeRequestedEventArgs]]
-                ${'$'}btnToken = ${'$'}smtc.add_ButtonPressed([System.Delegate]::CreateDelegate(${'$'}btnType, ${'$'}sink, ${'$'}sink.GetType().GetMethod("OnButton")))
-                ${'$'}seekToken = ${'$'}smtc.add_PlaybackPositionChangeRequested([System.Delegate]::CreateDelegate(${'$'}seekType, ${'$'}sink, ${'$'}sink.GetType().GetMethod("OnSeek")))
-                try { [ReveraSmtcSink]::TrimMemory() } catch { ${'$'}null = ${'$'}_ }
-                [ReveraSmtcSink]::Emit('{"type":"ready","available":true}')
-                ${'$'}lastMetaKey = ${'$'}null
-                ${'$'}lastCoverUrl = ''
-                ${'$'}sep = [char]31
-                while ((${'$'}line = [Console]::In.ReadLine()) -ne ${'$'}null) {
-                    if ([string]::IsNullOrWhiteSpace(${'$'}line)) { continue }
-                    try {
-                        ${'$'}msg = ${'$'}line | ConvertFrom-Json
-                        ${'$'}smtc.IsNextEnabled = [bool]${'$'}msg.canNext
-                        ${'$'}smtc.IsPreviousEnabled = [bool]${'$'}msg.canPrevious
-                        if ([bool]${'$'}msg.isPlaying) {
-                            ${'$'}smtc.PlaybackStatus = [Windows.Media.MediaPlaybackStatus]::Playing
-                        } elseif ([string]::IsNullOrEmpty([string]${'$'}msg.title) -and [string]::IsNullOrEmpty([string]${'$'}msg.trackId)) {
-                            ${'$'}smtc.PlaybackStatus = [Windows.Media.MediaPlaybackStatus]::Stopped
-                        } else {
-                            ${'$'}smtc.PlaybackStatus = [Windows.Media.MediaPlaybackStatus]::Paused
-                        }
-                        ${'$'}titleStr = [string]${'$'}msg.title
-                        ${'$'}artistStr = [string]${'$'}msg.artist
-                        ${'$'}albumStr = [string]${'$'}msg.album
-                        ${'$'}coverStr = if (${'$'}msg.coverUrl -and (${'$'}msg.coverUrl -match '^https?://')) { [string]${'$'}msg.coverUrl } else { '' }
-                        ${'$'}metaKey = ${'$'}titleStr + ${'$'}sep + ${'$'}artistStr + ${'$'}sep + ${'$'}albumStr + ${'$'}sep + ${'$'}coverStr
-                        if (${'$'}metaKey -ne ${'$'}lastMetaKey) {
-                            ${'$'}updater = ${'$'}smtc.DisplayUpdater
-                            ${'$'}updater.Type = [Windows.Media.MediaPlaybackType]::Music
-                            ${'$'}updater.MusicProperties.Title = ${'$'}titleStr
-                            ${'$'}updater.MusicProperties.Artist = ${'$'}artistStr
-                            ${'$'}updater.MusicProperties.AlbumTitle = ${'$'}albumStr
-                            if (${'$'}coverStr -ne ${'$'}lastCoverUrl) {
-                                if (${'$'}coverStr.Length -gt 0) {
-                                    try {
-                                        ${'$'}updater.Thumbnail = [Windows.Storage.Streams.RandomAccessStreamReference]::CreateFromUri([System.Uri]::new(${'$'}coverStr))
-                                    } catch { ${'$'}null = ${'$'}_ }
-                                } else {
-                                    ${'$'}updater.Thumbnail = ${'$'}null
-                                }
-                                ${'$'}lastCoverUrl = ${'$'}coverStr
-                            }
-                            ${'$'}updater.Update()
-                            ${'$'}lastMetaKey = ${'$'}metaKey
-                        }
-                        if ([long]${'$'}msg.durationMs -gt 0) {
-                            ${'$'}tl = [Windows.Media.SystemMediaTransportControlsTimelineProperties]::new()
-                            ${'$'}tl.StartTime = [TimeSpan]::Zero
-                            ${'$'}tl.MinSeekTime = [TimeSpan]::Zero
-                            ${'$'}tl.EndTime = [TimeSpan]::FromMilliseconds([double]${'$'}msg.durationMs)
-                            ${'$'}tl.MaxSeekTime = ${'$'}tl.EndTime
-                            ${'$'}pos = [Math]::Max(0.0, [Math]::Min([double]${'$'}msg.positionMs, [double]${'$'}msg.durationMs))
-                            ${'$'}tl.Position = [TimeSpan]::FromMilliseconds(${'$'}pos)
-                            ${'$'}smtc.UpdateTimelineProperties(${'$'}tl)
-                        }
-                    } catch { ${'$'}null = ${'$'}_ }
-                }
-                ${'$'}smtc.remove_ButtonPressed(${'$'}btnToken)
-                ${'$'}smtc.remove_PlaybackPositionChangeRequested(${'$'}seekToken)
-                ${'$'}smtc.IsEnabled = ${'$'}false
-                ${'$'}player.Dispose()
-            } catch {
-                ${'$'}reason = (${'$'}_.Exception.Message -replace '[\\"]', '')
-                [Console]::Out.WriteLine('{"type":"ready","available":false,"reason":"' + ${'$'}reason + '"}')
-                [Console]::Out.Flush()
-            }
-        """.trimIndent()
+        internal val SMTC_POWERSHELL_SCRIPT: String
+            get() = WINDOWS_SMTC_POWERSHELL_SCRIPT
     }
 }

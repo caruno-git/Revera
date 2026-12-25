@@ -8,8 +8,10 @@ import app.revera.desktop.contracts.DesktopPlatform
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import okhttp3.OkHttpClient
 import java.awt.GraphicsEnvironment
 import java.io.Closeable
+import java.io.File
 
 interface OsMediaController : Closeable {
     val supported: Boolean
@@ -48,12 +50,20 @@ object DesktopMediaControls {
         logger: DesktopLogger? = null,
         enabled: Boolean = true,
         headless: Boolean = GraphicsEnvironment.isHeadless(),
+        cacheDir: File? = null,
+        coverArtExtractor: ((String) -> ByteArray?)? = null,
+        httpClient: OkHttpClient? = null,
     ): OsMediaController {
         if (!enabled || headless) {
             return NoOpMediaController()
         }
         return when (platform) {
-            DesktopPlatform.WINDOWS -> WindowsSmtcBridge(logger = logger)
+            DesktopPlatform.WINDOWS -> WindowsSmtcBridge(
+                logger = logger,
+                cacheDir = cacheDir,
+                coverArtExtractor = coverArtExtractor,
+                httpClient = httpClient,
+            )
             DesktopPlatform.LINUX -> LinuxMprisBridge(logger = logger)
             DesktopPlatform.MACOS, DesktopPlatform.UNKNOWN -> NoOpMediaController()
         }

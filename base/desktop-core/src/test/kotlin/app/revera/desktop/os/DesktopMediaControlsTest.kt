@@ -1,14 +1,20 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.os
 
+import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopMediaCommand
 import app.revera.desktop.contracts.DesktopMediaMetadata
+import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.contracts.DesktopPlatform
+import app.revera.desktop.contracts.DesktopTrackSource
+import app.revera.desktop.runtime.DesktopPlaybackAdapters
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -106,6 +112,11 @@ class DesktopMediaControlsTest {
         assertTrue(WindowsSmtcBridge.SMTC_POWERSHELL_SCRIPT.contains("TrimMemory"))
         assertTrue(WindowsSmtcBridge.SMTC_POWERSHELL_SCRIPT.contains("lastMetaKey"))
         assertTrue(WindowsSmtcBridge.SMTC_POWERSHELL_SCRIPT.contains("lastCoverUrl"))
+        assertTrue(WindowsSmtcBridge.SMTC_POWERSHELL_SCRIPT.contains("InMemoryRandomAccessStream"))
+        assertTrue(WindowsSmtcBridge.SMTC_POWERSHELL_SCRIPT.contains("CreateFromStream"))
+        assertTrue(WindowsSmtcBridge.SMTC_POWERSHELL_SCRIPT.contains("buttonArgsType"))
+        assertTrue(WindowsSmtcBridge.SMTC_POWERSHELL_SCRIPT.contains("raw == \"6\""))
+        assertTrue(WindowsSmtcBridge.SMTC_POWERSHELL_SCRIPT.contains("raw == \"7\""))
 
         var nowMs = 10_000L
         val fakeProcess = FakeSmtcProcess()
@@ -391,6 +402,108 @@ class DesktopMediaControlsTest {
         assertTrue(fakeMedia.closed)
     }
 
+    @Test
+    fun windowsSmtcResolvesLocalAndRemoteArtworkCacheEmitsButtonsAndEnablesSpotifyNextPrev(
+        @TempDir tempDir: Path,
+    ) = runBlocking {
+        val cacheDir = tempDir.resolve("cache").toFile().apply { mkdirs() }
+        val fakeProcess = FakeSmtcProcess()
+        val samplePng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val audioFile = tempDir.resolve("song.flac").toFile().apply { writeText("audio-stub") }
+
+        val bridge = WindowsSmtcBridge(
+            processStarter = { fakeProcess },
+            cacheDir = cacheDir,
+            coverArtExtractor = { path -> if (path == audioFile.absolutePath) samplePng else null },
+            artworkDownloader = { _, target ->
+                target.parentFile?.mkdirs()
+                target.writeBytes(samplePng)
+                target
+            },
+        )
+        val received = mutableListOf<DesktopMediaCommand>()
+        val collectJob = launch(Dispatchers.Unconfined) { bridge.commands.collect { received += it } }
+        try {
+            bridge.start()
+            fakeProcess.emitStdout("""{"type":"ready","available":true}""")
+            fakeProcess.emitStdout("""{"type":"command","command":"NEXT"}""")
+            fakeProcess.emitStdout("""{"type":"command","command":"PREVIOUS"}""")
+            fakeProcess.emitStdout("""{"type":"command","command":"PLAY"}""")
+
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (received.size < 3 && System.currentTimeMillis() < deadline) {
+                delay(15L)
+            }
+            assertEquals(
+                listOf(DesktopMediaCommand.NEXT, DesktopMediaCommand.PREVIOUS, DesktopMediaCommand.PLAY),
+                received,
+            )
+
+            // Remote URL artwork downloads asynchronously and re-emits payload with local coverImagePath.
+            bridge.updateMetadata(
+                DesktopMediaMetadata(
+                    trackId = "sp-1",
+                    title = "Red Horizon",
+                    artist = "Kino",
+                    album = "Pulse",
+                    coverUrl = "https://i.scdn.co/image/ab67616d00004851abcdef",
+                    isPlaying = true,
+                ),
+            )
+            val artDeadline = System.currentTimeMillis() + 3_000L
+            var remotePayloadWithPath: SmtcMetadataPayload? = null
+            while (remotePayloadWithPath == null && System.currentTimeMillis() < artDeadline) {
+                remotePayloadWithPath = fakeProcess.writtenLines()
+                    .map { Json.decodeFromString(SmtcMetadataPayload.serializer(), it) }
+                    .lastOrNull { it.trackId == "sp-1" && !it.coverImagePath.isNullOrBlank() }
+                if (remotePayloadWithPath == null) delay(15L)
+            }
+            assertTrue(remotePayloadWithPath != null, "Expected SMTC payload with cached coverImagePath")
+            assertTrue(File(remotePayloadWithPath?.coverImagePath.orEmpty()).isFile)
+
+            // Local audio file embedded art extracts to smtc-artwork cache and sets coverImagePath.
+            bridge.updateMetadata(
+                DesktopMediaMetadata(
+                    trackId = "local-1",
+                    title = "Local Track",
+                    artist = "Artist",
+                    album = "Album",
+                    coverLocalPath = audioFile.absolutePath,
+                    isPlaying = true,
+                ),
+            )
+            val localDeadline = System.currentTimeMillis() + 3_000L
+            var localPayloadWithPath: SmtcMetadataPayload? = null
+            while (localPayloadWithPath == null && System.currentTimeMillis() < localDeadline) {
+                localPayloadWithPath = fakeProcess.writtenLines()
+                    .map { Json.decodeFromString(SmtcMetadataPayload.serializer(), it) }
+                    .lastOrNull { it.trackId == "local-1" && !it.coverImagePath.isNullOrBlank() }
+                if (localPayloadWithPath == null) delay(15L)
+            }
+            assertTrue(localPayloadWithPath != null, "Expected SMTC payload with extracted local coverImagePath")
+            assertTrue(File(localPayloadWithPath?.coverImagePath.orEmpty()).isFile)
+
+            // Spotify tracks always expose canNext/canPrevious even with single-item queue.
+            val spotifyTrack = DesktopAudioTrack(
+                id = "track-1",
+                uri = "spotify:track:track-1",
+                title = "Track",
+                artist = "Artist",
+                source = DesktopTrackSource.SPOTIFY_WEB,
+            )
+            val adapted = DesktopPlaybackAdapters.toOsMediaMetadata(
+                DesktopPlaybackState(currentTrack = spotifyTrack, queue = listOf(spotifyTrack), isPlaying = true),
+                usingRemoteSpotify = false,
+            )
+            assertTrue(adapted?.canNext == true)
+            assertTrue(adapted?.canPrevious == true)
+        } finally {
+            collectJob.cancel()
+            bridge.close()
+            fakeProcess.closeStreams()
+        }
+    }
+
     private class FakeSmtcProcess : Process() {
         private val stdinCapture = ByteArrayOutputStream()
         private val stdoutWriter = PipedOutputStream()
@@ -414,6 +527,11 @@ class DesktopMediaControlsTest {
             return this
         }
         override fun isAlive(): Boolean = alive
+
+        fun emitStdout(line: String) {
+            stdoutWriter.write("$line\n".toByteArray(Charsets.UTF_8))
+            stdoutWriter.flush()
+        }
 
         fun writtenLines(): List<String> =
             stdinCapture.toString(Charsets.UTF_8.name())

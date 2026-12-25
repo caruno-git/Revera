@@ -117,6 +117,9 @@ class DesktopAuthSessionManager internal constructor(
         onExtensionZip = { id, zipBytes -> onPassExtension(id, zipBytes) },
         hostAddressProvider = passHostAddressProvider,
     )
+    private val browserLoginServer = DesktopBrowserLoginServer(logger) { cookies ->
+        handlePassCookiesReceived(cookies, appliedDirectly = false)
+    }
 
     init {
         listenSyncBridge.setEnabled(settingsStore.current().listenSyncEnabled)
@@ -238,10 +241,35 @@ class DesktopAuthSessionManager internal constructor(
 
     override suspend fun cancelPassQrReceive() {
         passReceiver.cancel()
-        if (_state.value is DesktopAuthState.AwaitingPassQr) {
-            _state.value = stateBeforePassQr ?: DesktopAuthState.SignedOut
-        }
+        if (_state.value is DesktopAuthState.AwaitingPassQr) _state.value = stateBeforePassQr ?: DesktopAuthState.SignedOut
         stateBeforePassQr = null
+    }
+
+    override fun openSystemBrowserSpotifyLogin(): Boolean =
+        DesktopBrowserSessionHelper.openSystemBrowser(DesktopBrowserSessionHelper.SPOTIFY_WEB_URL, logger)
+
+    override suspend fun startBrowserSessionHelper(): String = withContext(Dispatchers.IO) {
+        browserLoginServer.start().also { DesktopBrowserSessionHelper.openSystemBrowser(it, logger) }
+    }
+
+    override suspend fun stopBrowserSessionHelper() { browserLoginServer.stop() }
+
+    override suspend fun importSpotifySessionCookies(rawInput: String): DesktopAuthState {
+        val cookies = DesktopBrowserSessionHelper.parseSpotifyCookieInput(rawInput)
+        if (cookies.isEmpty()) {
+            val err = DesktopAuthState.Error(DesktopAccountMode.SPOTIFY, "No valid Spotify sp_dc cookie found.", recoverable = true)
+            _state.value = err
+            return err
+        }
+        browserLoginServer.stop()
+        synchronized(cookieLock) { storedSpotifyCookies.clear(); storedSpotifyCookies.addAll(cookies) }
+        withContext(Dispatchers.IO) { cookieVault.mergeAndSaveSpotifyCookies(cookies) }
+        val active = activeSpotify
+        return if (active != null) {
+            activatePassOnActiveSpotify(active, cookies, appliedDirectly = false); _state.value
+        } else {
+            signInSpotify(interactive = false)
+        }
     }
 
     override suspend fun reconnect(): DesktopAuthState = when (settingsStore.current().accountMode) {
@@ -251,7 +279,7 @@ class DesktopAuthSessionManager internal constructor(
     }
 
     override suspend fun signOut() {
-        passReceiver.cancel()
+        passReceiver.cancel(); browserLoginServer.stop()
         cancelWatchers(cancelHandoff = true, cancelSignIn = true)
         sessionLock.withLock {
             synchronized(cookieLock) { storedSpotifyCookies.clear() }
@@ -268,15 +296,12 @@ class DesktopAuthSessionManager internal constructor(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        passReceiver.close()
+        passReceiver.close(); browserLoginServer.close()
         cancelWatchers(cancelHandoff = true, cancelSignIn = true)
         listenSyncBridge.close()
-        activeSpotify?.close()
-        activeSpotify = null
-        activeYtm?.close()
-        activeYtm = null
-        activeBrowser?.close()
-        activeBrowser = null
+        activeSpotify?.close(); activeSpotify = null
+        activeYtm?.close(); activeYtm = null
+        activeBrowser?.close(); activeBrowser = null
         sessionJob.cancel()
     }
 
@@ -452,13 +477,8 @@ class DesktopAuthSessionManager internal constructor(
         )
     }
 
-    private fun publishAwaitingLogin(
-        mode: DesktopAccountMode,
-        browserName: String,
-        loginUrl: String,
-    ): DesktopAuthState.AwaitingLogin = DesktopAuthState.AwaitingLogin(mode, browserName, loginUrl).also {
-        _state.value = it
-    }
+    private fun publishAwaitingLogin(mode: DesktopAccountMode, browserName: String, loginUrl: String): DesktopAuthState.AwaitingLogin =
+        DesktopAuthState.AwaitingLogin(mode, browserName, loginUrl).also { _state.value = it }
 
     private suspend fun publishConnectedState(
         mode: DesktopAccountMode,
@@ -467,11 +487,8 @@ class DesktopAuthSessionManager internal constructor(
         ytm: YtmAccount?,
     ): DesktopAuthState.Connected {
         settingsStore.update { it.copy(accountMode = mode) }
-        _spotifyApi.value = spotify
-        _ytmAccount.value = ytm
-        _accountMode.value = mode
-        stateBeforePassQr = null
-        _state.value = connected
+        _spotifyApi.value = spotify; _ytmAccount.value = ytm; _accountMode.value = mode
+        stateBeforePassQr = null; _state.value = connected
         return connected
     }
 
@@ -497,12 +514,7 @@ class DesktopAuthSessionManager internal constructor(
 
     private fun handlePassCookiesReceived(cookies: List<PassCookie>, appliedDirectly: Boolean) {
         if (cookies.isEmpty()) return
-        if (!appliedDirectly) {
-            synchronized(cookieLock) {
-                storedSpotifyCookies.clear()
-                storedSpotifyCookies.addAll(cookies)
-            }
-        }
+        if (!appliedDirectly) synchronized(cookieLock) { storedSpotifyCookies.clear(); storedSpotifyCookies.addAll(cookies) }
         sessionScope.launch {
             withContext(Dispatchers.IO) { cookieVault.mergeAndSaveSpotifyCookies(cookies) }
             val active = activeSpotify
@@ -513,8 +525,7 @@ class DesktopAuthSessionManager internal constructor(
             } else {
                 logger.info(TAG, "Stored ${cookies.size} Spotify Pass cookie(s); they will apply when Spotify connects")
                 if (_state.value is DesktopAuthState.AwaitingPassQr) {
-                    _state.value = stateBeforePassQr ?: DesktopAuthState.SignedOut
-                    stateBeforePassQr = null
+                    _state.value = stateBeforePassQr ?: DesktopAuthState.SignedOut; stateBeforePassQr = null
                 }
             }
         }
@@ -559,14 +570,10 @@ class DesktopAuthSessionManager internal constructor(
     private suspend fun teardownActiveSessionLocked(reason: String, cancelHandoff: Boolean = true) {
         cancelWatchers(cancelHandoff = cancelHandoff)
         listenSyncBridge.unbind(reason)
-        _spotifyApi.value = null
-        _ytmAccount.value = null
-        activeSpotify?.close()
-        activeSpotify = null
-        activeYtm?.close()
-        activeYtm = null
-        val browser = activeBrowser
-        activeBrowser = null
+        _spotifyApi.value = null; _ytmAccount.value = null
+        activeSpotify?.close(); activeSpotify = null
+        activeYtm?.close(); activeYtm = null
+        val browser = activeBrowser; activeBrowser = null
         browser?.stop()
     }
 

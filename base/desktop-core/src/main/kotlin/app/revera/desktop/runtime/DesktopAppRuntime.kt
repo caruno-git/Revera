@@ -206,11 +206,14 @@ class DesktopAppRuntime private constructor(
             val settingsStore = DesktopSettingsStoreImpl(paths = paths, logger = logger)
             settingsStoreRef = settingsStore
 
+            val localMusic = DesktopLocalMusicScannerImpl(paths = paths, logger = logger)
             val os = DesktopOsIntegrationImpl(
                 platform = platform,
                 paths = paths,
                 logger = logger,
                 enableMediaControls = settingsStore.current().enableOsMediaControls,
+                coverArtExtractor = { localMusic.readCoverArt(it) },
+                httpClient = httpClient,
             )
 
             var authRef: DesktopAuthSessionManager? = null
@@ -266,7 +269,6 @@ class DesktopAppRuntime private constructor(
             )
             authRef = auth
 
-            val localMusic = DesktopLocalMusicScannerImpl(paths = paths, logger = logger)
             val lyricsResolver = DesktopLyricsResolverImpl(
                 paths = paths,
                 settingsStore = settingsStore,

@@ -400,7 +400,7 @@ class DesktopBrowserLauncher(
                 "OptimizationHintsFetching,MediaRouter,DialMediaRouteProvider,Translate," +
                 "InterestFeedContentSuggestions,CalculateNativeWinOcclusion," +
                 "HeavyAdIntervention,AutofillServerCommunication," +
-                "CertificateTransparencyComponentUpdater"
+                "CertificateTransparencyComponentUpdater,HardwareMediaKeyHandling"
         internal val TRANSIENT_PROFILE_CACHE_DIRS = listOf(
             "Crashpad",
             "BrowserMetrics",

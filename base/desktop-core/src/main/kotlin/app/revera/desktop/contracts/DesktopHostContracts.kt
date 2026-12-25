@@ -93,6 +93,14 @@ interface DesktopAuthSession : Closeable {
 
     suspend fun cancelPassQrReceive()
 
+    fun openSystemBrowserSpotifyLogin(): Boolean = false
+
+    suspend fun startBrowserSessionHelper(): String = ""
+
+    suspend fun stopBrowserSessionHelper() {}
+
+    suspend fun importSpotifySessionCookies(rawInput: String): DesktopAuthState = state.value
+
     suspend fun reconnect(): DesktopAuthState
 
     suspend fun signOut()

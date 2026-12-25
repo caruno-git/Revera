@@ -59,6 +59,7 @@ internal object DesktopPlaybackAdapters {
 
     fun toOsMediaMetadata(state: DesktopPlaybackState, usingRemoteSpotify: Boolean): DesktopMediaMetadata? {
         val track = state.currentTrack ?: return null
+        val isSpotify = usingRemoteSpotify || track.source == DesktopTrackSource.SPOTIFY_WEB
         return DesktopMediaMetadata(
             trackId = track.id,
             title = track.title,
@@ -69,8 +70,8 @@ internal object DesktopPlaybackAdapters {
             durationMs = state.durationMs,
             positionMs = state.positionMs,
             isPlaying = state.isPlaying,
-            canNext = state.queue.size > 1 || usingRemoteSpotify,
-            canPrevious = state.queue.size > 1 || state.positionMs > 0L || usingRemoteSpotify,
+            canNext = state.queue.size > 1 || state.repeat != Repeat.OFF || isSpotify,
+            canPrevious = state.queue.size > 1 || state.positionMs > 0L || state.repeat != Repeat.OFF || isSpotify,
         )
     }
 

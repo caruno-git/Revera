@@ -494,17 +494,28 @@ class DesktopPlaybackControllerImpl(
     private fun observeOsCommands() {
         scope.launch {
             os.commands.collect { cmd ->
-                when (cmd) {
-                    DesktopMediaCommand.PLAY -> resume()
-                    DesktopMediaCommand.PAUSE, DesktopMediaCommand.STOP -> pause()
-                    DesktopMediaCommand.TOGGLE_PLAY_PAUSE -> togglePlayPause()
-                    DesktopMediaCommand.NEXT -> next()
-                    DesktopMediaCommand.PREVIOUS -> previous()
-                    DesktopMediaCommand.SHOW_WINDOW, DesktopMediaCommand.QUIT -> Unit
+                try {
+                    when (cmd) {
+                        DesktopMediaCommand.PLAY -> resume()
+                        DesktopMediaCommand.PAUSE, DesktopMediaCommand.STOP -> pause()
+                        DesktopMediaCommand.TOGGLE_PLAY_PAUSE -> togglePlayPause()
+                        DesktopMediaCommand.NEXT -> next()
+                        DesktopMediaCommand.PREVIOUS -> previous()
+                        DesktopMediaCommand.SHOW_WINDOW, DesktopMediaCommand.QUIT -> Unit
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logger.warn(TAG, "OS media command $cmd failed: ${e.message}", e)
                 }
             }
         }
-        scope.launch { os.seekCommands.collect { posMs -> seekTo(posMs) } }
+        scope.launch {
+            os.seekCommands.collect { posMs ->
+                try { seekTo(posMs) } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { logger.warn(TAG, "OS media seek failed: ${e.message}", e) }
+            }
+        }
     }
 
     private fun attachListenSyncHost() {
