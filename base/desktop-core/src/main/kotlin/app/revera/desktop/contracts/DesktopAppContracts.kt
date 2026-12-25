@@ -5,6 +5,7 @@ import app.myspoti.api.Device
 import app.myspoti.api.MediaKind
 import app.myspoti.api.Repeat
 import app.myspoti.api.Uri
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 data class DesktopPlaylistSummary(
@@ -32,6 +33,8 @@ data class DesktopHomeShelf(
     val id: String,
     val title: String,
     val items: List<DesktopMediaItem>,
+    val isShortcutGrid: Boolean = false,
+    val isSpeedDial: Boolean = false,
 )
 
 data class DesktopSearchSnapshot(
@@ -42,6 +45,8 @@ data class DesktopSearchSnapshot(
     val albums: List<DesktopMediaItem> = emptyList(),
     val artists: List<DesktopMediaItem> = emptyList(),
     val playlists: List<DesktopMediaItem> = emptyList(),
+    val shows: List<DesktopMediaItem> = emptyList(),
+    val episodes: List<DesktopAudioTrack> = emptyList(),
     val localTracks: List<DesktopLocalTrack> = emptyList(),
 )
 
@@ -52,14 +57,25 @@ data class DesktopContextPage(
     val subtitle: String? = null,
     val description: String? = null,
     val imageUrl: String? = null,
+    val headerImageUrl: String? = null,
     val tracks: List<DesktopAudioTrack> = emptyList(),
+    val trackUids: List<String?> = emptyList(),
     val relatedItems: List<DesktopMediaItem> = emptyList(),
+    val releases: List<DesktopMediaItem> = emptyList(),
+    val relatedArtists: List<DesktopMediaItem> = emptyList(),
+    val appearsOn: List<DesktopMediaItem> = emptyList(),
+    val monthlyListeners: Long? = null,
+    val followersCount: Long? = null,
+    val saved: Boolean = false,
+    val editable: Boolean = false,
     val loading: Boolean = false,
     val error: String? = null,
 )
 
 interface DesktopLibraryStore {
     val homeShelves: StateFlow<List<DesktopHomeShelf>>
+    val homeFeed: StateFlow<DesktopHomeFeedSnapshot>
+        get() = MutableStateFlow(DesktopHomeFeedSnapshot(shelves = homeShelves.value))
     val homeLoading: StateFlow<Boolean>
     val homeError: StateFlow<String?>
     val playlists: StateFlow<List<DesktopPlaylistSummary>>
@@ -70,8 +86,20 @@ interface DesktopLibraryStore {
     val libraryLoading: StateFlow<Boolean>
     val searchState: StateFlow<DesktopSearchSnapshot>
     val localLibrary: StateFlow<DesktopLocalLibrarySnapshot>
+    val categories: StateFlow<List<DesktopCategoryItem>>
+        get() = MutableStateFlow(emptyList())
+    val whatsNew: StateFlow<DesktopWhatsNewSnapshot>
+        get() = MutableStateFlow(DesktopWhatsNewSnapshot())
+    val recents: StateFlow<DesktopRecentsSnapshot>
+        get() = MutableStateFlow(DesktopRecentsSnapshot())
+    val friendActivity: StateFlow<List<DesktopFriendActivity>>
+        get() = MutableStateFlow(emptyList())
+    val recap: StateFlow<DesktopRecapSnapshot>
+        get() = MutableStateFlow(DesktopRecapSnapshot())
 
     suspend fun refreshHome(force: Boolean = false)
+
+    suspend fun selectHomeFacet(facet: String) = refreshHome(force = true)
 
     suspend fun refreshLibrary(force: Boolean = false)
 
@@ -90,6 +118,37 @@ interface DesktopLibraryStore {
     suspend fun addLocalFolder(path: String)
 
     suspend fun removeLocalFolder(path: String)
+
+    suspend fun refreshCategories() = Unit
+
+    suspend fun loadCategory(uri: Uri, title: String = "Category"): DesktopContextPage =
+        DesktopContextPage(uri = uri, kind = MediaKind.PLAYLIST, title = title)
+
+    suspend fun refreshWhatsNew(filter: DesktopWhatsNewFilter = DesktopWhatsNewFilter.ALL) = Unit
+
+    suspend fun refreshRecents() = Unit
+
+    suspend fun refreshFriendActivity() = Unit
+
+    suspend fun refreshRecap(range: DesktopRecapRange = DesktopRecapRange.SHORT_TERM) = Unit
+
+    suspend fun createPlaylist(name: String): Uri? = null
+
+    suspend fun renamePlaylist(uri: Uri, name: String) = Unit
+
+    suspend fun deletePlaylist(uri: Uri) = Unit
+
+    suspend fun addTrackToPlaylist(playlistUri: Uri, trackUri: Uri) = Unit
+
+    suspend fun removeTrackFromPlaylist(playlistUri: Uri, trackUid: String) = Unit
+
+    suspend fun toggleFollowContext(uri: Uri, kind: MediaKind): Boolean = false
+
+    suspend fun startRadioFrom(seedUri: Uri): DesktopContextPage? = null
+
+    suspend fun loadTrackCredits(trackUri: Uri): DesktopTrackCredits? = null
+
+    suspend fun recordLocalPlay(track: DesktopAudioTrack) = Unit
 }
 
 interface DesktopPlaybackController {
@@ -97,12 +156,22 @@ interface DesktopPlaybackController {
     val dsp: StateFlow<DesktopDspConfig>
     val lyrics: StateFlow<DesktopLyricsState>
     val devices: StateFlow<List<Device>>
+    val sleepTimerRemainingMs: StateFlow<Long?>
+        get() = MutableStateFlow(null)
+    val sleepTimerEndOfTrack: StateFlow<Boolean>
+        get() = MutableStateFlow(false)
+    val abLoop: StateFlow<DesktopAbLoopState>
+        get() = MutableStateFlow(DesktopAbLoopState())
+    val jam: StateFlow<DesktopJamSnapshot>
+        get() = MutableStateFlow(DesktopJamSnapshot())
 
     suspend fun play(track: DesktopAudioTrack, contextTracks: List<DesktopAudioTrack> = emptyList())
 
     suspend fun playContext(uri: Uri, startTrackUri: Uri? = null)
 
     suspend fun playWithSource(track: DesktopAudioTrack, sourceExtensionId: String?)
+
+    suspend fun playRadioStation(station: DesktopRadioStation) = play(station.toAudioTrack())
 
     suspend fun togglePlayPause()
 
@@ -141,6 +210,26 @@ interface DesktopPlaybackController {
     suspend fun updateDsp(transform: (DesktopDspConfig) -> DesktopDspConfig)
 
     suspend fun refreshLyrics(preferredProvider: String? = null, force: Boolean = false)
+
+    suspend fun setSleepTimerMinutes(minutes: Int?) = Unit
+
+    suspend fun setSleepTimerEndOfTrack(enabled: Boolean) = Unit
+
+    fun setAbLoopPointA() = Unit
+
+    fun setAbLoopPointB() = Unit
+
+    fun clearAbLoop() = Unit
+
+    suspend fun refreshJam() = Unit
+
+    suspend fun startJam() = Unit
+
+    suspend fun joinJam(token: String) = Unit
+
+    suspend fun leaveJam() = Unit
+
+    suspend fun endJam() = Unit
 }
 
 data class DesktopAppServices(
@@ -155,4 +244,5 @@ data class DesktopAppServices(
     val os: DesktopOsIntegration,
     val logger: DesktopLogger,
     val autoEqCatalog: suspend () -> List<DesktopAutoEqProfile>,
+    val radio: DesktopRadioService,
 )

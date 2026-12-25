@@ -6,6 +6,7 @@ import app.revera.desktop.audio.AutoEqCatalogLoader
 import app.revera.desktop.audio.DesktopAudioEngineImpl
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAppServices
+import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.downloads.DesktopDownloadManagerImpl
 import app.revera.desktop.extensions.DesktopExtensionHostImpl
@@ -16,6 +17,7 @@ import app.revera.desktop.os.DesktopAppLog
 import app.revera.desktop.os.DesktopOsIntegrationImpl
 import app.revera.desktop.os.DesktopPlatformPaths
 import app.revera.desktop.os.DesktopSettingsStoreImpl
+import app.revera.desktop.radio.DesktopRadioServiceImpl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +60,28 @@ class DesktopAppRuntime private constructor(
                     }
                     services.library.refreshHome(force = false)
                     services.library.refreshLibrary(force = false)
+                    if (currentSettings.accountMode != DesktopAccountMode.NONE &&
+                        services.auth.state.value is DesktopAuthState.Connected
+                    ) {
+                        scope.launch {
+                            try {
+                                services.library.refreshWhatsNew()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                services.logger.debug(TAG, "Background What's New refresh failed: ${e.message}")
+                            }
+                        }
+                        scope.launch {
+                            try {
+                                services.library.refreshCategories()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                services.logger.debug(TAG, "Background categories refresh failed: ${e.message}")
+                            }
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -210,6 +234,12 @@ class DesktopAppRuntime private constructor(
             )
             playbackRef = playbackController
 
+            val radioService = DesktopRadioServiceImpl(
+                paths = paths,
+                httpClient = httpClient,
+                logger = logger,
+            )
+
             val services = DesktopAppServices(
                 settings = settingsStore,
                 auth = auth,
@@ -222,6 +252,7 @@ class DesktopAppRuntime private constructor(
                 os = os,
                 logger = logger,
                 autoEqCatalog = { AutoEqCatalogLoader.loadCatalog() },
+                radio = radioService,
             )
             return DesktopAppRuntime(services, scope, audioEngine, playbackController)
         }

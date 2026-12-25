@@ -13,6 +13,13 @@ enum class DesktopThemeMode {
 }
 
 @Serializable
+enum class DesktopFontChoice {
+    MANROPE,
+    INTER,
+    SYSTEM,
+}
+
+@Serializable
 enum class DesktopAccountMode {
     NONE,
     SPOTIFY,
@@ -116,6 +123,15 @@ data class DesktopSettings(
     val recentSearches: List<String> = emptyList(),
     val sidebarCollapsed: Boolean = false,
     val onboardingCompleted: Boolean = false,
+    val fontChoice: DesktopFontChoice = DesktopFontChoice.MANROPE,
+    val wallpaperPath: String? = null,
+    val wallpaperDimPercent: Int = 72,
+    val wallpaperBlurDp: Int = 0,
+    val hidePodcasts: Boolean = false,
+    val hideAudiobooks: Boolean = false,
+    val hideDj: Boolean = false,
+    val sleepTimerFadeSeconds: Int = 8,
+    val hiddenTrackUris: Set<String> = emptySet(),
 )
 
 interface DesktopSettingsStore {

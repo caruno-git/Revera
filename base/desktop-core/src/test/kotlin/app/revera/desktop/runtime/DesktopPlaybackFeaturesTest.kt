@@ -1,0 +1,274 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+package app.revera.desktop.runtime
+
+import app.myspoti.api.JamMember
+import app.myspoti.api.JamSession
+import app.revera.desktop.contracts.DesktopAbLoopState
+import app.revera.desktop.contracts.DesktopAudioTrack
+import app.revera.desktop.contracts.DesktopPlaybackState
+import app.revera.desktop.contracts.DesktopRadioStation
+import app.revera.desktop.contracts.DesktopTrackSource
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class DesktopPlaybackFeaturesTest {
+
+    @Test
+    fun abLoopStateActiveFlagRequiresOrderedPoints() {
+        assertFalse(DesktopAbLoopState().active)
+        assertFalse(DesktopAbLoopState(pointAMs = 1_000L, pointBMs = null).active)
+        assertFalse(DesktopAbLoopState(pointAMs = null, pointBMs = 5_000L).active)
+        assertFalse(DesktopAbLoopState(pointAMs = 5_000L, pointBMs = 5_000L).active)
+        assertFalse(DesktopAbLoopState(pointAMs = 6_000L, pointBMs = 5_000L).active)
+        assertTrue(DesktopAbLoopState(pointAMs = 1_000L, pointBMs = 5_000L).active)
+    }
+
+    @Test
+    fun abLoopControllerCapturesBoundsEnforcesMinSpanDebouncesAndClearsOnTrackChange() {
+        var nowMs = 1_000L
+        val controller = DesktopAbLoopController(clockMs = { nowMs })
+        val trackA = "spotify:track:alpha"
+        val trackB = "spotify:track:beta"
+
+        // Setting B with no A and position <= 500ms is rejected.
+        controller.setPointB(trackA, 500L)
+        assertFalse(controller.state.value.active)
+        assertNull(controller.state.value.pointBMs)
+
+        // Setting B with no A and position > 500ms defaults A to 0ms.
+        controller.setPointB(trackA, 4_000L)
+        assertEquals(DesktopAbLoopState(pointAMs = 0L, pointBMs = 4_000L), controller.state.value)
+        assertTrue(controller.state.value.active)
+
+        // Moving A closer than 500ms to B drops B; setting valid B re-activates.
+        controller.setPointA(trackA, 3_800L)
+        assertEquals(DesktopAbLoopState(pointAMs = 3_800L, pointBMs = null), controller.state.value)
+        controller.setPointB(trackA, 4_300L) // exactly +500ms -> rejected
+        assertFalse(controller.state.value.active)
+        controller.setPointB(trackA, 8_000L)
+        assertEquals(DesktopAbLoopState(pointAMs = 3_800L, pointBMs = 8_000L), controller.state.value)
+
+        // Does not seek before B or while paused.
+        assertNull(controller.onPlaybackObserved(trackA, positionMs = 7_999L, isPlaying = true))
+        assertNull(controller.onPlaybackObserved(trackA, positionMs = 8_100L, isPlaying = false))
+
+        // Reaching B while playing returns A, then debounces for 400ms.
+        assertEquals(3_800L, controller.onPlaybackObserved(trackA, positionMs = 8_000L, isPlaying = true))
+        nowMs += 200L
+        assertNull(controller.onPlaybackObserved(trackA, positionMs = 8_050L, isPlaying = true))
+        nowMs += 200L
+        assertEquals(3_800L, controller.onPlaybackObserved(trackA, positionMs = 8_050L, isPlaying = true))
+
+        // Changing track URI clears A-B loop automatically.
+        assertNull(controller.onPlaybackObserved(trackB, positionMs = 9_000L, isPlaying = true))
+        assertEquals(DesktopAbLoopState(), controller.state.value)
+
+        // Explicit clear resets bounds.
+        controller.setPointA(trackB, 2_000L)
+        controller.setPointB(trackB, 6_000L)
+        assertTrue(controller.state.value.active)
+        controller.clear()
+        assertEquals(DesktopAbLoopState(), controller.state.value)
+    }
+
+    @Test
+    fun sleepTimerCountsDownFadesVolumePausesAndRestoresOriginalVolume() = runTest {
+        var volume = 0.8f
+        var playing = true
+        var pauseCount = 0
+        val observedVolumes = ArrayList<Float>()
+
+        val timer = DesktopSleepTimerController(
+            scope = this,
+            fadeSecondsProvider = { 4 },
+            currentVolumeProvider = { volume },
+            isPlayingProvider = { playing },
+            setVolumeAction = { level ->
+                observedVolumes += level
+                volume = level
+            },
+            pauseAction = {
+                pauseCount++
+                playing = false
+            },
+        )
+
+        timer.setDurationMs(6_000L)
+        assertEquals(6_000L, timer.remainingMs.value)
+
+        // After 2.1s virtual time, 2 full 1s ticks elapsed (remaining = 4s) and fade just started.
+        delay(2_100L)
+        assertEquals(4_000L, timer.remainingMs.value)
+        assertEquals(0, pauseCount)
+
+        // Mid-fade volume is visibly attenuated below initial 0.8f.
+        delay(1_000L)
+        assertEquals(3_000L, timer.remainingMs.value)
+        assertTrue(volume < 0.7f, "Expected faded volume below 0.7f, got $volume")
+
+        // Let the countdown finish completely.
+        delay(3_500L)
+        assertNull(timer.remainingMs.value)
+        assertEquals(1, pauseCount)
+        assertFalse(playing)
+        assertEquals(0.8f, volume, 0.001f)
+        assertTrue(observedVolumes.any { it < 0.1f }, "Expected smooth fade close to 0 before pause")
+        timer.close()
+    }
+
+    @Test
+    fun sleepTimerCancelMidFadeRestoresVolumeWithoutPausing() = runTest {
+        var volume = 0.85f
+        var pauseCount = 0
+
+        val timer = DesktopSleepTimerController(
+            scope = this,
+            fadeSecondsProvider = { 4 },
+            currentVolumeProvider = { volume },
+            isPlayingProvider = { true },
+            setVolumeAction = { level -> volume = level },
+            pauseAction = { pauseCount++ },
+        )
+
+        timer.setDurationMs(5_000L)
+        delay(2_600L)
+        assertTrue(volume < 0.75f, "Expected volume fade in progress before cancellation, got $volume")
+
+        // Cancelling mid-fade clears remaining time, restores original volume, and does not pause.
+        timer.setMinutes(null)
+        assertNull(timer.remainingMs.value)
+        assertEquals(0.85f, volume, 0.001f)
+        assertEquals(0, pauseCount)
+
+        // Ensure no delayed pause fires later.
+        delay(5_000L)
+        assertEquals(0, pauseCount)
+        timer.close()
+    }
+
+    @Test
+    fun sleepTimerEndOfTrackPausesOnTrackChangeAndResetsFlag() = runTest {
+        val timer = DesktopSleepTimerController(
+            scope = this,
+            fadeSecondsProvider = { 0 },
+            currentVolumeProvider = { 0.8f },
+            isPlayingProvider = { true },
+            setVolumeAction = {},
+            pauseAction = {},
+        )
+        val firstTrack = sampleTrack("1", "spotify:track:first")
+        val secondTrack = sampleTrack("2", "spotify:track:second")
+        val thirdTrack = sampleTrack("3", "spotify:track:third")
+
+        timer.setMinutes(10)
+        assertEquals(600_000L, timer.remainingMs.value)
+
+        // Arming end-of-track clears any active minute countdown.
+        timer.setEndOfTrack(enabled = true, currentTrackUri = firstTrack.uri)
+        assertNull(timer.remainingMs.value)
+        assertTrue(timer.endOfTrack.value)
+
+        // Staying on the same track does not trigger pause.
+        assertFalse(timer.onPlaybackObserved(DesktopPlaybackState(currentTrack = firstTrack, isPlaying = true)))
+        assertTrue(timer.endOfTrack.value)
+
+        // Advancing to the next track triggers pause and resets end-of-track to false.
+        assertTrue(timer.onPlaybackObserved(DesktopPlaybackState(currentTrack = secondTrack, isPlaying = true)))
+        assertFalse(timer.endOfTrack.value)
+
+        // Subsequent track changes do not trigger again.
+        assertFalse(timer.onPlaybackObserved(DesktopPlaybackState(currentTrack = thirdTrack, isPlaying = true)))
+        timer.close()
+    }
+
+    @Test
+    fun localPlayTrackerRecordsOnceAtTenSecondsSkipsPausedTimeAndLiveRadio() {
+        var nowMs = 0L
+        val tracker = DesktopLocalPlayTracker(clockMs = { nowMs })
+        val trackA = sampleTrack("a", "spotify:track:a")
+        val trackB = sampleTrack("b", "spotify:track:b")
+
+        assertNull(tracker.onExplicitPlayStarting(trackA))
+        assertNull(tracker.onPlaybackObserved(DesktopPlaybackState(currentTrack = trackA, isPlaying = true, positionMs = 0L)))
+
+        // Play 6s, then pause for 60s (paused time must not count).
+        nowMs += 6_000L
+        assertNull(tracker.onPlaybackObserved(DesktopPlaybackState(currentTrack = trackA, isPlaying = false, positionMs = 6_000L)))
+        nowMs += 60_000L
+        assertNull(tracker.onPlaybackObserved(DesktopPlaybackState(currentTrack = trackA, isPlaying = true, positionMs = 6_000L)))
+
+        // Play 3s more (total 9s < 10s) -> still not recorded.
+        nowMs += 3_000L
+        assertNull(tracker.onPlaybackObserved(DesktopPlaybackState(currentTrack = trackA, isPlaying = true, positionMs = 9_000L)))
+
+        // Play +1s (total 10s) -> recorded once.
+        nowMs += 1_000L
+        assertEquals(trackA, tracker.onPlaybackObserved(DesktopPlaybackState(currentTrack = trackA, isPlaying = true, positionMs = 10_000L)))
+
+        // Additional playback on same instance does not double-record.
+        nowMs += 15_000L
+        assertNull(tracker.onPlaybackObserved(DesktopPlaybackState(currentTrack = trackA, isPlaying = true, positionMs = 25_000L)))
+
+        // Explicit start of trackB without intermediate ticks still flushes on next track start after >= 10s.
+        assertNull(tracker.onExplicitPlayStarting(trackB))
+        nowMs += 12_000L
+        val liveTrack = DesktopRadioStation(
+            uuid = "radio-1",
+            name = "Live Jazz",
+            streamUrl = "https://radio.example/jazz.mp3",
+        ).toAudioTrack()
+        assertEquals(trackB, tracker.onExplicitPlayStarting(liveTrack))
+
+        // Live radio track is never recorded even after 30s.
+        nowMs += 30_000L
+        assertNull(tracker.onPlaybackObserved(DesktopPlaybackState(currentTrack = liveTrack, isPlaying = true)))
+        assertNull(tracker.onExplicitPlayStarting(trackA))
+    }
+
+    @Test
+    fun jamMappersMapSessionMembersAndExtractInviteTokens() {
+        val session = JamSession(
+            id = "jam-42",
+            joinToken = "tok-xyz",
+            inviteLink = null,
+            members = listOf(
+                JamMember("spotify:user:host", "Alice", "https://img/alice.jpg", host = true),
+                JamMember("spotify:user:guest", "Bob", null, host = false),
+            ),
+            isHost = true,
+            queueOnly = false,
+        )
+        val snapshot = mapJamSession(
+            session = session,
+            available = true,
+            inviteUrl = "https://open.spotify.com/socialsession/tok-xyz",
+        )
+        assertTrue(snapshot.available)
+        assertTrue(snapshot.active)
+        assertEquals("jam-42", snapshot.sessionId)
+        assertEquals("https://open.spotify.com/socialsession/tok-xyz", snapshot.inviteUrl)
+        assertTrue(snapshot.isHost)
+        assertEquals(2, snapshot.members.size)
+        assertTrue(snapshot.members[0].isHost)
+        assertFalse(snapshot.members[1].isHost)
+
+        assertEquals("tok-xyz", extractJamJoinToken("tok-xyz"))
+        assertEquals("tok-xyz", extractJamJoinToken("spotify:socialsession:tok-xyz"))
+        assertEquals("tok-xyz", extractJamJoinToken("https://open.spotify.com/socialsession/tok-xyz?si=999"))
+        assertEquals("", extractJamJoinToken("   "))
+    }
+
+    private fun sampleTrack(id: String, uri: String): DesktopAudioTrack = DesktopAudioTrack(
+        id = id,
+        uri = uri,
+        title = "Track $id",
+        artist = "Artist $id",
+        durationMs = 180_000L,
+        source = DesktopTrackSource.LOCAL_FILE,
+    )
+}

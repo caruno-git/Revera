@@ -3,6 +3,7 @@ package app.revera.desktop.runtime
 
 import app.myspoti.api.Device
 import app.myspoti.api.NowPlaying
+import app.myspoti.api.Player
 import app.myspoti.api.Repeat
 import app.myspoti.api.Uri
 import app.myspoti.api.sync.ListenSyncHost
@@ -10,12 +11,13 @@ import app.myspoti.api.sync.LocalNow
 import app.myspoti.api.sync.SyncTrack
 import app.myspoti.extensions.TrackInfo
 import app.revera.desktop.audio.DesktopAudioEngineImpl
-import app.revera.desktop.contracts.DesktopAudioStats
+import app.revera.desktop.contracts.DesktopAbLoopState
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopAuthSession
 import app.revera.desktop.contracts.DesktopDownloadManager
 import app.revera.desktop.contracts.DesktopDspConfig
 import app.revera.desktop.contracts.DesktopExtensionHost
+import app.revera.desktop.contracts.DesktopJamSnapshot
 import app.revera.desktop.contracts.DesktopLibraryStore
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopLyricsResolver
@@ -24,6 +26,7 @@ import app.revera.desktop.contracts.DesktopMediaCommand
 import app.revera.desktop.contracts.DesktopOsIntegration
 import app.revera.desktop.contracts.DesktopPlaybackController
 import app.revera.desktop.contracts.DesktopPlaybackState
+import app.revera.desktop.contracts.DesktopRadioStation
 import app.revera.desktop.contracts.DesktopSettingsStore
 import app.revera.desktop.contracts.DesktopTrackSource
 import app.revera.desktop.host.DesktopAuthSessionManager
@@ -62,6 +65,23 @@ class DesktopPlaybackControllerImpl(
     private val _devices = MutableStateFlow<List<Device>>(emptyList())
     override val devices: StateFlow<List<Device>> = _devices.asStateFlow()
 
+    private val sleepTimer = DesktopSleepTimerController(
+        scope = scope,
+        fadeSecondsProvider = { settingsStore.current().sleepTimerFadeSeconds },
+        currentVolumeProvider = { _playback.value.volume },
+        isPlayingProvider = { _playback.value.isPlaying },
+        setVolumeAction = { level -> setVolume(level) },
+        pauseAction = { pause() },
+    )
+    private val abLoopController = DesktopAbLoopController()
+    private val jamCoordinator = DesktopJamCoordinator(auth = auth, logger = logger, scope = scope)
+    private val localPlayTracker = DesktopLocalPlayTracker()
+
+    override val sleepTimerRemainingMs: StateFlow<Long?> = sleepTimer.remainingMs
+    override val sleepTimerEndOfTrack: StateFlow<Boolean> = sleepTimer.endOfTrack
+    override val abLoop: StateFlow<DesktopAbLoopState> = abLoopController.state
+    override val jam: StateFlow<DesktopJamSnapshot> = jamCoordinator.jam
+
     private val usingRemoteSpotify = AtomicBoolean(false)
     private val routingToExtension = AtomicBoolean(false)
     private var lyricsJob: Job? = null
@@ -72,167 +92,94 @@ class DesktopPlaybackControllerImpl(
         observeAudioEngine()
         observeRemoteSpotify()
         observeOsCommands()
+        jamCoordinator.startObserving()
     }
 
     override suspend fun play(track: DesktopAudioTrack, contextTracks: List<DesktopAudioTrack>) {
         val enriched = enrichTrackWithDownload(track)
+        localPlayTracker.onExplicitPlayStarting(enriched)?.let(::recordLocalPlayAsync)
+        if (_playback.value.currentTrack?.uri != enriched.uri) abLoopController.clear()
         val hasLocalOrStream = !enriched.localPath.isNullOrBlank() ||
             !enriched.streamUrl.isNullOrBlank() ||
             !enriched.dashManifest.isNullOrBlank()
-        val hasAudioExtensions = extensions.audioSourceIds().isNotEmpty()
-        val spotify = auth.spotifyApi.value
-
-        if (!hasLocalOrStream && !hasAudioExtensions && spotify != null && spotify.ready.value &&
-            enriched.uri.startsWith("spotify:")
-        ) {
-            usingRemoteSpotify.set(true)
-            audioEngine.pause()
-            try {
-                spotify.player.play(enriched.uri, trackUri = enriched.uri)
-                return
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.warn(TAG, "Spotify CDP playback failed, falling back: ${e.message}", e)
-                usingRemoteSpotify.set(false)
-            }
-        }
+        if (!hasLocalOrStream && tryPlayRemoteSpotify(enriched.uri, enriched.uri, "Spotify CDP playback")) return
 
         usingRemoteSpotify.set(false)
-        val queueList = if (contextTracks.isNotEmpty()) {
-            contextTracks.map(::enrichTrackWithDownload)
-        } else {
-            listOf(enriched)
-        }
-        val startIndex = queueList.indexOfFirst { it.uri == enriched.uri && it.id == enriched.id }
-            .takeIf { it >= 0 } ?: 0
+        val queueList = if (contextTracks.isNotEmpty()) contextTracks.map(::enrichTrackWithDownload) else listOf(enriched)
+        val startIndex = queueList.indexOfFirst { it.uri == enriched.uri && it.id == enriched.id }.takeIf { it >= 0 } ?: 0
         audioEngine.setQueue(queueList, startIndex = startIndex, play = true)
     }
 
     override suspend fun playContext(uri: Uri, startTrackUri: Uri?) {
-        val spotify = auth.spotifyApi.value
-        if (extensions.audioSourceIds().isEmpty() && spotify != null && spotify.ready.value &&
-            uri.startsWith("spotify:")
-        ) {
-            usingRemoteSpotify.set(true)
-            audioEngine.pause()
-            try {
-                spotify.player.play(uri, trackUri = startTrackUri)
-                return
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.warn(TAG, "Spotify context play failed, loading track list: ${e.message}", e)
-                usingRemoteSpotify.set(false)
-            }
-        }
-
+        if (tryPlayRemoteSpotify(uri, startTrackUri, "Spotify context play")) return
         val context = library.loadContext(uri)
         if (context.tracks.isEmpty()) return
-        val startIdx = startTrackUri?.let { target ->
-            context.tracks.indexOfFirst { it.uri == target }
-        }?.takeIf { it >= 0 } ?: 0
+        val startIdx = startTrackUri?.let { target -> context.tracks.indexOfFirst { it.uri == target } }?.takeIf { it >= 0 } ?: 0
         play(context.tracks[startIdx], context.tracks)
     }
 
     override suspend fun playWithSource(track: DesktopAudioTrack, sourceExtensionId: String?) {
         settingsStore.update { current ->
-            val updated = if (sourceExtensionId.isNullOrBlank()) {
-                current.perTrackSourceOverrides - track.id
-            } else {
-                current.perTrackSourceOverrides + (track.id to sourceExtensionId)
-            }
+            val updated = if (sourceExtensionId.isNullOrBlank()) current.perTrackSourceOverrides - track.id
+            else current.perTrackSourceOverrides + (track.id to sourceExtensionId)
             current.copy(perTrackSourceOverrides = updated)
         }
-        val overridden = track.copy(
-            sourceExtensionId = sourceExtensionId,
-            streamUrl = null,
-            dashManifest = null,
-        )
+        val overridden = track.copy(sourceExtensionId = sourceExtensionId, streamUrl = null, dashManifest = null)
+        localPlayTracker.onExplicitPlayStarting(overridden)?.let(::recordLocalPlayAsync)
+        if (_playback.value.currentTrack?.uri != overridden.uri) abLoopController.clear()
         usingRemoteSpotify.set(false)
         audioEngine.playTrack(overridden, positionMs = 0L)
     }
 
-    override suspend fun togglePlayPause() {
-        if (usingRemoteSpotify.get()) {
-            val sp = auth.spotifyApi.value
-            if (sp != null) {
-                if (_playback.value.isPlaying) sp.player.pause() else sp.player.resume()
-                return
-            }
-        }
-        audioEngine.togglePlayPause()
+    override suspend fun playRadioStation(station: DesktopRadioStation) {
+        if (usingRemoteSpotify.getAndSet(false)) mirrorToRemote { it.pause() }
+        clearLyricsToIdle()
+        abLoopController.clear()
+        val baseTrack = station.toAudioTrack()
+        val track = if (station.hls && baseTrack.mimeType.isNullOrBlank()) baseTrack.copy(mimeType = HLS_MIME_TYPE) else baseTrack
+        localPlayTracker.onExplicitPlayStarting(track)?.let(::recordLocalPlayAsync)
+        audioEngine.setQueue(listOf(track), startIndex = 0, play = true)
     }
 
-    override suspend fun pause() {
-        if (usingRemoteSpotify.get()) {
-            auth.spotifyApi.value?.player?.pause()
-            return
-        }
-        audioEngine.pause()
-    }
+    override suspend fun togglePlayPause() = routePlayer(
+        remote = { if (_playback.value.isPlaying) it.pause() else it.resume() },
+        local = { audioEngine.togglePlayPause() },
+    )
 
-    override suspend fun resume() {
-        if (usingRemoteSpotify.get()) {
-            auth.spotifyApi.value?.player?.resume()
-            return
-        }
-        audioEngine.resume()
-    }
+    override suspend fun pause() = routePlayer(remote = { it.pause() }, local = { audioEngine.pause() })
 
-    override suspend fun seekTo(positionMs: Long) {
-        if (usingRemoteSpotify.get()) {
-            auth.spotifyApi.value?.player?.seek(positionMs.coerceAtLeast(0L))
-            return
-        }
-        audioEngine.seekTo(positionMs)
-    }
+    override suspend fun resume() = routePlayer(remote = { it.resume() }, local = { audioEngine.resume() })
 
-    override suspend fun next() {
-        if (usingRemoteSpotify.get()) {
-            auth.spotifyApi.value?.player?.next()
-            return
-        }
-        audioEngine.next()
-    }
+    override suspend fun seekTo(positionMs: Long) = routePlayer(
+        remote = { it.seek(positionMs.coerceAtLeast(0L)) },
+        local = { audioEngine.seekTo(positionMs) },
+    )
 
-    override suspend fun previous() {
-        if (usingRemoteSpotify.get()) {
-            auth.spotifyApi.value?.player?.previous()
-            return
-        }
-        audioEngine.previous()
-    }
+    override suspend fun next() = routePlayer(remote = { it.next() }, local = { audioEngine.next() })
+
+    override suspend fun previous() = routePlayer(remote = { it.previous() }, local = { audioEngine.previous() })
 
     override suspend fun setVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
-        if (usingRemoteSpotify.get()) {
-            runCatching { auth.spotifyApi.value?.player?.setVolume(clamped.toDouble()) }
-        }
+        if (usingRemoteSpotify.get()) mirrorToRemote { it.setVolume(clamped.toDouble()) }
         audioEngine.setVolume(clamped)
     }
 
     override suspend fun setMuted(muted: Boolean) {
         if (usingRemoteSpotify.get()) {
-            runCatching {
-                val target = if (muted) 0.0 else _playback.value.volume.toDouble()
-                auth.spotifyApi.value?.player?.setVolume(target)
-            }
+            val target = if (muted) 0.0 else _playback.value.volume.toDouble()
+            mirrorToRemote { it.setVolume(target) }
         }
         audioEngine.setMuted(muted)
     }
 
     override suspend fun setShuffle(enabled: Boolean) {
-        if (usingRemoteSpotify.get()) {
-            runCatching { auth.spotifyApi.value?.player?.setShuffle(enabled) }
-        }
+        if (usingRemoteSpotify.get()) mirrorToRemote { it.setShuffle(enabled) }
         audioEngine.setShuffle(enabled)
     }
 
     override suspend fun setRepeat(mode: Repeat) {
-        if (usingRemoteSpotify.get()) {
-            runCatching { auth.spotifyApi.value?.player?.setRepeat(mode) }
-        }
+        if (usingRemoteSpotify.get()) mirrorToRemote { it.setRepeat(mode) }
         audioEngine.setRepeat(mode)
     }
 
@@ -249,21 +196,13 @@ class DesktopPlaybackControllerImpl(
         audioEngine.enqueue(listOf(enriched), playNext = playNext)
     }
 
-    override suspend fun skipToQueueIndex(index: Int) {
-        if (!usingRemoteSpotify.get()) audioEngine.skipToIndex(index)
-    }
-
-    override suspend fun moveQueueItem(fromIndex: Int, toIndex: Int) {
-        if (!usingRemoteSpotify.get()) audioEngine.moveInQueue(fromIndex, toIndex)
-    }
-
-    override suspend fun removeQueueItem(index: Int) {
-        if (!usingRemoteSpotify.get()) audioEngine.removeFromQueue(index)
-    }
+    override suspend fun skipToQueueIndex(index: Int) { if (!usingRemoteSpotify.get()) audioEngine.skipToIndex(index) }
+    override suspend fun moveQueueItem(fromIndex: Int, toIndex: Int) { if (!usingRemoteSpotify.get()) audioEngine.moveInQueue(fromIndex, toIndex) }
+    override suspend fun removeQueueItem(index: Int) { if (!usingRemoteSpotify.get()) audioEngine.removeFromQueue(index) }
 
     override suspend fun clearQueue() {
         if (usingRemoteSpotify.get()) {
-            runCatching { auth.spotifyApi.value?.player?.clearQueue() }
+            mirrorToRemote { it.clearQueue() }
             return
         }
         audioEngine.clearQueue()
@@ -271,35 +210,54 @@ class DesktopPlaybackControllerImpl(
 
     override suspend fun refreshDevices() {
         val sp = auth.spotifyApi.value ?: return
-        runCatching {
+        try {
             sp.devices.refresh()
             _devices.value = sp.devices.devices.value
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.debug(TAG, "Device refresh failed: ${e.message}")
         }
     }
 
     override suspend fun transferToDevice(deviceId: String) {
         val sp = auth.spotifyApi.value ?: return
-        runCatching {
+        try {
             sp.devices.transfer(deviceId, play = true)
             _devices.value = sp.devices.devices.value
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.debug(TAG, "Device transfer failed: ${e.message}")
         }
     }
 
     override suspend fun updateDsp(transform: (DesktopDspConfig) -> DesktopDspConfig) {
         val next = transform(audioEngine.dspConfig.value)
         audioEngine.updateDsp(next)
-        settingsStore.update { current ->
-            current.copy(dsp = DesktopPlaybackAdapters.toPersistedSettings(next, current.dsp))
-        }
+        settingsStore.update { it.copy(dsp = DesktopPlaybackAdapters.toPersistedSettings(next, it.dsp)) }
     }
 
     override suspend fun refreshLyrics(preferredProvider: String?, force: Boolean) {
-        val track = _playback.value.currentTrack ?: run {
-            _lyrics.value = DesktopLyricsState.Idle
+        val track = _playback.value.currentTrack
+        if (track == null || track.isLive || track.source == DesktopTrackSource.LIVE_RADIO) {
+            clearLyricsToIdle()
             return
         }
         loadLyricsFor(track, preferredProvider = preferredProvider, forceRefresh = force)
     }
+
+    override suspend fun setSleepTimerMinutes(minutes: Int?) = sleepTimer.setMinutes(minutes)
+    override suspend fun setSleepTimerEndOfTrack(enabled: Boolean) =
+        sleepTimer.setEndOfTrack(enabled, _playback.value.currentTrack?.uri)
+    override fun setAbLoopPointA() { abLoopController.setPointA(_playback.value.currentTrack?.uri, _playback.value.positionMs) }
+    override fun setAbLoopPointB() { abLoopController.setPointB(_playback.value.currentTrack?.uri, _playback.value.positionMs) }
+    override fun clearAbLoop() = abLoopController.clear()
+    override suspend fun refreshJam() = jamCoordinator.refreshJam()
+    override suspend fun startJam() = jamCoordinator.startJam()
+    override suspend fun joinJam(token: String) = jamCoordinator.joinJam(token)
+    override suspend fun leaveJam() = jamCoordinator.leaveJam()
+    override suspend fun endJam() = jamCoordinator.endJam()
 
     suspend fun resolveStreamForEngine(track: DesktopAudioTrack, ahead: Boolean): DesktopAudioTrack {
         val downloaded = enrichTrackWithDownload(track)
@@ -345,7 +303,56 @@ class DesktopPlaybackControllerImpl(
 
     override fun close() {
         lyricsJob?.cancel()
+        sleepTimer.close()
+        jamCoordinator.close()
         (auth as? DesktopAuthSessionManager)?.listenSyncBridge?.detachHost()
+    }
+
+    private suspend fun tryPlayRemoteSpotify(contextUri: Uri, trackUri: Uri?, label: String): Boolean {
+        val spotify = auth.spotifyApi.value ?: return false
+        if (extensions.audioSourceIds().isNotEmpty() || !spotify.ready.value || !contextUri.startsWith("spotify:")) {
+            return false
+        }
+        usingRemoteSpotify.set(true)
+        audioEngine.pause()
+        return try {
+            spotify.player.play(contextUri, trackUri = trackUri)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn(TAG, "$label failed, falling back: ${e.message}", e)
+            usingRemoteSpotify.set(false)
+            false
+        }
+    }
+
+    private suspend fun routePlayer(remote: suspend (Player) -> Unit, local: suspend () -> Unit) {
+        if (usingRemoteSpotify.get()) {
+            val sp = auth.spotifyApi.value
+            if (sp != null) {
+                remote(sp.player)
+                return
+            }
+        }
+        local()
+    }
+
+    private suspend fun mirrorToRemote(action: suspend (Player) -> Unit) {
+        val player = auth.spotifyApi.value?.player ?: return
+        try {
+            action(player)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.debug(TAG, "Remote Spotify mirror command ignored: ${e.message}")
+        }
+    }
+
+    private fun clearLyricsToIdle() {
+        lyricsJob?.cancel()
+        lastLyricsTrackKey = null
+        _lyrics.value = DesktopLyricsState.Idle
     }
 
     private fun enrichTrackWithDownload(track: DesktopAudioTrack): DesktopAudioTrack {
@@ -359,10 +366,7 @@ class DesktopPlaybackControllerImpl(
         scope.launch {
             audioEngine.state.collect { localState ->
                 if (!usingRemoteSpotify.get()) {
-                    _playback.value = localState
-                    DesktopPlaybackAdapters.toOsMediaMetadata(localState, usingRemoteSpotify = false)
-                        ?.let(os::updateMediaState)
-                    maybeFetchLyrics(localState.currentTrack)
+                    publishPlaybackState(localState, usingRemote = false)
                     notifyListenSync(localState)
                 }
             }
@@ -380,44 +384,35 @@ class DesktopPlaybackControllerImpl(
                 launch {
                     api.player.state.collect { remote ->
                         if (!usingRemoteSpotify.get() || remote == null) return@collect
-                        val item = remote.item
-                        val track = item?.let { np ->
-                            DesktopAudioTrack(
-                                id = np.uri.substringAfterLast(':'),
-                                uri = np.uri,
-                                title = np.name,
-                                artist = np.artists.joinToString(", ") { it.name },
-                                artists = np.artists.map { it.name },
-                                album = np.album?.name.orEmpty(),
-                                durationMs = np.durationMs,
-                                coverUrl = np.imageUrl,
-                                source = DesktopTrackSource.SPOTIFY_WEB,
-                            )
-                        }
-                        val nextState = DesktopPlaybackState(
-                            currentTrack = track,
-                            isPlaying = !remote.isPaused,
-                            isBuffering = remote.isBuffering,
-                            positionMs = remote.positionAt(System.currentTimeMillis()),
-                            durationMs = item?.durationMs ?: 0L,
-                            volume = _playback.value.volume,
-                            muted = _playback.value.muted,
-                            shuffle = remote.shuffle,
-                            repeat = remote.repeat,
-                            stats = DesktopAudioStats(
-                                sourceLabel = "Spotify Web Player",
-                                codec = "Web Audio",
-                                decoderBackend = "Chromium CDP",
-                                outputDevice = "Browser Audio",
-                                dspBypassActive = true,
-                            ),
-                        )
-                        _playback.value = nextState
-                        DesktopPlaybackAdapters.toOsMediaMetadata(nextState, usingRemoteSpotify = true)
-                            ?.let(os::updateMediaState)
-                        maybeFetchLyrics(track)
+                        val nextState = mapRemoteSpotifyPlaybackState(remote, _playback.value.volume, _playback.value.muted)
+                        publishPlaybackState(nextState, usingRemote = true)
                     }
                 }
+            }
+        }
+    }
+
+    private suspend fun publishPlaybackState(state: DesktopPlaybackState, usingRemote: Boolean) {
+        _playback.value = state
+        DesktopPlaybackAdapters.toOsMediaMetadata(state, usingRemoteSpotify = usingRemote)?.let(os::updateMediaState)
+        maybeFetchLyrics(state.currentTrack)
+        localPlayTracker.onPlaybackObserved(state)?.let(::recordLocalPlayAsync)
+        if (sleepTimer.onPlaybackObserved(state)) {
+            pause()
+            return
+        }
+        val loopSeekMs = abLoopController.onPlaybackObserved(state.currentTrack?.uri, state.positionMs, state.isPlaying)
+        if (loopSeekMs != null) seekTo(loopSeekMs)
+    }
+
+    private fun recordLocalPlayAsync(track: DesktopAudioTrack) {
+        scope.launch {
+            try {
+                library.recordLocalPlay(track)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn(TAG, "Failed to record local play for '${track.title}': ${e.message}", e)
             }
         }
     }
@@ -427,14 +422,11 @@ class DesktopPlaybackControllerImpl(
             os.commands.collect { cmd ->
                 when (cmd) {
                     DesktopMediaCommand.PLAY -> resume()
-                    DesktopMediaCommand.PAUSE -> pause()
+                    DesktopMediaCommand.PAUSE, DesktopMediaCommand.STOP -> pause()
                     DesktopMediaCommand.TOGGLE_PLAY_PAUSE -> togglePlayPause()
                     DesktopMediaCommand.NEXT -> next()
                     DesktopMediaCommand.PREVIOUS -> previous()
-                    DesktopMediaCommand.STOP -> pause()
-                    DesktopMediaCommand.SHOW_WINDOW,
-                    DesktopMediaCommand.QUIT,
-                    -> Unit
+                    DesktopMediaCommand.SHOW_WINDOW, DesktopMediaCommand.QUIT -> Unit
                 }
             }
         }
@@ -453,23 +445,20 @@ class DesktopPlaybackControllerImpl(
                 return state.queue.drop(state.queueIndex + 1).map(DesktopPlaybackAdapters::toSyncTrack)
             }
 
-            override val localActive: Boolean
-                get() = !usingRemoteSpotify.get() && _playback.value.currentTrack != null
-            override val routing: Boolean
-                get() = routingToExtension.get()
-            override val enabled: Boolean
-                get() = settingsStore.current().listenSyncEnabled
-            override val dataSaver: Boolean
-                get() = settingsStore.current().dataSaverEnabled
-            override val engineIntended: Boolean
-                get() = usingRemoteSpotify.get()
-
+            override val localActive: Boolean get() = !usingRemoteSpotify.get() && _playback.value.currentTrack != null
+            override val routing: Boolean get() = routingToExtension.get()
+            override val enabled: Boolean get() = settingsStore.current().listenSyncEnabled
+            override val dataSaver: Boolean get() = settingsStore.current().dataSaverEnabled
+            override val engineIntended: Boolean get() = usingRemoteSpotify.get()
             override fun pause() { scope.launch { audioEngine.pause() } }
             override fun resume() { scope.launch { audioEngine.resume() } }
             override fun seekTo(ms: Long) { scope.launch { audioEngine.seekTo(ms) } }
             override fun next() { scope.launch { audioEngine.next() } }
             override fun previous() { scope.launch { audioEngine.previous() } }
             override fun stop() { scope.launch { audioEngine.pause() } }
+            override fun playHereAgain() { scope.launch { audioEngine.resume() } }
+            override fun syncRunning(on: Boolean) { logger.debug(TAG, "Listen sync active=$on") }
+            override fun log(line: String) { logger.debug(TAG, "ListenSync: $line") }
             override fun playRemotePick(item: NowPlaying, contextUri: Uri?, positionMs: Long) {
                 scope.launch {
                     val track = DesktopAudioTrack(
@@ -486,9 +475,6 @@ class DesktopPlaybackControllerImpl(
                     if (positionMs > 0L) seekTo(positionMs)
                 }
             }
-            override fun playHereAgain() { scope.launch { audioEngine.resume() } }
-            override fun syncRunning(on: Boolean) { logger.debug(TAG, "Listen sync active=$on") }
-            override fun log(line: String) { logger.debug(TAG, "ListenSync: $line") }
         }
         manager.listenSyncBridge.attachHost(host)
     }
@@ -500,9 +486,8 @@ class DesktopPlaybackControllerImpl(
     }
 
     private fun maybeFetchLyrics(track: DesktopAudioTrack?) {
-        if (track == null) {
-            lastLyricsTrackKey = null
-            _lyrics.value = DesktopLyricsState.Idle
+        if (track == null || track.isLive || track.source == DesktopTrackSource.LIVE_RADIO) {
+            clearLyricsToIdle()
             return
         }
         val key = "${track.id}:${track.title}:${track.artist}"
@@ -540,5 +525,6 @@ class DesktopPlaybackControllerImpl(
 
     companion object {
         private const val TAG = "DesktopPlayback"
+        private const val HLS_MIME_TYPE = "application/vnd.apple.mpegurl"
     }
 }
