@@ -3,36 +3,23 @@ package app.revera.desktop.ui.pages
 
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,22 +34,28 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.PointerIcon
-import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.myspoti.api.MediaKind
 import app.revera.desktop.contracts.DesktopAppServices
+import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopContextPage
 import app.revera.desktop.contracts.DesktopDownloadItem
+import app.revera.desktop.contracts.DesktopMediaItem
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
-import app.revera.desktop.ui.formatDurationMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+private val CONTEXT_SORT_OPTIONS = listOf(
+    DesktopTrackSortColumn.INDEX to "Default",
+    DesktopTrackSortColumn.TITLE to "Title",
+    DesktopTrackSortColumn.ARTIST to "Artist",
+    DesktopTrackSortColumn.DURATION to "Duration",
+)
 
 @Composable
 fun DesktopContextDetailPage(
@@ -73,7 +66,6 @@ fun DesktopContextDetailPage(
 ) {
     val palette = LocalReveraPalette.current
     val scope = rememberCoroutineScope()
-
     val settings by services.settings.settings.collectAsState()
     val playlists by services.library.playlists.collectAsState()
     val playback by services.playback.playback.collectAsState()
@@ -88,6 +80,7 @@ fun DesktopContextDetailPage(
     var filterQuery by remember(route.uri) { mutableStateOf("") }
     var sortState by remember(route.uri) { mutableStateOf(DesktopTrackSortState()) }
     var descriptionExpanded by remember(route.uri) { mutableStateOf(false) }
+    var savedOverride by remember(route.uri) { mutableStateOf<Boolean?>(null) }
 
     LaunchedEffect(route.uri, refreshNonce) {
         loading = true
@@ -96,6 +89,7 @@ fun DesktopContextDetailPage(
             val loaded = services.library.loadContext(route.uri)
             page = loaded
             loadError = loaded.error
+            savedOverride = null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -113,103 +107,90 @@ fun DesktopContextDetailPage(
     val likedOverrides = remember(route.uri) { mutableStateMapOf<String, Boolean>() }
     val downloadsByKey = remember(downloadItems) {
         buildMap<String, DesktopDownloadItem> {
-            for (item in downloadItems) {
-                put(item.trackId, item)
-                put(item.uri, item)
-            }
+            downloadItems.forEach { put(it.trackId, it); put(it.uri, it) }
         }
     }
     val audioSources = remember(extensions) {
-        services.extensions.audioSourceIds().map { id ->
-            val label = extensions.firstOrNull { it.id == id }?.name ?: id
-            id to label
-        }
+        services.extensions.audioSourceIds().map { id -> id to (extensions.firstOrNull { it.id == id }?.name ?: id) }
     }
 
     val rawTracks = currentPage?.tracks.orEmpty()
+    val uidByTrackUri = remember(currentPage?.tracks, currentPage?.trackUids) {
+        val tracksList = currentPage?.tracks.orEmpty()
+        val uidsList = currentPage?.trackUids.orEmpty()
+        buildMap<String, String> {
+            tracksList.forEachIndexed { idx, track ->
+                uidsList.getOrNull(idx)?.takeIf { it.isNotBlank() }?.let { uid -> put(track.uri, uid) }
+            }
+        }
+    }
     val trimmedFilter = filterQuery.trim()
     val displayedTracks = remember(rawTracks, trimmedFilter, sortState) {
-        val filtered = if (trimmedFilter.isBlank()) {
-            rawTracks
-        } else {
-            rawTracks.filter { tr ->
-                tr.title.contains(trimmedFilter, ignoreCase = true) ||
-                    tr.artist.contains(trimmedFilter, ignoreCase = true) ||
-                    tr.album.contains(trimmedFilter, ignoreCase = true)
-            }
+        val filtered = if (trimmedFilter.isBlank()) rawTracks else rawTracks.filter { tr ->
+            tr.title.contains(trimmedFilter, true) || tr.artist.contains(trimmedFilter, true) || tr.album.contains(trimmedFilter, true)
         }
         sortDesktopTracks(filtered, sortState)
     }
+    val isPlayingThisContext = remember(playback.currentTrack, playback.isPlaying, rawTracks) {
+        val cur = playback.currentTrack ?: return@remember false
+        playback.isPlaying && rawTracks.any { it.uri == cur.uri || (it.id.isNotBlank() && it.id == cur.id) }
+    }
+    val listState = rememberLazyListState()
 
-    val gridState = rememberLazyGridState()
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(palette.page),
-    ) {
+    Box(modifier = modifier.fillMaxSize().background(palette.pageFill)) {
         when {
-            loading && currentPage == null -> {
-                DesktopLoadingState(
-                    label = "Loading ${route.titleHint.ifBlank { mediaKindLabel(route.kind) }}...",
-                    detail = "Fetching track list and details",
-                )
-            }
+            loading && currentPage == null -> DesktopLoadingState(
+                label = "Loading ${route.titleHint.ifBlank { mediaKindLabel(route.kind) }}...",
+                detail = "Fetching track list and details",
+            )
 
-            loadError != null && (currentPage == null || (currentPage.tracks.isEmpty() && currentPage.relatedItems.isEmpty())) -> {
+            loadError != null && (currentPage == null || (currentPage.tracks.isEmpty() && currentPage.relatedItems.isEmpty() && currentPage.releases.isEmpty())) ->
                 DesktopErrorState(
                     title = "Could not load ${route.titleHint.ifBlank { mediaKindLabel(route.kind) }}",
                     message = loadError.orEmpty(),
                     onRetry = { refreshNonce += 1 },
                 )
-            }
 
             currentPage != null -> {
-                LazyVerticalGrid(
-                    state = gridState,
-                    columns = GridCells.Adaptive(172.dp),
-                    contentPadding = PaddingValues(start = 24.dp, end = 30.dp, top = 22.dp, bottom = 32.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                val isArtist = currentPage.kind == MediaKind.ARTIST
+                val hasNoContent = currentPage.tracks.isEmpty() && currentPage.releases.isEmpty() &&
+                    currentPage.relatedArtists.isEmpty() && currentPage.appearsOn.isEmpty() && currentPage.relatedItems.isEmpty()
+
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(bottom = 36.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    item(key = "ctx-hero", span = { GridItemSpan(maxLineSpan) }) {
-                        ContextHeroHeader(
+                    item(key = "ctx-hero") {
+                        DesktopContextHero(
                             page = currentPage,
                             services = services,
+                            isPlayingContext = isPlayingThisContext,
+                            shuffleActive = playback.shuffle,
+                            savedState = savedOverride ?: currentPage.saved,
                             isPinned = isPinned,
                             refreshing = loading,
                             descriptionExpanded = descriptionExpanded,
                             onToggleDescription = { descriptionExpanded = !descriptionExpanded },
                             onPlay = {
                                 scope.launch {
-                                    services.playback.setShuffle(false)
-                                    if (displayedTracks.isNotEmpty()) {
-                                        services.playback.play(displayedTracks.first(), displayedTracks)
+                                    if (isPlayingThisContext) {
+                                        services.playback.togglePlayPause()
+                                    } else if (displayedTracks.isNotEmpty()) {
+                                        val queue = if (playback.shuffle) displayedTracks.shuffled() else displayedTracks
+                                        services.playback.play(queue.first(), queue)
                                     } else {
                                         services.playback.playContext(currentPage.uri)
                                     }
                                 }
                             },
-                            onShuffle = {
+                            onToggleShuffle = { scope.launch { services.playback.setShuffle(!playback.shuffle) } },
+                            onToggleFollow = {
                                 scope.launch {
-                                    services.playback.setShuffle(true)
-                                    if (displayedTracks.isNotEmpty()) {
-                                        val shuffled = displayedTracks.shuffled()
-                                        services.playback.play(shuffled.first(), shuffled)
-                                    } else {
-                                        services.playback.playContext(currentPage.uri)
-                                    }
-                                }
-                            },
-                            onTogglePin = {
-                                scope.launch {
-                                    try {
-                                        services.library.togglePinPlaylist(currentPage.uri)
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        navigator.showStatus(e.message ?: "Failed to update pin")
+                                    runTrackAction(navigator, "Could not update library state") {
+                                        val nowSaved = services.library.toggleFollowContext(currentPage.uri, currentPage.kind)
+                                        savedOverride = nowSaved
+                                        navigator.showStatus(if (nowSaved) "Saved ${currentPage.title}" else "Removed ${currentPage.title}")
                                     }
                                 }
                             },
@@ -223,135 +204,180 @@ fun DesktopContextDetailPage(
                                         } catch (e: CancellationException) {
                                             throw e
                                         } catch (_: Exception) {
-                                            // Individual track errors surface in Downloads.
+                                            // Individual failures surface in Downloads.
                                         }
                                     }
-                                    navigator.showStatus("Queued $queued tracks for download")
+                                    navigator.showStatus("Queued $queued track(s) for download")
+                                }
+                            },
+                            onStartRadio = {
+                                scope.launch {
+                                    val radio = runTrackAction(navigator, "Could not start radio") {
+                                        services.library.startRadioFrom(currentPage.uri)
+                                    }
+                                    if (radio != null && radio.uri.isNotBlank()) {
+                                        navigator.navigate(DesktopRoute.ContextDetail(radio.uri, radio.kind, radio.title))
+                                    } else if (radio != null && radio.tracks.isNotEmpty()) {
+                                        services.playback.play(radio.tracks.first(), radio.tracks)
+                                    } else {
+                                        navigator.showStatus("Radio is unavailable for this item")
+                                    }
+                                }
+                            },
+                            onTogglePin = {
+                                scope.launch {
+                                    runTrackAction(navigator, "Failed to update pin") {
+                                        services.library.togglePinPlaylist(currentPage.uri)
+                                    }
+                                }
+                            },
+                            onRenamePlaylist = { nextName ->
+                                scope.launch {
+                                    runTrackAction(navigator, "Could not rename playlist") {
+                                        services.library.renamePlaylist(currentPage.uri, nextName)
+                                        navigator.showStatus("Renamed playlist to \"$nextName\"")
+                                        refreshNonce += 1
+                                    }
+                                }
+                            },
+                            onDeletePlaylist = {
+                                scope.launch {
+                                    runTrackAction(navigator, "Could not delete playlist") {
+                                        services.library.deletePlaylist(currentPage.uri)
+                                        navigator.showStatus("Deleted \"${currentPage.title}\"")
+                                        navigator.back()
+                                    }
                                 }
                             },
                             onRefresh = { refreshNonce += 1 },
                         )
                     }
 
-                    if (rawTracks.size > 10) {
-                        item(key = "ctx-filter", span = { GridItemSpan(maxLineSpan) }) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = if (trimmedFilter.isBlank()) {
-                                        "${rawTracks.size} tracks"
-                                    } else {
-                                        "Showing ${displayedTracks.size} of ${rawTracks.size} tracks"
-                                    },
-                                    color = palette.textSecondary,
-                                    fontSize = 13.sp,
-                                )
-                                DesktopSearchInput(
-                                    value = filterQuery,
-                                    onValueChange = { filterQuery = it },
-                                    placeholder = "Filter tracks...",
-                                    modifier = Modifier.width(260.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    if (displayedTracks.isNotEmpty()) {
-                        item(key = "ctx-table-header", span = { GridItemSpan(maxLineSpan) }) {
-                            Column {
-                                DesktopTrackTableHeader(
-                                    showAlbum = currentPage.kind != MediaKind.ALBUM,
-                                    sortState = sortState,
-                                    onSortColumn = { col -> sortState = sortState.toggle(col) },
-                                )
-                                HorizontalDivider(color = palette.border)
-                            }
-                        }
-                        itemsIndexed(
-                            items = displayedTracks,
-                            key = { idx, track -> "ctx-tr:${track.uri}:$idx" },
-                            span = { _, _ -> GridItemSpan(maxLineSpan) },
-                        ) { idx, track ->
-                            val isCurrent = playback.currentTrack?.let {
-                                it.uri == track.uri || (it.id.isNotBlank() && it.id == track.id)
-                            } == true
-                            DesktopTrackRow(
-                                index = idx + 1,
-                                track = track,
-                                services = services,
-                                navigator = navigator,
-                                isCurrentTrack = isCurrent,
-                                isPlaying = isCurrent && playback.isPlaying,
-                                isLiked = likedOverrides[track.uri] ?: (track.uri in likedBase),
-                                downloadItem = downloadsByKey[track.id] ?: downloadsByKey[track.uri],
-                                audioSources = audioSources,
-                                showAlbum = currentPage.kind != MediaKind.ALBUM,
-                                onPlay = {
-                                    scope.launch {
-                                        if (isCurrent) services.playback.togglePlayPause()
-                                        else services.playback.play(track, displayedTracks)
-                                    }
-                                },
-                                onToggleLike = {
-                                    scope.launch {
-                                        try {
-                                            likedOverrides[track.uri] = services.library.toggleLike(track)
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: Exception) {
-                                            navigator.showStatus(e.message ?: "Failed to update like")
+                    if (rawTracks.isNotEmpty()) {
+                        item(key = "ctx-controls") {
+                            Column(modifier = Modifier.padding(start = 26.dp, end = 32.dp, top = 4.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                if (isArtist) {
+                                    DesktopSectionHeader("Popular")
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    DesktopSearchInput(
+                                        value = filterQuery,
+                                        onValueChange = { filterQuery = it },
+                                        placeholder = "Find in list...",
+                                        modifier = Modifier.width(260.dp),
+                                    )
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        CONTEXT_SORT_OPTIONS.forEach { (col, label) ->
+                                            val active = sortState.column == col
+                                            val suffix = if (active && col != DesktopTrackSortColumn.INDEX) {
+                                                if (sortState.ascending) " ▲" else " ▼"
+                                            } else {
+                                                ""
+                                            }
+                                            DesktopFilterPill(
+                                                label = "$label$suffix",
+                                                selected = active,
+                                                onClick = { sortState = sortState.toggle(col) },
+                                            )
                                         }
                                     }
-                                },
-                            )
+                                }
+                                if (displayedTracks.isNotEmpty()) {
+                                    DesktopTrackTableHeader(
+                                        showAlbum = currentPage.kind != MediaKind.ALBUM,
+                                        sortState = sortState,
+                                        onSortColumn = { col -> sortState = sortState.toggle(col) },
+                                    )
+                                    HorizontalDivider(color = palette.separator)
+                                }
+                            }
                         }
-                    } else if (trimmedFilter.isNotBlank()) {
-                        item(key = "ctx-filter-empty", span = { GridItemSpan(maxLineSpan) }) {
-                            DesktopEmptyState(
-                                title = "No tracks match \"$trimmedFilter\"",
-                                detail = "Clear the filter to see all ${rawTracks.size} tracks.",
-                                actionLabel = "Clear Filter",
-                                onAction = { filterQuery = "" },
-                            )
+
+                        if (displayedTracks.isNotEmpty()) {
+                            itemsIndexed(
+                                items = displayedTracks,
+                                key = { idx, tr -> "ctx-tr:${tr.uri}:$idx" },
+                            ) { idx, track ->
+                                ContextDetailTrackItem(
+                                    index = idx + 1,
+                                    track = track,
+                                    allTracks = displayedTracks,
+                                    showAlbum = currentPage.kind != MediaKind.ALBUM,
+                                    editablePlaylistUri = if (currentPage.editable) currentPage.uri else null,
+                                    trackUid = uidByTrackUri[track.uri],
+                                    playbackCurrent = playback.currentTrack,
+                                    playbackPlaying = playback.isPlaying,
+                                    isLiked = likedOverrides[track.uri] ?: (track.uri in likedBase),
+                                    downloadItem = downloadsByKey[track.id] ?: downloadsByKey[track.uri],
+                                    audioSources = audioSources,
+                                    services = services,
+                                    navigator = navigator,
+                                    onLikeChanged = { likedOverrides[track.uri] = it },
+                                    onRemoved = { refreshNonce += 1 },
+                                )
+                            }
+                        } else if (trimmedFilter.isNotBlank()) {
+                            item(key = "ctx-filter-empty") {
+                                DesktopEmptyState(
+                                    title = "No tracks match \"$trimmedFilter\"",
+                                    detail = "Clear the filter to view all ${rawTracks.size} tracks.",
+                                    actionLabel = "Clear Filter",
+                                    onAction = { filterQuery = "" },
+                                )
+                            }
                         }
-                    } else if (currentPage.relatedItems.isEmpty()) {
-                        item(key = "ctx-empty", span = { GridItemSpan(maxLineSpan) }) {
+                    } else if (hasNoContent) {
+                        item(key = "ctx-empty") {
                             DesktopEmptyState(
                                 title = "No tracks listed",
-                                detail = "This ${mediaKindLabel(currentPage.kind).lowercase()} currently contains no playable tracks.",
+                                detail = "This ${mediaKindLabel(currentPage.kind).lowercase()} currently contains no playable items.",
                                 actionLabel = "Refresh",
                                 onAction = { refreshNonce += 1 },
                             )
                         }
                     }
 
-                    if (currentPage.relatedItems.isNotEmpty()) {
-                        item(key = "ctx-related-hdr", span = { GridItemSpan(maxLineSpan) }) {
-                            DesktopSectionHeader(
-                                title = if (currentPage.kind == MediaKind.ARTIST) "Discography & Related" else "Related",
-                                subtitle = "${currentPage.relatedItems.size} items",
-                                modifier = Modifier.padding(top = 18.dp),
-                            )
+                    if (isArtist && currentPage.releases.isNotEmpty()) {
+                        item(key = "ctx-releases") {
+                            ContextCarouselBlock("Discography & Releases", currentPage.releases, services, navigator)
                         }
-                        items(
-                            items = currentPage.relatedItems,
-                            key = { "ctx-rel:${it.uri}" },
-                        ) { relItem ->
-                            DesktopMediaCard(
-                                item = relItem,
+                    }
+                    if (isArtist && currentPage.relatedArtists.isNotEmpty()) {
+                        item(key = "ctx-fans-like") {
+                            ContextCarouselBlock("Fans Also Like", currentPage.relatedArtists, services, navigator)
+                        }
+                    }
+                    if (isArtist && currentPage.appearsOn.isNotEmpty()) {
+                        item(key = "ctx-appears-on") {
+                            ContextCarouselBlock("Appears On", currentPage.appearsOn, services, navigator)
+                        }
+                    }
+                    if (isArtist && !currentPage.description.isNullOrBlank()) {
+                        item(key = "ctx-about") {
+                            ArtistAboutCard(currentPage)
+                        }
+                    }
+
+                    val showFallbackRelated = currentPage.relatedItems.isNotEmpty() &&
+                        (!isArtist || (currentPage.releases.isEmpty() && currentPage.relatedArtists.isEmpty()))
+                    if (showFallbackRelated) {
+                        item(key = "ctx-related") {
+                            ContextCarouselBlock(
+                                title = if (isArtist) "Discography & Related" else "Related",
+                                items = currentPage.relatedItems,
                                 services = services,
-                                onClick = { scope.launch { openMediaItem(relItem, services, navigator) } },
-                                onPlay = { scope.launch { playMediaItem(relItem, services) } },
+                                navigator = navigator,
                             )
                         }
                     }
                 }
 
                 VerticalScrollbar(
-                    adapter = rememberScrollbarAdapter(gridState),
+                    adapter = rememberScrollbarAdapter(listState),
                     style = desktopScrollbarStyle(palette),
                     modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 3.dp),
                 )
@@ -361,135 +387,113 @@ fun DesktopContextDetailPage(
 }
 
 @Composable
-private fun ContextHeroHeader(
-    page: DesktopContextPage,
+private fun ContextDetailTrackItem(
+    index: Int,
+    track: DesktopAudioTrack,
+    allTracks: List<DesktopAudioTrack>,
+    showAlbum: Boolean,
+    editablePlaylistUri: String?,
+    trackUid: String?,
+    playbackCurrent: DesktopAudioTrack?,
+    playbackPlaying: Boolean,
+    isLiked: Boolean,
+    downloadItem: DesktopDownloadItem?,
+    audioSources: List<Pair<String, String>>,
     services: DesktopAppServices,
-    isPinned: Boolean,
-    refreshing: Boolean,
-    descriptionExpanded: Boolean,
-    onToggleDescription: () -> Unit,
-    onPlay: () -> Unit,
-    onShuffle: () -> Unit,
-    onTogglePin: () -> Unit,
-    onDownloadAll: () -> Unit,
-    onRefresh: () -> Unit,
+    navigator: DesktopNavigator,
+    onLikeChanged: (Boolean) -> Unit,
+    onRemoved: () -> Unit,
 ) {
-    val palette = LocalReveraPalette.current
-    val totalDurationMs = remember(page.tracks) { page.tracks.sumOf { it.durationMs.coerceAtLeast(0L) } }
-    val artworkShape = if (page.kind == MediaKind.ARTIST) CircleShape else RoundedCornerShape(10.dp)
-
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        DesktopArtworkBox(
-            coverUrl = page.imageUrl,
-            localPath = page.tracks.firstOrNull()?.localPath,
-            services = services,
-            fallbackLabel = page.title,
-            shape = artworkShape,
-            modifier = Modifier.size(180.dp),
-        )
-        Spacer(Modifier.width(22.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = mediaKindLabel(page.kind),
-                color = palette.textSecondary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = page.title.ifBlank { "Untitled" },
-                color = palette.textPrimary,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                lineHeight = 34.sp,
-            )
-
-            val metaParts = buildList {
-                page.subtitle?.takeIf { it.isNotBlank() }?.let { add(it) }
-                if (page.tracks.isNotEmpty()) {
-                    add("${page.tracks.size} tracks")
+    val scope = rememberCoroutineScope()
+    val isCurrent = playbackCurrent?.let { it.uri == track.uri || (it.id.isNotBlank() && it.id == track.id) } == true
+    val removeAction: (() -> Unit)? = if (editablePlaylistUri != null && trackUid != null) {
+        {
+            scope.launch {
+                runTrackAction(navigator, "Could not remove track from playlist") {
+                    services.library.removeTrackFromPlaylist(editablePlaylistUri, trackUid)
+                    navigator.showStatus("Removed \"${track.title}\" from playlist")
+                    onRemoved()
                 }
-                if (totalDurationMs > 0L) {
-                    add(formatDurationMs(totalDurationMs))
-                }
-            }
-            if (metaParts.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = metaParts.joinToString(" · "),
-                    color = palette.textSecondary,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            val desc = page.description?.trim().orEmpty()
-            if (desc.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = desc,
-                    color = palette.textSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    maxLines = if (descriptionExpanded) 12 else 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (desc.length > 140) {
-                    Text(
-                        text = if (descriptionExpanded) "Show less" else "Show more",
-                        color = palette.accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .padding(top = 2.dp)
-                            .clickable(onClick = onToggleDescription)
-                            .pointerHoverIcon(PointerIcon.Hand),
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                DesktopPrimaryButton(
-                    label = "Play",
-                    icon = Icons.Rounded.PlayArrow,
-                    onClick = onPlay,
-                )
-                DesktopSecondaryButton(
-                    label = "Shuffle",
-                    icon = Icons.Rounded.Shuffle,
-                    onClick = onShuffle,
-                )
-                if (page.kind == MediaKind.PLAYLIST) {
-                    DesktopSecondaryButton(
-                        label = if (isPinned) "Pinned" else "Pin",
-                        icon = Icons.Rounded.PushPin,
-                        onClick = onTogglePin,
-                    )
-                }
-                if (page.tracks.isNotEmpty()) {
-                    DesktopSecondaryButton(
-                        label = "Download All",
-                        icon = Icons.Rounded.Download,
-                        onClick = onDownloadAll,
-                    )
-                }
-                DesktopSecondaryButton(
-                    label = if (refreshing) "Refreshing..." else "Refresh",
-                    icon = Icons.Rounded.Refresh,
-                    enabled = !refreshing,
-                    onClick = onRefresh,
-                )
             }
         }
+    } else {
+        null
+    }
+    Box(modifier = Modifier.padding(start = 26.dp, end = 32.dp)) {
+        DesktopTrackRow(
+            index = index,
+            track = track,
+            services = services,
+            navigator = navigator,
+            isCurrentTrack = isCurrent,
+            isPlaying = isCurrent && playbackPlaying,
+            isLiked = isLiked,
+            downloadItem = downloadItem,
+            audioSources = audioSources,
+            showAlbum = showAlbum,
+            onPlay = { scope.launch { if (isCurrent) services.playback.togglePlayPause() else services.playback.play(track, allTracks) } },
+            onToggleLike = { scope.launch { runTrackAction(navigator, "Failed to update like") { services.library.toggleLike(track) }?.let(onLikeChanged) } },
+            onRemoveFromPlaylist = removeAction,
+        )
+    }
+}
+
+@Composable
+private fun ContextCarouselBlock(
+    title: String,
+    items: List<DesktopMediaItem>,
+    services: DesktopAppServices,
+    navigator: DesktopNavigator,
+) {
+    val scope = rememberCoroutineScope()
+    DesktopHorizontalShelf(
+        title = title,
+        modifier = Modifier.padding(start = 26.dp, end = 32.dp, top = 26.dp),
+    ) {
+        items(items = items, key = { "$title:${it.uri}" }) { relItem ->
+            DesktopMediaCard(
+                item = relItem,
+                services = services,
+                onClick = { scope.launch { openMediaItem(relItem, services, navigator) } },
+                onPlay = { scope.launch { playMediaItem(relItem, services) } },
+                modifier = Modifier.width(180.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArtistAboutCard(page: DesktopContextPage) {
+    val palette = LocalReveraPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 26.dp, end = 32.dp, top = 26.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (palette.isImmersive) palette.glassFill.copy(alpha = 0.55f) else palette.surface)
+            .padding(22.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        DesktopSectionHeader("About")
+        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            page.monthlyListeners?.takeIf { it > 0L }?.let { ml ->
+                Column {
+                    Text(formatCompactCount(ml), color = palette.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text("Monthly Listeners", color = palette.textSecondary, fontSize = 12.sp)
+                }
+            }
+            page.followersCount?.takeIf { it > 0L }?.let { fl ->
+                Column {
+                    Text(formatCompactCount(fl), color = palette.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text("Followers", color = palette.textSecondary, fontSize = 12.sp)
+                }
+            }
+        }
+        Text(
+            text = page.description.orEmpty().trim(),
+            color = palette.textSecondary,
+            fontSize = 13.sp,
+            lineHeight = 20.sp,
+        )
     }
 }

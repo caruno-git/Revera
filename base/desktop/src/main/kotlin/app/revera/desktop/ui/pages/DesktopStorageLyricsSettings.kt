@@ -2,7 +2,6 @@
 package app.revera.desktop.ui.pages
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -32,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,7 +60,7 @@ internal fun LyricsSettingsSection(
 
     SettingsSectionCard(
         title = "Lyrics Display & Sync",
-        subtitle = "Control karaoke timing, secondary lines, and opt-in providers.",
+        subtitle = "Control karaoke timing, translations, romanization, and provider priority.",
     ) {
         SettingsToggleRow(
             title = "Word-by-Word Karaoke Sync",
@@ -70,7 +70,7 @@ internal fun LyricsSettingsSection(
                 scope.launch { services.settings.update { it.copy(wordSyncedLyrics = enabled) } }
             },
         )
-        HorizontalDivider(color = palette.border.copy(alpha = 0.6f))
+        HorizontalDivider(color = palette.separator)
         SettingsToggleRow(
             title = "Show Translations",
             description = "Display translated lyric lines beneath original text when provided.",
@@ -79,7 +79,7 @@ internal fun LyricsSettingsSection(
                 scope.launch { services.settings.update { it.copy(showLyricsTranslation = enabled) } }
             },
         )
-        HorizontalDivider(color = palette.border.copy(alpha = 0.6f))
+        HorizontalDivider(color = palette.separator)
         SettingsToggleRow(
             title = "Show Romanization",
             description = "Display phonetic romanized lines for non-Latin scripts.",
@@ -88,7 +88,7 @@ internal fun LyricsSettingsSection(
                 scope.launch { services.settings.update { it.copy(showLyricsRomanization = enabled) } }
             },
         )
-        HorizontalDivider(color = palette.border.copy(alpha = 0.6f))
+        HorizontalDivider(color = palette.separator)
         SettingsToggleRow(
             title = "Extra Opt-In Sources (NetEase / Genius)",
             description = "Query NetEase and Genius as additional fallbacks when primary sources return no match.",
@@ -97,7 +97,15 @@ internal fun LyricsSettingsSection(
                 scope.launch { services.settings.update { it.copy(lyricsExtraSources = enabled) } }
             },
         )
-        HorizontalDivider(color = palette.border.copy(alpha = 0.6f))
+        HorizontalDivider(color = palette.separator)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Active Provider Order", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                settings.lyricsOrder.forEachIndexed { idx, provider ->
+                    DesktopStatusTag("${idx + 1}. $provider", palette.textSecondary)
+                }
+            }
+        }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -119,7 +127,7 @@ internal fun LyricsSettingsSection(
                 },
             )
             DesktopSecondaryButton(
-                label = "Provider Priority Order",
+                label = "Edit Provider Priority",
                 icon = Icons.Rounded.Extension,
                 onClick = { navigator.navigate(DesktopRoute.Extensions) },
             )
@@ -145,37 +153,22 @@ internal fun StorageSettingsSection(
         subtitle = "Preferred offline audio quality and destination folder.",
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "Download Quality",
-                color = palette.textPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            Text("Download Quality", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 DesktopDownloadQuality.entries.forEach { quality ->
-                    DesktopFilterChip(
+                    DesktopFilterPill(
                         label = downloadQualityLabel(quality),
                         selected = settings.downloadQuality == quality,
-                        onClick = {
-                            scope.launch { services.settings.update { it.copy(downloadQuality = quality) } }
-                        },
+                        onClick = { scope.launch { services.settings.update { it.copy(downloadQuality = quality) } } },
                     )
                 }
             }
         }
 
-        HorizontalDivider(color = palette.border.copy(alpha = 0.6f))
+        HorizontalDivider(color = palette.separator)
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "Download Folder",
-                color = palette.textPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-            )
+            Text("Download Folder", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Text(
                 text = activeDownloadDir,
                 color = palette.textSecondary,
@@ -184,10 +177,7 @@ internal fun StorageSettingsSection(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 DesktopSecondaryButton(
                     label = "Choose Folder...",
                     icon = Icons.Rounded.Folder,
@@ -216,9 +206,7 @@ internal fun StorageSettingsSection(
                 if (settings.downloadDirectory.isNotBlank()) {
                     DesktopSecondaryButton(
                         label = "Use Default",
-                        onClick = {
-                            scope.launch { services.settings.update { it.copy(downloadDirectory = "") } }
-                        },
+                        onClick = { scope.launch { services.settings.update { it.copy(downloadDirectory = "") } } },
                     )
                 }
             }
@@ -229,18 +217,13 @@ internal fun StorageSettingsSection(
         title = "Local Music Folders",
         subtitle = "Folders indexed into Local Files and desktop search.",
     ) {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             DesktopPrimaryButton(
                 label = "Add Folder...",
                 icon = Icons.Rounded.CreateNewFolder,
                 onClick = {
                     scope.launch {
-                        val picked = withContext(Dispatchers.IO) {
-                            services.os.pickDirectory("Select Music Folder")
-                        }
+                        val picked = withContext(Dispatchers.IO) { services.os.pickDirectory("Select Music Folder") }
                         if (picked != null) {
                             try {
                                 services.library.addLocalFolder(picked.absolutePath)
@@ -274,29 +257,19 @@ internal fun StorageSettingsSection(
         }
 
         if (settings.localMusicDirectories.isEmpty()) {
-            Text(
-                text = "No local folders configured yet.",
-                color = palette.textSecondary,
-                fontSize = 13.sp,
-            )
+            Text("No local folders configured yet.", color = palette.textSecondary, fontSize = 13.sp)
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 settings.localMusicDirectories.forEach { dir ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(palette.surfaceRaised)
-                            .border(1.dp, palette.border.copy(alpha = 0.7f), RoundedCornerShape(7.dp))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Folder,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(16.dp),
-                        )
+                        Icon(Icons.Rounded.Folder, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(10.dp))
                         Text(
                             text = dir,
@@ -310,20 +283,14 @@ internal fun StorageSettingsSection(
                         DesktopIconButton(
                             icon = Icons.Rounded.FolderOpen,
                             contentDescription = "Open folder",
-                            onClick = {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) { services.os.revealInFileManager(File(dir)) }
-                                }
-                            },
+                            onClick = { scope.launch { withContext(Dispatchers.IO) { services.os.revealInFileManager(File(dir)) } } },
                             size = 28.dp,
                             iconSize = 16.dp,
                         )
                         DesktopIconButton(
                             icon = Icons.Rounded.Close,
                             contentDescription = "Remove folder",
-                            onClick = {
-                                scope.launch { services.library.removeLocalFolder(dir) }
-                            },
+                            onClick = { scope.launch { services.library.removeLocalFolder(dir) } },
                             size = 28.dp,
                             iconSize = 16.dp,
                         )

@@ -27,8 +27,6 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,8 +40,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +56,7 @@ import app.revera.desktop.contracts.DesktopDspConfig
 import app.revera.desktop.contracts.DesktopEqPreset
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.look.DesktopThinSlider
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -84,6 +85,9 @@ fun DesktopDspPanel(
     val scope = rememberCoroutineScope()
     val dsp by services.playback.dsp.collectAsState()
     val playback by services.playback.playback.collectAsState()
+    val sleepTimerRemainingMs by services.playback.sleepTimerRemainingMs.collectAsState()
+    val sleepTimerEndOfTrack by services.playback.sleepTimerEndOfTrack.collectAsState()
+    val abLoop by services.playback.abLoop.collectAsState()
     val scrollState = rememberScrollState()
 
     var autoEqBrowserExpanded by remember { mutableStateOf(false) }
@@ -98,7 +102,11 @@ fun DesktopDspPanel(
                 eqEnabled = true,
                 eqPreset = DesktopEqPreset.CUSTOM,
                 bandGainsDb = profile.gainsDb.take(DesktopEqBands.COUNT).let { list ->
-                    if (list.size == DesktopEqBands.COUNT) list else List(DesktopEqBands.COUNT) { list.getOrElse(it) { 0f } }
+                    if (list.size == DesktopEqBands.COUNT) {
+                        list
+                    } else {
+                        List(DesktopEqBands.COUNT) { list.getOrElse(it) { 0f } }
+                    }
                 },
                 preampDb = profile.preampDb.coerceIn(DesktopEqBands.PREAMP_MIN_DB, DesktopEqBands.PREAMP_MAX_DB),
                 fixedBands = profile.fixedBands,
@@ -109,11 +117,12 @@ fun DesktopDspPanel(
     }
 
     val bypassActive = playback.stats.dspBypassActive
+    val panelBackground = if (showCloseButton) palette.surface else Color.Transparent
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(palette.surface),
+            .background(panelBackground),
     ) {
         DesktopDrawerHeader(
             title = "Audio & DSP",
@@ -160,6 +169,25 @@ fun DesktopDspPanel(
                     onToggleBypass = { enabled ->
                         updateDsp { it.copy(bitPerfectBypass = enabled) }
                     },
+                )
+
+                DesktopSleepTimerCard(
+                    remainingMs = sleepTimerRemainingMs,
+                    endOfTrack = sleepTimerEndOfTrack,
+                    onSelectMinutes = { minutes ->
+                        scope.launch { services.playback.setSleepTimerMinutes(minutes) }
+                    },
+                    onToggleEndOfTrack = { enabled ->
+                        scope.launch { services.playback.setSleepTimerEndOfTrack(enabled) }
+                    },
+                )
+
+                DesktopAbLoopCard(
+                    abLoop = abLoop,
+                    hasTrack = playback.currentTrack != null,
+                    onSetA = { services.playback.setAbLoopPointA() },
+                    onSetB = { services.playback.setAbLoopPointB() },
+                    onClear = { services.playback.clearAbLoop() },
                 )
 
                 HorizontalDivider(color = palette.border, thickness = 1.dp)
@@ -219,7 +247,7 @@ private fun DspStatusAndBypassBlock(
     onToggleBypass: (Boolean) -> Unit,
 ) {
     val palette = LocalReveraPalette.current
-    val badgeShape = RoundedCornerShape(8.dp)
+    val badgeShape = RoundedCornerShape(10.dp)
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Surface(
@@ -467,6 +495,12 @@ private fun EqBandSliderRow(
     onGainChange: (Float) -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val minDb = DesktopEqBands.MIN_DB
+    val maxDb = DesktopEqBands.MAX_DB
+    val span = (maxDb - minDb).takeIf { it > 0f } ?: 24f
+    val clamped = gainDb.coerceIn(minDb, maxDb)
+    val fraction = ((clamped - minDb) / span).coerceIn(0f, 1f)
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -481,28 +515,32 @@ private fun EqBandSliderRow(
             fontWeight = FontWeight.Medium,
             modifier = Modifier.width(44.dp),
         )
-        Slider(
-            value = gainDb.coerceIn(DesktopEqBands.MIN_DB, DesktopEqBands.MAX_DB),
-            onValueChange = onGainChange,
-            valueRange = DesktopEqBands.MIN_DB..DesktopEqBands.MAX_DB,
+        DesktopThinSlider(
+            value = fraction,
+            onValueChange = { f ->
+                val mapped = (minDb + f.coerceIn(0f, 1f) * span).coerceIn(minDb, maxDb)
+                onGainChange(mapped)
+            },
             enabled = enabled,
-            colors = SliderDefaults.colors(
-                thumbColor = palette.textPrimary,
-                activeTrackColor = palette.accent,
-                inactiveTrackColor = palette.border,
-                disabledThumbColor = palette.textMuted.copy(alpha = 0.4f),
-                disabledActiveTrackColor = palette.textMuted.copy(alpha = 0.35f),
-                disabledInactiveTrackColor = palette.border.copy(alpha = 0.5f),
-            ),
-            modifier = Modifier
-                .weight(1f)
-                .let { if (enabled) it.pointerHoverIcon(PointerIcon.Hand) else it },
+            idleHeight = 4.dp,
+            activeHeight = 7.dp,
+            activeColor = when {
+                !enabled -> palette.textMuted.copy(alpha = 0.35f)
+                palette.isImmersive -> Color.White
+                else -> palette.accent
+            },
+            inactiveColor = Color.White.copy(alpha = if (enabled) 0.18f else 0.08f),
+            showThumbOnHover = true,
+            modifier = Modifier.weight(1f),
         )
         Text(
             text = String.format(Locale.ROOT, "%+.1f", gainDb),
             color = if (enabled) palette.textPrimary else palette.textMuted,
-            fontSize = 11.sp,
-            textAlign = TextAlign.End,
+            style = TextStyle(
+                fontSize = 11.sp,
+                textAlign = TextAlign.End,
+                fontFeatureSettings = "tnum",
+            ),
             modifier = Modifier.width(38.dp),
         )
     }

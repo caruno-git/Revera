@@ -73,6 +73,35 @@ fun DesktopTrackContextMenu(
                     },
                 )
                 add(
+                    ContextMenuItem("Add to Playlist...") {
+                        navigator.openAddToPlaylist(track)
+                    },
+                )
+                add(
+                    ContextMenuItem("Start Track Radio") {
+                        launchMenuAction(scope, services, navigator, "Could not start track radio") {
+                            val radioContext = services.library.startRadioFrom(track.uri)
+                            if (radioContext != null) {
+                                navigator.navigate(
+                                    DesktopRoute.ContextDetail(
+                                        uri = radioContext.uri,
+                                        kind = radioContext.kind,
+                                        titleHint = radioContext.title,
+                                    ),
+                                )
+                                navigator.showStatus("Started radio from \"${track.title}\"")
+                            } else {
+                                navigator.showStatus("Track radio is unavailable for \"${track.title}\"")
+                            }
+                        }
+                    },
+                )
+                add(
+                    ContextMenuItem("View Credits") {
+                        navigator.openTrackCredits(track.uri, track.title)
+                    },
+                )
+                add(
                     ContextMenuItem(if (isLiked) "Unlike" else "Like") {
                         launchMenuAction(scope, services, navigator, "Could not update liked status") {
                             val likedNow = services.library.toggleLike(track)
@@ -82,7 +111,7 @@ fun DesktopTrackContextMenu(
                     },
                 )
                 add(
-                    ContextMenuItem("Download Track") {
+                    ContextMenuItem("Download Offline") {
                         launchMenuAction(scope, services, navigator, "Could not enqueue download") {
                             services.downloads.enqueue(track)
                             navigator.showStatus("Download queued: ${track.title}")
@@ -155,13 +184,34 @@ fun DesktopMediaContextMenu(
                     },
                 )
                 add(
-                    ContextMenuItem("Play Context") {
-                        launchMenuAction(scope, services, navigator, "Could not start context playback") {
+                    ContextMenuItem("Play") {
+                        launchMenuAction(scope, services, navigator, "Could not start playback") {
                             services.playback.playContext(item.uri)
                             navigator.showStatus("Playing \"${item.title}\"")
                         }
                     },
                 )
+                if (item.kind == MediaKind.ARTIST || item.kind == MediaKind.ALBUM || item.kind == MediaKind.TRACK) {
+                    add(
+                        ContextMenuItem("Start Radio") {
+                            launchMenuAction(scope, services, navigator, "Could not start radio") {
+                                val radioContext = services.library.startRadioFrom(item.uri)
+                                if (radioContext != null) {
+                                    navigator.navigate(
+                                        DesktopRoute.ContextDetail(
+                                            uri = radioContext.uri,
+                                            kind = radioContext.kind,
+                                            titleHint = radioContext.title,
+                                        ),
+                                    )
+                                    navigator.showStatus("Started radio from \"${item.title}\"")
+                                } else {
+                                    navigator.showStatus("Radio is unavailable for \"${item.title}\"")
+                                }
+                            }
+                        },
+                    )
+                }
                 if (item.kind == MediaKind.PLAYLIST) {
                     add(
                         ContextMenuItem(if (isPinned) "Unpin Playlist" else "Pin Playlist") {

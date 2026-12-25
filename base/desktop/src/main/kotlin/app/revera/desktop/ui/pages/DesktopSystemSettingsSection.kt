@@ -2,7 +2,6 @@
 package app.revera.desktop.ui.pages
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -70,7 +69,7 @@ internal fun SystemDiagnosticsSettingsSection(
                 scope.launch { services.settings.update { it.copy(closeToTray = enabled) } }
             },
         )
-        HorizontalDivider(color = palette.border.copy(alpha = 0.6f))
+        HorizontalDivider(color = palette.separator)
         SettingsToggleRow(
             title = "Minimize to Tray",
             description = "Send the window to the system tray when minimized.",
@@ -80,7 +79,7 @@ internal fun SystemDiagnosticsSettingsSection(
                 scope.launch { services.settings.update { it.copy(minimizeToTray = enabled) } }
             },
         )
-        HorizontalDivider(color = palette.border.copy(alpha = 0.6f))
+        HorizontalDivider(color = palette.separator)
         SettingsToggleRow(
             title = "OS Media Controls (SMTC / MPRIS)",
             description = if (services.os.mediaControlsSupported) {
@@ -94,7 +93,7 @@ internal fun SystemDiagnosticsSettingsSection(
                 scope.launch { services.settings.update { it.copy(enableOsMediaControls = enabled) } }
             },
         )
-        HorizontalDivider(color = palette.border.copy(alpha = 0.6f))
+        HorizontalDivider(color = palette.separator)
         SettingsToggleRow(
             title = "Global Media Keys",
             description = "Respond to hardware Play/Pause, Next, and Previous keys.",
@@ -145,9 +144,7 @@ internal fun SystemDiagnosticsSettingsSection(
                     label = "Reveal Exported Report",
                     icon = Icons.Rounded.FolderOpen,
                     onClick = {
-                        scope.launch {
-                            withContext(Dispatchers.IO) { services.os.revealInFileManager(file) }
-                        }
+                        scope.launch { withContext(Dispatchers.IO) { services.os.revealInFileManager(file) } }
                     },
                 )
             }
@@ -164,7 +161,7 @@ internal fun SystemDiagnosticsSettingsSection(
             )
         }
 
-        HorizontalDivider(color = palette.border.copy(alpha = 0.6f))
+        HorizontalDivider(color = palette.separator)
 
         val recentLogs = remember(logEntries) { logEntries.takeLast(40).asReversed() }
         if (recentLogs.isEmpty()) {
@@ -177,10 +174,9 @@ internal fun SystemDiagnosticsSettingsSection(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(palette.page)
-                    .border(1.dp, palette.border, RoundedCornerShape(8.dp))
-                    .padding(10.dp),
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.page.copy(alpha = 0.68f))
+                    .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 recentLogs.forEach { entry ->

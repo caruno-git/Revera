@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.pages
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,7 +13,6 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,16 +20,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,6 +42,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -71,10 +70,14 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.DesktopUiPalette
 import app.revera.desktop.ui.LocalReveraPalette
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+internal const val LIKED_SONGS_URI = "spotify:collection:tracks"
 
 @Composable
 internal fun DesktopPrimaryButton(
@@ -87,47 +90,39 @@ internal fun DesktopPrimaryButton(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val container = when {
-        !enabled -> palette.surfaceRaised
-        hovered -> palette.accent.copy(alpha = 0.90f)
-        else -> palette.accent
-    }
+    val container by animateColorAsState(
+        targetValue = when {
+            !enabled -> palette.surfaceRaised
+            hovered -> palette.accent.copy(alpha = 0.88f)
+            else -> palette.accent
+        },
+        animationSpec = tween(140),
+        label = "primaryBtnBg",
+    )
     val content = if (enabled) palette.onAccent else palette.textMuted
 
     Surface(
         onClick = onClick,
         enabled = enabled,
         interactionSource = interaction,
-        shape = RoundedCornerShape(8.dp),
+        shape = CircleShape,
         color = container,
         contentColor = content,
         modifier = modifier
-            .height(36.dp)
+            .height(38.dp)
             .hoverable(interaction)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp),
+            modifier = Modifier.padding(horizontal = 18.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
             if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = content,
-                    modifier = Modifier.size(17.dp),
-                )
+                Icon(icon, contentDescription = null, tint = content, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(7.dp))
             }
-            Text(
-                text = label,
-                color = content,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(label, color = content, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -149,49 +144,112 @@ internal fun DesktopSecondaryButton(
         destructive -> palette.destructive
         else -> palette.textPrimary
     }
-    val borderColor = when {
-        !enabled -> palette.border.copy(alpha = 0.5f)
-        destructive -> palette.destructive.copy(alpha = 0.55f)
-        hovered -> palette.textSecondary.copy(alpha = 0.55f)
-        else -> palette.border
-    }
-    val container = if (hovered && enabled) palette.surfaceHover else palette.surfaceRaised
+    val container by animateColorAsState(
+        targetValue = when {
+            !enabled -> Color.White.copy(alpha = 0.04f)
+            destructive && hovered -> palette.destructive.copy(alpha = 0.24f)
+            destructive -> palette.destructive.copy(alpha = 0.14f)
+            hovered -> Color.White.copy(alpha = 0.16f)
+            else -> Color.White.copy(alpha = 0.09f)
+        },
+        animationSpec = tween(140),
+        label = "secondaryBtnBg",
+    )
 
-    OutlinedButton(
+    Surface(
         onClick = onClick,
         enabled = enabled,
         interactionSource = interaction,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, borderColor),
-        colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = container,
-            contentColor = textColor,
-            disabledContainerColor = palette.surface,
-            disabledContentColor = palette.textMuted,
-        ),
-        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
+        shape = CircleShape,
+        color = container,
+        contentColor = textColor,
         modifier = modifier
-            .height(36.dp)
+            .height(38.dp)
             .hoverable(interaction)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default),
     ) {
-        if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = textColor,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(7.dp))
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = textColor, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(7.dp))
+            }
+            Text(label, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+    }
+}
+
+@Composable
+internal fun DesktopFilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    count: Int? = null,
+    shape: Shape = CircleShape,
+    onRemove: (() -> Unit)? = null,
+) {
+    val palette = LocalReveraPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val bg by animateColorAsState(
+        targetValue = when {
+            selected -> palette.accent
+            hovered -> Color.White.copy(alpha = 0.16f)
+            else -> Color.White.copy(alpha = 0.09f)
+        },
+        animationSpec = tween(140),
+        label = "filterPillBg",
+    )
+    val textColor = if (selected) palette.onAccent else palette.textPrimary
+
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(bg)
+            .hoverable(interaction)
+            .clickable(onClick = onClick)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .padding(start = 15.dp, end = if (onRemove != null) 8.dp else 15.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         Text(
             text = label,
             color = textColor,
             fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (count != null) {
+            Text(
+                text = count.toString(),
+                color = if (selected) palette.onAccent.copy(alpha = 0.78f) else palette.textSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        if (onRemove != null) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onRemove)
+                    .pointerHoverIcon(PointerIcon.Hand),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Remove $label",
+                    tint = if (selected) palette.onAccent else palette.textSecondary,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
     }
 }
 
@@ -203,45 +261,7 @@ internal fun DesktopFilterChip(
     modifier: Modifier = Modifier,
     count: Int? = null,
 ) {
-    val palette = LocalReveraPalette.current
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val bg = when {
-        selected -> palette.accent.copy(alpha = 0.16f)
-        hovered -> palette.surfaceHover
-        else -> palette.surface
-    }
-    val border = if (selected) palette.accent else palette.border
-    val textColor = if (selected) palette.textPrimary else palette.textSecondary
-
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(bg)
-            .border(1.dp, border, RoundedCornerShape(8.dp))
-            .hoverable(interaction)
-            .clickable(onClick = onClick)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Text(
-            text = label,
-            color = textColor,
-            fontSize = 13.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            maxLines = 1,
-        )
-        if (count != null) {
-            Text(
-                text = count.toString(),
-                color = if (selected) palette.accent else palette.textSecondary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-    }
+    DesktopFilterPill(label = label, selected = selected, onClick = onClick, modifier = modifier, count = count)
 }
 
 @Composable
@@ -256,51 +276,38 @@ internal fun DesktopSearchInput(
 ) {
     val palette = LocalReveraPalette.current
     var focused by remember { mutableStateOf(false) }
-    val borderColor = if (focused) palette.accent else palette.border
-    val baseModifier = if (focusRequester != null) {
-        modifier.focusRequester(focusRequester)
-    } else {
-        modifier
-    }
+    val fillColor by animateColorAsState(
+        targetValue = if (focused) palette.surfaceHover else Color.White.copy(alpha = 0.09f),
+        animationSpec = tween(140),
+        label = "searchInputBg",
+    )
+    val baseModifier = if (focusRequester != null) modifier.focusRequester(focusRequester) else modifier
 
     Row(
         modifier = baseModifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(palette.surfaceRaised)
-            .border(1.dp, borderColor, RoundedCornerShape(8.dp))
-            .padding(horizontal = 12.dp),
+            .height(42.dp)
+            .clip(CircleShape)
+            .background(fillColor)
+            .then(if (focused) Modifier.border(1.5.dp, palette.accent.copy(alpha = 0.85f), CircleShape) else Modifier)
+            .padding(horizontal = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = Icons.Rounded.Search,
             contentDescription = null,
-            tint = if (focused) palette.accent else palette.textSecondary,
-            modifier = Modifier.size(18.dp),
+            tint = if (focused) palette.textPrimary else palette.textSecondary,
+            modifier = Modifier.size(19.dp),
         )
-        Spacer(Modifier.width(9.dp))
-        Box(
-            modifier = Modifier.weight(1f),
-            contentAlignment = Alignment.CenterStart,
-        ) {
+        Spacer(Modifier.width(10.dp))
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (value.isEmpty()) {
-                Text(
-                    text = placeholder,
-                    color = palette.textSecondary,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text(placeholder, color = palette.textSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
-                textStyle = TextStyle(
-                    color = palette.textPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Normal,
-                ),
+                textStyle = TextStyle(color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Normal),
                 cursorBrush = SolidColor(palette.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
@@ -314,13 +321,11 @@ internal fun DesktopSearchInput(
                                     onSubmit()
                                     true
                                 }
-                                Key.Escape -> {
-                                    if (value.isNotEmpty()) {
-                                        onClear()
-                                        true
-                                    } else {
-                                        false
-                                    }
+                                Key.Escape -> if (value.isNotEmpty()) {
+                                    onClear()
+                                    true
+                                } else {
+                                    false
                                 }
                                 else -> false
                             }
@@ -332,12 +337,7 @@ internal fun DesktopSearchInput(
         }
         if (value.isNotEmpty()) {
             Spacer(Modifier.width(6.dp))
-            DesktopIconButton(
-                icon = Icons.Rounded.Close,
-                contentDescription = "Clear search",
-                onClick = onClear,
-                size = 26.dp,
-            )
+            DesktopIconButton(icon = Icons.Rounded.Close, contentDescription = "Clear search", onClick = onClear, size = 26.dp)
         }
     }
 }
@@ -359,20 +359,15 @@ internal fun DesktopSectionHeader(
             Text(
                 text = title,
                 color = palette.textPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    color = palette.textSecondary,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text(subtitle, color = palette.textSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (trailing != null) {
@@ -390,7 +385,7 @@ internal fun DesktopIconButton(
     modifier: Modifier = Modifier,
     tint: Color? = null,
     enabled: Boolean = true,
-    size: Dp = 32.dp,
+    size: Dp = 34.dp,
     iconSize: Dp = 18.dp,
 ) {
     val palette = LocalReveraPalette.current
@@ -405,19 +400,14 @@ internal fun DesktopIconButton(
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (hovered && enabled) palette.surfaceHover else Color.Transparent)
+            .clip(CircleShape)
+            .background(if (hovered && enabled) Color.White.copy(alpha = 0.10f) else Color.Transparent)
             .hoverable(interaction)
             .clickable(enabled = enabled, onClick = onClick)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = effectiveTint,
-            modifier = Modifier.size(iconSize),
-        )
+        Icon(icon, contentDescription = contentDescription, tint = effectiveTint, modifier = Modifier.size(iconSize))
     }
 }
 
@@ -429,29 +419,21 @@ internal fun DesktopStatusTag(
 ) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(5.dp))
-            .background(color.copy(alpha = 0.14f))
-            .border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(5.dp))
-            .padding(horizontal = 7.dp, vertical = 2.dp),
+            .clip(CircleShape)
+            .background(color.copy(alpha = 0.16f))
+            .padding(horizontal = 9.dp, vertical = 3.dp),
     ) {
-        Text(
-            text = label,
-            color = color,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Text(label, color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 internal fun desktopScrollbarStyle(palette: DesktopUiPalette): ScrollbarStyle = ScrollbarStyle(
-    minimalHeight = 32.dp,
-    thickness = 7.dp,
-    shape = RoundedCornerShape(4.dp),
+    minimalHeight = 36.dp,
+    thickness = 6.dp,
+    shape = CircleShape,
     hoverDurationMillis = 150,
-    unhoverColor = palette.border,
-    hoverColor = palette.textSecondary.copy(alpha = 0.7f),
+    unhoverColor = Color.White.copy(alpha = 0.14f),
+    hoverColor = palette.textSecondary.copy(alpha = 0.58f),
 )
 
 internal fun formatBytes(bytes: Long): String {
@@ -460,18 +442,31 @@ internal fun formatBytes(bytes: Long): String {
     if (kb < 1024.0) return String.format(Locale.ROOT, "%.0f KB", kb)
     val mb = kb / 1024.0
     if (mb < 1024.0) return String.format(Locale.ROOT, "%.1f MB", mb)
-    val gb = mb / 1024.0
-    return String.format(Locale.ROOT, "%.2f GB", gb)
+    return String.format(Locale.ROOT, "%.2f GB", mb / 1024.0)
 }
 
-private val LOG_TIME_FORMATTER: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
+internal fun formatCompactCount(count: Long): String = when {
+    count >= 1_000_000_000L -> String.format(Locale.ROOT, "%.1fB", count / 1_000_000_000.0)
+    count >= 1_000_000L -> String.format(Locale.ROOT, "%.1fM", count / 1_000_000.0)
+    count >= 1_000L -> String.format(Locale.ROOT, "%.1fK", count / 1_000.0)
+    else -> count.toString()
+}
+
+internal fun copyToDesktopClipboard(text: String): Boolean {
+    if (text.isEmpty()) return false
+    return try {
+        Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
+        true
+    } catch (_: Exception) {
+        false
+    }
+}
+
+private val LOG_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
 
 internal fun formatLogTimestamp(timestampMs: Long): String {
     if (timestampMs <= 0L) return "--:--:--"
-    return Instant.ofEpochMilli(timestampMs)
-        .atZone(ZoneId.systemDefault())
-        .format(LOG_TIME_FORMATTER)
+    return Instant.ofEpochMilli(timestampMs).atZone(ZoneId.systemDefault()).format(LOG_TIME_FORMATTER)
 }
 
 internal fun mediaKindLabel(kind: MediaKind): String = when (kind) {
@@ -524,16 +519,12 @@ internal suspend fun openMediaItem(
     services: DesktopAppServices,
     navigator: DesktopNavigator,
 ) {
-    if (item.kind == MediaKind.TRACK || item.kind == MediaKind.EPISODE) {
-        services.playback.play(mediaItemToTrack(item))
-    } else {
-        navigator.navigate(
-            DesktopRoute.ContextDetail(
-                uri = item.uri,
-                kind = item.kind,
-                titleHint = item.title,
-            ),
+    when {
+        item.uri == LIKED_SONGS_URI -> navigator.navigate(
+            DesktopRoute.ContextDetail(uri = LIKED_SONGS_URI, kind = MediaKind.PLAYLIST, titleHint = "Liked Songs"),
         )
+        item.kind == MediaKind.TRACK || item.kind == MediaKind.EPISODE -> services.playback.play(mediaItemToTrack(item))
+        else -> navigator.navigate(DesktopRoute.ContextDetail(uri = item.uri, kind = item.kind, titleHint = item.title))
     }
 }
 

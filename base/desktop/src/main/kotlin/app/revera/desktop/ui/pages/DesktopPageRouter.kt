@@ -38,6 +38,31 @@ fun DesktopPageContent(
             modifier = modifier,
         )
 
+        DesktopRoute.WhatsNew -> DesktopWhatsNewPage(
+            services = services,
+            navigator = navigator,
+            onOpenWelcome = onOpenWelcome,
+            modifier = modifier,
+        )
+
+        DesktopRoute.LiveRadio -> DesktopLiveRadioPage(
+            services = services,
+            navigator = navigator,
+            modifier = modifier,
+        )
+
+        DesktopRoute.Recents -> DesktopRecentsPage(
+            services = services,
+            navigator = navigator,
+            modifier = modifier,
+        )
+
+        DesktopRoute.Recap -> DesktopRecapPage(
+            services = services,
+            navigator = navigator,
+            modifier = modifier,
+        )
+
         DesktopRoute.LocalFiles -> DesktopLocalFilesPage(
             services = services,
             navigator = navigator,
@@ -60,6 +85,13 @@ fun DesktopPageContent(
             services = services,
             navigator = navigator,
             onOpenWelcome = onOpenWelcome,
+            modifier = modifier,
+        )
+
+        is DesktopRoute.Category -> DesktopCategoryPage(
+            route = route,
+            services = services,
+            navigator = navigator,
             modifier = modifier,
         )
 

@@ -15,15 +15,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -56,11 +52,15 @@ import kotlinx.coroutines.launch
 private enum class DesktopSearchFilter(val label: String) {
     ALL("All"),
     TRACKS("Tracks"),
-    ALBUMS("Albums"),
     ARTISTS("Artists"),
+    ALBUMS("Albums"),
     PLAYLISTS("Playlists"),
-    LOCAL("Local Files"),
+    SHOWS("Podcasts"),
+    EPISODES("Episodes"),
+    LOCAL("Local"),
 }
+
+private val OFFLINE_BROWSE_TAGS = listOf("Rock", "Jazz", "Electronic", "Lo-Fi", "Acoustic", "Classical", "Ambient", "Instrumental", "FLAC", "MP3")
 
 @Composable
 fun DesktopSearchPage(
@@ -71,8 +71,9 @@ fun DesktopSearchPage(
 ) {
     val palette = LocalReveraPalette.current
     val scope = rememberCoroutineScope()
-
     val searchState by services.library.searchState.collectAsState()
+    val categories by services.library.categories.collectAsState()
+    val localLibrary by services.library.localLibrary.collectAsState()
     val settings by services.settings.settings.collectAsState()
     val accountMode by services.auth.accountMode.collectAsState()
     val playback by services.playback.playback.collectAsState()
@@ -87,12 +88,20 @@ fun DesktopSearchPage(
     var immediateTerm by remember { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(focusSignal) {
-        if (focusSignal > 0) {
-            runCatching { focusRequester.requestFocus() }
+    LaunchedEffect(accountMode) {
+        if (categories.isEmpty()) {
+            try {
+                services.library.refreshCategories()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Offline fallback tags handle unavailable categories.
+            }
         }
     }
-
+    LaunchedEffect(focusSignal) {
+        if (focusSignal > 0) runCatching { focusRequester.requestFocus() }
+    }
     LaunchedEffect(route.initialQuery) {
         if (route.initialQuery.isBlank()) {
             runCatching { focusRequester.requestFocus() }
@@ -101,14 +110,11 @@ fun DesktopSearchPage(
             immediateNonce += 1
         }
     }
-
     LaunchedEffect(query, immediateNonce) {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return@LaunchedEffect
         val runNow = immediateTerm == trimmed
-        if (!runNow) {
-            delay(280L)
-        }
+        if (!runNow) delay(280L)
         immediateTerm = null
         try {
             services.library.search(trimmed)
@@ -120,60 +126,47 @@ fun DesktopSearchPage(
         }
     }
 
-    val localAudioTracks = remember(searchState.localTracks) {
-        searchState.localTracks.map { it.toAudioTrack() }
-    }
+    val localAudioTracks = remember(searchState.localTracks) { searchState.localTracks.map { it.toAudioTrack() } }
     val likedBase = remember(likedTracks) { likedTracks.mapTo(HashSet()) { it.uri } }
     val likedOverrides = remember { mutableStateMapOf<String, Boolean>() }
     val downloadsByKey = remember(downloadItems) {
         buildMap<String, DesktopDownloadItem> {
-            for (item in downloadItems) {
-                put(item.trackId, item)
-                put(item.uri, item)
-            }
+            downloadItems.forEach { put(it.trackId, it); put(it.uri, it) }
         }
     }
     val audioSources = remember(extensions) {
-        services.extensions.audioSourceIds().map { id ->
-            val label = extensions.firstOrNull { it.id == id }?.name ?: id
-            id to label
-        }
+        services.extensions.audioSourceIds().map { id -> id to (extensions.firstOrNull { it.id == id }?.name ?: id) }
     }
 
-    val totalCount = searchState.tracks.size +
-        searchState.albums.size +
-        searchState.artists.size +
-        searchState.playlists.size +
-        localAudioTracks.size
+    val totalCount = searchState.tracks.size + searchState.artists.size + searchState.albums.size +
+        searchState.playlists.size + searchState.shows.size + searchState.episodes.size + localAudioTracks.size
+    val hasVisibleResults = when (activeFilter) {
+        DesktopSearchFilter.ALL -> totalCount > 0
+        DesktopSearchFilter.TRACKS -> searchState.tracks.isNotEmpty()
+        DesktopSearchFilter.ARTISTS -> searchState.artists.isNotEmpty()
+        DesktopSearchFilter.ALBUMS -> searchState.albums.isNotEmpty()
+        DesktopSearchFilter.PLAYLISTS -> searchState.playlists.isNotEmpty()
+        DesktopSearchFilter.SHOWS -> searchState.shows.isNotEmpty()
+        DesktopSearchFilter.EPISODES -> searchState.episodes.isNotEmpty()
+        DesktopSearchFilter.LOCAL -> localAudioTracks.isNotEmpty()
+    }
+    val topResult = remember(searchState) { selectTopResult(searchState) }
+    val listState = rememberLazyListState()
 
-    val showTracks = activeFilter == DesktopSearchFilter.ALL || activeFilter == DesktopSearchFilter.TRACKS
-    val showAlbums = activeFilter == DesktopSearchFilter.ALL || activeFilter == DesktopSearchFilter.ALBUMS
-    val showArtists = activeFilter == DesktopSearchFilter.ALL || activeFilter == DesktopSearchFilter.ARTISTS
-    val showPlaylists = activeFilter == DesktopSearchFilter.ALL || activeFilter == DesktopSearchFilter.PLAYLISTS
-    val showLocal = activeFilter == DesktopSearchFilter.ALL || activeFilter == DesktopSearchFilter.LOCAL
-
-    val hasVisibleResults = (showTracks && searchState.tracks.isNotEmpty()) ||
-        (showAlbums && searchState.albums.isNotEmpty()) ||
-        (showArtists && searchState.artists.isNotEmpty()) ||
-        (showPlaylists && searchState.playlists.isNotEmpty()) ||
-        (showLocal && localAudioTracks.isNotEmpty())
-
-    val gridState = rememberLazyGridState()
+    val triggerQuery: (String) -> Unit = { term ->
+        query = term
+        immediateTerm = term.trim()
+        immediateNonce += 1
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(palette.page)
-            .padding(start = 24.dp, end = 18.dp, top = 20.dp),
+            .background(palette.pageFill)
+            .padding(start = 26.dp, end = 20.dp, top = 22.dp),
     ) {
-        Text(
-            text = "Search",
-            color = palette.textPrimary,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        Spacer(Modifier.height(12.dp))
-
+        Text("Search", color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+        Spacer(Modifier.height(14.dp))
         Row(
             modifier = Modifier.fillMaxWidth().padding(end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -182,36 +175,15 @@ fun DesktopSearchPage(
             DesktopSearchInput(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = if (accountMode == DesktopAccountMode.NONE) {
-                    "Search local files and indexed music (Enter to search)"
-                } else {
-                    "Search tracks, albums, artists, playlists, or local files"
-                },
+                placeholder = if (accountMode == DesktopAccountMode.NONE) "Search local files and indexed music" else "What do you want to listen to?",
                 focusRequester = focusRequester,
-                onSubmit = {
-                    val trimmed = query.trim()
-                    if (trimmed.isNotBlank()) {
-                        immediateTerm = trimmed
-                        immediateNonce += 1
-                    }
-                },
+                onSubmit = { if (query.isNotBlank()) triggerQuery(query) },
                 onClear = { query = "" },
                 modifier = Modifier.weight(1f),
             )
-            DesktopPrimaryButton(
-                label = "Search",
-                enabled = query.isNotBlank(),
-                onClick = {
-                    val trimmed = query.trim()
-                    if (trimmed.isNotBlank()) {
-                        immediateTerm = trimmed
-                        immediateNonce += 1
-                    }
-                },
-            )
+            DesktopPrimaryButton("Search", enabled = query.isNotBlank(), onClick = { if (query.isNotBlank()) triggerQuery(query) })
         }
-
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
 
         if (query.isNotBlank()) {
             FlowRow(
@@ -223,14 +195,16 @@ fun DesktopSearchPage(
                     val count = when (filter) {
                         DesktopSearchFilter.ALL -> totalCount
                         DesktopSearchFilter.TRACKS -> searchState.tracks.size
-                        DesktopSearchFilter.ALBUMS -> searchState.albums.size
                         DesktopSearchFilter.ARTISTS -> searchState.artists.size
+                        DesktopSearchFilter.ALBUMS -> searchState.albums.size
                         DesktopSearchFilter.PLAYLISTS -> searchState.playlists.size
+                        DesktopSearchFilter.SHOWS -> searchState.shows.size
+                        DesktopSearchFilter.EPISODES -> searchState.episodes.size
                         DesktopSearchFilter.LOCAL -> localAudioTracks.size
                     }
-                    DesktopFilterChip(
+                    DesktopFilterPill(
                         label = filter.label,
-                        count = if (searchState.query.equals(query.trim(), ignoreCase = true)) count else null,
+                        count = if (searchState.query.equals(query.trim(), ignoreCase = true) && count > 0) count else null,
                         selected = activeFilter == filter,
                         onClick = { activeFilter = filter },
                     )
@@ -241,300 +215,185 @@ fun DesktopSearchPage(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
-                query.isBlank() -> {
-                    SearchLandingView(
-                        recentSearches = settings.recentSearches,
-                        accountMode = accountMode,
-                        onSelectRecent = { term ->
-                            query = term
-                            immediateTerm = term
-                            immediateNonce += 1
-                        },
-                        onClearRecent = {
-                            scope.launch {
-                                services.settings.update { it.copy(recentSearches = emptyList()) }
-                            }
-                        },
-                    )
-                }
+                query.isBlank() -> SearchBrowseLanding(
+                    recentSearches = settings.recentSearches,
+                    categories = categories,
+                    localTags = remember(localLibrary.artists) {
+                        (localLibrary.artists.take(8).map { it.name } + OFFLINE_BROWSE_TAGS).distinct().take(12)
+                    },
+                    services = services,
+                    navigator = navigator,
+                    onSelectQuery = triggerQuery,
+                    onRemoveRecent = { term ->
+                        scope.launch {
+                            services.settings.update { cur -> cur.copy(recentSearches = cur.recentSearches.filterNot { it.equals(term, true) }) }
+                        }
+                    },
+                    onClearRecent = {
+                        scope.launch { services.settings.update { it.copy(recentSearches = emptyList()) } }
+                    },
+                )
 
-                searchState.loading && !hasVisibleResults -> {
-                    DesktopLoadingState(
-                        label = "Searching for \"${query.trim()}\"...",
-                        detail = if (accountMode == DesktopAccountMode.NONE) {
-                            "Checking local music library"
-                        } else {
-                            "Checking ${accountModeLabel(accountMode)} and local files"
-                        },
-                    )
-                }
+                searchState.loading && !hasVisibleResults -> DesktopLoadingState(
+                    label = "Searching for \"${query.trim()}\"...",
+                    detail = if (accountMode == DesktopAccountMode.NONE) "Checking local music library" else "Checking ${accountModeLabel(accountMode)} and local files",
+                )
 
-                searchState.error != null && !hasVisibleResults -> {
-                    DesktopErrorState(
-                        title = "Search failed",
-                        message = searchState.error.orEmpty(),
-                        onRetry = {
-                            immediateTerm = query.trim()
-                            immediateNonce += 1
-                        },
-                    )
-                }
+                searchState.error != null && !hasVisibleResults -> DesktopErrorState(
+                    title = "Search failed",
+                    message = searchState.error.orEmpty(),
+                    onRetry = { triggerQuery(query) },
+                )
 
-                !searchState.loading && !hasVisibleResults -> {
-                    DesktopEmptyState(
-                        title = "No results for \"${query.trim()}\"",
-                        detail = if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) {
-                            "No matches in ${activeFilter.label}. Switch to All to view $totalCount matches in other categories."
-                        } else {
-                            "Check spelling, try a shorter title or artist name, or switch categories."
-                        },
-                        actionLabel = if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) {
-                            "Show All Categories"
-                        } else {
-                            "Clear Search"
-                        },
-                        onAction = {
-                            if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) {
-                                activeFilter = DesktopSearchFilter.ALL
-                            } else {
-                                query = ""
-                            }
-                        },
-                        icon = Icons.Rounded.Search,
-                    )
-                }
+                !searchState.loading && !hasVisibleResults -> DesktopEmptyState(
+                    title = "No results for \"${query.trim()}\"",
+                    detail = if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) {
+                        "No matches in ${activeFilter.label}. Switch to All to view $totalCount matches."
+                    } else {
+                        "Check spelling or try a shorter artist, album, or track name."
+                    },
+                    actionLabel = if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) "Show All" else "Clear Search",
+                    onAction = { if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) activeFilter = DesktopSearchFilter.ALL else query = "" },
+                    icon = Icons.Rounded.Search,
+                )
 
                 else -> {
-                    LazyVerticalGrid(
-                        state = gridState,
-                        columns = GridCells.Adaptive(172.dp),
-                        contentPadding = PaddingValues(end = 12.dp, bottom = 28.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(end = 14.dp, bottom = 32.dp),
+                        verticalArrangement = Arrangement.spacedBy(24.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        if (showTracks && searchState.tracks.isNotEmpty()) {
-                            item(key = "sec-tracks", span = { GridItemSpan(maxLineSpan) }) {
+                        if (activeFilter == DesktopSearchFilter.ALL && (topResult != null || searchState.tracks.isNotEmpty())) {
+                            item(key = "sr-top-hero") {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.Top) {
+                                    if (topResult != null) {
+                                        TopResultHeroCard(
+                                            item = topResult,
+                                            services = services,
+                                            onClick = { scope.launch { openMediaItem(topResult, services, navigator) } },
+                                            onPlay = { scope.launch { playMediaItem(topResult, services) } },
+                                            modifier = Modifier.weight(0.40f),
+                                        )
+                                    }
+                                    if (searchState.tracks.isNotEmpty()) {
+                                        Column(modifier = Modifier.weight(0.60f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            DesktopSectionHeader("Songs")
+                                            searchState.tracks.take(5).forEach { track ->
+                                                val isCur = playback.currentTrack?.let { it.uri == track.uri || (it.id.isNotBlank() && it.id == track.id) } == true
+                                                CompactSearchSongRow(track, services, isCur) {
+                                                    scope.launch {
+                                                        if (isCur) services.playback.togglePlayPause()
+                                                        else services.playback.play(track, searchState.tracks)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (activeFilter == DesktopSearchFilter.TRACKS && searchState.tracks.isNotEmpty()) {
+                            item(key = "sr-tracks-hdr") {
                                 Column {
-                                    DesktopSectionHeader(
-                                        title = "Tracks",
-                                        subtitle = "${searchState.tracks.size} matches",
-                                    )
+                                    DesktopSectionHeader("Tracks", subtitle = "${searchState.tracks.size} matches")
                                     Spacer(Modifier.height(6.dp))
                                     DesktopTrackTableHeader()
-                                    HorizontalDivider(color = palette.border)
+                                    HorizontalDivider(color = palette.separator)
                                 }
                             }
-                            itemsIndexed(
-                                items = if (activeFilter == DesktopSearchFilter.ALL) searchState.tracks.take(12) else searchState.tracks,
-                                key = { idx, track -> "sr-track:${track.uri}:$idx" },
-                                span = { _, _ -> GridItemSpan(maxLineSpan) },
-                            ) { idx, track ->
-                                val isCurrent = playback.currentTrack?.let {
-                                    it.uri == track.uri || (it.id.isNotBlank() && it.id == track.id)
-                                } == true
+                            itemsIndexed(items = searchState.tracks, key = { idx, tr -> "sr-tr:${tr.uri}:$idx" }) { idx, track ->
+                                val isCur = playback.currentTrack?.let { it.uri == track.uri || (it.id.isNotBlank() && it.id == track.id) } == true
                                 DesktopTrackRow(
                                     index = idx + 1,
                                     track = track,
                                     services = services,
                                     navigator = navigator,
-                                    isCurrentTrack = isCurrent,
-                                    isPlaying = isCurrent && playback.isPlaying,
+                                    isCurrentTrack = isCur,
+                                    isPlaying = isCur && playback.isPlaying,
                                     isLiked = likedOverrides[track.uri] ?: (track.uri in likedBase),
                                     downloadItem = downloadsByKey[track.id] ?: downloadsByKey[track.uri],
                                     audioSources = audioSources,
-                                    onPlay = {
-                                        scope.launch {
-                                            if (isCurrent) services.playback.togglePlayPause()
-                                            else services.playback.play(track, searchState.tracks)
-                                        }
-                                    },
-                                    onToggleLike = {
-                                        scope.launch {
-                                            try {
-                                                likedOverrides[track.uri] = services.library.toggleLike(track)
-                                            } catch (e: CancellationException) {
-                                                throw e
-                                            } catch (e: Exception) {
-                                                navigator.showStatus(e.message ?: "Failed to update like")
-                                            }
-                                        }
-                                    },
+                                    onPlay = { scope.launch { if (isCur) services.playback.togglePlayPause() else services.playback.play(track, searchState.tracks) } },
+                                    onToggleLike = { scope.launch { runTrackAction(navigator, "Failed to update like") { services.library.toggleLike(track) }?.let { likedOverrides[track.uri] = it } } },
                                 )
                             }
                         }
 
-                        if (showAlbums && searchState.albums.isNotEmpty()) {
-                            item(key = "sec-albums", span = { GridItemSpan(maxLineSpan) }) {
-                                DesktopSectionHeader(
-                                    title = "Albums",
-                                    subtitle = "${searchState.albums.size} matches",
-                                    modifier = Modifier.padding(top = 8.dp),
-                                )
-                            }
-                            items(
-                                items = if (activeFilter == DesktopSearchFilter.ALL) searchState.albums.take(10) else searchState.albums,
-                                key = { "sr-album:${it.uri}" },
-                            ) { item ->
-                                DesktopMediaCard(
-                                    item = item,
+                        val showAll = activeFilter == DesktopSearchFilter.ALL
+                        if ((showAll || activeFilter == DesktopSearchFilter.ARTISTS) && searchState.artists.isNotEmpty()) {
+                            item(key = "sr-artists") { SearchMediaCarousel("Artists", searchState.artists, services, navigator) }
+                        }
+                        if ((showAll || activeFilter == DesktopSearchFilter.ALBUMS) && searchState.albums.isNotEmpty()) {
+                            item(key = "sr-albums") { SearchMediaCarousel("Albums", searchState.albums, services, navigator) }
+                        }
+                        if ((showAll || activeFilter == DesktopSearchFilter.PLAYLISTS) && searchState.playlists.isNotEmpty()) {
+                            item(key = "sr-playlists") { SearchMediaCarousel("Playlists", searchState.playlists, services, navigator) }
+                        }
+                        if ((showAll || activeFilter == DesktopSearchFilter.SHOWS) && searchState.shows.isNotEmpty()) {
+                            item(key = "sr-shows") { SearchMediaCarousel("Podcasts & Shows", searchState.shows, services, navigator) }
+                        }
+                        if ((showAll || activeFilter == DesktopSearchFilter.EPISODES) && searchState.episodes.isNotEmpty()) {
+                            item(key = "sr-ep-hdr") { DesktopSectionHeader("Episodes", subtitle = "${searchState.episodes.size} matches") }
+                            itemsIndexed(
+                                items = if (showAll) searchState.episodes.take(6) else searchState.episodes,
+                                key = { idx, ep -> "sr-ep:${ep.uri}:$idx" },
+                            ) { idx, ep ->
+                                val isCur = playback.currentTrack?.uri == ep.uri
+                                DesktopTrackRow(
+                                    index = idx + 1,
+                                    track = ep,
                                     services = services,
-                                    onClick = { scope.launch { openMediaItem(item, services, navigator) } },
-                                    onPlay = { scope.launch { playMediaItem(item, services) } },
+                                    navigator = navigator,
+                                    isCurrentTrack = isCur,
+                                    isPlaying = isCur && playback.isPlaying,
+                                    isLiked = likedOverrides[ep.uri] ?: (ep.uri in likedBase),
+                                    downloadItem = downloadsByKey[ep.id] ?: downloadsByKey[ep.uri],
+                                    audioSources = audioSources,
+                                    onPlay = { scope.launch { if (isCur) services.playback.togglePlayPause() else services.playback.play(ep, searchState.episodes) } },
+                                    onToggleLike = { scope.launch { runTrackAction(navigator, "Failed to update like") { services.library.toggleLike(ep) }?.let { likedOverrides[ep.uri] = it } } },
                                 )
                             }
                         }
-
-                        if (showArtists && searchState.artists.isNotEmpty()) {
-                            item(key = "sec-artists", span = { GridItemSpan(maxLineSpan) }) {
-                                DesktopSectionHeader(
-                                    title = "Artists",
-                                    subtitle = "${searchState.artists.size} matches",
-                                    modifier = Modifier.padding(top = 8.dp),
-                                )
-                            }
-                            items(
-                                items = if (activeFilter == DesktopSearchFilter.ALL) searchState.artists.take(10) else searchState.artists,
-                                key = { "sr-artist:${it.uri}" },
-                            ) { item ->
-                                DesktopMediaCard(
-                                    item = item,
-                                    services = services,
-                                    onClick = { scope.launch { openMediaItem(item, services, navigator) } },
-                                    onPlay = { scope.launch { playMediaItem(item, services) } },
-                                )
-                            }
-                        }
-
-                        if (showPlaylists && searchState.playlists.isNotEmpty()) {
-                            item(key = "sec-playlists", span = { GridItemSpan(maxLineSpan) }) {
-                                DesktopSectionHeader(
-                                    title = "Playlists",
-                                    subtitle = "${searchState.playlists.size} matches",
-                                    modifier = Modifier.padding(top = 8.dp),
-                                )
-                            }
-                            items(
-                                items = if (activeFilter == DesktopSearchFilter.ALL) searchState.playlists.take(10) else searchState.playlists,
-                                key = { "sr-playlist:${it.uri}" },
-                            ) { item ->
-                                DesktopMediaCard(
-                                    item = item,
-                                    services = services,
-                                    onClick = { scope.launch { openMediaItem(item, services, navigator) } },
-                                    onPlay = { scope.launch { playMediaItem(item, services) } },
-                                )
-                            }
-                        }
-
-                        if (showLocal && localAudioTracks.isNotEmpty()) {
-                            item(key = "sec-local", span = { GridItemSpan(maxLineSpan) }) {
-                                Column(modifier = Modifier.padding(top = 8.dp)) {
-                                    DesktopSectionHeader(
-                                        title = "Local Files",
-                                        subtitle = "${localAudioTracks.size} matches on disk",
-                                    )
+                        if ((showAll || activeFilter == DesktopSearchFilter.LOCAL) && localAudioTracks.isNotEmpty()) {
+                            item(key = "sr-local-hdr") {
+                                Column {
+                                    DesktopSectionHeader("Local Matches", subtitle = "${localAudioTracks.size} on disk")
                                     Spacer(Modifier.height(6.dp))
                                     DesktopTrackTableHeader()
-                                    HorizontalDivider(color = palette.border)
+                                    HorizontalDivider(color = palette.separator)
                                 }
                             }
                             itemsIndexed(
-                                items = localAudioTracks,
-                                key = { idx, track -> "sr-local:${track.id}:$idx" },
-                                span = { _, _ -> GridItemSpan(maxLineSpan) },
+                                items = if (showAll) localAudioTracks.take(10) else localAudioTracks,
+                                key = { idx, tr -> "sr-loc:${tr.id}:$idx" },
                             ) { idx, track ->
-                                val isCurrent = playback.currentTrack?.let {
-                                    it.id == track.id || it.uri == track.uri
-                                } == true
+                                val isCur = playback.currentTrack?.let { it.id == track.id || it.uri == track.uri } == true
                                 DesktopTrackRow(
                                     index = idx + 1,
                                     track = track,
                                     services = services,
                                     navigator = navigator,
-                                    isCurrentTrack = isCurrent,
-                                    isPlaying = isCurrent && playback.isPlaying,
+                                    isCurrentTrack = isCur,
+                                    isPlaying = isCur && playback.isPlaying,
                                     isLiked = likedOverrides[track.uri] ?: (track.uri in likedBase),
                                     downloadItem = downloadsByKey[track.id] ?: downloadsByKey[track.uri],
                                     audioSources = audioSources,
-                                    onPlay = {
-                                        scope.launch {
-                                            if (isCurrent) services.playback.togglePlayPause()
-                                            else services.playback.play(track, localAudioTracks)
-                                        }
-                                    },
-                                    onToggleLike = {
-                                        scope.launch {
-                                            try {
-                                                likedOverrides[track.uri] = services.library.toggleLike(track)
-                                            } catch (e: CancellationException) {
-                                                throw e
-                                            } catch (e: Exception) {
-                                                navigator.showStatus(e.message ?: "Failed to update like")
-                                            }
-                                        }
-                                    },
+                                    onPlay = { scope.launch { if (isCur) services.playback.togglePlayPause() else services.playback.play(track, localAudioTracks) } },
+                                    onToggleLike = { scope.launch { runTrackAction(navigator, "Failed to update like") { services.library.toggleLike(track) }?.let { likedOverrides[track.uri] = it } } },
                                 )
                             }
                         }
                     }
                     VerticalScrollbar(
-                        adapter = rememberScrollbarAdapter(gridState),
+                        adapter = rememberScrollbarAdapter(listState),
                         style = desktopScrollbarStyle(palette),
                         modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
                     )
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun SearchLandingView(
-    recentSearches: List<String>,
-    accountMode: DesktopAccountMode,
-    onSelectRecent: (String) -> Unit,
-    onClearRecent: () -> Unit,
-) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(end = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        if (recentSearches.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                DesktopSectionHeader(
-                    title = "Recent Searches",
-                    trailing = {
-                        DesktopSecondaryButton(
-                            label = "Clear Recent",
-                            onClick = onClearRecent,
-                        )
-                    },
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    recentSearches.forEach { term ->
-                        DesktopFilterChip(
-                            label = term,
-                            selected = false,
-                            onClick = { onSelectRecent(term) },
-                        )
-                    }
-                }
-            }
-        }
-
-        DesktopEmptyState(
-            title = "Search your music",
-            detail = if (accountMode == DesktopAccountMode.NONE) {
-                "Type a track title, artist, or album to search your indexed local music folders. Press Ctrl+K anytime to focus search."
-            } else {
-                "Search across ${accountModeLabel(accountMode)} tracks, albums, artists, playlists, and your local folders. Press Ctrl+K anytime to focus."
-            },
-            icon = if (recentSearches.isNotEmpty()) Icons.Rounded.History else Icons.Rounded.Search,
-        )
     }
 }
 

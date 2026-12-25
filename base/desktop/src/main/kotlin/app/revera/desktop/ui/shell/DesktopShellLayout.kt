@@ -25,13 +25,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -56,14 +55,18 @@ import app.revera.desktop.contracts.DesktopThemeMode
 import app.revera.desktop.ui.DesktopArtworkLoader
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRightPanel
+import app.revera.desktop.ui.DesktopUiPalette
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.look.DesktopMeshGradient
+import app.revera.desktop.ui.look.DesktopWallpaperLayer
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.delay
 
+private val PanelShape = RoundedCornerShape(10.dp)
+private val ImmersivePlayerBarShape = RoundedCornerShape(14.dp)
 private val RightPanelWidth = 360.dp
 private val PlayerBarHeight = 88.dp
-private val ToastShape = RoundedCornerShape(10.dp)
-private val CloseButtonShape = RoundedCornerShape(6.dp)
+private val ToastShape = RoundedCornerShape(12.dp)
 private const val STATUS_BANNER_TIMEOUT_MS = 4_000L
 
 @Composable
@@ -97,6 +100,13 @@ fun DesktopAppShell(
             null
         }
     }
+    val ambientMeshColors = remember(settings.themeMode, currentTrack?.uri, currentArtwork) {
+        if (settings.themeMode == DesktopThemeMode.IMMERSIVE) {
+            DesktopArtworkLoader.extractMeshColors(currentTrack?.uri, currentArtwork)
+        } else {
+            emptyList()
+        }
+    }
 
     LaunchedEffect(statusBanner) {
         if (statusBanner != null) {
@@ -121,7 +131,7 @@ fun DesktopAppShell(
             return@ReveraDesktopTheme
         }
 
-        // Remember the last active panel so animated collapse renders valid content while exiting.
+        // Preserve last active panel so animated collapse keeps rendering content while exiting.
         var lastVisiblePanel by remember { mutableStateOf(DesktopRightPanel.QUEUE) }
         if (rightPanel != DesktopRightPanel.NONE) {
             lastVisiblePanel = rightPanel
@@ -130,68 +140,91 @@ fun DesktopAppShell(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(palette.page),
+                .background(palette.outerFrame),
         ) {
+            if (palette.hasWallpaper) {
+                DesktopWallpaperLayer(
+                    wallpaperPath = settings.wallpaperPath,
+                    dimPercent = settings.wallpaperDimPercent,
+                    blurDp = settings.wallpaperBlurDp,
+                    scrimColor = palette.outerFrame,
+                    liteGpuMode = palette.liteGpuMode,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (palette.isImmersive) {
+                DesktopMeshGradient(
+                    colors = ambientMeshColors,
+                    trackKey = currentTrack?.uri,
+                    liteGpuMode = palette.liteGpuMode,
+                    continuous = false,
+                    blurRadius = 72.dp,
+                    scrimAlpha = 0.72f,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 8.dp, top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    DesktopSidebar(
-                        services = services,
-                        navigator = navigator,
-                        onOpenAccountSwitcher = onOpenWelcome,
-                    )
-                    VerticalDivider(thickness = 1.dp, color = palette.border)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .clip(PanelShape)
+                            .background(sidebarCardFill(palette))
+                            .then(panelRimModifier(palette)),
+                    ) {
+                        DesktopSidebar(
+                            services = services,
+                            navigator = navigator,
+                            onOpenAccountSwitcher = onOpenWelcome,
+                        )
+                    }
 
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxHeight(),
+                            .fillMaxHeight()
+                            .clip(PanelShape)
+                            .background(centerCardFill(palette))
+                            .then(panelRimModifier(palette)),
                     ) {
                         DesktopTopBar(
                             services = services,
                             navigator = navigator,
                             onOpenAccountSwitcher = onOpenWelcome,
                         )
-                        HorizontalDivider(thickness = 1.dp, color = palette.border)
-
-                        Row(
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth(),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .background(palette.page),
-                            ) {
-                                centerContent()
-                            }
-
-                            RightPanelContainer(
-                                visible = rightPanel != DesktopRightPanel.NONE,
-                                panel = lastVisiblePanel,
-                                liteGpuMode = palette.liteGpuMode,
-                                content = rightPanelContent,
-                            )
+                            centerContent()
                         }
                     }
+
+                    RightPanelContainer(
+                        visible = rightPanel != DesktopRightPanel.NONE,
+                        panel = lastVisiblePanel,
+                        palette = palette,
+                        content = rightPanelContent,
+                    )
                 }
 
-                HorizontalDivider(thickness = 1.dp, color = palette.border)
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(PlayerBarHeight)
-                        .background(palette.playerBar),
-                ) {
-                    playerBarContent()
-                }
+                PlayerBarShellHost(
+                    palette = palette,
+                    content = playerBarContent,
+                )
             }
+
+            DesktopGlobalDialogs(
+                services = services,
+                navigator = navigator,
+            )
 
             val bannerText = statusBanner
             if (bannerText != null) {
@@ -234,17 +267,71 @@ fun DesktopAppShell(
     }
 }
 
+private fun sidebarCardFill(palette: DesktopUiPalette): Color = when {
+    palette.isImmersive -> palette.sidebar.copy(alpha = 0.84f)
+    palette.hasWallpaper -> palette.sidebar.copy(alpha = 0.78f)
+    else -> palette.sidebar
+}
+
+private fun centerCardFill(palette: DesktopUiPalette): Color = when {
+    palette.hasWallpaper -> palette.pageFill
+    palette.isImmersive -> palette.page.copy(alpha = 0.74f)
+    else -> palette.page
+}
+
+private fun rightDrawerFill(palette: DesktopUiPalette): Color = when {
+    palette.isImmersive -> palette.glassFill
+    palette.hasWallpaper -> palette.sidebar.copy(alpha = 0.82f)
+    else -> palette.sidebar
+}
+
+private fun panelRimModifier(palette: DesktopUiPalette): Modifier = when {
+    palette.isImmersive -> Modifier.border(1.dp, palette.glassEdge, PanelShape)
+    palette.isAmoled -> Modifier.border(1.dp, Color.White.copy(alpha = 0.06f), PanelShape)
+    else -> Modifier
+}
+
+@Composable
+private fun PlayerBarShellHost(
+    palette: DesktopUiPalette,
+    content: @Composable () -> Unit,
+) {
+    if (palette.isImmersive) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .height(PlayerBarHeight)
+                .clip(ImmersivePlayerBarShape)
+                .background(palette.glassFill)
+                .border(1.dp, palette.glassEdge, ImmersivePlayerBarShape),
+        ) {
+            content()
+        }
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(PlayerBarHeight)
+                .background(if (palette.hasWallpaper) palette.playerBar.copy(alpha = 0.88f) else palette.playerBar),
+        ) {
+            content()
+        }
+    }
+}
+
 @Composable
 private fun RightPanelContainer(
     visible: Boolean,
     panel: DesktopRightPanel,
-    liteGpuMode: Boolean,
+    palette: DesktopUiPalette,
     content: @Composable (DesktopRightPanel) -> Unit,
 ) {
-    if (liteGpuMode) {
+    if (palette.liteGpuMode) {
         if (visible) {
-            RightPanelFrame(
+            RightPanelCard(
                 panel = panel,
+                palette = palette,
                 content = content,
             )
         }
@@ -256,29 +343,29 @@ private fun RightPanelContainer(
         enter = expandHorizontally(animationSpec = tween(180), expandFrom = Alignment.End) + fadeIn(tween(150)),
         exit = shrinkHorizontally(animationSpec = tween(160), shrinkTowards = Alignment.End) + fadeOut(tween(120)),
     ) {
-        RightPanelFrame(
+        RightPanelCard(
             panel = panel,
+            palette = palette,
             content = content,
         )
     }
 }
 
 @Composable
-private fun RightPanelFrame(
+private fun RightPanelCard(
     panel: DesktopRightPanel,
+    palette: DesktopUiPalette,
     content: @Composable (DesktopRightPanel) -> Unit,
 ) {
-    val palette = LocalReveraPalette.current
-    Row(modifier = Modifier.fillMaxHeight()) {
-        VerticalDivider(thickness = 1.dp, color = palette.border)
-        Box(
-            modifier = Modifier
-                .width(RightPanelWidth)
-                .fillMaxHeight()
-                .background(palette.sidebar),
-        ) {
-            content(panel)
-        }
+    Box(
+        modifier = Modifier
+            .width(RightPanelWidth)
+            .fillMaxHeight()
+            .clip(PanelShape)
+            .background(rightDrawerFill(palette))
+            .then(panelRimModifier(palette)),
+    ) {
+        content(panel)
     }
 }
 
@@ -293,12 +380,18 @@ private fun StatusToastBanner(
         modifier = modifier
             .widthIn(min = 200.dp, max = 420.dp)
             .clip(ToastShape)
-            .background(palette.surfaceRaised)
-            .border(1.dp, palette.border, ToastShape)
+            .background(if (palette.isImmersive) palette.glassFill else palette.surfaceRaised)
+            .border(1.dp, palette.glassEdge, ToastShape)
             .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(palette.accent),
+        )
         Text(
             text = message,
             color = palette.textPrimary,
@@ -329,10 +422,10 @@ private fun ShellCloseIconButton(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(26.dp)
-            .clip(CloseButtonShape)
-            .background(if (hovered) palette.surfaceHover else Color.Transparent)
+            .clip(CircleShape)
+            .background(if (hovered) Color.White.copy(alpha = 0.12f) else Color.Transparent)
             .then(
-                if (focused) Modifier.border(1.5.dp, palette.accent, CloseButtonShape)
+                if (focused) Modifier.border(1.5.dp, palette.accent, CircleShape)
                 else Modifier,
             )
             .semantics { contentDescription = label }
@@ -348,7 +441,7 @@ private fun ShellCloseIconButton(
             imageVector = Icons.Rounded.Close,
             contentDescription = null,
             tint = if (hovered) palette.textPrimary else palette.textSecondary,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(15.dp),
         )
     }
 }

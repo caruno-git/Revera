@@ -21,18 +21,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuOpen
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,16 +61,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopDownloadState
+import app.revera.desktop.ui.DesktopLibraryTab
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val SidebarExpandedWidth = 236.dp
-private val SidebarCollapsedWidth = 72.dp
+private val SidebarExpandedWidth = 244.dp
+private val SidebarCollapsedWidth = 70.dp
 internal val SidebarItemShape = RoundedCornerShape(8.dp)
-private val SidebarBadgeShape = RoundedCornerShape(6.dp)
+private val SidebarBadgeShape = RoundedCornerShape(10.dp)
 
 private data class SidebarBadge(
     val text: String,
@@ -86,6 +91,8 @@ fun DesktopSidebar(
     val settings by services.settings.settings.collectAsState()
     val currentRoute by navigator.currentRoute.collectAsState()
     val playlists by services.library.playlists.collectAsState()
+    val likedTracks by services.library.likedTracks.collectAsState()
+    val whatsNew by services.library.whatsNew.collectAsState()
     val downloads by services.downloads.items.collectAsState()
     val authState by services.auth.state.collectAsState()
     val accountMode by services.auth.accountMode.collectAsState()
@@ -113,11 +120,21 @@ fun DesktopSidebar(
         }
     }
 
-    val pinnedPlaylists = remember(playlists, settings.pinnedPlaylistUris) {
-        playlists.filter { it.pinned || it.uri in settings.pinnedPlaylistUris }
+    val whatsNewBadge = remember(whatsNew.unseenCount, palette.accent, palette.onAccent) {
+        if (whatsNew.unseenCount > 0) {
+            SidebarBadge(
+                text = if (whatsNew.unseenCount > 99) "99+" else whatsNew.unseenCount.toString(),
+                background = palette.accent,
+                content = palette.onAccent,
+            )
+        } else {
+            null
+        }
     }
-    val displayedPlaylists = remember(playlists, pinnedPlaylists) {
-        if (pinnedPlaylists.isNotEmpty()) pinnedPlaylists else playlists.take(8)
+
+    val pinnedUriSet = remember(settings.pinnedPlaylistUris) { settings.pinnedPlaylistUris.toSet() }
+    val orderedPlaylists = remember(playlists, pinnedUriSet) {
+        playlists.sortedByDescending { it.pinned || it.uri in pinnedUriSet }
     }
 
     val toggleCollapse: () -> Unit = {
@@ -132,28 +149,26 @@ fun DesktopSidebar(
         }
     }
 
+    val route = currentRoute
+    val isLibrarySelected = route is DesktopRoute.Library && route.tab != DesktopLibraryTab.LIKED
+
     Column(
         modifier = modifier
             .width(width)
-            .fillMaxHeight()
-            .background(palette.sidebar),
+            .fillMaxHeight(),
     ) {
         SidebarHeader(
             collapsed = collapsed,
             onToggleCollapse = toggleCollapse,
             onBrandClick = { navigator.navigate(DesktopRoute.Home) },
         )
-        HorizontalDivider(thickness = 1.dp, color = palette.border)
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 10.dp),
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            if (!collapsed) {
-                SidebarSectionLabel("Browse")
-            }
             SidebarNavItem(
                 label = "Home",
                 icon = Icons.Rounded.Home,
@@ -170,25 +185,47 @@ fun DesktopSidebar(
                 onClick = { navigator.requestSearchFocus() },
             )
             SidebarNavItem(
-                label = "Library",
+                label = "What's New",
+                icon = Icons.Rounded.Notifications,
+                selected = currentRoute is DesktopRoute.WhatsNew,
+                collapsed = collapsed,
+                badge = whatsNewBadge,
+                onClick = { navigator.navigate(DesktopRoute.WhatsNew) },
+            )
+            SidebarNavItem(
+                label = "Live Radio",
+                icon = Icons.Rounded.Radio,
+                selected = currentRoute is DesktopRoute.LiveRadio,
+                collapsed = collapsed,
+                onClick = { navigator.navigate(DesktopRoute.LiveRadio) },
+            )
+            SidebarNavItem(
+                label = "Recents",
+                icon = Icons.Rounded.History,
+                selected = currentRoute is DesktopRoute.Recents,
+                collapsed = collapsed,
+                onClick = { navigator.navigate(DesktopRoute.Recents) },
+            )
+            SidebarNavItem(
+                label = "Recap",
+                icon = Icons.Rounded.Insights,
+                selected = currentRoute is DesktopRoute.Recap,
+                collapsed = collapsed,
+                onClick = { navigator.navigate(DesktopRoute.Recap) },
+            )
+
+            Spacer(Modifier.height(if (collapsed) 6.dp else 10.dp))
+            if (!collapsed) {
+                SidebarSectionLabel("Library")
+            }
+
+            SidebarNavItem(
+                label = "Your Library",
                 icon = Icons.Rounded.LibraryMusic,
-                selected = currentRoute is DesktopRoute.Library,
+                selected = isLibrarySelected,
                 collapsed = collapsed,
                 onClick = { navigator.navigate(DesktopRoute.Library()) },
             )
-
-            Spacer(Modifier.height(if (collapsed) 8.dp else 12.dp))
-            if (collapsed) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                    thickness = 1.dp,
-                    color = palette.border,
-                )
-                Spacer(Modifier.height(6.dp))
-            } else {
-                SidebarSectionLabel("Offline & Tools")
-            }
-
             SidebarNavItem(
                 label = "Local Files",
                 icon = Icons.Rounded.Folder,
@@ -220,24 +257,28 @@ fun DesktopSidebar(
             )
         }
 
-        HorizontalDivider(
-            modifier = Modifier.padding(horizontal = 12.dp),
-            thickness = 1.dp,
-            color = palette.border,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .height(1.dp)
+                .background(palette.separator),
         )
 
         SidebarPlaylistsSection(
-            playlists = displayedPlaylists,
-            showingPinned = pinnedPlaylists.isNotEmpty(),
+            playlists = orderedPlaylists,
+            pinnedUris = pinnedUriSet,
+            likedCount = likedTracks.size,
             collapsed = collapsed,
             currentRoute = currentRoute,
             services = services,
             navigator = navigator,
             scope = scope,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            onCreatePlaylist = { navigator.openCreatePlaylistDialog() },
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
         )
-
-        HorizontalDivider(thickness = 1.dp, color = palette.border)
 
         SidebarAccountFooter(
             authState = authState,
@@ -264,8 +305,8 @@ private fun SidebarHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(52.dp)
-            .padding(horizontal = 14.dp),
+            .height(50.dp)
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (collapsed) Arrangement.Center else Arrangement.SpaceBetween,
     ) {
@@ -276,7 +317,7 @@ private fun SidebarHeader(
                 modifier = Modifier
                     .clip(SidebarItemShape)
                     .then(
-                        if (brandFocused) Modifier.border(1.5.dp, palette.accent, SidebarItemShape)
+                        if (brandFocused) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.45f), SidebarItemShape)
                         else Modifier,
                     )
                     .pointerHoverIcon(PointerIcon.Hand)
@@ -286,13 +327,13 @@ private fun SidebarHeader(
                         role = Role.Button,
                         onClick = onBrandClick,
                     )
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 ReveraBrandMark(
                     accent = palette.accent,
-                    modifier = Modifier.size(26.dp),
+                    modifier = Modifier.size(24.dp),
                 )
                 Text(
                     text = "Revera",
@@ -309,11 +350,11 @@ private fun SidebarHeader(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(34.dp)
-                .clip(SidebarItemShape)
-                .background(if (toggleHovered) palette.surfaceHover else Color.Transparent)
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(if (toggleHovered) Color.White.copy(alpha = 0.08f) else Color.Transparent)
                 .then(
-                    if (toggleFocused) Modifier.border(1.5.dp, palette.accent, SidebarItemShape)
+                    if (toggleFocused) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.45f), CircleShape)
                     else Modifier,
                 )
                 .semantics { contentDescription = toggleLabel }
@@ -329,23 +370,26 @@ private fun SidebarHeader(
                 imageVector = if (collapsed) Icons.Rounded.Menu else Icons.AutoMirrored.Rounded.MenuOpen,
                 contentDescription = null,
                 tint = if (toggleHovered) palette.textPrimary else palette.textSecondary,
-                modifier = Modifier.size(19.dp),
+                modifier = Modifier.size(18.dp),
             )
         }
     }
 }
 
 @Composable
-internal fun SidebarSectionLabel(text: String) {
+internal fun SidebarSectionLabel(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
     val palette = LocalReveraPalette.current
     Text(
         text = text.uppercase(),
         color = palette.textMuted,
         fontSize = 11.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.5.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.7.sp,
         maxLines = 1,
-        modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = 2.dp, bottom = 4.dp),
+        modifier = modifier.padding(start = 10.dp, end = 8.dp, top = 2.dp, bottom = 4.dp),
     )
 }
 
@@ -365,8 +409,8 @@ private fun SidebarNavItem(
     val focused by interactionSource.collectIsFocusedAsState()
 
     val background = when {
-        selected -> palette.surfaceRaised
-        hovered -> palette.surfaceHover
+        selected -> Color.White.copy(alpha = 0.10f)
+        hovered -> Color.White.copy(alpha = 0.06f)
         else -> Color.Transparent
     }
     val iconTint = when {
@@ -379,11 +423,11 @@ private fun SidebarNavItem(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(38.dp)
+            .height(34.dp)
             .clip(SidebarItemShape)
             .background(background)
             .then(
-                if (focused) Modifier.border(1.5.dp, palette.accent, SidebarItemShape)
+                if (focused) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.45f), SidebarItemShape)
                 else Modifier,
             )
             .semantics {
@@ -398,18 +442,6 @@ private fun SidebarNavItem(
                 onClick = onClick,
             ),
     ) {
-        if (selected) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 3.dp)
-                    .width(3.dp)
-                    .height(20.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(palette.accent),
-            )
-        }
-
         if (collapsed) {
             Box(
                 modifier = Modifier.fillMaxSize(),
@@ -419,33 +451,24 @@ private fun SidebarNavItem(
                     imageVector = icon,
                     contentDescription = null,
                     tint = iconTint,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(19.dp),
                 )
                 if (badge != null) {
                     Box(
-                        contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(top = 4.dp, end = 6.dp)
-                            .clip(SidebarBadgeShape)
-                            .background(badge.background)
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
-                    ) {
-                        Text(
-                            text = badge.text,
-                            color = badge.content,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = 11.sp,
-                        )
-                    }
+                            .padding(top = 5.dp, end = 12.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(badge.background),
+                    )
                 }
             }
         } else {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 12.dp, end = 10.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -453,13 +476,13 @@ private fun SidebarNavItem(
                     imageVector = icon,
                     contentDescription = null,
                     tint = iconTint,
-                    modifier = Modifier.size(19.dp),
+                    modifier = Modifier.size(18.dp),
                 )
                 Text(
                     text = label,
                     color = labelColor,
                     fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -470,12 +493,12 @@ private fun SidebarNavItem(
                         modifier = Modifier
                             .clip(SidebarBadgeShape)
                             .background(badge.background)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
                     ) {
                         Text(
                             text = badge.text,
                             color = badge.content,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             lineHeight = 13.sp,
                         )
@@ -488,7 +511,7 @@ private fun SidebarNavItem(
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .border(1.dp, palette.border, RoundedCornerShape(4.dp))
+                            .background(Color.White.copy(alpha = 0.07f))
                             .padding(horizontal = 5.dp, vertical = 1.dp),
                     )
                 }

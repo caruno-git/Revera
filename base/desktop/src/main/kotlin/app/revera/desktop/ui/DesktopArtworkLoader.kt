@@ -14,6 +14,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import app.revera.desktop.contracts.DesktopAppServices
@@ -34,11 +35,11 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Bounded LRU artwork cache + Skia image decoder for remote HTTPS covers and local audio embedded art.
+ * Bounded LRU artwork cache + Skia decoder + 4-color mesh/header color extractor.
  */
 object DesktopArtworkLoader {
-    private const val MAX_MEMORY_ENTRIES = 160
-    private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
+    private const val MAX_MEMORY_ENTRIES = 180
+    private const val MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -55,6 +56,13 @@ object DesktopArtworkLoader {
     private val accentCache: MutableMap<String, Color> = Collections.synchronizedMap(
         object : LinkedHashMap<String, Color>(64, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Color>): Boolean =
+                size > MAX_MEMORY_ENTRIES
+        },
+    )
+
+    private val meshPaletteCache: MutableMap<String, List<Color>> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, List<Color>>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Color>>): Boolean =
                 size > MAX_MEMORY_ENTRIES
         },
     )
@@ -83,34 +91,108 @@ object DesktopArtworkLoader {
         return bitmap
     }
 
+    suspend fun loadFileImage(path: String?): ImageBitmap? {
+        val trimmed = path?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val key = "file-img:$trimmed"
+        memoryCache[key]?.let { return it }
+        val file = File(trimmed)
+        if (!file.isFile || file.length() !in 1L..MAX_IMAGE_BYTES) return null
+        val bytes = withContext(Dispatchers.IO) { runCatching { file.readBytes() }.getOrNull() } ?: return null
+        val bitmap = withContext(Dispatchers.Default) { decodeSkiaBitmap(bytes) } ?: return null
+        memoryCache[key] = bitmap
+        return bitmap
+    }
+
     fun extractAccentColor(key: String?, bitmap: ImageBitmap?): Color? {
         if (bitmap == null) return null
         if (!key.isNullOrBlank()) {
             accentCache[key]?.let { return it }
         }
-        val pixels = runCatching { bitmap.toPixelMap() }.getOrNull() ?: return null
-        if (pixels.width <= 0 || pixels.height <= 0) return null
+        val mesh = extractMeshColors(key, bitmap)
+        val best = mesh
+            .filter { max(it.red, max(it.green, it.blue)) - min(it.red, min(it.green, it.blue)) >= 0.06f }
+            .maxByOrNull { max(it.red, max(it.green, it.blue)) - min(it.red, min(it.green, it.blue)) }
+            ?: return null
+        val tuned = boostAccentReadability(best)
+        if (!key.isNullOrBlank()) {
+            accentCache[key] = tuned
+        }
+        return tuned
+    }
 
-        val stepX = max(1, pixels.width / 24)
-        val stepY = max(1, pixels.height / 24)
-        var bestColor: Color? = null
-        var bestScore = 0f
+    /** Samples 4 quadrant dominant colors for Revera's animated MeshGradientBackground. */
+    fun extractMeshColors(key: String?, bitmap: ImageBitmap?): List<Color> {
+        if (bitmap == null) return emptyList()
+        if (!key.isNullOrBlank()) {
+            meshPaletteCache[key]?.let { return it }
+        }
+        val pixels = runCatching { bitmap.toPixelMap() }.getOrNull() ?: return emptyList()
+        val w = pixels.width
+        val h = pixels.height
+        if (w <= 0 || h <= 0) return emptyList()
 
-        var y = 0
-        while (y < pixels.height) {
-            var x = 0
-            while (x < pixels.width) {
+        val halfW = max(1, w / 2)
+        val halfH = max(1, h / 2)
+        val quadrants = listOf(
+            sampleRegionVibrant(pixels, 0, halfW, 0, halfH),
+            sampleRegionVibrant(pixels, halfW, w, 0, halfH),
+            sampleRegionVibrant(pixels, halfW, w, halfH, h),
+            sampleRegionVibrant(pixels, 0, halfW, halfH, h),
+        )
+        val nonNull = quadrants.filterNotNull()
+        val result = when {
+            nonNull.size >= 4 -> nonNull.take(4)
+            nonNull.isNotEmpty() -> List(4) { idx -> nonNull[idx % nonNull.size] }
+            else -> emptyList()
+        }
+        if (!key.isNullOrBlank() && result.isNotEmpty()) {
+            meshPaletteCache[key] = result
+        }
+        return result
+    }
+
+    /** Header tint darkened toward black so titles remain legible over full-bleed heroes. */
+    fun headerTint(color: Color, darkenAmount: Float = 0.52f): Color =
+        lerp(color, Color.Black, darkenAmount.coerceIn(0f, 1f))
+
+    private fun sampleRegionVibrant(
+        pixels: androidx.compose.ui.graphics.PixelMap,
+        x0: Int,
+        x1: Int,
+        y0: Int,
+        y1: Int,
+    ): Color? {
+        val width = (x1 - x0).coerceAtLeast(1)
+        val height = (y1 - y0).coerceAtLeast(1)
+        val stepX = max(1, width / 14)
+        val stepY = max(1, height / 14)
+        var best: Color? = null
+        var bestScore = -1f
+        var avgR = 0f
+        var avgG = 0f
+        var avgB = 0f
+        var count = 0
+
+        var y = y0
+        while (y < y1) {
+            var x = x0
+            while (x < x1) {
                 val c = pixels[x, y]
-                if (c.alpha >= 0.8f) {
+                if (c.alpha >= 0.7f) {
+                    avgR += c.red
+                    avgG += c.green
+                    avgB += c.blue
+                    count++
                     val mx = max(c.red, max(c.green, c.blue))
                     val mn = min(c.red, min(c.green, c.blue))
                     val chroma = mx - mn
                     val luma = 0.5f * (mx + mn)
-                    if (chroma >= 0.12f && luma in 0.15f..0.85f) {
-                        val score = chroma * (1f - abs(luma - 0.52f))
+                    if (chroma >= 0.08f && luma in 0.12f..0.88f) {
+                        val score = chroma * (1f - abs(luma - 0.50f))
                         if (score > bestScore) {
                             bestScore = score
-                            bestColor = c
+                            best = c
                         }
                     }
                 }
@@ -118,12 +200,7 @@ object DesktopArtworkLoader {
             }
             y += stepY
         }
-
-        val tuned = bestColor?.let(::boostAccentReadability) ?: return null
-        if (!key.isNullOrBlank()) {
-            accentCache[key] = tuned
-        }
-        return tuned
+        return best ?: if (count > 0) Color(avgR / count, avgG / count, avgB / count, 1f) else null
     }
 
     private fun boostAccentReadability(color: Color): Color {
@@ -142,8 +219,8 @@ object DesktopArtworkLoader {
             else -> 60f * (((r - g) / delta) + 4f)
         }.let { if (it < 0f) it + 360f else it }
 
-        val targetS = (s * 1.35f).coerceIn(0.60f, 0.90f)
-        val targetL = l.coerceIn(0.56f, 0.68f)
+        val targetS = (s * 1.40f).coerceIn(0.62f, 0.92f)
+        val targetL = l.coerceIn(0.58f, 0.70f)
         return hslToColor(h, targetS, targetL)
     }
 
@@ -222,6 +299,15 @@ fun rememberDesktopArtwork(
     var bitmap by remember(coverUrl, localPath) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(coverUrl, localPath) {
         bitmap = DesktopArtworkLoader.load(coverUrl, localPath, services)
+    }
+    return bitmap
+}
+
+@Composable
+fun rememberDesktopFileImage(path: String?): ImageBitmap? {
+    var bitmap by remember(path) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(path) {
+        bitmap = DesktopArtworkLoader.loadFileImage(path)
     }
     return bitmap
 }

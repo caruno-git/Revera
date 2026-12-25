@@ -24,37 +24,79 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.platform.Font
 import androidx.compose.ui.unit.sp
+import app.revera.desktop.contracts.DesktopFontChoice
 import app.revera.desktop.contracts.DesktopSettings
 import app.revera.desktop.contracts.DesktopThemeMode
 import app.revera.desktop.ui.DesktopUiPalette
 import app.revera.desktop.ui.LocalReveraPalette
 
 private val ReveraDefaultAccent = Color(0xFF1DB954)
-private const val BUNDLED_SANS_RESOURCE = "fonts/app_sans.ttf"
+private val ReveraImmersiveDefaultAccent = Color(0xFFFF4F7B)
+private const val BUNDLED_MANROPE_RESOURCE = "fonts/app_sans.ttf"
+private const val BUNDLED_INTER_RESOURCE = "fonts/inter.ttf"
+private val VariableFontWeights = listOf(400, 500, 600, 700, 800)
 
 private object DesktopThemeFonts {
-    val manrope: FontFamily by lazy { loadBundledFontFamily() }
+    val manrope: FontFamily by lazy {
+        loadVariableFontFamily(
+            resourcePath = BUNDLED_MANROPE_RESOURCE,
+            opticalSize = null,
+        )
+    }
 
-    private fun loadBundledFontFamily(): FontFamily {
+    val inter: FontFamily by lazy {
+        loadVariableFontFamily(
+            resourcePath = BUNDLED_INTER_RESOURCE,
+            opticalSize = 14f,
+        )
+    }
+
+    // Both bundled typefaces are variable fonts; setting the wght axis avoids default hairline 200 rendering.
+    private fun loadVariableFontFamily(
+        resourcePath: String,
+        opticalSize: Float?,
+    ): FontFamily {
         val resourcePresent =
-            Thread.currentThread().contextClassLoader?.getResource(BUNDLED_SANS_RESOURCE) != null ||
-                DesktopThemeFonts::class.java.classLoader?.getResource(BUNDLED_SANS_RESOURCE) != null
+            Thread.currentThread().contextClassLoader?.getResource(resourcePath) != null ||
+                DesktopThemeFonts::class.java.classLoader?.getResource(resourcePath) != null
         if (!resourcePresent) {
             return FontFamily.SansSerif
         }
         return runCatching {
-            FontFamily(
-                Font(BUNDLED_SANS_RESOURCE, weight = FontWeight.Normal),
-                Font(BUNDLED_SANS_RESOURCE, weight = FontWeight.Medium),
-                Font(BUNDLED_SANS_RESOURCE, weight = FontWeight.SemiBold),
-                Font(BUNDLED_SANS_RESOURCE, weight = FontWeight.Bold),
-            )
+            val fonts = VariableFontWeights.map { weight ->
+                val settings = if (opticalSize != null) {
+                    FontVariation.Settings(
+                        FontVariation.weight(weight),
+                        FontVariation.Setting("opsz", opticalSize),
+                    )
+                } else {
+                    FontVariation.Settings(FontVariation.weight(weight))
+                }
+                Font(
+                    resource = resourcePath,
+                    weight = FontWeight(weight),
+                    variationSettings = settings,
+                )
+            }
+            FontFamily(fonts)
         }.getOrElse { FontFamily.SansSerif }
     }
 }
+
+private fun resolveDesktopFontFamily(settings: DesktopSettings): FontFamily =
+    when (settings.fontChoice) {
+        DesktopFontChoice.SYSTEM -> FontFamily.SansSerif
+        DesktopFontChoice.INTER -> DesktopThemeFonts.inter
+        DesktopFontChoice.MANROPE -> if (settings.themeMode == DesktopThemeMode.IMMERSIVE) {
+            DesktopThemeFonts.inter
+        } else {
+            DesktopThemeFonts.manrope
+        }
+    }
 
 // Luminance 0.179 is the WCAG crossover keeping >= 4.5:1 text contrast on any accent.
 internal fun readableInkOn(background: Color): Color =
@@ -73,69 +115,96 @@ fun buildDesktopPalette(
     adaptiveAccent: Color? = null,
 ): DesktopUiPalette {
     val userAccent = resolveUserAccent(settings.accentArgb)
+    val hasWallpaper = !settings.wallpaperPath.isNullOrBlank() && settings.themeMode != DesktopThemeMode.AMOLED
     return when (settings.themeMode) {
-        DesktopThemeMode.DARK -> DesktopUiPalette(
-            page = Color(0xFF121212),
-            sidebar = Color(0xFF0A0A0B),
-            surface = Color(0xFF18181B),
-            surfaceRaised = Color(0xFF222226),
-            surfaceHover = Color(0xFF2B2B31),
-            border = Color(0xFF32323A),
-            accent = userAccent,
-            onAccent = readableInkOn(userAccent),
-            textPrimary = Color(0xFFFFFFFF),
-            textSecondary = Color(0xFFB8B8C0),
-            textMuted = Color(0xFF9A9AA4),
-            destructive = Color(0xFFF35B69),
-            warning = Color(0xFFF5A623),
-            playerBar = Color(0xFF101013),
-            isAmoled = false,
-            isImmersive = false,
-            liteGpuMode = settings.liteGpuMode,
-        )
+        DesktopThemeMode.DARK -> {
+            val pageColor = Color(0xFF121212)
+            DesktopUiPalette(
+                outerFrame = Color(0xFF000000),
+                page = pageColor,
+                pageFill = if (hasWallpaper) Color.Transparent else pageColor,
+                sidebar = Color(0xFF121212),
+                surface = Color(0xFF181818),
+                surfaceRaised = Color(0xFF242424),
+                surfaceHover = Color(0xFF2A2A2A),
+                border = Color(0xFF282828),
+                separator = Color.White.copy(alpha = 0.08f),
+                glassFill = Color(0xD81C1C22),
+                glassEdge = Color.White.copy(alpha = 0.10f),
+                accent = userAccent,
+                onAccent = readableInkOn(userAccent),
+                textPrimary = Color.White,
+                textSecondary = Color(0xFFB3B3B3),
+                textMuted = Color(0xFF9A9AA2),
+                destructive = Color(0xFFF15E6C),
+                warning = Color(0xFFF5A623),
+                playerBar = Color(0xFF000000),
+                isAmoled = false,
+                isImmersive = false,
+                liteGpuMode = settings.liteGpuMode,
+                hasWallpaper = hasWallpaper,
+            )
+        }
 
         DesktopThemeMode.AMOLED -> DesktopUiPalette(
-            page = Color(0xFF000000),
-            sidebar = Color(0xFF000000),
-            surface = Color(0xFF0B0B0D),
-            surfaceRaised = Color(0xFF151519),
-            surfaceHover = Color(0xFF202026),
-            border = Color(0xFF2B2B33),
+            outerFrame = Color.Black,
+            page = Color.Black,
+            pageFill = Color.Black,
+            sidebar = Color.Black,
+            surface = Color(0xFF0E0E10),
+            surfaceRaised = Color(0xFF18181C),
+            surfaceHover = Color(0xFF222228),
+            border = Color(0xFF22222A),
+            separator = Color.White.copy(alpha = 0.08f),
+            glassFill = Color(0xE0101014),
+            glassEdge = Color.White.copy(alpha = 0.10f),
             accent = userAccent,
             onAccent = readableInkOn(userAccent),
-            textPrimary = Color(0xFFFFFFFF),
+            textPrimary = Color.White,
             textSecondary = Color(0xFFBEBEC7),
             textMuted = Color(0xFF9A9AA5),
             destructive = Color(0xFFFF5C6C),
             warning = Color(0xFFF5A623),
-            playerBar = Color(0xFF000000),
+            playerBar = Color.Black,
             isAmoled = true,
             isImmersive = false,
             liteGpuMode = settings.liteGpuMode,
+            hasWallpaper = false,
         )
 
         DesktopThemeMode.IMMERSIVE -> {
-            val effectiveAccent = adaptiveAccent ?: userAccent
-            // Keep surface tint low so text stays above WCAG AA contrast across every cover hue.
-            val tint = if (settings.liteGpuMode) 0.02f else 0.06f
+            val effectiveAccent = adaptiveAccent ?: if (userAccent == ReveraDefaultAccent) {
+                ReveraImmersiveDefaultAccent
+            } else {
+                userAccent
+            }
+            // Keep surface tint restrained so text stays above WCAG AA contrast across bright covers.
+            val tint = if (settings.liteGpuMode) 0.02f else 0.055f
+            val pageColor = lerp(Color(0xFF0A0A0D), effectiveAccent, tint * 0.55f)
             DesktopUiPalette(
-                page = lerp(Color(0xFF0B0B0E), effectiveAccent, tint * 0.65f),
-                sidebar = lerp(Color(0xFF070709), effectiveAccent, tint * 0.50f),
-                surface = lerp(Color(0xFF151519), effectiveAccent, tint * 0.85f),
-                surfaceRaised = lerp(Color(0xFF1F1F25), effectiveAccent, tint),
-                surfaceHover = lerp(Color(0xFF2A2A32), effectiveAccent, tint * 1.15f),
-                border = lerp(Color(0xFF33333D), effectiveAccent, tint * 1.45f),
+                outerFrame = Color.Black,
+                page = pageColor,
+                pageFill = if (hasWallpaper) Color.Transparent else pageColor,
+                sidebar = lerp(Color(0xFF0E0E13), effectiveAccent, tint * 0.45f),
+                surface = lerp(Color(0xFF16161C), effectiveAccent, tint * 0.70f),
+                surfaceRaised = lerp(Color(0xFF22222A), effectiveAccent, tint * 0.85f),
+                surfaceHover = lerp(Color(0xFF2B2B35), effectiveAccent, tint),
+                border = Color.White.copy(alpha = 0.11f),
+                separator = Color.White.copy(alpha = 0.10f),
+                glassFill = Color(0xD824242C),
+                glassEdge = Color.White.copy(alpha = 0.13f),
                 accent = effectiveAccent,
                 onAccent = readableInkOn(effectiveAccent),
-                textPrimary = Color(0xFFFFFFFF),
-                textSecondary = Color(0xFFBEBEC8),
+                textPrimary = Color.White,
+                textSecondary = Color(0xFFC2C2CC),
                 textMuted = Color(0xFF9E9EA8),
-                destructive = Color(0xFFFF5C6C),
+                destructive = Color(0xFFFF453A),
                 warning = Color(0xFFF5A623),
-                playerBar = lerp(Color(0xFF09090C), effectiveAccent, tint * 0.70f),
+                playerBar = Color(0xFF08080B),
                 isAmoled = false,
                 isImmersive = true,
                 liteGpuMode = settings.liteGpuMode,
+                hasWallpaper = hasWallpaper,
             )
         }
     }
@@ -170,7 +239,7 @@ private fun buildMaterialColorScheme(palette: DesktopUiPalette): ColorScheme = d
     inverseOnSurface = palette.page,
     inversePrimary = palette.accent,
     outline = palette.border,
-    outlineVariant = palette.border,
+    outlineVariant = palette.separator,
     error = palette.destructive,
     onError = Color.White,
     scrim = Color.Black,
@@ -183,9 +252,9 @@ private fun buildDesktopTypography(
     displaySmall = TextStyle(
         fontFamily = fontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 30.sp,
-        lineHeight = 36.sp,
-        letterSpacing = (-0.5).sp,
+        fontSize = 32.sp,
+        lineHeight = 38.sp,
+        letterSpacing = (-0.6).sp,
         color = palette.textPrimary,
     ),
     headlineMedium = TextStyle(
@@ -198,7 +267,7 @@ private fun buildDesktopTypography(
     ),
     headlineSmall = TextStyle(
         fontFamily = fontFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Bold,
         fontSize = 20.sp,
         lineHeight = 26.sp,
         letterSpacing = (-0.2).sp,
@@ -206,7 +275,7 @@ private fun buildDesktopTypography(
     ),
     titleLarge = TextStyle(
         fontFamily = fontFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Bold,
         fontSize = 18.sp,
         lineHeight = 24.sp,
         color = palette.textPrimary,
@@ -280,16 +349,19 @@ fun ReveraDesktopTheme(
         settings.themeMode,
         settings.accentArgb,
         settings.liteGpuMode,
+        settings.wallpaperPath,
         adaptiveAccent,
     ) {
         buildDesktopPalette(settings, adaptiveAccent)
     }
-    val fontFamily = DesktopThemeFonts.manrope
+    val fontFamily = remember(settings.fontChoice, settings.themeMode) {
+        resolveDesktopFontFamily(settings)
+    }
     val colorScheme = remember(palette) { buildMaterialColorScheme(palette) }
     val typography = remember(fontFamily, palette) { buildDesktopTypography(fontFamily, palette) }
     val contextMenuRepresentation = remember(palette) {
         DefaultContextMenuRepresentation(
-            backgroundColor = palette.surfaceRaised,
+            backgroundColor = if (palette.isImmersive) palette.glassFill else palette.surfaceRaised,
             textColor = palette.textPrimary,
             itemHoverColor = palette.surfaceHover,
             disabledTextColor = palette.textMuted,
@@ -333,7 +405,6 @@ internal fun ReveraBrandMark(
             cornerRadius = CornerRadius(corner, corner),
         )
         val stroke = minOf(w, h) * 0.115f
-        // Revera stylized R stem, upper loop, and diagonal leg.
         val leftX = w * 0.34f
         val topY = h * 0.24f
         val bottomY = h * 0.76f

@@ -54,6 +54,7 @@ import java.util.Locale
 enum class DesktopTrackSortColumn {
     INDEX,
     TITLE,
+    ARTIST,
     ALBUM,
     QUALITY,
     DURATION,
@@ -81,6 +82,10 @@ fun sortDesktopTracks(
         DesktopTrackSortColumn.TITLE -> compareBy<DesktopAudioTrack>(
             { it.title.lowercase(Locale.ROOT) },
             { it.artist.lowercase(Locale.ROOT) },
+        )
+        DesktopTrackSortColumn.ARTIST -> compareBy<DesktopAudioTrack>(
+            { it.artist.lowercase(Locale.ROOT) },
+            { it.title.lowercase(Locale.ROOT) },
         )
         DesktopTrackSortColumn.ALBUM -> compareBy<DesktopAudioTrack>(
             { it.album.lowercase(Locale.ROOT) },
@@ -142,7 +147,7 @@ fun DesktopTrackTable(
             sortState = if (sortable) sortState else null,
             onSortColumn = { col -> if (sortable) sortState = sortState.toggle(col) },
         )
-        HorizontalDivider(color = palette.border, thickness = 1.dp)
+        HorizontalDivider(color = palette.separator, thickness = 1.dp)
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(

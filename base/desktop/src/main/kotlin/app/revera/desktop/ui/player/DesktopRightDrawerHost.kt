@@ -45,6 +45,12 @@ fun DesktopRightPanelContent(
             modifier = modifier,
         )
 
+        DesktopRightPanel.FRIENDS -> DesktopFriendsPanel(
+            services = services,
+            navigator = navigator,
+            modifier = modifier,
+        )
+
         DesktopRightPanel.NONE -> Unit
     }
 }

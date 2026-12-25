@@ -1,15 +1,22 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.pages
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -22,31 +29,39 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
@@ -56,23 +71,29 @@ import androidx.compose.ui.unit.sp
 import app.myspoti.api.MediaKind
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAppServices
-import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopDownloadItem
 import app.revera.desktop.contracts.DesktopDownloadState
+import app.revera.desktop.contracts.DesktopHomeChip
 import app.revera.desktop.contracts.DesktopHomeShelf
 import app.revera.desktop.contracts.DesktopLocalAlbum
 import app.revera.desktop.contracts.DesktopMediaItem
+import app.revera.desktop.contracts.DesktopSettings
 import app.revera.desktop.contracts.DesktopTrackSource
+import app.revera.desktop.ui.DesktopArtworkLoader
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.formatDurationMs
+import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalTime
+
+private val JoinedChipStart = RoundedCornerShape(topStartPercent = 50, bottomStartPercent = 50, topEndPercent = 16, bottomEndPercent = 16)
+private val JoinedChipEnd = RoundedCornerShape(topStartPercent = 16, bottomStartPercent = 16, topEndPercent = 50, bottomEndPercent = 50)
 
 @Composable
 fun DesktopHomePage(
@@ -83,243 +104,238 @@ fun DesktopHomePage(
 ) {
     val palette = LocalReveraPalette.current
     val scope = rememberCoroutineScope()
-
-    val shelves by services.library.homeShelves.collectAsState()
-    val homeLoading by services.library.homeLoading.collectAsState()
-    val homeError by services.library.homeError.collectAsState()
+    val homeFeed by services.library.homeFeed.collectAsState()
+    val fallbackShelves by services.library.homeShelves.collectAsState()
+    val fallbackLoading by services.library.homeLoading.collectAsState()
+    val fallbackError by services.library.homeError.collectAsState()
     val localLibrary by services.library.localLibrary.collectAsState()
     val downloadItems by services.downloads.items.collectAsState()
     val accountMode by services.auth.accountMode.collectAsState()
-    val authState by services.auth.state.collectAsState()
     val playback by services.playback.playback.collectAsState()
     val settings by services.settings.settings.collectAsState()
 
+    val rawShelves = if (homeFeed.shelves.isNotEmpty()) homeFeed.shelves else fallbackShelves
+    val isLoading = homeFeed.loading || fallbackLoading
+    val feedError = homeFeed.error ?: fallbackError
+    val filteredShelves = remember(rawShelves, settings.hidePodcasts, settings.hideAudiobooks, settings.hideDj) {
+        filterShelvesByPreferences(rawShelves, settings)
+    }
+    val shortcutShelf = remember(filteredShelves) { filteredShelves.firstOrNull { it.isShortcutGrid } }
+    val carouselShelves = remember(filteredShelves) { filteredShelves.filterNot { it.isShortcutGrid } }
     val completedDownloads = remember(downloadItems) {
         downloadItems.filter { it.state == DesktopDownloadState.COMPLETED && !it.outputPath.isNullOrBlank() }
     }
-    val completedTracks = remember(completedDownloads) {
-        completedDownloads.map(::downloadItemToTrack)
-    }
+    val completedTracks = remember(completedDownloads) { completedDownloads.map(::downloadItemToTrack) }
 
+    val currentTrack = playback.currentTrack
+    val currentArtwork = rememberDesktopArtwork(currentTrack?.coverUrl, currentTrack?.localPath, services)
+    val playingTint = remember(currentTrack?.uri, currentArtwork) {
+        DesktopArtworkLoader.extractAccentColor(currentTrack?.uri, currentArtwork)
+    }
+    var hoveredShortcutTint by remember { mutableStateOf<Color?>(null) }
+    val animatedAmbient by animateColorAsState(
+        targetValue = DesktopArtworkLoader.headerTint(hoveredShortcutTint ?: playingTint ?: palette.accent, darkenAmount = 0.28f),
+        animationSpec = tween(durationMillis = 420),
+        label = "homeAmbientTint",
+    )
+
+    LaunchedEffect(hoveredShortcutTint) { navigator.setAmbientTint(hoveredShortcutTint) }
+    DisposableEffect(Unit) { onDispose { navigator.setAmbientTint(null) } }
     LaunchedEffect(accountMode) {
-        if (accountMode != DesktopAccountMode.NONE && shelves.isEmpty()) {
+        if (accountMode != DesktopAccountMode.NONE && rawShelves.isEmpty()) {
             try {
                 services.library.refreshHome(force = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Error surface is published via services.library.homeError.
+                // Feed errors surface via homeFeed.error.
             }
         }
     }
 
-    val greeting = remember { timeOfDayGreeting() }
-    val accountLabel = when (val state = authState) {
-        is DesktopAuthState.Connected -> "${accountModeLabel(state.mode)}: ${state.accountName}"
-        else -> accountModeLabel(accountMode)
+    val greeting = remember(homeFeed.greeting) { homeFeed.greeting.ifBlank { timeOfDayGreeting() } }
+    val isOfflineMode = accountMode == DesktopAccountMode.NONE
+    val effectiveChips = remember(accountMode, homeFeed.chips, settings.hidePodcasts, settings.hideAudiobooks) {
+        resolveHomeChips(accountMode, homeFeed.chips, settings)
     }
 
     val pickAndScanFolder: () -> Unit = {
         scope.launch {
-            val picked = withContext(Dispatchers.IO) {
-                services.os.pickDirectory("Select Music Folder")
+            val picked = withContext(Dispatchers.IO) { services.os.pickDirectory("Select Music Folder") } ?: return@launch
+            try {
+                services.library.addLocalFolder(picked.absolutePath)
+                navigator.showStatus("Added folder: ${picked.name}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                navigator.showStatus(e.message ?: "Failed to add local folder")
             }
-            if (picked != null) {
-                try {
-                    services.library.addLocalFolder(picked.absolutePath)
-                    navigator.showStatus("Added folder: ${picked.name}")
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    navigator.showStatus(e.message ?: "Failed to add local folder")
-                }
+        }
+    }
+    val refreshAction: () -> Unit = {
+        scope.launch {
+            try {
+                if (!isOfflineMode) services.library.refreshHome(force = true)
+                if (settings.localMusicDirectories.isNotEmpty()) services.library.scanLocalFolders()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                navigator.showStatus(e.message ?: "Refresh failed")
+            }
+        }
+    }
+    val selectFacetAction: (String) -> Unit = { chipId ->
+        scope.launch {
+            try {
+                services.library.selectHomeFacet(chipId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                navigator.showStatus(e.message ?: "Could not switch home filter")
             }
         }
     }
 
     val listState = rememberLazyListState()
-    val showOfflineSections = accountMode == DesktopAccountMode.NONE || shelves.isEmpty()
+    val ambientAlpha = when {
+        palette.isAmoled -> 0.22f
+        palette.hasWallpaper -> 0.26f
+        else -> 0.36f
+    }
+    Box(modifier = modifier.fillMaxSize().background(palette.pageFill)) {
+        Box(
+            modifier = Modifier.fillMaxWidth().height(280.dp).background(
+                Brush.verticalGradient(0f to animatedAmbient.copy(alpha = ambientAlpha), 0.58f to animatedAmbient.copy(alpha = ambientAlpha * 0.32f), 1f to Color.Transparent),
+            ),
+        )
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(palette.page),
-    ) {
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(start = 24.dp, end = 30.dp, top = 22.dp, bottom = 32.dp),
+            contentPadding = PaddingValues(start = 26.dp, end = 32.dp, top = 22.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            item(key = "home-header") {
-                HomeHeaderBar(
-                    greeting = greeting,
-                    providerLabel = accountLabel,
-                    refreshing = homeLoading || localLibrary.scanning,
-                    onRefresh = {
-                        scope.launch {
-                            try {
-                                if (accountMode != DesktopAccountMode.NONE) {
-                                    services.library.refreshHome(force = true)
-                                }
-                                if (settings.localMusicDirectories.isNotEmpty()) {
-                                    services.library.scanLocalFolders()
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                navigator.showStatus(e.message ?: "Refresh failed")
+            item(key = "home-top-bar") {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            text = greeting,
+                            color = palette.textPrimary,
+                            fontSize = 32.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.6).sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (isLoading || localLibrary.scanning) {
+                            CircularProgressIndicator(
+                                color = palette.accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.padding(end = 8.dp).size(18.dp),
+                            )
+                        }
+                        DesktopIconButton(Icons.Rounded.Refresh, "Refresh home feed", refreshAction, enabled = !isLoading, size = 36.dp, iconSize = 20.dp)
+                    }
+                    if (!isOfflineMode && effectiveChips.isNotEmpty()) {
+                        HomeFilterChipsRow(effectiveChips, homeFeed.activeFacet, accountMode == DesktopAccountMode.YTMUSIC, selectFacetAction)
+                    }
+                }
+            }
+
+            if (!isOfflineMode && isLoading && filteredShelves.isEmpty()) {
+                item(key = "home-loading") {
+                    DesktopLoadingState("Loading your home feed...", detail = "Fetching recommendations from ${accountModeLabel(accountMode)}")
+                }
+            } else if (!isOfflineMode && feedError != null && filteredShelves.isEmpty()) {
+                item(key = "home-error") {
+                    DesktopErrorState("Could not load home feed", feedError, onRetry = refreshAction, secondaryLabel = "Account Setup", onSecondary = onOpenWelcome)
+                }
+            }
+
+            if (shortcutShelf != null && shortcutShelf.items.isNotEmpty()) {
+                item(key = "home-shortcut-grid") {
+                    HomeShortcutGridSection(shortcutShelf.items.take(8), services, navigator) { tint ->
+                        if (tint != null) hoveredShortcutTint = tint
+                    }
+                }
+            }
+
+            if (carouselShelves.isNotEmpty()) {
+                items(items = carouselShelves, key = { "shelf:${it.id}:${it.title}" }) { shelf ->
+                    if (shelf.items.isNotEmpty()) {
+                        DesktopHorizontalShelf(title = shelf.title) {
+                            items(items = shelf.items, key = { "${shelf.id}:${it.uri}" }) { item ->
+                                DesktopMediaCard(
+                                    item = item,
+                                    services = services,
+                                    onClick = { scope.launch { openMediaItem(item, services, navigator) } },
+                                    onPlay = { scope.launch { playMediaItem(item, services) } },
+                                    modifier = Modifier.width(180.dp),
+                                )
                             }
                         }
-                    },
-                )
-            }
-
-            if (accountMode != DesktopAccountMode.NONE && homeLoading && shelves.isEmpty()) {
-                item(key = "home-loading") {
-                    DesktopLoadingState(
-                        label = "Loading your home feed...",
-                        detail = "Fetching shelves from ${accountModeLabel(accountMode)}",
-                    )
-                }
-            } else if (accountMode != DesktopAccountMode.NONE && homeError != null && shelves.isEmpty()) {
-                item(key = "home-error") {
-                    DesktopErrorState(
-                        title = "Could not load home feed",
-                        message = homeError.orEmpty(),
-                        onRetry = {
-                            scope.launch {
-                                try {
-                                    services.library.refreshHome(force = true)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    navigator.showStatus(e.message ?: "Retry failed")
-                                }
-                            }
-                        },
-                        secondaryLabel = "Account Setup",
-                        onSecondary = onOpenWelcome,
-                    )
+                    }
                 }
             }
 
-            if (shelves.isNotEmpty()) {
-                items(items = shelves, key = { "shelf:${it.id}:${it.title}" }) { shelf ->
-                    HomeMediaShelfSection(
-                        shelf = shelf,
-                        services = services,
-                        navigator = navigator,
-                    )
-                }
-            }
-
-            if (showOfflineSections) {
-                item(key = "home-quick-actions") {
-                    OfflineActionsBar(
-                        hasLocalFolders = settings.localMusicDirectories.isNotEmpty(),
-                        isSignedOut = accountMode == DesktopAccountMode.NONE,
-                        onAddOrScanFolder = {
-                            if (settings.localMusicDirectories.isEmpty()) {
-                                pickAndScanFolder()
-                            } else {
-                                scope.launch {
-                                    try {
-                                        services.library.scanLocalFolders()
-                                        navigator.showStatus("Rescanned local music folders")
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        navigator.showStatus(e.message ?: "Local scan failed")
-                                    }
-                                }
-                            }
-                        },
-                        onOpenExtensions = { navigator.navigate(DesktopRoute.Extensions) },
-                        onConnectAccount = onOpenWelcome,
-                    )
+            if (isOfflineMode) {
+                item(key = "home-offline-strip") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(if (palette.isImmersive) palette.glassFill.copy(alpha = 0.55f) else palette.surface)
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DesktopPrimaryButton(if (settings.localMusicDirectories.isNotEmpty()) "Scan Local Folder" else "Add Local Folder", onClick = { if (settings.localMusicDirectories.isEmpty()) pickAndScanFolder() else refreshAction() }, icon = Icons.Rounded.CreateNewFolder)
+                        DesktopSecondaryButton("Open Extensions", icon = Icons.Rounded.Extension, onClick = { navigator.navigate(DesktopRoute.Extensions) })
+                        DesktopSecondaryButton("Connect Account", icon = Icons.Rounded.AccountCircle, onClick = onOpenWelcome)
+                    }
                 }
 
-                if (localLibrary.albums.isNotEmpty() &&
-                    shelves.none { it.title.equals("Local Albums", ignoreCase = true) }
-                ) {
+                if (localLibrary.albums.isNotEmpty() && carouselShelves.none { it.title.equals("Local Albums", ignoreCase = true) }) {
                     item(key = "home-local-albums") {
-                        LocalAlbumsShelf(
+                        LocalAlbumsCarousel(
                             albums = localLibrary.albums.take(18),
                             totalCount = localLibrary.albums.size,
                             services = services,
                             onOpenLocalFiles = { navigator.navigate(DesktopRoute.LocalFiles) },
                             onPlayAlbum = { album ->
-                                val albumTracks = album.tracks.map { it.toAudioTrack() }
-                                if (albumTracks.isNotEmpty()) {
-                                    scope.launch {
-                                        services.playback.play(albumTracks.first(), albumTracks)
-                                    }
-                                }
+                                val tracks = album.tracks.map { it.toAudioTrack() }
+                                if (tracks.isNotEmpty()) scope.launch { services.playback.play(tracks.first(), tracks) }
                             },
                         )
                     }
                 }
 
                 if (completedDownloads.isNotEmpty()) {
-                    item(key = "home-downloads-header") {
+                    item(key = "home-downloads-hdr") {
                         DesktopSectionHeader(
                             title = "Downloaded Offline Tracks",
                             subtitle = "${completedDownloads.size} ready without network",
-                            trailing = {
-                                DesktopSecondaryButton(
-                                    label = "Open Downloads",
-                                    onClick = { navigator.navigate(DesktopRoute.Downloads) },
-                                )
-                            },
+                            trailing = { DesktopSecondaryButton("Open Downloads", onClick = { navigator.navigate(DesktopRoute.Downloads) }) },
                         )
                     }
-                    itemsIndexed(
-                        items = completedDownloads.take(8),
-                        key = { idx, item -> "dl-quick:${item.trackId}:$idx" },
-                    ) { idx, dlItem ->
+                    itemsIndexed(items = completedDownloads.take(8), key = { idx, item -> "dl-quick:${item.trackId}:$idx" }) { idx, dlItem ->
                         val track = completedTracks[idx]
-                        val isCurrent = playback.currentTrack?.let {
-                            it.id == track.id || it.uri == track.uri
-                        } == true
+                        val isCurrent = playback.currentTrack?.let { it.id == track.id || it.uri == track.uri } == true
                         OfflineQuickTrackRow(
                             item = dlItem,
                             services = services,
                             isCurrent = isCurrent,
                             isPlaying = isCurrent && playback.isPlaying,
-                            onPlay = {
-                                scope.launch {
-                                    if (isCurrent) {
-                                        services.playback.togglePlayPause()
-                                    } else {
-                                        services.playback.play(track, completedTracks)
-                                    }
-                                }
-                            },
-                            onReveal = {
-                                val path = dlItem.outputPath
-                                if (!path.isNullOrBlank()) {
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            services.os.revealInFileManager(File(path))
-                                        }
-                                    }
-                                }
-                            },
+                            onPlay = { scope.launch { if (isCurrent) services.playback.togglePlayPause() else services.playback.play(track, completedTracks) } },
+                            onReveal = { dlItem.outputPath?.takeIf { it.isNotBlank() }?.let { p -> scope.launch { withContext(Dispatchers.IO) { services.os.revealInFileManager(File(p)) } } } },
                         )
                     }
                 }
 
-                if (
-                    accountMode == DesktopAccountMode.NONE &&
-                    localLibrary.albums.isEmpty() &&
-                    completedDownloads.isEmpty() &&
-                    !localLibrary.scanning
-                ) {
-                    item(key = "home-no-account-empty") {
+                if (localLibrary.albums.isEmpty() && completedDownloads.isEmpty() && !localLibrary.scanning) {
+                    item(key = "home-offline-empty") {
                         DesktopEmptyState(
                             title = "No local or offline music indexed yet",
-                            detail = "You are in No-Account Mode. Add a local music folder to build your library, install extension sources, or connect Spotify or YouTube Music.",
+                            detail = "Add a local music folder to build your library, install audio extensions, or connect Spotify or YouTube Music.",
                             actionLabel = "Add Local Folder",
                             onAction = pickAndScanFolder,
                             secondaryActionLabel = "Connect Account",
@@ -340,156 +356,111 @@ fun DesktopHomePage(
 }
 
 @Composable
-private fun HomeHeaderBar(
-    greeting: String,
-    providerLabel: String,
-    refreshing: Boolean,
-    onRefresh: () -> Unit,
+private fun HomeFilterChipsRow(
+    chips: List<DesktopHomeChip>,
+    activeFacet: String,
+    isYtm: Boolean,
+    onSelectFacet: (String) -> Unit,
 ) {
     val palette = LocalReveraPalette.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = greeting,
-                color = palette.textPrimary,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = providerLabel,
-                color = palette.textSecondary,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        DesktopSecondaryButton(
-            label = if (refreshing) "Refreshing..." else "Refresh",
-            icon = Icons.Rounded.Refresh,
-            enabled = !refreshing,
-            onClick = onRefresh,
-        )
+    val scrollState = rememberScrollState()
+    val activeParent = remember(chips, activeFacet) {
+        if (activeFacet.isBlank()) null
+        else chips.firstOrNull { chip -> chip.id == activeFacet || chip.subChips.any { it.id == activeFacet } }
     }
-}
 
-@Composable
-private fun HomeMediaShelfSection(
-    shelf: DesktopHomeShelf,
-    services: DesktopAppServices,
-    navigator: DesktopNavigator,
-) {
-    val scope = rememberCoroutineScope()
-    if (shelf.items.isEmpty()) return
-
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        DesktopSectionHeader(title = shelf.title)
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            items(
-                items = shelf.items,
-                key = { "${shelf.id}:${it.uri}" },
-            ) { item ->
-                DesktopMediaCard(
-                    item = item,
-                    services = services,
-                    onClick = { scope.launch { openMediaItem(item, services, navigator) } },
-                    onPlay = { scope.launch { playMediaItem(item, services) } },
-                    modifier = Modifier.width(176.dp),
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(scrollState),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (isYtm || activeParent == null || activeParent.subChips.isEmpty()) {
+            DesktopFilterPill("All", selected = activeFacet.isBlank(), onClick = { onSelectFacet("") })
+            chips.forEach { chip ->
+                DesktopFilterPill(
+                    label = chip.label,
+                    selected = activeFacet == chip.id,
+                    onClick = { onSelectFacet(if (activeFacet == chip.id) "" else chip.id) },
                 )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.10f))
+                    .clickable { onSelectFacet("") }
+                    .pointerHoverIcon(PointerIcon.Hand),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Close, "Reset filter", tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                DesktopFilterPill(activeParent.label, selected = activeFacet == activeParent.id, shape = JoinedChipStart, onClick = { onSelectFacet(activeParent.id) })
+                activeParent.subChips.forEachIndexed { idx, sub ->
+                    val isLast = idx == activeParent.subChips.lastIndex
+                    val shown = remember(sub.id) { MutableTransitionState(false).apply { targetState = true } }
+                    AnimatedVisibility(visibleState = shown, enter = expandHorizontally(expandFrom = Alignment.Start) + fadeIn()) {
+                        DesktopFilterPill(
+                            label = sub.label,
+                            selected = activeFacet == sub.id,
+                            shape = if (isLast) JoinedChipEnd else RoundedCornerShape(4.dp),
+                            onClick = { onSelectFacet(if (activeFacet == sub.id) activeParent.id else sub.id) },
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun OfflineActionsBar(
-    hasLocalFolders: Boolean,
-    isSignedOut: Boolean,
-    onAddOrScanFolder: () -> Unit,
-    onOpenExtensions: () -> Unit,
-    onConnectAccount: () -> Unit,
+private fun HomeShortcutGridSection(
+    items: List<DesktopMediaItem>,
+    services: DesktopAppServices,
+    navigator: DesktopNavigator,
+    onHoverTint: (Color?) -> Unit,
 ) {
-    val palette = LocalReveraPalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(palette.surface)
-            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        DesktopPrimaryButton(
-            label = if (hasLocalFolders) "Scan Local Folder" else "Add Local Folder",
-            icon = Icons.Rounded.CreateNewFolder,
-            onClick = onAddOrScanFolder,
-        )
-        DesktopSecondaryButton(
-            label = "Open Extensions",
-            icon = Icons.Rounded.Extension,
-            onClick = onOpenExtensions,
-        )
-        if (isSignedOut) {
-            DesktopSecondaryButton(
-                label = "Connect Account",
-                icon = Icons.Rounded.AccountCircle,
-                onClick = onConnectAccount,
-            )
+    val scope = rememberCoroutineScope()
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val cols = if (maxWidth >= 860.dp) 4 else 2
+        val rows = remember(items, cols) { items.chunked(cols) }
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            rows.forEach { rowItems ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    rowItems.forEach { item ->
+                        DesktopShortcutTile(
+                            item = item,
+                            services = services,
+                            onClick = { scope.launch { openMediaItem(item, services, navigator) } },
+                            onPlay = { scope.launch { playMediaItem(item, services) } },
+                            onHoverTint = onHoverTint,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    repeat(cols - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun LocalAlbumsShelf(
+private fun LocalAlbumsCarousel(
     albums: List<DesktopLocalAlbum>,
     totalCount: Int,
     services: DesktopAppServices,
     onOpenLocalFiles: () -> Unit,
     onPlayAlbum: (DesktopLocalAlbum) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        DesktopSectionHeader(
-            title = "Local Albums",
-            subtitle = "$totalCount indexed on disk",
-            trailing = {
-                DesktopSecondaryButton(
-                    label = "Browse Local Files",
-                    onClick = onOpenLocalFiles,
-                )
-            },
-        )
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            items(items = albums, key = { "local-album:${it.id}" }) { album ->
-                val mediaItem = DesktopMediaItem(
-                    uri = "local:album:${album.id}",
-                    kind = MediaKind.ALBUM,
-                    title = album.name,
-                    subtitle = album.artist.ifBlank { "${album.tracks.size} tracks" },
-                    source = DesktopTrackSource.LOCAL_FILE,
-                )
-                DesktopMediaCard(
-                    item = mediaItem,
-                    services = services,
-                    localCoverPath = album.coverTrackPath,
-                    onClick = onOpenLocalFiles,
-                    onPlay = { onPlayAlbum(album) },
-                    modifier = Modifier.width(176.dp),
-                )
-            }
+    DesktopHorizontalShelf(
+        title = "Local Albums",
+        subtitle = "$totalCount indexed on disk",
+        trailing = { DesktopSecondaryButton("Browse Local Files", onClick = onOpenLocalFiles) },
+    ) {
+        items(items = albums, key = { "local-album:${it.id}" }) { album ->
+            val mediaItem = DesktopMediaItem("local:album:${album.id}", MediaKind.ALBUM, album.name, album.artist.ifBlank { "${album.tracks.size} tracks" }, source = DesktopTrackSource.LOCAL_FILE)
+            DesktopMediaCard(mediaItem, services, onClick = onOpenLocalFiles, onPlay = { onPlayAlbum(album) }, modifier = Modifier.width(180.dp), localCoverPath = album.coverTrackPath)
         }
     }
 }
@@ -506,79 +477,66 @@ private fun OfflineQuickTrackRow(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .background(
-                when {
-                    hovered -> palette.surfaceHover
-                    isCurrent -> palette.accent.copy(alpha = 0.10f)
-                    else -> palette.surface
-                },
-            )
-            .border(1.dp, palette.border.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+            .background(when { hovered -> palette.surfaceHover; isCurrent -> palette.accent.copy(alpha = 0.12f); else -> Color.Transparent })
             .hoverable(interaction)
             .clickable(onClick = onPlay)
             .pointerHoverIcon(PointerIcon.Hand)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DesktopArtworkBox(
-            coverUrl = item.coverUrl,
-            localPath = item.outputPath,
-            services = services,
-            fallbackLabel = item.title,
-            shape = RoundedCornerShape(6.dp),
-            modifier = Modifier.size(40.dp),
-        )
+        DesktopArtworkBox(item.coverUrl, item.outputPath, services, item.title, Modifier.size(42.dp), RoundedCornerShape(6.dp))
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = item.title,
-                color = if (isCurrent) palette.accent else palette.textPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = item.artist.ifBlank { item.album },
-                color = palette.textSecondary,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(item.title, color = if (isCurrent) palette.accent else palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(item.artist.ifBlank { item.album }, color = palette.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         val quality = item.qualityLabel?.takeIf { it.isNotBlank() } ?: item.sourceName
         if (!quality.isNullOrBlank()) {
             Spacer(Modifier.width(10.dp))
-            DesktopStatusTag(label = quality, color = palette.textSecondary)
+            DesktopStatusTag(quality, palette.textSecondary)
         }
         if (item.durationMs > 0L) {
             Spacer(Modifier.width(12.dp))
-            Text(
-                text = formatDurationMs(item.durationMs),
-                color = palette.textSecondary,
-                fontSize = 12.sp,
-            )
+            Text(formatDurationMs(item.durationMs), color = palette.textSecondary, fontSize = 12.sp)
         }
         Spacer(Modifier.width(10.dp))
-        Icon(
-            imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
-            contentDescription = if (isPlaying) "Playing" else "Play",
-            tint = if (isCurrent) palette.accent else palette.textSecondary,
-            modifier = Modifier.size(18.dp),
-        )
+        Icon(if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow, if (isPlaying) "Playing" else "Play", tint = if (isCurrent) palette.accent else palette.textSecondary, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(4.dp))
-        DesktopIconButton(
-            icon = Icons.Rounded.FolderOpen,
-            contentDescription = "Reveal offline file",
-            onClick = onReveal,
-            size = 28.dp,
-            iconSize = 16.dp,
+        DesktopIconButton(Icons.Rounded.FolderOpen, "Reveal offline file", onReveal, size = 28.dp, iconSize = 16.dp)
+    }
+}
+
+private fun resolveHomeChips(accountMode: DesktopAccountMode, feedChips: List<DesktopHomeChip>, settings: DesktopSettings): List<DesktopHomeChip> {
+    val base = if (feedChips.isNotEmpty()) {
+        feedChips
+    } else if (accountMode == DesktopAccountMode.SPOTIFY) {
+        listOf(
+            DesktopHomeChip("music-chip", "Music", listOf(DesktopHomeChip("music-following-chip", "Following"))),
+            DesktopHomeChip("podcasts-chip", "Podcasts"),
+            DesktopHomeChip("audiobooks-chip", "Audiobooks"),
         )
+    } else {
+        emptyList()
+    }
+    return base.filterNot { chip ->
+        (settings.hidePodcasts && chip.id.contains("podcast", ignoreCase = true)) ||
+            (settings.hideAudiobooks && chip.id.contains("audiobook", ignoreCase = true))
+    }
+}
+
+private fun filterShelvesByPreferences(shelves: List<DesktopHomeShelf>, settings: DesktopSettings): List<DesktopHomeShelf> {
+    if (!settings.hidePodcasts && !settings.hideAudiobooks && !settings.hideDj) return shelves
+    return shelves.mapNotNull { shelf ->
+        val kept = shelf.items.filterNot { item ->
+            (settings.hidePodcasts && (item.kind == MediaKind.SHOW || item.kind == MediaKind.EPISODE)) ||
+                (settings.hideAudiobooks && (item.kind == MediaKind.AUDIOBOOK || item.kind == MediaKind.CHAPTER)) ||
+                (settings.hideDj && (item.uri.contains(":dj", ignoreCase = true) || item.title.equals("DJ", ignoreCase = true)))
+        }
+        if (kept.isEmpty()) null else shelf.copy(items = kept)
     }
 }
 

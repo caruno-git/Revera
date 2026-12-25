@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import app.myspoti.api.MediaKind
+import app.revera.desktop.contracts.DesktopAudioTrack
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,7 +24,8 @@ enum class DesktopRightPanel(val label: String) {
     LYRICS("Lyrics"),
     DSP("Audio & DSP"),
     STATS("Stats for Nerds"),
-    DEVICES("Devices"),
+    DEVICES("Devices & Jam"),
+    FRIENDS("Friend Activity"),
 }
 
 sealed interface DesktopRoute {
@@ -33,6 +35,14 @@ sealed interface DesktopRoute {
 
     data class Library(val tab: DesktopLibraryTab = DesktopLibraryTab.PLAYLISTS) : DesktopRoute
 
+    data object WhatsNew : DesktopRoute
+
+    data object LiveRadio : DesktopRoute
+
+    data object Recents : DesktopRoute
+
+    data object Recap : DesktopRoute
+
     data object LocalFiles : DesktopRoute
 
     data object Downloads : DesktopRoute
@@ -40,6 +50,11 @@ sealed interface DesktopRoute {
     data object Extensions : DesktopRoute
 
     data object Settings : DesktopRoute
+
+    data class Category(
+        val uri: String,
+        val title: String,
+    ) : DesktopRoute
 
     data class ContextDetail(
         val uri: String,
@@ -50,23 +65,29 @@ sealed interface DesktopRoute {
 
 @Immutable
 data class DesktopUiPalette(
+    val outerFrame: Color = Color(0xFF000000),
     val page: Color = Color(0xFF121212),
-    val sidebar: Color = Color(0xFF0A0A0B),
-    val surface: Color = Color(0xFF18181B),
-    val surfaceRaised: Color = Color(0xFF222226),
-    val surfaceHover: Color = Color(0xFF2B2B31),
-    val border: Color = Color(0xFF2E2E35),
+    val pageFill: Color = Color(0xFF121212),
+    val sidebar: Color = Color(0xFF121212),
+    val surface: Color = Color(0xFF181818),
+    val surfaceRaised: Color = Color(0xFF242424),
+    val surfaceHover: Color = Color(0xFF2A2A2A),
+    val border: Color = Color(0xFF282828),
+    val separator: Color = Color(0x1AFFFFFF),
+    val glassFill: Color = Color(0xD8202026),
+    val glassEdge: Color = Color(0x1FFFFFFF),
     val accent: Color = Color(0xFF1DB954),
-    val onAccent: Color = Color(0xFF08080A),
+    val onAccent: Color = Color(0xFF060807),
     val textPrimary: Color = Color(0xFFFFFFFF),
-    val textSecondary: Color = Color(0xFFB8B8C0),
-    val textMuted: Color = Color(0xFF8E8E98),
-    val destructive: Color = Color(0xFFF35B69),
+    val textSecondary: Color = Color(0xFFB3B3B3),
+    val textMuted: Color = Color(0xFF8A8A8F),
+    val destructive: Color = Color(0xFFF15E6C),
     val warning: Color = Color(0xFFF5A623),
-    val playerBar: Color = Color(0xFF101013),
+    val playerBar: Color = Color(0xFF000000),
     val isAmoled: Boolean = false,
     val isImmersive: Boolean = false,
     val liteGpuMode: Boolean = false,
+    val hasWallpaper: Boolean = false,
 )
 
 val LocalReveraPalette = staticCompositionLocalOf { DesktopUiPalette() }
@@ -95,6 +116,18 @@ class DesktopNavigator(initialRoute: DesktopRoute = DesktopRoute.Home) {
 
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _addToPlaylistTrack = MutableStateFlow<DesktopAudioTrack?>(null)
+    val addToPlaylistTrack: StateFlow<DesktopAudioTrack?> = _addToPlaylistTrack.asStateFlow()
+
+    private val _createPlaylistDialogOpen = MutableStateFlow(false)
+    val createPlaylistDialogOpen: StateFlow<Boolean> = _createPlaylistDialogOpen.asStateFlow()
+
+    private val _trackCreditsTarget = MutableStateFlow<Pair<String, String>?>(null)
+    val trackCreditsTarget: StateFlow<Pair<String, String>?> = _trackCreditsTarget.asStateFlow()
+
+    private val _ambientTint = MutableStateFlow<Color?>(null)
+    val ambientTint: StateFlow<Color?> = _ambientTint.asStateFlow()
 
     fun navigate(route: DesktopRoute) {
         val current = _currentRoute.value
@@ -157,6 +190,34 @@ class DesktopNavigator(initialRoute: DesktopRoute = DesktopRoute.Home) {
 
     fun clearStatus() {
         _statusBanner.value = null
+    }
+
+    fun openAddToPlaylist(track: DesktopAudioTrack) {
+        _addToPlaylistTrack.value = track
+    }
+
+    fun closeAddToPlaylist() {
+        _addToPlaylistTrack.value = null
+    }
+
+    fun openCreatePlaylistDialog() {
+        _createPlaylistDialogOpen.value = true
+    }
+
+    fun closeCreatePlaylistDialog() {
+        _createPlaylistDialogOpen.value = false
+    }
+
+    fun openTrackCredits(trackUri: String, trackTitle: String) {
+        _trackCreditsTarget.value = trackUri to trackTitle
+    }
+
+    fun closeTrackCredits() {
+        _trackCreditsTarget.value = null
+    }
+
+    fun setAmbientTint(color: Color?) {
+        _ambientTint.value = color
     }
 
     private fun publishHistoryFlags() {

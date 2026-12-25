@@ -1,8 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.player
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,15 +19,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Loop
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.OpenInFull
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +42,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,6 +51,7 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.formatDurationMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -53,6 +65,10 @@ fun DesktopPlayerBar(
     val scope = rememberCoroutineScope()
     val state by services.playback.playback.collectAsState()
     val likedTracks by services.library.likedTracks.collectAsState()
+    val sleepTimerRemainingMs by services.playback.sleepTimerRemainingMs.collectAsState()
+    val sleepTimerEndOfTrack by services.playback.sleepTimerEndOfTrack.collectAsState()
+    val abLoop by services.playback.abLoop.collectAsState()
+    val jam by services.playback.jam.collectAsState()
     val activePanel by navigator.rightPanel.collectAsState()
     val immersiveOpen by navigator.immersiveFullscreen.collectAsState()
     val track = state.currentTrack
@@ -76,13 +92,24 @@ fun DesktopPlayerBar(
         }
     }
 
+    val leftHoverSource = remember { MutableInteractionSource() }
+    val leftHovered by leftHoverSource.collectIsHoveredAsState()
+
+    val barBackground = if (palette.isImmersive) palette.glassFill else palette.playerBar
+    val topHairline = if (palette.isImmersive) palette.glassEdge else palette.separator
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .height(88.dp)
-            .background(palette.playerBar),
+            .background(barBackground),
     ) {
-        HorizontalDivider(color = palette.border, thickness = 1.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(topHairline),
+        )
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -90,11 +117,13 @@ fun DesktopPlayerBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Left section (~30%): artwork, metadata, quality pill, like toggle.
+            // Left section: artwork, track metadata, quality/LIVE badge, heart, hover add-to-playlist.
             Row(
-                modifier = Modifier.weight(0.30f),
+                modifier = Modifier
+                    .weight(0.29f)
+                    .hoverable(leftHoverSource),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(11.dp),
             ) {
                 DesktopTrackArtwork(
                     coverUrl = track?.coverUrl,
@@ -111,7 +140,7 @@ fun DesktopPlayerBar(
                 )
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Text(
                         text = track?.title ?: "Nothing playing",
@@ -123,7 +152,7 @@ fun DesktopPlayerBar(
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         Text(
                             text = track?.artist?.ifBlank { track.album } ?: "Choose a track to start listening",
@@ -137,38 +166,62 @@ fun DesktopPlayerBar(
                             DesktopQualityBadge(
                                 label = track.qualityBadge(),
                                 active = activePanel == DesktopRightPanel.STATS,
+                                isLive = track.isLive,
                                 onClick = { navigator.toggleRightPanel(DesktopRightPanel.STATS) },
                             )
                         }
                     }
                 }
-                DesktopIconButton(
-                    icon = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = if (isLiked) "Remove from liked songs" else "Save to liked songs",
-                    onClick = {
-                        val active = track ?: return@DesktopIconButton
-                        scope.launch {
-                            try {
-                                isLiked = services.library.toggleLike(active)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                navigator.showStatus("Could not update liked status: ${e.message ?: "unknown error"}")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    DesktopIconButton(
+                        icon = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = if (isLiked) "Remove from liked songs" else "Save to liked songs",
+                        onClick = {
+                            val active = track ?: return@DesktopIconButton
+                            scope.launch {
+                                try {
+                                    isLiked = services.library.toggleLike(active)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    navigator.showStatus(
+                                        "Could not update liked status: ${e.message ?: "unknown error"}",
+                                    )
+                                }
                             }
-                        }
-                    },
-                    active = isLiked,
-                    enabled = track != null,
-                    size = 34.dp,
-                    iconSize = 19.dp,
-                )
+                        },
+                        active = isLiked,
+                        enabled = track != null,
+                        size = 32.dp,
+                        iconSize = 18.dp,
+                    )
+                    AnimatedVisibility(
+                        visible = track != null && leftHovered,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                    ) {
+                        DesktopIconButton(
+                            icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                            contentDescription = "Add to playlist",
+                            onClick = {
+                                val active = track ?: return@DesktopIconButton
+                                navigator.openAddToPlaylist(active)
+                            },
+                            size = 30.dp,
+                            iconSize = 18.dp,
+                        )
+                    }
+                }
             }
 
-            // Center section (~40%): transport controls and seekbar.
+            // Center section: transport controls and thin scrubber.
             Column(
-                modifier = Modifier.weight(0.40f),
+                modifier = Modifier.weight(0.35f),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 DesktopPlaybackTransport(
                     isPlaying = state.isPlaying,
@@ -176,6 +229,7 @@ fun DesktopPlayerBar(
                     shuffle = state.shuffle,
                     repeat = state.repeat,
                     hasTrack = track != null,
+                    primarySize = 38.dp,
                     onToggleShuffle = {
                         scope.launch { services.playback.setShuffle(!state.shuffle) }
                     },
@@ -198,36 +252,75 @@ fun DesktopPlayerBar(
                     durationMs = state.durationMs.takeIf { it > 0L } ?: (track?.durationMs ?: 0L),
                     enabled = track != null,
                     isLive = track?.isLive == true,
+                    isBuffering = state.isBuffering,
+                    idleHeight = 4.dp,
+                    activeHeight = 8.dp,
+                    activeColor = if (palette.isImmersive) Color.White else palette.accent,
+                    inactiveColor = Color.White.copy(alpha = 0.20f),
+                    showThumbOnHover = !palette.isImmersive,
                     onSeek = { targetMs ->
                         scope.launch { services.playback.seekTo(targetMs) }
                     },
                 )
             }
 
-            // Right section (~30%): drawer toggles, volume control, immersive fullscreen.
+            // Right section: active timer/loop pills, drawer toggles, volume bar, fullscreen.
             Row(
-                modifier = Modifier.weight(0.30f),
+                modifier = Modifier.weight(0.36f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.End,
             ) {
+                val sleepRemaining = sleepTimerRemainingMs
+                if (sleepRemaining != null || sleepTimerEndOfTrack) {
+                    val sleepLabel = when {
+                        sleepRemaining != null -> formatDurationMs(sleepRemaining)
+                        else -> "End"
+                    }
+                    DesktopCompactStatusPill(
+                        icon = Icons.Rounded.Bedtime,
+                        label = sleepLabel,
+                        active = activePanel == DesktopRightPanel.DSP,
+                        onClick = { navigator.openRightPanel(DesktopRightPanel.DSP) },
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                if (abLoop.active) {
+                    DesktopCompactStatusPill(
+                        icon = Icons.Rounded.Loop,
+                        label = "A-B",
+                        active = activePanel == DesktopRightPanel.DSP,
+                        onClick = { navigator.openRightPanel(DesktopRightPanel.DSP) },
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+
+                DesktopIconButton(
+                    icon = Icons.Rounded.Group,
+                    contentDescription = "Toggle friend activity panel",
+                    onClick = { navigator.toggleRightPanel(DesktopRightPanel.FRIENDS) },
+                    active = activePanel == DesktopRightPanel.FRIENDS,
+                    size = 30.dp,
+                    iconSize = 18.dp,
+                )
+                Spacer(Modifier.width(1.dp))
                 DesktopIconButton(
                     icon = Icons.Rounded.Lyrics,
                     contentDescription = "Toggle lyrics panel",
                     onClick = { navigator.toggleRightPanel(DesktopRightPanel.LYRICS) },
                     active = activePanel == DesktopRightPanel.LYRICS,
-                    size = 32.dp,
+                    size = 30.dp,
                     iconSize = 18.dp,
                 )
-                Spacer(Modifier.width(2.dp))
+                Spacer(Modifier.width(1.dp))
                 DesktopIconButton(
                     icon = Icons.AutoMirrored.Rounded.QueueMusic,
                     contentDescription = "Toggle queue panel",
                     onClick = { navigator.toggleRightPanel(DesktopRightPanel.QUEUE) },
                     active = activePanel == DesktopRightPanel.QUEUE,
-                    size = 32.dp,
-                    iconSize = 19.dp,
+                    size = 30.dp,
+                    iconSize = 18.dp,
                 )
-                Spacer(Modifier.width(2.dp))
+                Spacer(Modifier.width(1.dp))
                 val dspProcessing = !state.stats.dspBypassActive
                 DesktopIconButton(
                     icon = Icons.Rounded.Equalizer,
@@ -235,19 +328,21 @@ fun DesktopPlayerBar(
                     onClick = { navigator.toggleRightPanel(DesktopRightPanel.DSP) },
                     active = activePanel == DesktopRightPanel.DSP,
                     tint = if (dspProcessing) palette.accent.copy(alpha = 0.85f) else null,
-                    size = 32.dp,
-                    iconSize = 19.dp,
-                )
-                Spacer(Modifier.width(2.dp))
-                DesktopIconButton(
-                    icon = Icons.Rounded.Devices,
-                    contentDescription = "Toggle devices and audio source panel",
-                    onClick = { navigator.toggleRightPanel(DesktopRightPanel.DEVICES) },
-                    active = activePanel == DesktopRightPanel.DEVICES,
-                    size = 32.dp,
+                    size = 30.dp,
                     iconSize = 18.dp,
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(1.dp))
+                DesktopIconButton(
+                    icon = Icons.Rounded.Devices,
+                    contentDescription = "Toggle devices and Jam panel",
+                    onClick = { navigator.toggleRightPanel(DesktopRightPanel.DEVICES) },
+                    active = activePanel == DesktopRightPanel.DEVICES,
+                    showActiveDot = jam.active && activePanel != DesktopRightPanel.DEVICES,
+                    tint = if (jam.active) palette.accent else null,
+                    size = 30.dp,
+                    iconSize = 18.dp,
+                )
+                Spacer(Modifier.width(4.dp))
                 DesktopVolumeControl(
                     volume = state.volume,
                     muted = state.muted,
@@ -262,16 +357,16 @@ fun DesktopPlayerBar(
                             services.playback.setVolume(level)
                         }
                     },
-                    sliderWidth = 88.dp,
+                    sliderWidth = 68.dp,
                 )
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(3.dp))
                 DesktopIconButton(
                     icon = if (immersiveOpen) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
                     contentDescription = if (immersiveOpen) "Exit fullscreen player" else "Expand fullscreen player",
                     onClick = { navigator.toggleImmersiveFullscreen() },
                     active = immersiveOpen,
-                    size = 32.dp,
-                    iconSize = 18.dp,
+                    size = 30.dp,
+                    iconSize = 17.dp,
                 )
             }
         }

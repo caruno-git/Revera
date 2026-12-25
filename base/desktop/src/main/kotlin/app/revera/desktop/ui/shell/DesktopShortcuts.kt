@@ -101,6 +101,18 @@ fun handleDesktopKeyEvent(
             }
 
             Key.Escape -> {
+                if (navigator.createPlaylistDialogOpen.value) {
+                    navigator.closeCreatePlaylistDialog()
+                    return true
+                }
+                if (navigator.addToPlaylistTrack.value != null) {
+                    navigator.closeAddToPlaylist()
+                    return true
+                }
+                if (navigator.trackCreditsTarget.value != null) {
+                    navigator.closeTrackCredits()
+                    return true
+                }
                 if (navigator.immersiveFullscreen.value) {
                     navigator.setImmersiveFullscreen(false)
                     return true
@@ -118,7 +130,11 @@ fun handleDesktopKeyEvent(
         }
     }
 
-    if (!isTextInputFocused && noModifiers) {
+    val modalOpen = navigator.createPlaylistDialogOpen.value ||
+        navigator.addToPlaylistTrack.value != null ||
+        navigator.trackCreditsTarget.value != null
+
+    if (!isTextInputFocused && !modalOpen && noModifiers) {
         when (event.key) {
             Key.Spacebar -> {
                 launchShortcutAction(scope, services, "togglePlayPause") {

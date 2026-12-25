@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Refresh
@@ -41,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.Role
@@ -81,6 +83,7 @@ fun DesktopLyricsPanel(
         DesktopLyricsContent(
             services = services,
             largeTypography = false,
+            navigator = navigator,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
@@ -93,7 +96,10 @@ fun DesktopLyricsContent(
     services: DesktopAppServices,
     largeTypography: Boolean = false,
     modifier: Modifier = Modifier,
+    navigator: DesktopNavigator? = null,
+    transparentHeader: Boolean = false,
 ) {
+    val palette = LocalReveraPalette.current
     val scope = rememberCoroutineScope()
     val lyricsState by services.playback.lyrics.collectAsState()
     val playbackState by services.playback.playback.collectAsState()
@@ -106,15 +112,25 @@ fun DesktopLyricsContent(
     }
     val activeProvider = loadedLyrics?.provider
 
-    // Interpolate playback position every 60ms between engine ticks for word-level sweep.
+    var copiedRecently by remember(loadedLyrics?.trackKey) { mutableStateOf(false) }
+    LaunchedEffect(copiedRecently) {
+        if (copiedRecently) {
+            delay(1_600L)
+            copiedRecently = false
+        }
+    }
+
+    // Interpolate playback position smoothly between engine ticks for the karaoke wavefront.
     var displayPositionMs by remember { mutableLongStateOf(playbackState.positionMs) }
     val speedFactor = playbackState.stats.speedFactor.takeIf { it > 0.05f } ?: 1.0f
+    val tickMs = if (palette.liteGpuMode || settings.liteGpuMode) 60L else 16L
     LaunchedEffect(
         playbackState.currentTrack?.id,
         playbackState.positionMs,
         playbackState.isPlaying,
         playbackState.isBuffering,
         speedFactor,
+        tickMs,
     ) {
         displayPositionMs = playbackState.positionMs
         if (!playbackState.isPlaying || playbackState.isBuffering) return@LaunchedEffect
@@ -124,7 +140,7 @@ fun DesktopLyricsContent(
             ?: playbackState.currentTrack?.durationMs?.takeIf { it > 0L }
             ?: 0L
         while (true) {
-            delay(60L)
+            delay(tickMs)
             val elapsedWallMs = (System.nanoTime() / 1_000_000L) - anchorWallMs
             val estimated = anchorPosMs + (elapsedWallMs * speedFactor).toLong()
             displayPositionMs = if (maxDurationMs > 0L) {
@@ -145,10 +161,25 @@ fun DesktopLyricsContent(
                 loadedLyrics.synced -> "Synced"
                 else -> "Plain"
             },
+            canCopy = loadedLyrics != null && loadedLyrics.lines.isNotEmpty(),
+            copiedRecently = copiedRecently,
             canRefresh = playbackState.currentTrack != null && lyricsState !is DesktopLyricsState.Loading,
+            transparent = transparentHeader,
             onSelectProvider = { provider ->
                 scope.launch {
                     services.playback.refreshLyrics(preferredProvider = provider, force = true)
+                }
+            },
+            onCopy = {
+                val lyricsText = loadedLyrics?.lines
+                    ?.mapNotNull { it.text.takeIf(String::isNotBlank) }
+                    ?.joinToString("\n")
+                    .orEmpty()
+                if (copyPlayerTextToClipboard(lyricsText)) {
+                    copiedRecently = true
+                    navigator?.showStatus("Copied lyrics to clipboard")
+                } else {
+                    navigator?.showStatus("Clipboard is unavailable on this display")
                 }
             },
             onRefresh = {
@@ -228,8 +259,12 @@ private fun LyricsControlHeader(
     activeProvider: String?,
     availableProviders: List<String>,
     syncBadge: String?,
+    canCopy: Boolean,
+    copiedRecently: Boolean,
     canRefresh: Boolean,
+    transparent: Boolean,
     onSelectProvider: (String) -> Unit,
+    onCopy: () -> Unit,
     onRefresh: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
@@ -239,16 +274,19 @@ private fun LyricsControlHeader(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box {
-                val shape = RoundedCornerShape(6.dp)
+                val shape = RoundedCornerShape(8.dp)
                 Surface(
-                    color = palette.surfaceRaised,
+                    color = if (transparent) Color.White.copy(alpha = 0.09f) else palette.surfaceRaised,
                     shape = shape,
-                    border = BorderStroke(1.dp, palette.border),
+                    border = BorderStroke(
+                        1.dp,
+                        if (transparent) Color.White.copy(alpha = 0.14f) else palette.border,
+                    ),
                     modifier = Modifier
                         .clip(shape)
                         .let { if (availableProviders.isNotEmpty()) it.pointerHoverIcon(PointerIcon.Hand) else it }
@@ -317,16 +355,32 @@ private fun LyricsControlHeader(
             }
 
             if (syncBadge != null) {
-                Text(
-                    text = syncBadge,
-                    color = palette.textMuted,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                )
+                Surface(
+                    color = Color.White.copy(alpha = 0.07f),
+                    shape = RoundedCornerShape(999.dp),
+                ) {
+                    Text(
+                        text = syncBadge,
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
             }
 
             Spacer(Modifier.weight(1f))
 
+            DesktopIconButton(
+                icon = if (copiedRecently) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                contentDescription = "Copy lyrics",
+                onClick = onCopy,
+                active = copiedRecently,
+                enabled = canCopy,
+                size = 30.dp,
+                iconSize = 16.dp,
+            )
             DesktopIconButton(
                 icon = Icons.Rounded.Refresh,
                 contentDescription = "Reload lyrics",
@@ -336,7 +390,10 @@ private fun LyricsControlHeader(
                 iconSize = 17.dp,
             )
         }
-        HorizontalDivider(color = palette.border.copy(alpha = 0.7f), thickness = 1.dp)
+        HorizontalDivider(
+            color = if (transparent) Color.White.copy(alpha = 0.10f) else palette.border.copy(alpha = 0.7f),
+            thickness = 1.dp,
+        )
     }
 }
 
