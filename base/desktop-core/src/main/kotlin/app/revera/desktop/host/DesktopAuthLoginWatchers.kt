@@ -30,13 +30,24 @@ internal suspend fun prepareSpotifySessionBridge(
     onCookiesApplied: () -> Unit,
     initialReadyTimeoutMs: Long,
     bridgeReadyTimeoutMs: Long,
+    logger: DesktopLogger? = null,
 ) {
     if (pendingCookies.isNotEmpty()) {
-        session.applyCookies(pendingCookies)
-        onCookiesApplied()
-        session.reload()
-        withTimeoutOrNull(bridgeReadyTimeoutMs) { session.api.awaitReady() }
-        return
+        val applied = try {
+            session.applyCookies(pendingCookies)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger?.warn(WATCHER_TAG, "Failed to restore saved Spotify cookies (continuing): ${e.message}", e)
+            false
+        }
+        if (applied) {
+            onCookiesApplied()
+            session.reload()
+            withTimeoutOrNull(bridgeReadyTimeoutMs) { session.api.awaitReady() }
+            return
+        }
     }
     session.api.onPageLoaded()
     val ready = withTimeoutOrNull(initialReadyTimeoutMs) {

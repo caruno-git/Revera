@@ -2,6 +2,7 @@ package app.myspoti.host.cdp
 
 import app.myspoti.spotify.bridge.AdBlock
 import app.myspoti.spotify.bridge.BridgeHost
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -52,19 +53,47 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         send("Runtime.evaluate", buildJsonObject { put("expression", script); put("awaitPromise", false) })
     }
 
-    /** Sets each cookie ([name] to [value]) on [domain] for a year, secure, on the whole site. */
+    /**
+     * Sets each cookie ([name] to [value]) on [domain] for a year, secure, on the whole site.
+     *
+     * `__Host-*` cookies are host-only per RFC 6265bis and fail Chromium sanitization if a
+     * `domain` parameter is passed, so they are scoped via `url` instead. Individual cookie
+     * rejections do not abort valid sibling cookies (such as `sp_dc` and `sp_key`).
+     */
     suspend fun setCookies(cookies: List<Pair<String, String>>, domain: String) {
         if (cookies.isEmpty()) return
         val expires = System.currentTimeMillis() / 1000.0 + 365 * 24 * 3600
+        val requests = cookies.mapNotNull { (name, value) ->
+            buildSetCookieParams(name = name, value = value, domain = domain, expires = expires)
+        }
+        if (requests.isEmpty()) return
+
+        var applied = 0
+        var firstError: Exception? = null
         coroutineScope {
-            cookies.map { (name, value) ->
+            val outcomes = requests.map { params ->
                 async {
-                    send("Network.setCookie", buildJsonObject {
-                        put("name", name); put("value", value); put("domain", domain); put("path", "/")
-                        put("secure", true); put("expires", expires)
-                    })
+                    try {
+                        send("Network.setCookie", params)
+                        null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        e
+                    }
                 }
             }.awaitAll()
+            for (err in outcomes) {
+                if (err == null) {
+                    applied++
+                } else if (firstError == null) {
+                    firstError = err
+                }
+            }
+        }
+        val failure = firstError
+        if (applied == 0 && failure != null) {
+            throw failure
         }
     }
 
@@ -156,8 +185,60 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
 
     companion object {
         const val BINDING = "__mspHostPost"
+        private const val COOKIE_NAME_SEPARATORS = "()<>@,;:\\\"/[]?={}"
         private val json = Json { ignoreUnknownKeys = true }
         private val EMPTY_OBJECT = JsonObject(emptyMap())
+
+        /**
+         * Builds a Chromium CDP `Network.setCookie` payload, or returns `null` when [name]/[value]
+         * cannot pass RFC 6265 sanitization.
+         */
+        fun buildSetCookieParams(
+            name: String,
+            value: String,
+            domain: String,
+            expires: Double,
+        ): JsonObject? {
+            val cleanName = name.trim()
+            if (!isValidCookieName(cleanName) || !isValidCookieValue(value)) return null
+            val hostOnly = cleanName.startsWith("__Host-", ignoreCase = true)
+            val cleanDomain = domain.trim()
+            if (cleanDomain.isEmpty()) return null
+            return buildJsonObject {
+                put("name", cleanName)
+                put("value", value)
+                if (hostOnly) {
+                    put("url", hostCookieUrlFor(cleanDomain))
+                } else {
+                    put("domain", cleanDomain)
+                }
+                put("path", "/")
+                put("secure", true)
+                put("expires", expires)
+            }
+        }
+
+        private fun hostCookieUrlFor(domain: String): String {
+            val bare = domain.trimStart('.').lowercase()
+            val host = if (bare == "spotify.com") "open.spotify.com" else bare
+            return "https://$host/"
+        }
+
+        private fun isValidCookieName(name: String): Boolean {
+            if (name.isEmpty()) return false
+            for (ch in name) {
+                val code = ch.code
+                if (code <= 0x20 || code >= 0x7F || ch in COOKIE_NAME_SEPARATORS) return false
+            }
+            return true
+        }
+
+        private fun isValidCookieValue(value: String): Boolean {
+            for (ch in value) {
+                if (ch == '\r' || ch == '\n' || ch == '\u0000' || ch == ';') return false
+            }
+            return true
+        }
 
         /** Attaches to the Web Player tab of the Chrome listening on [cdpUrl]. */
         suspend fun connect(cdpUrl: String = "http://localhost:9222", http: OkHttpClient = defaultHttp): CdpHost {

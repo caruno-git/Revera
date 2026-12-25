@@ -269,6 +269,7 @@ class DesktopAuthSessionManager internal constructor(
             onCookiesApplied = { synchronized(cookieLock) { storedSpotifyCookies.clear() } },
             initialReadyTimeoutMs = initialReadyTimeoutMs,
             bridgeReadyTimeoutMs = bridgeReadyTimeoutMs,
+            logger = logger,
         )
         return session
     }

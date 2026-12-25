@@ -121,11 +121,35 @@ class DesktopSessionCookieVault(
             encodeDefaults = true
         }
 
+        private val IGNORED_COOKIE_NAMES = setOf(
+            "optanonconsent",
+            "optanonalertboxclosed",
+            "eupubconsent-v2",
+            "_ga",
+            "_gid",
+            "_gcl_au",
+            "_fbp",
+            "sp_adid",
+        )
+
+        private fun isPersistableCookie(name: String, value: String): Boolean {
+            if (name.isEmpty()) return false
+            if (name.lowercase() in IGNORED_COOKIE_NAMES) return false
+            for (ch in name) {
+                val code = ch.code
+                if (code <= 0x20 || code >= 0x7F || ch == ';' || ch == '=') return false
+            }
+            for (ch in value) {
+                if (ch == '\r' || ch == '\n' || ch == '\u0000' || ch == ';') return false
+            }
+            return true
+        }
+
         fun sanitizeCookies(cookies: List<PassCookie>): List<PassCookie> {
             val merged = LinkedHashMap<String, String>(cookies.size)
             for (cookie in cookies) {
                 val name = cookie.name.trim()
-                if (name.isEmpty()) continue
+                if (!isPersistableCookie(name, cookie.value)) continue
                 if (cookie.value.isNotEmpty() || name !in merged) {
                     merged[name] = cookie.value
                 }
@@ -140,13 +164,13 @@ class DesktopSessionCookieVault(
             val merged = LinkedHashMap<String, String>(fallback.size + primary.size)
             for (cookie in fallback) {
                 val name = cookie.name.trim()
-                if (name.isNotEmpty() && (cookie.value.isNotEmpty() || name !in merged)) {
+                if (isPersistableCookie(name, cookie.value) && (cookie.value.isNotEmpty() || name !in merged)) {
                     merged[name] = cookie.value
                 }
             }
             for (cookie in primary) {
                 val name = cookie.name.trim()
-                if (name.isNotEmpty() && (cookie.value.isNotEmpty() || name !in merged)) {
+                if (isPersistableCookie(name, cookie.value) && (cookie.value.isNotEmpty() || name !in merged)) {
                     merged[name] = cookie.value
                 }
             }
