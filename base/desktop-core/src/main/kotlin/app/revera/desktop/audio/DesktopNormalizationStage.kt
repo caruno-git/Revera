@@ -77,30 +77,63 @@ class DesktopNormalizationStage {
         val rel = limiterRelease
         var gain = currentLinearGain
         var lim = limiterGain
+        val steadyGain = abs(goalGain - gain) < 1e-6f
+        if (steadyGain) {
+            gain = goalGain
+        }
 
-        for (f in 0 until availableFrames) {
-            gain += (goalGain - gain) * alpha
-            val base = f * ch
-            var peak = 0f
-            for (c in 0 until ch) {
-                val raw = samples[base + c]
-                val scaled = (if (raw.isFinite()) raw else 0f) * gain
-                samples[base + c] = scaled
-                val a = abs(scaled)
-                if (a > peak) peak = a
+        if (ch == 2) {
+            var idx = 0
+            val endIdx = availableFrames shl 1
+            while (idx < endIdx) {
+                if (!steadyGain) {
+                    gain += (goalGain - gain) * alpha
+                }
+                val rawL = samples[idx]
+                val rawR = samples[idx + 1]
+                val sL = (if (rawL.isFinite()) rawL else 0f) * gain
+                val sR = (if (rawR.isFinite()) rawR else 0f) * gain
+                val aL = abs(sL)
+                val aR = abs(sR)
+                val peak = if (aL >= aR) aL else aR
+                lim += (1f - lim) * rel
+                if (peak * lim > CEILING) {
+                    lim = CEILING / peak
+                }
+                samples[idx] = clampCeiling(sL * lim)
+                samples[idx + 1] = clampCeiling(sR * lim)
+                idx += 2
             }
-            lim += (1f - lim) * rel
-            if (peak * lim > CEILING) {
-                lim = CEILING / peak
-            }
-            for (c in 0 until ch) {
-                samples[base + c] = (samples[base + c] * lim).coerceIn(-CEILING, CEILING)
+        } else {
+            for (f in 0 until availableFrames) {
+                if (!steadyGain) {
+                    gain += (goalGain - gain) * alpha
+                }
+                val base = f * ch
+                var peak = 0f
+                for (c in 0 until ch) {
+                    val raw = samples[base + c]
+                    val scaled = (if (raw.isFinite()) raw else 0f) * gain
+                    samples[base + c] = scaled
+                    val a = abs(scaled)
+                    if (a > peak) peak = a
+                }
+                lim += (1f - lim) * rel
+                if (peak * lim > CEILING) {
+                    lim = CEILING / peak
+                }
+                for (c in 0 until ch) {
+                    samples[base + c] = clampCeiling(samples[base + c] * lim)
+                }
             }
         }
         currentLinearGain = gain
         limiterGain = lim
         return true
     }
+
+    private fun clampCeiling(v: Float): Float =
+        if (v > CEILING) CEILING else if (v < -CEILING) -CEILING else v
 
     companion object {
         const val REFERENCE_LUFS: Float = -14.0f

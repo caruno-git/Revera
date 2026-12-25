@@ -58,7 +58,24 @@ class DesktopCrossfadeMixer {
 
         val t = progress.coerceIn(0f, 1f)
         if (plan == null) {
-            val (gainA, gainB) = equalPowerGains(t)
+            val angle = t.toDouble() * (PI * 0.5)
+            val gainA = cos(angle).toFloat()
+            val gainB = sin(angle).toFloat()
+            if (channels == 2 &&
+                framesA >= clampedFrames &&
+                framesB >= clampedFrames &&
+                (clampedFrames shl 1) <= deckA.size &&
+                (clampedFrames shl 1) <= deckB.size
+            ) {
+                var idx = 0
+                val endIdx = clampedFrames shl 1
+                while (idx < endIdx) {
+                    out[idx] = clampMixed(deckA[idx] * gainA + deckB[idx] * gainB)
+                    out[idx + 1] = clampMixed(deckA[idx + 1] * gainA + deckB[idx + 1] * gainB)
+                    idx += 2
+                }
+                return clampedFrames
+            }
             for (f in 0 until clampedFrames) {
                 val base = f * channels
                 val hasA = f < framesA && base + channels <= deckA.size
@@ -66,7 +83,7 @@ class DesktopCrossfadeMixer {
                 for (c in 0 until channels) {
                     val sA = if (hasA) deckA[base + c] else 0f
                     val sB = if (hasB) deckB[base + c] else 0f
-                    out[base + c] = (sA * gainA + sB * gainB).coerceIn(-CEILING, CEILING)
+                    out[base + c] = clampMixed(sA * gainA + sB * gainB)
                 }
             }
             return clampedFrames
@@ -88,11 +105,16 @@ class DesktopCrossfadeMixer {
                 val eqA = filterA.processSample(c, rawA)
                 val eqB = filterB.processSample(c, rawB)
                 val mixed = (eqA * gainA + eqB * gainB).toFloat()
-                out[base + c] = if (mixed.isFinite()) mixed.coerceIn(-CEILING, CEILING) else 0f
+                out[base + c] = clampMixed(mixed)
             }
         }
+        filterA.flushDenormals()
+        filterB.flushDenormals()
         return clampedFrames
     }
+
+    private fun clampMixed(v: Float): Float =
+        if (!v.isFinite()) 0f else if (v > CEILING) CEILING else if (v < -CEILING) -CEILING else v
 
     /**
      * 2-band trapezoidal SVF shelf filter (200 Hz low shelf, 4 kHz high shelf) for DJ bass swap and treble rolloff.
@@ -180,17 +202,15 @@ class DesktopCrossfadeMixer {
 
         fun processSample(channel: Int, input: Double): Double {
             var s = if (input.isFinite()) input else 0.0
-            val base = channel * 4
+            val base = channel shl 2
             if (lowActive) {
                 val ic1 = state[base]
                 val ic2 = state[base + 1]
                 val v3 = s - ic2
                 val v1 = lowA1 * ic1 + lowA2 * v3
                 val v2 = ic2 + lowA2 * ic1 + lowA3 * v3
-                val n1 = 2.0 * v1 - ic1
-                val n2 = 2.0 * v2 - ic2
-                state[base] = if (abs(n1) < DENORMAL_FLOOR) 0.0 else n1
-                state[base + 1] = if (abs(n2) < DENORMAL_FLOOR) 0.0 else n2
+                state[base] = 2.0 * v1 - ic1
+                state[base + 1] = 2.0 * v2 - ic2
                 s = lowM0 * s + lowM1 * v1 + lowM2 * v2
             }
             if (highActive) {
@@ -199,13 +219,20 @@ class DesktopCrossfadeMixer {
                 val v3 = s - ic2
                 val v1 = highA1 * ic1 + highA2 * v3
                 val v2 = ic2 + highA2 * ic1 + highA3 * v3
-                val n1 = 2.0 * v1 - ic1
-                val n2 = 2.0 * v2 - ic2
-                state[base + 2] = if (abs(n1) < DENORMAL_FLOOR) 0.0 else n1
-                state[base + 3] = if (abs(n2) < DENORMAL_FLOOR) 0.0 else n2
+                state[base + 2] = 2.0 * v1 - ic1
+                state[base + 3] = 2.0 * v2 - ic2
                 s = highM0 * s + highM1 * v1 + highM2 * v2
             }
             return s
+        }
+
+        fun flushDenormals() {
+            if (!lowActive && !highActive) return
+            for (i in state.indices) {
+                if (abs(state[i]) < DENORMAL_FLOOR) {
+                    state[i] = 0.0
+                }
+            }
         }
     }
 

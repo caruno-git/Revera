@@ -193,6 +193,160 @@ class DesktopDspChainTest {
         }
     }
 
+    @Test
+    fun bypassIdentityHoldsAcrossEligibleConfigsAndRecoversAfterGlideSettling() {
+        val chain = DesktopDspChain()
+        chain.configure(48_000, 2)
+
+        val flatEqEligible = DesktopDspConfig(
+            eqEnabled = true,
+            bandGainsDb = List(10) { 0f },
+            preampDb = 0f,
+            spatialEnabled = true,
+            spatialWidth = 1.0f,
+            reverbEnabled = true,
+            reverbMix = 0f,
+            bitPerfectBypass = true,
+        )
+        assertTrue(flatEqEligible.isBypassEligible)
+        chain.updateConfig(flatEqEligible)
+
+        val input = AudioTestFixtures.sineStereo(48_000, 1024, 330.0, 990.0, 0.42f, 0.31f)
+        val rawBitsBefore = IntArray(input.size) { input[it].toRawBits() }
+
+        val out = chain.process(input, 1024)
+        assertTrue(out.bypassed)
+        assertSame(input, out.samples)
+
+        val mutOut = MutableDspOutput()
+        chain.processInto(input, 1024, mutOut)
+        assertTrue(mutOut.bypassed)
+        assertSame(input, mutOut.samples)
+        for (i in input.indices) {
+            assertEquals(rawBitsBefore[i], mutOut.samples[i].toRawBits())
+        }
+
+        // Enable real EQ boost -> leaves bypass; disable EQ -> glides down and returns to zero-copy identity.
+        chain.updateConfig(DesktopDspConfig(eqEnabled = true, bandGainsDb = List(10) { if (it == 4) 6f else 0f }))
+        val activeOut = chain.process(input, 1024)
+        assertFalse(activeOut.bypassed)
+        assertFalse(activeOut.samples === input)
+
+        chain.updateConfig(DesktopDspConfig(eqEnabled = false, bitPerfectBypass = true))
+        val glideScratch = FloatArray(1024 * 2)
+        repeat(6) {
+            chain.processInto(glideScratch, 1024, mutOut)
+        }
+
+        val recovered = chain.process(input, 1024)
+        assertTrue(recovered.bypassed, "Expected zero-copy bypass to recover once EQ glide settles")
+        assertSame(input, recovered.samples)
+        assertTrue(chain.metrics().dspBypassActive)
+    }
+
+    @Test
+    fun flatArrayEqAndBlockReverbPreserveChunkContinuityAndHandleNonFiniteInput() {
+        val sampleRate = 48_000
+        val totalFrames = 4096
+        val source = AudioTestFixtures.sineStereo(sampleRate, totalFrames, 120.0, 3_500.0, 0.4f, 0.35f)
+        val gains = listOf(4f, -3f, 2f, 0f, -4f, 5f, -2f, 3f, -1f, 4.5f)
+        val chunkSizes = intArrayOf(73, 128, 333, 512, 64, 1024, 511, 1451)
+
+        // 1. Flat-array biquad EQ chunk invariance (single block vs irregular chunk splits).
+        for (fixed in booleanArrayOf(false, true)) {
+            val eqSingle = DesktopEqualizerStage().apply {
+                configure(sampleRate, 2)
+                update(enabled = true, bandGainsDb = gains, preampDb = -2f, fixedBands = fixed)
+                flush()
+            }
+            val eqChunked = DesktopEqualizerStage().apply {
+                configure(sampleRate, 2)
+                update(enabled = true, bandGainsDb = gains, preampDb = -2f, fixedBands = fixed)
+                flush()
+            }
+
+            val singleBuf = source.copyOf()
+            assertTrue(eqSingle.processInPlace(singleBuf, totalFrames))
+
+            val chunkedBuf = source.copyOf()
+            var offset = 0
+            for (chunk in chunkSizes) {
+                val slice = chunkedBuf.copyOfRange(offset * 2, (offset + chunk) * 2)
+                assertTrue(eqChunked.processInPlace(slice, chunk))
+                slice.copyInto(chunkedBuf, offset * 2, 0, chunk * 2)
+                offset += chunk
+            }
+            assertEquals(totalFrames, offset)
+            for (i in singleBuf.indices) {
+                assertEquals(singleBuf[i], chunkedBuf[i], 1e-5f, "EQ mismatch at sample $i (fixed=$fixed)")
+                assertTrue(abs(chunkedBuf[i]) <= DesktopDspChain.CEILING + 1e-4f)
+            }
+        }
+
+        // 2. Block-hoisted Freeverb chunk invariance + delayed impulse preservation + non-finite safety.
+        val revSingle = DesktopReverbStage().apply {
+            configure(44_100, 2)
+            update(enabled = true, mix = 0.6f, roomSize = 0.8f, damping = 0.4f)
+            flush()
+        }
+        val revChunked = DesktopReverbStage().apply {
+            configure(44_100, 2)
+            update(enabled = true, mix = 0.6f, roomSize = 0.8f, damping = 0.4f)
+            flush()
+        }
+
+        val impulse = FloatArray(totalFrames * 2)
+        impulse[0] = 0.8f
+        impulse[1] = -0.8f
+
+        val revSingleBuf = impulse.copyOf()
+        assertTrue(revSingle.processInPlace(revSingleBuf, totalFrames))
+
+        val revChunkedBuf = impulse.copyOf()
+        var revOffset = 0
+        for (chunk in chunkSizes) {
+            val slice = revChunkedBuf.copyOfRange(revOffset * 2, (revOffset + chunk) * 2)
+            assertTrue(revChunked.processInPlace(slice, chunk))
+            slice.copyInto(revChunkedBuf, revOffset * 2, 0, chunk * 2)
+            revOffset += chunk
+        }
+        var delayedTailPeak = 0f
+        for (i in revSingleBuf.indices) {
+            assertEquals(revSingleBuf[i], revChunkedBuf[i], 1e-5f, "Reverb chunk mismatch at sample $i")
+            if (i >= 2400) {
+                val a = abs(revChunkedBuf[i])
+                if (a > delayedTailPeak) delayedTailPeak = a
+            }
+        }
+        assertTrue(delayedTailPeak > 1e-4f, "Expected single-sample impulse echo to survive silent delay blocks")
+
+        val dirtySamples = FloatArray(512 * 2) { idx ->
+            when (idx) {
+                10 -> Float.NaN
+                21 -> Float.POSITIVE_INFINITY
+                42 -> Float.NEGATIVE_INFINITY
+                else -> 0.5f
+            }
+        }
+        val chain = DesktopDspChain().apply {
+            configure(48_000, 2)
+            updateConfig(
+                DesktopDspConfig(
+                    eqEnabled = true,
+                    bandGainsDb = gains,
+                    reverbEnabled = true,
+                    reverbMix = 0.5f,
+                ),
+            )
+            flush()
+        }
+        val safeOut = chain.process(dirtySamples, 512)
+        for (i in 0 until safeOut.frames * 2) {
+            assertTrue(safeOut.samples[i].isFinite())
+            assertTrue(abs(safeOut.samples[i]) <= DesktopDspChain.CEILING + 1e-4f)
+        }
+    }
+
     private fun midRms(interleaved: FloatArray, frames: Int): Double {
         var sum = 0.0
         for (f in 0 until frames) {

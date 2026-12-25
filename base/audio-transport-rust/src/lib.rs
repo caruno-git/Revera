@@ -367,38 +367,27 @@ mod desktop_jni {
             if out_samples.is_null() || max_frames <= 0 {
                 return 0;
             }
-            let Ok(info) = desktop_decoder::probe_info(handle) else {
-                return -1;
-            };
-            let channels = usize::try_from(info[1]).unwrap_or(0);
-            if channels == 0 {
-                return -1;
-            }
             let Ok(raw_len) = env.get_array_length(&out_samples) else {
                 return -1;
             };
             if raw_len <= 0 {
                 return 0;
             }
-            let target_frames = (max_frames as usize).min((raw_len as usize) / channels);
-            if target_frames == 0 {
-                return 0;
+            match desktop_decoder::read_interleaved_with(
+                handle,
+                raw_len as usize,
+                max_frames as usize,
+                |samples| {
+                    if !samples.is_empty() {
+                        env.set_float_array_region(&out_samples, 0, samples)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                },
+            ) {
+                Ok(frames_read) => frames_read as jint,
+                Err(_) => -1,
             }
-            let mut buf = vec![0.0f32; target_frames * channels];
-            let Ok(frames_read) =
-                desktop_decoder::read_interleaved_f32(handle, &mut buf, target_frames)
-            else {
-                return -1;
-            };
-            let samples_read = frames_read * channels;
-            if samples_read > 0
-                && env
-                    .set_float_array_region(&out_samples, 0, &buf[..samples_read])
-                    .is_err()
-            {
-                return -1;
-            }
-            frames_read as jint
         }))
         .unwrap_or(-1)
     }

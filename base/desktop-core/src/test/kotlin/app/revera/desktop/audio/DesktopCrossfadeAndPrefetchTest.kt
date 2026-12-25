@@ -14,8 +14,17 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.io.Closeable
+import java.io.File
 import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -250,6 +259,258 @@ class DesktopCrossfadeAndPrefetchTest {
         assertEquals(0x11.toByte(), flac[8])
         assertEquals(0x7A.toByte(), flac[12])
         assertEquals(16, flac.size)
+    }
+
+    @Test
+    fun streamCacheEnforcesLruByteCapAndCleansStaleTempFiles() {
+        assertEquals(256L * 1024L * 1024L, DesktopStreamCache.DEFAULT_MAX_BYTES)
+        val workDir = AudioTestFixtures.createTempWorkDir("revera-stream-cache")
+        try {
+            val clock = AtomicLong(2_000_000L)
+            val staleAgeMs = 15L * 60L * 1000L
+
+            // Pre-seed a stale .tmp file (> 15 min old) and an active recent .tmp file.
+            val staleTmpOnInit = File(workDir, "orphan_init.mp3.tmp").apply {
+                writeBytes(ByteArray(128) { 1 })
+                setLastModified(clock.get() - staleAgeMs - 5_000L)
+            }
+            val freshTmp = File(workDir, "active_download.mp3.tmp").apply {
+                writeBytes(ByteArray(128) { 2 })
+                setLastModified(clock.get() - 30_000L)
+            }
+
+            val cache = DesktopStreamCache(
+                cacheDir = workDir,
+                maxBytes = 10_000L,
+                staleTempMaxAgeMs = staleAgeMs,
+                clockMs = { clock.get() },
+            )
+            assertFalse(staleTmpOnInit.exists(), "Expected init to clean up stale .tmp file")
+            assertTrue(freshTmp.exists(), "Expected init to preserve active recent .tmp file")
+
+            val payload = ByteArray(4_000) { (it and 0x7F).toByte() }
+            cache.putBytes("track:1", payload, "mp3")
+            clock.addAndGet(1_000L)
+            cache.putBytes("track:2", payload, "mp3")
+            assertEquals(8_000L, cache.totalSizeBytes())
+
+            // Touch track:1 so track:2 becomes the least-recently-used entry.
+            clock.addAndGet(1_000L)
+            assertNotNull(cache.get("track:1", "mp3"))
+
+            // Plant another stale .tmp file and commit track:3 (12,000 > 10,000) -> evicts track:2 and stale .tmp.
+            val staleTmpDuringEvict = File(workDir, "abandoned_evict.flac.tmp").apply {
+                writeBytes(ByteArray(256) { 3 })
+                setLastModified(clock.get() - staleAgeMs - 1_000L)
+            }
+            clock.addAndGet(1_000L)
+            cache.putBytes("track:3", payload, "mp3")
+
+            assertNull(cache.get("track:2", "mp3"), "Expected LRU entry track:2 to be evicted")
+            assertNotNull(cache.get("track:1", "mp3"), "Expected touched entry track:1 to remain cached")
+            assertNotNull(cache.get("track:3", "mp3"), "Expected newest entry track:3 to remain cached")
+            assertEquals(8_000L, cache.totalSizeBytes())
+            assertFalse(staleTmpDuringEvict.exists(), "Expected eviction to purge stale .tmp file")
+            assertTrue(freshTmp.exists(), "Expected active .tmp file to remain untouched while fresh")
+
+            // Advance clock past staleAgeMs and trigger eviction check -> freshTmp is now stale and purged.
+            clock.addAndGet(staleAgeMs + 10_000L)
+            cache.evictIfNeeded()
+            assertFalse(freshTmp.exists(), "Expected aged .tmp file to be purged after exceeding max age")
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun prefetcherDeduplicatesRepeatedTrackIdsAndCancelsInFlightHttpOnRapidSkip() = runBlocking {
+        val workDir = AudioTestFixtures.createTempWorkDir("revera-prefetch-cancel")
+        val wavBytes = AudioTestFixtures.buildWavBytes(44_100, 2, 4_410)
+        val server = CancellableStreamTestServer(wavBytes)
+        try {
+            val paths = AudioTestFixtures.createPaths(workDir)
+            val logger = AudioTestFixtures.FakeLogger()
+            val cache = DesktopStreamCache(paths.streamCacheDir, maxBytes = 8L * 1024L * 1024L)
+            val httpClient = OkHttpClient.Builder().build()
+            val mediaSource = StreamMediaSource(httpClient, cache)
+            val settingsStore = AudioTestFixtures.FakeSettingsStore(
+                DesktopSettings(prefetchDepth = 3, dataSaverEnabled = false),
+            )
+
+            val resolverCounts = ConcurrentHashMap<String, AtomicInteger>()
+            val prefetcher = DesktopQueuePrefetcher(
+                settingsStore = settingsStore,
+                streamSource = mediaSource,
+                streamResolver = { track, _ ->
+                    resolverCounts.computeIfAbsent(track.id) { AtomicInteger(0) }.incrementAndGet()
+                    track
+                },
+                logger = logger,
+                scope = this,
+            )
+
+            fun remoteTrack(id: String, path: String): DesktopAudioTrack = DesktopAudioTrack(
+                id = id,
+                uri = "spotify:track:$id",
+                title = "Track $id",
+                artist = "Artist",
+                source = DesktopTrackSource.EXTENSION,
+                sourceExtensionId = "ext-primary",
+                streamUrl = "http://127.0.0.1:${server.port}/$path",
+                codec = "wav",
+            )
+
+            val t0 = remoteTrack("t0", "fast_0.wav")
+            val dup = remoteTrack("dup", "slow_dup.wav")
+            val t2 = remoteTrack("t2", "fast_2.wav")
+            val t3 = remoteTrack("t3", "fast_3.wav")
+            val t4 = remoteTrack("t4", "fast_4.wav")
+
+            // Queue contains duplicate 'dup' entries inside the 3-track lookahead window after index 0.
+            val queue = listOf(t0, dup, dup, t2, t3, t4)
+
+            val linearTargets = prefetcher.selectUpcomingTracks(queue, currentIndex = 0, depth = 3)
+            assertEquals(listOf("dup", "t2"), linearTargets.map { it.id })
+
+            val shuffledTargets = prefetcher.selectUpcomingTracks(
+                queue = queue,
+                currentIndex = 0,
+                depth = 3,
+                shuffleOrder = listOf(0, 1, 2, 3, 4, 5),
+            )
+            assertEquals(listOf("dup", "t2"), shuffledTargets.map { it.id })
+
+            // Start prefetch at index 0: 'dup' enters slow streaming HTTP response, 't2' completes immediately.
+            prefetcher.prefetchUpcoming(queue, currentIndex = 0)
+            assertTrue(server.slowStreamStarted.await(2, TimeUnit.SECONDS), "Expected slow HTTP stream for 'dup' to start")
+            waitUntil { prefetcher.peek("t2") != null }
+
+            assertEquals(1, resolverCounts["dup"]?.get(), "Duplicate track.id in lookahead must resolve only once")
+            assertEquals(1, server.requestCounts["/slow_dup.wav"]?.get(), "Duplicate track.id must issue only one HTTP call")
+
+            // Rapidly skip ahead to index 3 (t2) so 'dup' leaves lookahead and its OkHttp Call is cancelled immediately.
+            val skipStartNs = System.nanoTime()
+            prefetcher.prefetchUpcoming(queue, currentIndex = 3)
+            assertTrue(
+                server.slowStreamDisconnected.await(1, TimeUnit.SECONDS),
+                "Expected in-flight OkHttp stream to disconnect immediately on rapid track skip",
+            )
+            waitUntil { prefetcher.activeJobCount() == 0 && prefetcher.peek("t3") != null && prefetcher.peek("t4") != null }
+            val cancelElapsedMs = (System.nanoTime() - skipStartNs) / 1_000_000L
+
+            assertTrue(cancelElapsedMs < 1_500L, "Cancellation took too long (${cancelElapsedMs}ms)")
+            assertNull(prefetcher.peek("dup"))
+            assertFalse(
+                prefetcher.isSourceOnCooldown("ext-primary"),
+                "Cancelled prefetch must not penalize source with failure cooldown",
+            )
+            val leftoverTemps = paths.streamCacheDir.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+            assertTrue(leftoverTemps.isEmpty(), "Cancelled download must clean up partial .tmp files")
+
+            prefetcher.close()
+        } finally {
+            server.close()
+            workDir.deleteRecursively()
+        }
+    }
+
+    private class CancellableStreamTestServer(
+        private val fastWavBytes: ByteArray,
+    ) : Closeable {
+        private val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        private val running = AtomicBoolean(true)
+        private val pool = Executors.newCachedThreadPool { r ->
+            Thread(r, "prefetch-cancel-test-server").apply { isDaemon = true }
+        }
+        val port: Int = serverSocket.localPort
+        val requestCounts = ConcurrentHashMap<String, AtomicInteger>()
+        val slowStreamStarted = CountDownLatch(1)
+        val slowStreamDisconnected = CountDownLatch(1)
+        private val activeSockets = CopyOnWriteArrayList<java.net.Socket>()
+
+        init {
+            pool.execute {
+                while (running.get()) {
+                    val client = try {
+                        serverSocket.accept()
+                    } catch (_: IOException) {
+                        break
+                    }
+                    activeSockets += client
+                    pool.execute {
+                        try {
+                            handleClient(client)
+                        } finally {
+                            activeSockets -= client
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun handleClient(client: java.net.Socket) {
+            client.use { socket ->
+                val input = socket.getInputStream()
+                val reader = input.bufferedReader(Charsets.US_ASCII)
+                val reqLine = reader.readLine().orEmpty()
+                while (true) {
+                    val line = reader.readLine()
+                    if (line.isNullOrEmpty()) break
+                }
+                val path = reqLine.split(' ').getOrNull(1).orEmpty()
+                requestCounts.computeIfAbsent(path) { AtomicInteger(0) }.incrementAndGet()
+                val out = socket.getOutputStream()
+
+                if (path == "/slow_dup.wav") {
+                    val declaredLen = fastWavBytes.size * 8
+                    val header = "HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: audio/wav\r\n" +
+                        "Content-Length: $declaredLen\r\n" +
+                        "Connection: close\r\n\r\n"
+                    out.write(header.toByteArray(Charsets.US_ASCII))
+                    out.write(fastWavBytes, 0, minOf(512, fastWavBytes.size))
+                    out.flush()
+                    slowStreamStarted.countDown()
+
+                    // Block on client socket read until OkHttp Call.cancel() closes/resets the connection.
+                    socket.soTimeout = 4_000
+                    try {
+                        while (running.get()) {
+                            if (input.read() < 0) break
+                        }
+                    } catch (_: IOException) {
+                        // Client cancelled OkHttp Call and reset/closed the socket.
+                    } finally {
+                        slowStreamDisconnected.countDown()
+                    }
+                } else {
+                    val header = "HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: audio/wav\r\n" +
+                        "Content-Length: ${fastWavBytes.size}\r\n" +
+                        "Connection: close\r\n\r\n"
+                    out.write(header.toByteArray(Charsets.US_ASCII))
+                    out.write(fastWavBytes)
+                    out.flush()
+                }
+            }
+        }
+
+        override fun close() {
+            running.set(false)
+            for (s in activeSockets) {
+                try {
+                    s.close()
+                } catch (_: IOException) {
+                    // Already closed.
+                }
+            }
+            try {
+                serverSocket.close()
+            } catch (_: IOException) {
+                // Socket already closed.
+            }
+            pool.shutdownNow()
+        }
     }
 
     private suspend fun waitUntil(timeoutMs: Long = 2_000L, predicate: () -> Boolean) {

@@ -15,6 +15,12 @@ data class DspChainOutput(
     val bypassed: Boolean,
 )
 
+internal class MutableDspOutput(
+    var samples: FloatArray = FloatArray(0),
+    var frames: Int = 0,
+    var bypassed: Boolean = true,
+)
+
 data class DspLiveMetrics(
     val dspBypassActive: Boolean,
     val eqActive: Boolean,
@@ -39,12 +45,15 @@ class DesktopDspChain {
     private val pitchSpeed = DesktopPitchSpeedStage()
 
     private var config: DesktopDspConfig = DesktopDspConfig()
+    private var configBypassEligible: Boolean = config.isBypassEligible
     private var sampleRate = 0
     private var channels = 0
     private var replayGainDb: Double? = null
     private var isSpeech = false
 
     private var workBuffer = FloatArray(0)
+    private val rateScratch = MutableRateOutput()
+    private val publicOutScratch = MutableDspOutput()
     private var safetyLimiterGain = 1f
     private var safetyRelease = 0f
 
@@ -71,6 +80,7 @@ class DesktopDspChain {
         trackIsSpeech: Boolean = isSpeech,
     ) {
         config = newConfig
+        configBypassEligible = newConfig.isBypassEligible
         replayGainDb = trackReplayGainDb
         isSpeech = trackIsSpeech
         applyConfigToStages()
@@ -121,23 +131,41 @@ class DesktopDspChain {
      * When bypass-eligible and all stages are settled, returns [input] directly with zero copy.
      */
     fun process(input: FloatArray, frames: Int): DspChainOutput {
-        if (frames <= 0 || sampleRate <= 0 || channels < 1) {
-            return DspChainOutput(input, frames.coerceAtLeast(0), bypassed = true)
-        }
-        if (isBitPerfectBypassNow()) {
-            return DspChainOutput(input, frames, bypassed = true)
-        }
+        processInto(input, frames, publicOutScratch)
+        return DspChainOutput(publicOutScratch.samples, publicOutScratch.frames, publicOutScratch.bypassed)
+    }
 
+    /**
+     * Zero-allocation hot-path variant populating [out] in place without wrapper allocations.
+     */
+    internal fun processInto(input: FloatArray, frames: Int, out: MutableDspOutput) {
+        if (frames <= 0 || sampleRate <= 0 || channels < 1) {
+            out.samples = input
+            out.frames = frames.coerceAtLeast(0)
+            out.bypassed = true
+            return
+        }
         val ch = channels
         val sampleCount = min(frames * ch, input.size)
         val clampedFrames = sampleCount / ch
         if (clampedFrames <= 0) {
-            return DspChainOutput(input, 0, bypassed = true)
+            out.samples = input
+            out.frames = 0
+            out.bypassed = true
+            return
         }
-        if (workBuffer.size < sampleCount) {
-            workBuffer = FloatArray(sampleCount)
+        if (isBitPerfectBypassNow()) {
+            out.samples = input
+            out.frames = clampedFrames
+            out.bypassed = true
+            return
         }
-        input.copyInto(workBuffer, 0, 0, sampleCount)
+
+        val alignedSamples = clampedFrames * ch
+        if (workBuffer.size < alignedSamples) {
+            workBuffer = FloatArray(alignedSamples)
+        }
+        input.copyInto(workBuffer, 0, 0, alignedSamples)
 
         var modified = false
         if (normalization.processInPlace(workBuffer, clampedFrames)) {
@@ -153,29 +181,33 @@ class DesktopDspChain {
             modified = true
         }
 
-        val rateOut = pitchSpeed.process(workBuffer, clampedFrames)
-        val outBuf = rateOut.samples
-        val outFrames = rateOut.frames
-        if (!rateOut.bypassed) {
+        pitchSpeed.processInto(workBuffer, clampedFrames, rateScratch)
+        val outBuf = rateScratch.samples
+        val outFrames = rateScratch.frames
+        if (!rateScratch.bypassed) {
             modified = true
         }
 
         if (!modified && config.bitPerfectBypass) {
-            return DspChainOutput(input, clampedFrames, bypassed = true)
+            out.samples = input
+            out.frames = clampedFrames
+            out.bypassed = true
+            return
         }
 
         applySafetyLimiter(outBuf, outFrames, ch)
-        return DspChainOutput(outBuf, outFrames, bypassed = false)
+        out.samples = outBuf
+        out.frames = outFrames
+        out.bypassed = false
     }
 
-    private fun isBitPerfectBypassNow(): Boolean {
-        val stagesQuiet = !normalization.isActive &&
+    private fun isBitPerfectBypassNow(): Boolean =
+        configBypassEligible &&
+            !normalization.isActive &&
             !equalizer.isActive &&
             !spatial.isActive &&
             !reverb.isActive &&
             !pitchSpeed.isActive
-        return config.isBypassEligible && stagesQuiet
-    }
 
     private fun applyConfigToStages() {
         normalization.update(
@@ -211,6 +243,28 @@ class DesktopDspChain {
         if (frames <= 0) return
         val rel = safetyRelease
         var lim = safetyLimiterGain
+        if (ch == 2) {
+            var idx = 0
+            val endIdx = frames shl 1
+            while (idx < endIdx) {
+                val rawL = samples[idx]
+                val rawR = samples[idx + 1]
+                val cleanL = if (rawL.isFinite()) rawL else 0f
+                val cleanR = if (rawR.isFinite()) rawR else 0f
+                val aL = abs(cleanL)
+                val aR = abs(cleanR)
+                val peak = if (aL >= aR) aL else aR
+                lim += (1f - lim) * rel
+                if (peak * lim > CEILING) {
+                    lim = CEILING / peak
+                }
+                samples[idx] = clampCeiling(cleanL * lim)
+                samples[idx + 1] = clampCeiling(cleanR * lim)
+                idx += 2
+            }
+            safetyLimiterGain = lim
+            return
+        }
         for (f in 0 until frames) {
             val base = f * ch
             var peak = 0f
@@ -226,11 +280,14 @@ class DesktopDspChain {
                 lim = CEILING / peak
             }
             for (c in 0 until ch) {
-                samples[base + c] = (samples[base + c] * lim).coerceIn(-CEILING, CEILING)
+                samples[base + c] = clampCeiling(samples[base + c] * lim)
             }
         }
         safetyLimiterGain = lim
     }
+
+    private fun clampCeiling(v: Float): Float =
+        if (v > CEILING) CEILING else if (v < -CEILING) -CEILING else v
 
     companion object {
         const val CEILING: Float = 0.9886f

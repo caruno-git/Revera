@@ -6,8 +6,10 @@ import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopSettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.Closeable
 import java.io.File
@@ -24,7 +26,8 @@ data class PrefetchedTrack(
 
 /**
  * Multi-track queue prefetcher (1..3 tracks ahead) respecting Data Saver,
- * stream URL TTL expiration, and per-source failure cooldowns.
+ * stream URL TTL expiration, lookahead deduplication, instant skip cancellation,
+ * and per-source failure cooldowns.
  */
 class DesktopQueuePrefetcher(
     private val settingsStore: DesktopSettingsStore,
@@ -39,6 +42,7 @@ class DesktopQueuePrefetcher(
     private val cache = ConcurrentHashMap<String, PrefetchedTrack>()
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val sourceCooldownUntil = ConcurrentHashMap<String, Long>()
+    private val jobLock = Any()
 
     fun prefetchUpcoming(
         queue: List<DesktopAudioTrack>,
@@ -54,13 +58,15 @@ class DesktopQueuePrefetcher(
         val targets = selectUpcomingTracks(queue, currentIndex, depth, shuffleOrder)
         val targetIds = targets.mapTo(HashSet(targets.size)) { it.id }
 
-        // Cancel prefetch jobs for tracks that left the lookahead window.
-        val iterator = activeJobs.entries.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            if (entry.key !in targetIds) {
-                entry.value.cancel()
-                iterator.remove()
+        // Immediately cancel prefetch jobs for tracks that left the lookahead window.
+        synchronized(jobLock) {
+            val iterator = activeJobs.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (entry.key !in targetIds) {
+                    entry.value.cancel()
+                    iterator.remove()
+                }
             }
         }
 
@@ -71,38 +77,55 @@ class DesktopQueuePrefetcher(
             if (track.isLive) continue
             val existing = cache[track.id]
             if (existing != null && !existing.isExpired(now)) continue
-            if (activeJobs[track.id]?.isActive == true) continue
 
             val sourceKey = sourceKeyFor(track)
             if (isSourceOnCooldown(sourceKey)) continue
 
-            val job = scope.launch(Dispatchers.IO) {
-                try {
-                    val resolved = streamResolver(track, true)
-                    val ttlMs = extractTtlMs(resolved) ?: defaultTtlMs
-                    val resolvedAt = nowMs()
-                    val cachedFile = if (resolved.localPath.isNullOrBlank()) {
-                        streamSource.cacheTrackStream(resolved)
-                    } else {
-                        File(resolved.localPath).takeIf { it.isFile }
+            val launchedJob: Job = synchronized(jobLock) {
+                if (activeJobs[track.id]?.isActive == true) {
+                    null
+                } else {
+                    val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                        try {
+                            val resolved = streamResolver(track, true)
+                            if (!isActive) throw CancellationException("Prefetch superseded")
+                            val ttlMs = extractTtlMs(resolved) ?: defaultTtlMs
+                            val resolvedAt = nowMs()
+                            val cachedFile = if (resolved.localPath.isNullOrBlank()) {
+                                streamSource.cacheTrackStreamCancellable(resolved)
+                            } else {
+                                File(resolved.localPath).takeIf { it.isFile }
+                            }
+                            if (!isActive) throw CancellationException("Prefetch superseded")
+                            sourceCooldownUntil.remove(sourceKey)
+                            cache[track.id] = PrefetchedTrack(
+                                track = resolved,
+                                cachedFile = cachedFile,
+                                resolvedAtMs = resolvedAt,
+                                expiresAtMs = resolvedAt + ttlMs.coerceAtLeast(1L),
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (!isActive) {
+                                throw CancellationException("Prefetch cancelled during I/O", e)
+                            }
+                            sourceCooldownUntil[sourceKey] = nowMs() + failureCooldownMs
+                            logger.warn(TAG, "Prefetch failed for '${track.title}' ($sourceKey): ${e.message}")
+                        } finally {
+                            val selfJob = coroutineContext[Job]
+                            if (selfJob != null) {
+                                synchronized(jobLock) {
+                                    activeJobs.remove(track.id, selfJob)
+                                }
+                            }
+                        }
                     }
-                    sourceCooldownUntil.remove(sourceKey)
-                    cache[track.id] = PrefetchedTrack(
-                        track = resolved,
-                        cachedFile = cachedFile,
-                        resolvedAtMs = resolvedAt,
-                        expiresAtMs = resolvedAt + ttlMs.coerceAtLeast(1L),
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    sourceCooldownUntil[sourceKey] = nowMs() + failureCooldownMs
-                    logger.warn(TAG, "Prefetch failed for '${track.title}' ($sourceKey): ${e.message}")
-                } finally {
-                    activeJobs.remove(track.id)
+                    activeJobs[track.id] = job
+                    job
                 }
-            }
-            activeJobs[track.id] = job
+            } ?: continue
+            launchedJob.start()
         }
     }
 
@@ -116,6 +139,9 @@ class DesktopQueuePrefetcher(
     }
 
     fun consume(trackId: String): PrefetchedTrack? {
+        synchronized(jobLock) {
+            activeJobs.remove(trackId)?.cancel()
+        }
         val entry = cache.remove(trackId) ?: return null
         return if (entry.isExpired(nowMs())) null else entry
     }
@@ -151,6 +177,10 @@ class DesktopQueuePrefetcher(
         return cache.size
     }
 
+    internal fun activeJobCount(): Int = synchronized(jobLock) {
+        activeJobs.values.count { it.isActive }
+    }
+
     fun clear() {
         cancelAllRemoteJobs()
         cache.clear()
@@ -162,10 +192,12 @@ class DesktopQueuePrefetcher(
     }
 
     private fun cancelAllRemoteJobs() {
-        for (job in activeJobs.values) {
-            job.cancel()
+        synchronized(jobLock) {
+            for (job in activeJobs.values) {
+                job.cancel()
+            }
+            activeJobs.clear()
         }
-        activeJobs.clear()
     }
 
     private fun evictExpired(now: Long) {
@@ -178,20 +210,24 @@ class DesktopQueuePrefetcher(
         }
     }
 
-    private fun selectUpcomingTracks(
+    internal fun selectUpcomingTracks(
         queue: List<DesktopAudioTrack>,
         currentIndex: Int,
         depth: Int,
-        shuffleOrder: List<Int>,
+        shuffleOrder: List<Int> = emptyList(),
     ): List<DesktopAudioTrack> {
         if (queue.isEmpty() || currentIndex !in queue.indices) return emptyList()
         val result = ArrayList<DesktopAudioTrack>(depth)
+        val seenIds = HashSet<String>(depth + 1)
         if (shuffleOrder.size == queue.size) {
             val posInOrder = shuffleOrder.indexOf(currentIndex)
             if (posInOrder >= 0) {
                 for (offset in 1..depth) {
                     val idx = shuffleOrder.getOrNull(posInOrder + offset) ?: break
-                    queue.getOrNull(idx)?.let { result += it }
+                    val candidate = queue.getOrNull(idx) ?: continue
+                    if (seenIds.add(candidate.id)) {
+                        result += candidate
+                    }
                 }
                 return result
             }
@@ -199,7 +235,10 @@ class DesktopQueuePrefetcher(
         for (offset in 1..depth) {
             val nextIdx = currentIndex + offset
             if (nextIdx >= queue.size) break
-            result += queue[nextIdx]
+            val candidate = queue[nextIdx]
+            if (seenIds.add(candidate.id)) {
+                result += candidate
+            }
         }
         return result
     }

@@ -102,7 +102,9 @@ class DesktopAudioEngineImpl(
 
         override fun currentDspConfig(): DesktopDspConfig = _dspConfig.value
 
-        override fun currentVolumeAndMute(): Pair<Float, Boolean> = volumeLevel to mutedFlag
+        override fun currentVolume(): Float = volumeLevel
+
+        override fun isMuted(): Boolean = mutedFlag
 
         override fun onActiveSinkChanged(sink: AudioOutputSink?) {
             activeSink = sink
@@ -111,7 +113,7 @@ class DesktopAudioEngineImpl(
         override suspend fun openDeck(queueIndex: Int, track: DesktopAudioTrack): OpenPlaybackDeck {
             val prefetched = prefetcher.consume(track.id)
             val resolved = prefetched?.track ?: streamResolver(track, false)
-            val decoder = streamSource.open(resolved, cachedFile = prefetched?.cachedFile)
+            val decoder = streamSource.openCancellable(resolved, cachedFile = prefetched?.cachedFile)
             val enriched = resolved.copy(
                 durationMs = if (decoder.info.durationMs > 0L) decoder.info.durationMs else resolved.durationMs,
                 codec = resolved.codec ?: decoder.info.codec,
@@ -125,10 +127,10 @@ class DesktopAudioEngineImpl(
         override fun createSink(sampleRateHz: Int, channels: Int): AudioOutputSink =
             sinkFactory(sampleRateHz, channels)
 
-        override suspend fun peekCrossfadeTarget(): Pair<Int, DesktopAudioTrack>? = controlMutex.withLock {
+        override suspend fun peekCrossfadeTarget(): QueuedTrackTarget? = controlMutex.withLock {
             val nextIdx = queueState.peekNextIndexForTransition() ?: return@withLock null
             val track = queueState.queue.getOrNull(nextIdx) ?: return@withLock null
-            nextIdx to track
+            QueuedTrackTarget(nextIdx, track)
         }
 
         override suspend fun onCrossfadePromoted(deck: OpenPlaybackDeck) {
@@ -139,11 +141,11 @@ class DesktopAudioEngineImpl(
             }
         }
 
-        override suspend fun advanceToNextTrack(): Pair<Int, DesktopAudioTrack>? = controlMutex.withLock {
+        override suspend fun advanceToNextTrack(): QueuedTrackTarget? = controlMutex.withLock {
             val nextIdx = queueState.nextIndex(manualSkip = false) ?: return@withLock null
             queueState.skipTo(nextIdx)
             val track = queueState.queue.getOrNull(nextIdx) ?: return@withLock null
-            nextIdx to track
+            QueuedTrackTarget(nextIdx, track)
         }
 
         override fun prefetchedCount(): Int = prefetcher.prefetchedCount()

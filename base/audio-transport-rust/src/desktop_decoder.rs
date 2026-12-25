@@ -52,6 +52,7 @@ struct DecoderSession {
     sample_buf: Option<SampleBuffer<f32>>,
     pending_samples: Vec<f32>,
     pending_pos: usize,
+    scratch_out: Vec<f32>,
     eof: bool,
 }
 
@@ -118,6 +119,7 @@ impl DecoderSession {
             sample_buf: None,
             pending_samples: Vec::new(),
             pending_pos: 0,
+            scratch_out: Vec::new(),
             eof: false,
         };
 
@@ -280,6 +282,43 @@ impl DecoderSession {
         Ok(frames_written)
     }
 
+    fn read_interleaved_with<F, R>(
+        &mut self,
+        raw_array_len: usize,
+        max_frames: usize,
+        copy_fn: F,
+    ) -> Result<usize, String>
+    where
+        F: FnOnce(&[f32]) -> Result<R, String>,
+    {
+        let channels = usize::try_from(self.info.channels).unwrap_or(0);
+        if channels == 0 {
+            return Err("invalid channel count".to_string());
+        }
+        if max_frames == 0 || raw_array_len == 0 {
+            return Ok(0);
+        }
+        let target_frames = max_frames.min(raw_array_len / channels);
+        if target_frames == 0 {
+            return Ok(0);
+        }
+        let target_samples = target_frames * channels;
+        let mut scratch = std::mem::take(&mut self.scratch_out);
+        if scratch.len() < target_samples {
+            scratch.resize(target_samples, 0.0f32);
+        }
+        let decode_res = self.read_interleaved_f32(&mut scratch[..target_samples], target_frames);
+        let final_res = match decode_res {
+            Ok(frames_read) => {
+                let samples_read = frames_read * channels;
+                copy_fn(&scratch[..samples_read]).map(|_| frames_read)
+            }
+            Err(err) => Err(err),
+        };
+        self.scratch_out = scratch;
+        final_res
+    }
+
     fn seek_ms(&mut self, position_ms: i64) -> Result<(), String> {
         let clamped_ms = position_ms.max(0) as u64;
         let time = Time::new(clamped_ms / 1000, (clamped_ms % 1000) as f64 / 1000.0);
@@ -323,16 +362,30 @@ impl DecoderSession {
             };
 
             let bounded_skip = skip_frames.min(MAX_ACCURATE_SKIP_FRAMES);
-            let channels = usize::try_from(self.info.channels).unwrap_or(2).max(1);
-            let mut remaining = bounded_skip;
-            let mut discard = vec![0.0f32; 1024 * channels];
-            while remaining > 0 {
-                let chunk = remaining.min(1024);
-                let got = self.read_interleaved_f32(&mut discard[..chunk * channels], chunk)?;
-                if got == 0 {
-                    break;
+            if bounded_skip > 0 {
+                let channels = usize::try_from(self.info.channels).unwrap_or(2).max(1);
+                let mut remaining = bounded_skip;
+                let discard_samples = 1024 * channels;
+                let mut discard = std::mem::take(&mut self.scratch_out);
+                if discard.len() < discard_samples {
+                    discard.resize(discard_samples, 0.0f32);
                 }
-                remaining = remaining.saturating_sub(got);
+                let mut skip_err: Option<String> = None;
+                while remaining > 0 {
+                    let chunk = remaining.min(1024);
+                    match self.read_interleaved_f32(&mut discard[..chunk * channels], chunk) {
+                        Ok(0) => break,
+                        Ok(got) => remaining = remaining.saturating_sub(got),
+                        Err(err) => {
+                            skip_err = Some(err);
+                            break;
+                        }
+                    }
+                }
+                self.scratch_out = discard;
+                if let Some(err) = skip_err {
+                    return Err(err);
+                }
             }
         }
         Ok(())
@@ -475,6 +528,22 @@ pub fn read_interleaved_f32(
     session.read_interleaved_f32(out, max_frames)
 }
 
+pub fn read_interleaved_with<F, R>(
+    handle: i64,
+    raw_array_len: usize,
+    max_frames: usize,
+    copy_fn: F,
+) -> Result<usize, String>
+where
+    F: FnOnce(&[f32]) -> Result<R, String>,
+{
+    let arc = get_session(handle)?;
+    let mut session = arc
+        .lock()
+        .map_err(|_| "decoder session lock poisoned".to_string())?;
+    session.read_interleaved_with(raw_array_len, max_frames, copy_fn)
+}
+
 pub fn seek_ms(handle: i64, position_ms: i64) -> Result<(), String> {
     let arc = get_session(handle)?;
     let mut session = arc
@@ -603,5 +672,82 @@ mod tests {
         assert!(frames > 0);
         close(handle);
         let _ = std::fs::remove_file(&tmp_path);
+    }
+
+    #[test]
+    fn read_interleaved_with_reuses_scratch_buffer_and_matches_direct_decode() {
+        let total_frames = 8_192usize;
+        let wav = build_stereo_wav(44_100, total_frames);
+
+        let direct_handle = open_bytes(wav.clone(), Some("wav")).expect("open direct wav");
+        let scratch_handle = open_bytes(wav, Some("wav")).expect("open scratch wav");
+
+        let mut direct_all = Vec::with_capacity(total_frames * 2);
+        let mut tmp = vec![0.0f32; 1024 * 2];
+        loop {
+            let frames = read_interleaved_f32(direct_handle, &mut tmp, 1024).expect("direct read");
+            if frames == 0 {
+                break;
+            }
+            direct_all.extend_from_slice(&tmp[..frames * 2]);
+        }
+        close(direct_handle);
+
+        let mut scratch_all = Vec::with_capacity(total_frames * 2);
+        let mut first_ptr: Option<*const f32> = None;
+        let mut first_cap: usize = 0;
+
+        // First read allocates scratch_out to 1024 * 2 floats; subsequent reads reuse exact buffer.
+        loop {
+            let frames = read_interleaved_with(scratch_handle, 1024 * 2, 1024, |samples| {
+                scratch_all.extend_from_slice(samples);
+                Ok(())
+            })
+            .expect("scratch read");
+
+            let arc = get_session(scratch_handle).expect("session exists");
+            let guard = arc.lock().expect("lock session");
+            let ptr = guard.scratch_out.as_ptr();
+            let cap = guard.scratch_out.capacity();
+            drop(guard);
+
+            match first_ptr {
+                None => {
+                    assert!(cap >= 1024 * 2);
+                    first_ptr = Some(ptr);
+                    first_cap = cap;
+                }
+                Some(expected_ptr) => {
+                    assert_eq!(ptr, expected_ptr, "scratch_out reallocated unexpectedly");
+                    assert_eq!(cap, first_cap, "scratch_out capacity changed unexpectedly");
+                }
+            }
+
+            if frames == 0 {
+                break;
+            }
+        }
+
+        assert_eq!(scratch_all.len(), direct_all.len());
+        assert_eq!(scratch_all, direct_all);
+
+        // Verify raw_array_len clamping and callback error propagation without losing scratch buffer.
+        seek_ms(scratch_handle, 0).expect("seek to start");
+        let clamped_frames = read_interleaved_with(scratch_handle, 501, 1024, |samples| {
+            assert_eq!(samples.len(), 500);
+            Ok(())
+        })
+        .expect("clamped read");
+        assert_eq!(clamped_frames, 250);
+
+        let cb_err = read_interleaved_with::<_, ()>(scratch_handle, 512, 256, |_samples| {
+            Err("jni region copy error".to_string())
+        });
+        assert!(cb_err.is_err());
+
+        let arc = get_session(scratch_handle).expect("session still valid");
+        assert_eq!(arc.lock().expect("lock").scratch_out.capacity(), first_cap);
+
+        close(scratch_handle);
     }
 }

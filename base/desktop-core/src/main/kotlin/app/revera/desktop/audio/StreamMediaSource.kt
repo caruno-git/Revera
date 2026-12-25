@@ -4,13 +4,31 @@ package app.revera.desktop.audio
 import app.myspoti.extensions.FileTransform
 import app.myspoti.extensions.PatternedBlowfish
 import app.revera.desktop.contracts.DesktopAudioTrack
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Opens local files, HTTP/HTTPS URLs (custom headers, Range downloads, optional PatternedBlowfish),
@@ -24,65 +42,110 @@ class StreamMediaSource(
         track: DesktopAudioTrack,
         transform: FileTransform? = null,
         cachedFile: File? = null,
-    ): PcmAudioDecoder {
-        if (cachedFile != null && cachedFile.isFile && cachedFile.length() > 0L) {
-            return AudioDecoderFactory.openFile(cachedFile)
-        }
+    ): PcmAudioDecoder = openImpl(track, transform, cachedFile, canceller = null) { it.execute() }
 
-        val localPath = track.localPath?.trim().orEmpty()
-        if (localPath.isNotEmpty()) {
-            val file = File(localPath)
-            if (file.isFile) {
-                return AudioDecoderFactory.openFile(file)
+    suspend fun openCancellable(
+        track: DesktopAudioTrack,
+        transform: FileTransform? = null,
+        cachedFile: File? = null,
+    ): PcmAudioDecoder = withCallCanceller { canceller ->
+        openImpl(track, transform, cachedFile, canceller) { awaitCallResponse(it) }
+    }
+
+    fun cacheTrackStream(
+        track: DesktopAudioTrack,
+        transform: FileTransform? = null,
+    ): File? = cacheTrackStreamImpl(track, transform, canceller = null) { it.execute() }
+
+    /** Cancels in-flight OkHttp [Call] immediately on coroutine cancellation and deletes partial `.tmp` files. */
+    suspend fun cacheTrackStreamCancellable(
+        track: DesktopAudioTrack,
+        transform: FileTransform? = null,
+    ): File? = withCallCanceller { canceller ->
+        cacheTrackStreamImpl(track, transform, canceller) { awaitCallResponse(it) }
+    }
+
+    private class CallCanceller(val job: Job?) {
+        val cancelled = AtomicBoolean(false)
+        private val activeCalls = CopyOnWriteArrayList<Call>()
+        fun track(call: Call) {
+            activeCalls += call
+            if (cancelled.get() || job?.isCancelled == true) call.cancel()
+        }
+        fun untrack(call: Call) {
+            activeCalls -= call
+        }
+        fun cancelAll() {
+            cancelled.set(true)
+            for (call in activeCalls) call.cancel()
+        }
+    }
+
+    private suspend fun <T> withCallCanceller(block: suspend (CallCanceller) -> T): T {
+        currentCoroutineContext().ensureActive()
+        return coroutineScope {
+            val scopeJob = coroutineContext[Job]
+            val canceller = CallCanceller(scopeJob)
+            val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                suspendCancellableCoroutine<Nothing> { cont ->
+                    cont.invokeOnCancellation {
+                        if (scopeJob?.isCancelled == true) canceller.cancelAll()
+                    }
+                }
+            }
+            try {
+                block(canceller)
+            } finally {
+                watcher.cancel()
             }
         }
+    }
 
-        val manifest = track.dashManifest?.trim().orEmpty()
-        if (manifest.isNotEmpty()) {
-            return openDashFlac(track, manifest)
+    private inline fun openImpl(
+        track: DesktopAudioTrack,
+        transform: FileTransform?,
+        cachedFile: File?,
+        canceller: CallCanceller?,
+        executeCall: (Call) -> Response,
+    ): PcmAudioDecoder {
+        openLocalOrHls(track, cachedFile)?.let { return it }
+        val manifest = resolveDashManifest(track)
+        if (manifest != null) {
+            return openDashFlacImpl(track, manifest, canceller, executeCall)
         }
-
-        val streamUrl = track.streamUrl?.trim().orEmpty()
-        if (streamUrl.isEmpty()) {
-            throw IOException("Track '${track.title}' has neither a local file nor a stream URL")
-        }
-        if (streamUrl.startsWith("data:application/dash+xml;base64,", ignoreCase = true) || streamUrl.contains("<MPD")) {
-            return openDashFlac(track, streamUrl)
-        }
-        if (HlsLiveDecoder.isHlsUrl(streamUrl, track.mimeType)) {
-            return HlsLiveDecoder(streamUrl, stripInternalHeaders(track.streamHeaders), httpClient)
-        }
-
+        val streamUrl = requireStreamUrl(track)
         val effectiveTransform = transform ?: extractTransformFromHeaders(track.streamHeaders)
         val cleanHeaders = stripInternalHeaders(track.streamHeaders)
         if (track.isLive && effectiveTransform == null) {
-            return openProgressiveHttpOrHls(streamUrl, cleanHeaders, track)
+            val call = httpClient.newCall(buildRequest(streamUrl, cleanHeaders, addRange = false))
+            return finalizeLiveResponse(streamUrl, cleanHeaders, track, executeCall(call))
         }
         val extHint = guessExtension(streamUrl, track.mimeType, track.codec)
         if (cache != null) {
-            val downloaded = downloadToCache(
+            val downloaded = downloadToCacheImpl(
                 activeCache = cache,
                 cacheKey = "${track.id}:$streamUrl",
                 url = streamUrl,
                 headers = cleanHeaders,
                 extHint = extHint,
                 transform = effectiveTransform,
+                canceller = canceller,
+                executeCall = executeCall,
             )
             return AudioDecoderFactory.openFile(downloaded)
         }
-        val bytes = fetchStreamToBytes(streamUrl, cleanHeaders, effectiveTransform)
+        val call = httpClient.newCall(buildRequest(streamUrl, cleanHeaders, addRange = true))
+        val bytes = readStreamBytes(call, executeCall(call), effectiveTransform, canceller)
         return AudioDecoderFactory.openBytes(bytes, hintExt = extHint, containerHint = extHint)
     }
 
-    fun cacheTrackStream(
+    private inline fun cacheTrackStreamImpl(
         track: DesktopAudioTrack,
-        transform: FileTransform? = null,
+        transform: FileTransform?,
+        canceller: CallCanceller?,
+        executeCall: (Call) -> Response,
     ): File? {
-        val localPath = track.localPath?.trim().orEmpty()
-        if (localPath.isNotEmpty()) {
-            val file = File(localPath)
-            if (file.isFile) return file
-        }
+        localFileIfPresent(track)?.let { return it }
         val activeCache = cache ?: return null
         val manifest = track.dashManifest?.trim().orEmpty()
         if (manifest.isNotEmpty()) {
@@ -90,13 +153,11 @@ class StreamMediaSource(
             activeCache.get(key, "flac")?.let { return it }
             val temp = activeCache.allocateTemp(key, "flac")
             return try {
-                DashFlacRemuxer.downloadAndRemux(
-                    manifestOrUri = manifest,
-                    headers = stripInternalHeaders(track.streamHeaders),
-                    httpClient = httpClient,
-                    destinationFile = temp,
-                )
+                downloadDashFlacToFile(manifest, stripInternalHeaders(track.streamHeaders), temp, canceller, executeCall)
                 activeCache.commitTemp(key, temp, "flac")
+            } catch (e: CancellationException) {
+                temp.delete()
+                throw e
             } catch (e: IOException) {
                 temp.delete()
                 throw e
@@ -108,29 +169,73 @@ class StreamMediaSource(
         }
         val effectiveTransform = transform ?: extractTransformFromHeaders(track.streamHeaders)
         val ext = guessExtension(streamUrl, track.mimeType, track.codec)
-        return downloadToCache(
+        return downloadToCacheImpl(
             activeCache = activeCache,
             cacheKey = "${track.id}:$streamUrl",
             url = streamUrl,
             headers = stripInternalHeaders(track.streamHeaders),
             extHint = ext,
             transform = effectiveTransform,
+            canceller = canceller,
+            executeCall = executeCall,
         )
     }
 
-    private fun openDashFlac(track: DesktopAudioTrack, manifest: String): PcmAudioDecoder {
+    private fun localFileIfPresent(track: DesktopAudioTrack): File? {
+        val localPath = track.localPath?.trim().orEmpty()
+        if (localPath.isEmpty()) return null
+        return File(localPath).takeIf { it.isFile }
+    }
+
+    private fun openLocalOrHls(track: DesktopAudioTrack, cachedFile: File?): PcmAudioDecoder? {
+        if (cachedFile != null && cachedFile.isFile && cachedFile.length() > 0L) {
+            return AudioDecoderFactory.openFile(cachedFile)
+        }
+        localFileIfPresent(track)?.let { return AudioDecoderFactory.openFile(it) }
+        if (resolveDashManifest(track) != null) return null
+        val streamUrl = requireStreamUrl(track)
+        if (HlsLiveDecoder.isHlsUrl(streamUrl, track.mimeType)) {
+            return HlsLiveDecoder(streamUrl, stripInternalHeaders(track.streamHeaders), httpClient)
+        }
+        return null
+    }
+
+    private fun resolveDashManifest(track: DesktopAudioTrack): String? {
+        val manifest = track.dashManifest?.trim().orEmpty()
+        if (manifest.isNotEmpty()) return manifest
+        val streamUrl = track.streamUrl?.trim().orEmpty()
+        if (streamUrl.startsWith("data:application/dash+xml;base64,", ignoreCase = true) || streamUrl.contains("<MPD")) {
+            return streamUrl
+        }
+        return null
+    }
+
+    private fun requireStreamUrl(track: DesktopAudioTrack): String {
+        val streamUrl = track.streamUrl?.trim().orEmpty()
+        if (streamUrl.isEmpty()) {
+            throw IOException("Track '${track.title}' has neither a local file nor a stream URL")
+        }
+        return streamUrl
+    }
+
+    private inline fun openDashFlacImpl(
+        track: DesktopAudioTrack,
+        manifest: String,
+        canceller: CallCanceller?,
+        executeCall: (Call) -> Response,
+    ): PcmAudioDecoder {
         val headers = stripInternalHeaders(track.streamHeaders)
         val activeCache = cache
         if (activeCache != null) {
             val key = "dash:${track.id}"
-            activeCache.get(key, "flac")?.let { cached ->
-                return AudioDecoderFactory.openFile(cached)
-            }
+            activeCache.get(key, "flac")?.let { return AudioDecoderFactory.openFile(it) }
             val temp = activeCache.allocateTemp(key, "flac")
-            try {
-                DashFlacRemuxer.downloadAndRemux(manifest, headers, httpClient, temp)
-                val committed = activeCache.commitTemp(key, temp, "flac")
-                return AudioDecoderFactory.openFile(committed)
+            return try {
+                downloadDashFlacToFile(manifest, headers, temp, canceller, executeCall)
+                AudioDecoderFactory.openFile(activeCache.commitTemp(key, temp, "flac"))
+            } catch (e: CancellationException) {
+                temp.delete()
+                throw e
             } catch (e: IOException) {
                 temp.delete()
                 throw e
@@ -138,22 +243,53 @@ class StreamMediaSource(
         }
         val plan = DashFlacRemuxer.parseMpd(manifest)
             ?: throw IOException("Invalid MPEG-DASH FLAC manifest")
-        val initBytes = fetchSingleBytes(plan.initUrl, headers)
-        val segments = plan.segmentUrls.map { fetchSingleBytes(it, headers) }
+        val initCall = httpClient.newCall(buildRequest(plan.initUrl, headers, addRange = false))
+        val initBytes = readSingleResponseBytes(initCall, executeCall(initCall), canceller)
+        val segments = ArrayList<ByteArray>(plan.segmentUrls.size)
+        for (segUrl in plan.segmentUrls) {
+            ensureNotCancelled(canceller)
+            val segCall = httpClient.newCall(buildRequest(segUrl, headers, addRange = false))
+            segments += readSingleResponseBytes(segCall, executeCall(segCall), canceller)
+        }
         val flacBytes = DashFlacRemuxer.remuxSegmentsToBytes(initBytes, segments)
         return AudioDecoderFactory.openBytes(flacBytes, hintExt = "flac", containerHint = "flac")
     }
 
-    private fun openProgressiveHttpOrHls(
+    private inline fun downloadDashFlacToFile(
+        manifestOrUri: String,
+        headers: Map<String, String>,
+        destinationFile: File,
+        canceller: CallCanceller?,
+        executeCall: (Call) -> Response,
+    ) {
+        val plan = DashFlacRemuxer.parseMpd(manifestOrUri)
+            ?: throw IOException("Invalid MPEG-DASH FLAC manifest")
+        val initCall = httpClient.newCall(buildRequest(plan.initUrl, headers, addRange = false))
+        val initBytes = readSingleResponseBytes(initCall, executeCall(initCall), canceller)
+        val streamInfo = DashFlacRemuxer.extractStreamInfo(initBytes)
+            ?: throw IOException("Missing dfLa STREAMINFO block in DASH init segment")
+        BufferedOutputStream(FileOutputStream(destinationFile), COPY_BUFFER_BYTES).use { out ->
+            out.write(FLAC_MAGIC)
+            out.write(0x80)
+            out.write((streamInfo.size ushr 16) and 0xFF)
+            out.write((streamInfo.size ushr 8) and 0xFF)
+            out.write(streamInfo.size and 0xFF)
+            out.write(streamInfo)
+            for (segUrl in plan.segmentUrls) {
+                ensureNotCancelled(canceller)
+                val segCall = httpClient.newCall(buildRequest(segUrl, headers, addRange = false))
+                val segBytes = readSingleResponseBytes(segCall, executeCall(segCall), canceller)
+                DashFlacRemuxer.writeMdatPayloads(segBytes, out)
+            }
+        }
+    }
+
+    private fun finalizeLiveResponse(
         url: String,
         headers: Map<String, String>,
         track: DesktopAudioTrack,
+        response: Response,
     ): PcmAudioDecoder {
-        val reqBuilder = Request.Builder().url(url)
-        for ((k, v) in headers) {
-            reqBuilder.header(k, v)
-        }
-        val response = httpClient.newCall(reqBuilder.build()).execute()
         if (!response.isSuccessful) {
             val code = response.code
             response.close()
@@ -168,102 +304,162 @@ class StreamMediaSource(
         return LiveHttpStreamDecoder(response, response.body.byteStream(), extHint)
     }
 
-    private fun downloadToCache(
+    private inline fun downloadToCacheImpl(
         activeCache: DesktopStreamCache,
         cacheKey: String,
         url: String,
         headers: Map<String, String>,
         extHint: String,
         transform: FileTransform?,
+        canceller: CallCanceller?,
+        executeCall: (Call) -> Response,
     ): File {
         activeCache.get(cacheKey, extHint)?.let { return it }
         val temp = activeCache.allocateTemp(cacheKey, extHint)
-        try {
-            fetchStreamToFile(url, headers, temp, transform)
-            return activeCache.commitTemp(cacheKey, temp, extHint)
+        return try {
+            val call = httpClient.newCall(buildRequest(url, headers, addRange = true))
+            writeStreamToFile(call, executeCall(call), temp, transform, canceller)
+            activeCache.commitTemp(cacheKey, temp, extHint)
+        } catch (e: CancellationException) {
+            temp.delete()
+            throw e
         } catch (e: IOException) {
             temp.delete()
             throw e
         }
     }
 
-    private fun fetchStreamToBytes(
-        url: String,
-        headers: Map<String, String>,
+    private fun readStreamBytes(
+        call: Call,
+        response: Response,
         transform: FileTransform?,
+        canceller: CallCanceller?,
     ): ByteArray {
-        val reqBuilder = Request.Builder().url(url)
-        for ((k, v) in headers) {
-            reqBuilder.header(k, v)
+        val out = ByteArrayOutputStream()
+        consumeBodyStream(call, response, transform, canceller) { stream ->
+            copyStream(stream, out, canceller)
         }
-        if (headers.keys.none { it.equals("Range", ignoreCase = true) }) {
-            reqBuilder.header("Range", "bytes=0-")
-        }
-        httpClient.newCall(reqBuilder.build()).execute().use { response ->
-            if (!response.isSuccessful && response.code != 206) {
-                throw IOException("Stream HTTP ${response.code}")
-            }
-            val rawStream = response.body.byteStream()
-            val input = if (transform != null) {
-                PatternedBlowfish.open(rawStream, transform, position = 0L)
-            } else {
-                rawStream
-            }
-            return input.use { it.readBytes() }
-        }
+        return out.toByteArray()
     }
 
-    private fun fetchStreamToFile(
-        url: String,
-        headers: Map<String, String>,
+    private fun writeStreamToFile(
+        call: Call,
+        response: Response,
         destination: File,
         transform: FileTransform?,
+        canceller: CallCanceller?,
     ) {
-        val reqBuilder = Request.Builder().url(url)
-        for ((k, v) in headers) {
-            reqBuilder.header(k, v)
-        }
-        val supportsRangeHeader = headers.keys.none { it.equals("Range", ignoreCase = true) }
-        if (supportsRangeHeader) {
-            reqBuilder.header("Range", "bytes=0-")
-        }
-        httpClient.newCall(reqBuilder.build()).execute().use { response ->
-            if (!response.isSuccessful && response.code != 206) {
-                throw IOException("Stream HTTP ${response.code}")
-            }
-            val rawStream = response.body.byteStream()
-            val input = if (transform != null) {
-                PatternedBlowfish.open(rawStream, transform, position = 0L)
-            } else {
-                rawStream
-            }
-            input.use { stream ->
-                BufferedOutputStream(FileOutputStream(destination), 32 * 1024).use { out ->
-                    stream.copyTo(out, bufferSize = 32 * 1024)
-                }
+        consumeBodyStream(call, response, transform, canceller) { stream ->
+            BufferedOutputStream(FileOutputStream(destination), COPY_BUFFER_BYTES).use { out ->
+                copyStream(stream, out, canceller)
             }
         }
     }
 
-    private fun fetchSingleBytes(url: String, headers: Map<String, String>): ByteArray {
+    private fun readSingleResponseBytes(call: Call, response: Response, canceller: CallCanceller?): ByteArray {
+        canceller?.track(call)
+        try {
+            response.use { res ->
+                if (!res.isSuccessful) throw IOException("HTTP ${res.code}")
+                val out = ByteArrayOutputStream()
+                res.body.byteStream().use { stream -> copyStream(stream, out, canceller) }
+                return out.toByteArray()
+            }
+        } catch (e: IOException) {
+            if (canceller?.cancelled?.get() == true || canceller?.job?.isCancelled == true) {
+                throw CancellationException("HTTP download cancelled", e)
+            }
+            throw e
+        } finally {
+            canceller?.untrack(call)
+        }
+    }
+
+    private inline fun consumeBodyStream(
+        call: Call,
+        response: Response,
+        transform: FileTransform?,
+        canceller: CallCanceller?,
+        block: (InputStream) -> Unit,
+    ) {
+        canceller?.track(call)
+        try {
+            response.use { res ->
+                if (!res.isSuccessful && res.code != 206) throw IOException("Stream HTTP ${res.code}")
+                val rawStream = res.body.byteStream()
+                val input = if (transform != null) PatternedBlowfish.open(rawStream, transform, position = 0L) else rawStream
+                input.use(block)
+            }
+        } catch (e: IOException) {
+            if (canceller?.cancelled?.get() == true || canceller?.job?.isCancelled == true) {
+                throw CancellationException("Stream download cancelled", e)
+            }
+            throw e
+        } finally {
+            canceller?.untrack(call)
+        }
+    }
+
+    private fun copyStream(input: InputStream, out: OutputStream, canceller: CallCanceller?) {
+        val buffer = ByteArray(COPY_BUFFER_BYTES)
+        while (true) {
+            ensureNotCancelled(canceller)
+            val read = input.read(buffer)
+            if (read < 0) break
+            if (read > 0) out.write(buffer, 0, read)
+        }
+    }
+
+    private fun ensureNotCancelled(canceller: CallCanceller?) {
+        if (canceller != null && (canceller.cancelled.get() || canceller.job?.isActive == false)) {
+            throw CancellationException("Stream download cancelled")
+        }
+    }
+
+    private suspend fun awaitCallResponse(httpCall: Call): Response =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                httpCall.cancel()
+            }
+            httpCall.enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (!cont.isCancelled) {
+                            cont.resumeWithException(e)
+                        }
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        if (cont.isActive) {
+                            cont.resume(response)
+                            if (cont.isCancelled) {
+                                response.close()
+                            }
+                        } else {
+                            response.close()
+                        }
+                    }
+                },
+            )
+        }
+
+    private fun buildRequest(url: String, headers: Map<String, String>, addRange: Boolean): Request {
         val reqBuilder = Request.Builder().url(url)
         for ((k, v) in headers) {
             reqBuilder.header(k, v)
         }
-        httpClient.newCall(reqBuilder.build()).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("HTTP ${response.code}")
-            }
-            return response.body.bytes()
+        if (addRange && headers.keys.none { it.equals("Range", ignoreCase = true) }) {
+            reqBuilder.header("Range", "bytes=0-")
         }
+        return reqBuilder.build()
     }
 
     /**
      * Decodes a continuous non-HLS HTTP live stream (e.g. Icecast/Shoutcast MP3/AAC) in rolling chunks.
      */
     private class LiveHttpStreamDecoder(
-        private val response: okhttp3.Response,
-        private val stream: java.io.InputStream,
+        private val response: Response,
+        private val stream: InputStream,
         private val extHint: String,
     ) : PcmAudioDecoder {
         private var active: PcmAudioDecoder? = null
@@ -340,7 +536,9 @@ class StreamMediaSource(
         const val HEADER_BLOWFISH_SEGMENT = "X-Revera-Blowfish-Segment"
         const val HEADER_BLOWFISH_EVERY = "X-Revera-Blowfish-Every"
         const val HEADER_BLOWFISH_OFFSET = "X-Revera-Blowfish-Offset"
+        private const val COPY_BUFFER_BYTES = 32 * 1024
         private const val LIVE_CHUNK_BYTES = 64 * 1024
+        private val FLAC_MAGIC = byteArrayOf(0x66, 0x4C, 0x61, 0x43)
 
         fun extractTransformFromHeaders(headers: Map<String, String>): FileTransform? {
             val key = headers.entries.firstOrNull { it.key.equals(HEADER_BLOWFISH_KEY, ignoreCase = true) }?.value
@@ -353,13 +551,7 @@ class StreamMediaSource(
                 ?.value?.toIntOrNull() ?: 3
             val offset = headers.entries.firstOrNull { it.key.equals(HEADER_BLOWFISH_OFFSET, ignoreCase = true) }
                 ?.value?.toIntOrNull() ?: 0
-            return FileTransform(
-                keyHex = key,
-                ivHex = iv,
-                segmentBytes = segment,
-                every = every,
-                offset = offset,
-            ).checked()
+            return FileTransform(keyHex = key, ivHex = iv, segmentBytes = segment, every = every, offset = offset).checked()
         }
 
         private fun stripInternalHeaders(headers: Map<String, String>): Map<String, String> =

@@ -10,14 +10,23 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.yield
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-internal data class OpenPlaybackDeck(
+internal class QueuedTrackTarget(
+    val queueIndex: Int,
+    val track: DesktopAudioTrack,
+)
+
+internal class OpenPlaybackDeck(
     val queueIndex: Int,
     val track: DesktopAudioTrack,
     val decoder: PcmAudioDecoder,
-)
+) {
+    val codecUpper: String = decoder.info.codec.uppercase(Locale.ROOT)
+    val containerUpper: String = decoder.info.container.uppercase(Locale.ROOT)
+}
 
 internal interface PlaybackLoopHost {
     val isClosed: Boolean
@@ -28,7 +37,9 @@ internal interface PlaybackLoopHost {
 
     fun currentDspConfig(): DesktopDspConfig
 
-    fun currentVolumeAndMute(): Pair<Float, Boolean>
+    fun currentVolume(): Float
+
+    fun isMuted(): Boolean
 
     fun onActiveSinkChanged(sink: AudioOutputSink?)
 
@@ -36,11 +47,11 @@ internal interface PlaybackLoopHost {
 
     fun createSink(sampleRateHz: Int, channels: Int): AudioOutputSink
 
-    suspend fun peekCrossfadeTarget(): Pair<Int, DesktopAudioTrack>?
+    suspend fun peekCrossfadeTarget(): QueuedTrackTarget?
 
     suspend fun onCrossfadePromoted(deck: OpenPlaybackDeck)
 
-    suspend fun advanceToNextTrack(): Pair<Int, DesktopAudioTrack>?
+    suspend fun advanceToNextTrack(): QueuedTrackTarget?
 
     fun prefetchedCount(): Int
 
@@ -65,6 +76,8 @@ internal class DesktopPlaybackLoop(
     private val crossfadeMixer: DesktopCrossfadeMixer,
     private val logger: DesktopLogger,
 ) {
+    private val dspOut = MutableDspOutput()
+
     suspend fun run(
         startIndex: Int,
         startTrack: DesktopAudioTrack,
@@ -167,8 +180,8 @@ internal class DesktopPlaybackLoop(
                 ) {
                     crossfadeTried = true
                     val target = host.peekCrossfadeTarget()
-                    if (target != null && !target.second.isLive) {
-                        val opened = tryOpenCrossfadeDeck(target.first, target.second, sampleRate, channels)
+                    if (target != null && !target.track.isLive) {
+                        val opened = tryOpenCrossfadeDeck(target.queueIndex, target.track, sampleRate, channels)
                         if (opened != null) {
                             deckB = opened
                             activeMixPlan = if (dspCfg.autoMixEnabled) {
@@ -213,9 +226,9 @@ internal class DesktopPlaybackLoop(
                         plan = activeMixPlan,
                     )
                     if (mixedFrames > 0) {
-                        val processed = dspChain.process(mixBuf, mixedFrames)
-                        if (processed.frames > 0) {
-                            sink.writeInterleavedFloat(processed.samples, processed.frames)
+                        dspChain.processInto(mixBuf, mixedFrames, dspOut)
+                        if (dspOut.frames > 0) {
+                            sink.writeInterleavedFloat(dspOut.samples, dspOut.frames)
                         }
                         sourceFramesA += framesA
                         crossfadeFramesElapsed += framesB
@@ -253,7 +266,7 @@ internal class DesktopPlaybackLoop(
                             host.publishTrackEnded(totalDurationMs)
                             break
                         }
-                        val nextDeck = host.openDeck(nextTarget.first, nextTarget.second)
+                        val nextDeck = host.openDeck(nextTarget.queueIndex, nextTarget.track)
                         deckA = nextDeck
                         host.onCrossfadePromoted(nextDeck)
                         val nextRate = nextDeck.decoder.info.sampleRateHz
@@ -277,9 +290,9 @@ internal class DesktopPlaybackLoop(
                         yield()
                         continue
                     }
-                    val processed = dspChain.process(readBufA, framesA)
-                    if (processed.frames > 0) {
-                        sink.writeInterleavedFloat(processed.samples, processed.frames)
+                    dspChain.processInto(readBufA, framesA, dspOut)
+                    if (dspOut.frames > 0) {
+                        sink.writeInterleavedFloat(dspOut.samples, dspOut.frames)
                     }
                     sourceFramesA += framesA
                 }
@@ -336,8 +349,7 @@ internal class DesktopPlaybackLoop(
 
     private fun openConfiguredSink(sampleRateHz: Int, channels: Int): AudioOutputSink {
         val created = host.createSink(sampleRateHz, channels)
-        val (vol, muted) = host.currentVolumeAndMute()
-        created.setVolume(vol, muted)
+        created.setVolume(host.currentVolume(), host.isMuted())
         if (host.isPlayingWanted.get()) {
             created.start()
         }
@@ -356,8 +368,8 @@ internal class DesktopPlaybackLoop(
         val metrics = dspChain.metrics()
         val stats = DesktopAudioStats(
             sourceLabel = deck.track.source.badgeLabel,
-            codec = info.codec.uppercase(),
-            container = info.container.uppercase(),
+            codec = deck.codecUpper,
+            container = deck.containerUpper,
             sampleRateHz = info.sampleRateHz,
             bitDepth = info.bitDepth,
             bitrateKbps = info.bitrateKbps,
@@ -393,6 +405,6 @@ internal class DesktopPlaybackLoop(
         private const val TAG = "DesktopPlaybackLoop"
         const val NO_SEEK: Long = -1L
         private const val CHUNK_FRAMES: Int = 1024
-        private const val UI_STATS_INTERVAL_MS: Long = 100L
+        private const val UI_STATS_INTERVAL_MS: Long = 200L
     }
 }

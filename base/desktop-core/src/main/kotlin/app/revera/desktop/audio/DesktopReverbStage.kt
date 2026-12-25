@@ -5,14 +5,13 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
 /**
  * Stereo Freeverb stage (8 parallel lowpass-feedback comb filters + 4 series Schroeder allpass filters
- * per channel) with sample-rate scaled delay lines, denormal floor, smooth parameter glide,
- * -0.1 dBFS peak limiter, zero-copy bypass when inactive, and full delay-line flush on seek/switch.
+ * per channel) with sample-rate scaled delay lines, block-hoisted register loops, zero-modulo index wrap,
+ * clean denormal flushing, smooth parameter glide, -0.1 dBFS peak limiter, and full delay-line flush.
  */
 class DesktopReverbStage {
     private class CombFilter(length: Int) {
@@ -25,17 +24,6 @@ class DesktopReverbStage {
             index = 0
             store = 0f
         }
-
-        fun process(input: Float, feedback: Float, damp1: Float, damp2: Float): Float {
-            val out = buffer[index]
-            val filtered = out * damp2 + store * damp1
-            store = if (abs(filtered) < DENORMAL_FLOOR) 0f else filtered
-            val next = input + store * feedback
-            buffer[index] = if (abs(next) < DENORMAL_FLOOR) 0f else next
-            index++
-            if (index >= buffer.size) index = 0
-            return out
-        }
     }
 
     private class AllpassFilter(length: Int) {
@@ -46,15 +34,6 @@ class DesktopReverbStage {
             buffer.fill(0f)
             index = 0
         }
-
-        fun process(input: Float): Float {
-            val bufOut = buffer[index]
-            val v = input + bufOut * ALLPASS_FEEDBACK
-            buffer[index] = if (abs(v) < DENORMAL_FLOOR) 0f else v
-            index++
-            if (index >= buffer.size) index = 0
-            return bufOut - v * ALLPASS_FEEDBACK
-        }
     }
 
     private var sampleRate = 0
@@ -62,6 +41,8 @@ class DesktopReverbStage {
     private var allocatedRate = 0
     private var allocatedChannels = 0
     private var buffersDirty = false
+    private var maxDelayFrames = 0
+    private var silentFrames = 0
 
     private var targetEnabled = false
     private var targetMix = 0f
@@ -78,6 +59,11 @@ class DesktopReverbStage {
     private var combsR: Array<CombFilter> = emptyArray()
     private var allpassesL: Array<AllpassFilter> = emptyArray()
     private var allpassesR: Array<AllpassFilter> = emptyArray()
+
+    private var scratchInL = FloatArray(0)
+    private var scratchInR = FloatArray(0)
+    private var scratchWetL = FloatArray(0)
+    private var scratchWetR = FloatArray(0)
 
     private val isTargetActive: Boolean
         get() = targetEnabled && targetMix > SETTLED_MIX
@@ -130,6 +116,8 @@ class DesktopReverbStage {
         allocatedRate = 0
         allocatedChannels = 0
         buffersDirty = false
+        maxDelayFrames = 0
+        silentFrames = 0
         currentMix = 0f
         currentRoomSize = 0.42f
         currentDamping = 0.45f
@@ -139,6 +127,10 @@ class DesktopReverbStage {
         combsR = emptyArray()
         allpassesL = emptyArray()
         allpassesR = emptyArray()
+        scratchInL = FloatArray(0)
+        scratchInR = FloatArray(0)
+        scratchWetL = FloatArray(0)
+        scratchWetR = FloatArray(0)
     }
 
     /**
@@ -166,11 +158,14 @@ class DesktopReverbStage {
         val localCombsR = combsR
         val localAllpassesL = allpassesL
         val localAllpassesR = allpassesR
+        val inBufL = scratchInL
+        val inBufR = scratchInR
+        val wetBufL = scratchWetL
+        val wetBufR = scratchWetR
         val rel = limiterRelease
         var lim = limiterGain
         var frameOffset = 0
         var left = availableFrames
-        buffersDirty = true
 
         while (left > 0) {
             if (!activeTarget && currentMix <= SETTLED_MIX && lim >= 1f - SETTLED_MIX) {
@@ -179,18 +174,24 @@ class DesktopReverbStage {
                 clearBuffers()
                 break
             }
-            val block = min(left, GLIDE_FRAMES)
-            val glideAlpha = 1f - exp(-block / (GLIDE_TAU_SEC * sampleRate))
-            currentMix = approach(currentMix, goalMix, glideAlpha)
-            currentRoomSize = approach(currentRoomSize, goalRoom, glideAlpha)
-            currentDamping = approach(currentDamping, goalDamp, glideAlpha)
+            val gliding = currentMix != goalMix ||
+                currentRoomSize != goalRoom ||
+                currentDamping != goalDamp ||
+                (!activeTarget && currentMix <= SETTLED_MIX)
+            val block = min(left, if (gliding) GLIDE_FRAMES else BLOCK_FRAMES)
 
-            val unwinding = !activeTarget && currentMix <= SETTLED_MIX
-            if (unwinding) {
-                currentMix = 0f
-                lim += (1f - lim) * glideAlpha
-                if (lim >= 1f - SETTLED_MIX) lim = 1f
+            if (gliding) {
+                val glideAlpha = 1f - exp(-block / (GLIDE_TAU_SEC * sampleRate))
+                currentMix = approach(currentMix, goalMix, glideAlpha)
+                currentRoomSize = approach(currentRoomSize, goalRoom, glideAlpha)
+                currentDamping = approach(currentDamping, goalDamp, glideAlpha)
+                if (!activeTarget && currentMix <= SETTLED_MIX) {
+                    currentMix = 0f
+                    lim += (1f - lim) * glideAlpha
+                    if (lim >= 1f - SETTLED_MIX) lim = 1f
+                }
             }
+            val unwinding = !activeTarget && currentMix == 0f
 
             val feedback = OFFSET_ROOM + currentRoomSize * SCALE_ROOM
             val damp1 = currentDamping * SCALE_DAMP
@@ -198,62 +199,100 @@ class DesktopReverbStage {
             val angle = currentMix * HALF_PI
             val dry = cos(angle)
             val wet = sin(angle) * WET_GAIN
-            val wet1 = wet * WET_MAIN
-            val wet2 = wet * WET_CROSS
 
             if (channels == 2) {
+                val wet1 = wet * WET_MAIN
+                val wet2 = wet * WET_CROSS
+                var inPeak = 0f
                 for (f in 0 until block) {
                     val idx = (frameOffset + f) shl 1
                     val l = sanitizeInput(samples[idx])
                     val r = sanitizeInput(samples[idx + 1])
+                    samples[idx] = l
+                    samples[idx + 1] = r
                     val inL = (l * STEREO_MAIN_IN + r * STEREO_CROSS_IN) * INPUT_GAIN
                     val inR = (r * STEREO_MAIN_IN + l * STEREO_CROSS_IN) * INPUT_GAIN
-                    var accL = 0f
-                    var accR = 0f
-                    for (i in 0 until COMB_COUNT) {
-                        accL += localCombsL[i].process(inL, feedback, damp1, damp2)
-                        accR += localCombsR[i].process(inR, feedback, damp1, damp2)
-                    }
-                    var wetL = accL
-                    var wetR = accR
-                    for (i in 0 until ALLPASS_COUNT) {
-                        wetL = localAllpassesL[i].process(wetL)
-                        wetR = localAllpassesR[i].process(wetR)
-                    }
-                    val outL = l * dry + wetL * wet1 + wetR * wet2
-                    val outR = r * dry + wetR * wet1 + wetL * wet2
-                    if (!unwinding) {
-                        val peak = max(abs(outL), abs(outR))
-                        lim += (1f - lim) * rel
-                        if (peak * lim > CEILING) {
-                            lim = CEILING / peak
+                    inBufL[f] = inL
+                    inBufR[f] = inR
+                    val aL = abs(inL)
+                    val aR = abs(inR)
+                    if (aL > inPeak) inPeak = aL
+                    if (aR > inPeak) inPeak = aR
+                }
+
+                if (!buffersDirty && inPeak == 0f) {
+                    for (f in 0 until block) {
+                        val idx = (frameOffset + f) shl 1
+                        if (!unwinding) {
+                            lim += (1f - lim) * rel
                         }
+                        samples[idx] = 0f
+                        samples[idx + 1] = 0f
                     }
-                    samples[idx] = sanitizeOutput(outL * lim)
-                    samples[idx + 1] = sanitizeOutput(outR * lim)
+                } else {
+                    buffersDirty = true
+                    val wetPeakL = processChannelBank(inBufL, wetBufL, localCombsL, localAllpassesL, block, feedback, damp1, damp2)
+                    val wetPeakR = processChannelBank(inBufR, wetBufR, localCombsR, localAllpassesR, block, feedback, damp1, damp2)
+                    val wetPeak = if (wetPeakL >= wetPeakR) wetPeakL else wetPeakR
+
+                    for (f in 0 until block) {
+                        val idx = (frameOffset + f) shl 1
+                        val l = samples[idx]
+                        val r = samples[idx + 1]
+                        val wL = wetBufL[f]
+                        val wR = wetBufR[f]
+                        val outL = l * dry + wL * wet1 + wR * wet2
+                        val outR = r * dry + wR * wet1 + wL * wet2
+                        if (!unwinding) {
+                            val aL = abs(outL)
+                            val aR = abs(outR)
+                            val peak = if (aL >= aR) aL else aR
+                            lim += (1f - lim) * rel
+                            if (peak * lim > CEILING) {
+                                lim = CEILING / peak
+                            }
+                        }
+                        samples[idx] = sanitizeOutput(outL * lim)
+                        samples[idx + 1] = sanitizeOutput(outR * lim)
+                    }
+                    updateSilenceFlush(inPeak, wetPeak, block)
                 }
             } else {
+                var inPeak = 0f
                 for (f in 0 until block) {
                     val idx = frameOffset + f
                     val m = sanitizeInput(samples[idx])
+                    samples[idx] = m
                     val inM = m * INPUT_GAIN
-                    var acc = 0f
-                    for (i in 0 until COMB_COUNT) {
-                        acc += localCombsL[i].process(inM, feedback, damp1, damp2)
-                    }
-                    var wetM = acc
-                    for (i in 0 until ALLPASS_COUNT) {
-                        wetM = localAllpassesL[i].process(wetM)
-                    }
-                    val outM = m * dry + wetM * wet
-                    if (!unwinding) {
-                        val peak = abs(outM)
-                        lim += (1f - lim) * rel
-                        if (peak * lim > CEILING) {
-                            lim = CEILING / peak
+                    inBufL[f] = inM
+                    val aM = abs(inM)
+                    if (aM > inPeak) inPeak = aM
+                }
+
+                if (!buffersDirty && inPeak == 0f) {
+                    for (f in 0 until block) {
+                        if (!unwinding) {
+                            lim += (1f - lim) * rel
                         }
+                        samples[frameOffset + f] = 0f
                     }
-                    samples[idx] = sanitizeOutput(outM * lim)
+                } else {
+                    buffersDirty = true
+                    val wetPeak = processChannelBank(inBufL, wetBufL, localCombsL, localAllpassesL, block, feedback, damp1, damp2)
+                    for (f in 0 until block) {
+                        val idx = frameOffset + f
+                        val m = samples[idx]
+                        val outM = m * dry + wetBufL[f] * wet
+                        if (!unwinding) {
+                            val peak = abs(outM)
+                            lim += (1f - lim) * rel
+                            if (peak * lim > CEILING) {
+                                lim = CEILING / peak
+                            }
+                        }
+                        samples[idx] = sanitizeOutput(outM * lim)
+                    }
+                    updateSilenceFlush(inPeak, wetPeak, block)
                 }
             }
             frameOffset += block
@@ -269,11 +308,91 @@ class DesktopReverbStage {
         return true
     }
 
+    private fun processChannelBank(
+        inBuf: FloatArray,
+        wetBuf: FloatArray,
+        combs: Array<CombFilter>,
+        allpasses: Array<AllpassFilter>,
+        block: Int,
+        feedback: Float,
+        damp1: Float,
+        damp2: Float,
+    ): Float {
+        for (i in 0 until COMB_COUNT) {
+            val comb = combs[i]
+            val buf = comb.buffer
+            val bufLen = buf.size
+            var idx = comb.index
+            var store = comb.store
+            if (i == 0) {
+                for (f in 0 until block) {
+                    val out = buf[idx]
+                    store = out * damp2 + store * damp1
+                    buf[idx] = inBuf[f] + store * feedback
+                    if (++idx == bufLen) idx = 0
+                    wetBuf[f] = out
+                }
+            } else {
+                for (f in 0 until block) {
+                    val out = buf[idx]
+                    store = out * damp2 + store * damp1
+                    buf[idx] = inBuf[f] + store * feedback
+                    if (++idx == bufLen) idx = 0
+                    wetBuf[f] += out
+                }
+            }
+            comb.index = idx
+            comb.store = if (abs(store) < DENORMAL_FLOOR) 0f else store
+        }
+
+        for (i in 0 until ALLPASS_COUNT) {
+            val ap = allpasses[i]
+            val buf = ap.buffer
+            val bufLen = buf.size
+            var idx = ap.index
+            for (f in 0 until block) {
+                val input = wetBuf[f]
+                val bufOut = buf[idx]
+                val v = input + bufOut * ALLPASS_FEEDBACK
+                buf[idx] = v
+                if (++idx == bufLen) idx = 0
+                wetBuf[f] = bufOut - v * ALLPASS_FEEDBACK
+            }
+            ap.index = idx
+        }
+
+        var wetPeak = 0f
+        for (f in 0 until block) {
+            val a = abs(wetBuf[f])
+            if (a > wetPeak) wetPeak = a
+        }
+        return wetPeak
+    }
+
+    private fun updateSilenceFlush(inPeak: Float, wetPeak: Float, block: Int) {
+        if (inPeak < DENORMAL_FLOOR && wetPeak < DENORMAL_FLOOR) {
+            silentFrames += block
+            if (silentFrames >= maxDelayFrames) {
+                clearBuffers()
+            }
+        } else {
+            silentFrames = 0
+        }
+    }
+
     private fun sanitizeInput(v: Float): Float =
-        if (v.isFinite()) v.coerceIn(-INPUT_CLAMP, INPUT_CLAMP) else 0f
+        if (v.isFinite()) {
+            if (v > INPUT_CLAMP) INPUT_CLAMP else if (v < -INPUT_CLAMP) -INPUT_CLAMP else v
+        } else {
+            0f
+        }
 
     private fun sanitizeOutput(v: Float): Float =
-        if (v.isFinite()) v.coerceIn(-1f, 1f) else 0f
+        if (v.isFinite()) {
+            if (v > 1f) 1f else if (v < -1f) -1f else v
+        } else {
+            0f
+        }
 
     private fun approach(current: Float, target: Float, alpha: Float): Float {
         if (current == target) return target
@@ -294,7 +413,19 @@ class DesktopReverbStage {
             combsR = emptyArray()
             allpassesR = emptyArray()
         }
+        val longestComb = (combsR.lastOrNull() ?: combsL.last()).buffer.size
+        val allpassSum = (if (channels == 2) allpassesR else allpassesL).sumOf { it.buffer.size }
+        maxDelayFrames = longestComb + allpassSum + BLOCK_FRAMES
+        if (scratchInL.size < BLOCK_FRAMES) {
+            scratchInL = FloatArray(BLOCK_FRAMES)
+            scratchWetL = FloatArray(BLOCK_FRAMES)
+        }
+        if (channels == 2 && scratchInR.size < BLOCK_FRAMES) {
+            scratchInR = FloatArray(BLOCK_FRAMES)
+            scratchWetR = FloatArray(BLOCK_FRAMES)
+        }
         buffersDirty = false
+        silentFrames = 0
     }
 
     private fun clearBuffers() {
@@ -304,6 +435,7 @@ class DesktopReverbStage {
         for (ap in allpassesL) ap.clear()
         for (ap in allpassesR) ap.clear()
         buffersDirty = false
+        silentFrames = 0
     }
 
     companion object {
@@ -327,10 +459,11 @@ class DesktopReverbStage {
         private const val ALLPASS_FEEDBACK = 0.5f
 
         private const val GLIDE_FRAMES = 64
+        private const val BLOCK_FRAMES = 256
         private const val GLIDE_TAU_SEC = 0.015f
         private const val LIMITER_RELEASE_SEC = 0.2f
         private const val CEILING = 0.9886f
-        private const val DENORMAL_FLOOR = 1e-18f
+        private const val DENORMAL_FLOOR = 1e-20f
         private const val INPUT_CLAMP = 16f
         private const val HALF_PI = (PI / 2.0).toFloat()
 

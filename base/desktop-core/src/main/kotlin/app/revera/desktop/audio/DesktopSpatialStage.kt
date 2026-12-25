@@ -3,7 +3,6 @@ package app.revera.desktop.audio
 
 import kotlin.math.abs
 import kotlin.math.exp
-import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -83,7 +82,8 @@ class DesktopSpatialStage {
         var frameOffset = 0
         var left = availableFrames
         while (left > 0) {
-            val block = min(left, GLIDE_FRAMES)
+            val gliding = currentWidth != target || currentWidth == 1f
+            val block = if (gliding) min(left, GLIDE_FRAMES) else left
             if (currentWidth != target) {
                 currentWidth += (target - currentWidth) * GLIDE_RATE
                 if (abs(target - currentWidth) < SETTLED) {
@@ -104,8 +104,9 @@ class DesktopSpatialStage {
             var lim = limiterGain
             val rel = release
 
-            for (f in 0 until block) {
-                val idx = (frameOffset + f) shl 1
+            var idx = frameOffset shl 1
+            val endIdx = (frameOffset + block) shl 1
+            while (idx < endIdx) {
                 val rawL = samples[idx]
                 val rawR = samples[idx + 1]
                 val l = if (rawL.isFinite()) rawL else 0f
@@ -113,7 +114,9 @@ class DesktopSpatialStage {
                 val outL = l * cSame + r * cCross
                 val outR = r * cSame + l * cCross
                 if (!unwinding) {
-                    val peak = max(abs(outL), abs(outR))
+                    val aL = abs(outL)
+                    val aR = abs(outR)
+                    val peak = if (aL >= aR) aL else aR
                     lim += (1f - lim) * rel
                     if (peak * lim > CEILING) {
                         lim = CEILING / peak
@@ -121,6 +124,7 @@ class DesktopSpatialStage {
                 }
                 samples[idx] = outL * lim
                 samples[idx + 1] = outR * lim
+                idx += 2
             }
             limiterGain = lim
             frameOffset += block

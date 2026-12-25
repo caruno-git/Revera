@@ -270,6 +270,89 @@ class DesktopAudioDecoderAndEngineTest {
         }
     }
 
+    @Test
+    fun pcmQuantizerHandles16Bit24BitStereoSteadyRampingAndNonFiniteValues() {
+        val samples = floatArrayOf(
+            0.0f,
+            0.5f,
+            -0.5f,
+            1.25f,
+            -1.25f,
+            Float.NaN,
+            Float.POSITIVE_INFINITY,
+            Float.NEGATIVE_INFINITY,
+        )
+        val frames = samples.size / 2
+
+        // 1. 16-bit stereo steady gain = 1.0f.
+        val out16 = ByteArray(frames * 4)
+        JavaSoundAudioSink.quantizeFloatToPcmLe(
+            samples = samples,
+            validFrames = frames,
+            ch = 2,
+            bitsPerSample = 16,
+            startGain = 1.0f,
+            targetGain = 1.0f,
+            out = out16,
+        )
+        assertEquals(0, readLe16(out16, 0))
+        assertEquals(16_384, readLe16(out16, 2), "0.5 * 32767 rounded")
+        assertEquals(-16_384, readLe16(out16, 4), "-0.5 * 32767 rounded")
+        assertEquals(32_767, readLe16(out16, 6), "+1.25 clamped to +32767")
+        assertEquals(-32_767, readLe16(out16, 8), "-1.25 clamped to -32767")
+        assertEquals(0, readLe16(out16, 10), "NaN sanitized to 0")
+        assertEquals(0, readLe16(out16, 12), "+Inf sanitized to 0")
+        assertEquals(0, readLe16(out16, 14), "-Inf sanitized to 0")
+
+        // 2. 24-bit stereo steady gain = 1.0f.
+        val out24 = ByteArray(frames * 6)
+        JavaSoundAudioSink.quantizeFloatToPcmLe(
+            samples = samples,
+            validFrames = frames,
+            ch = 2,
+            bitsPerSample = 24,
+            startGain = 1.0f,
+            targetGain = 1.0f,
+            out = out24,
+        )
+        assertEquals(0, readLe24(out24, 0))
+        assertEquals(4_194_304, readLe24(out24, 3))
+        assertEquals(-4_194_304, readLe24(out24, 6))
+        assertEquals(8_388_607, readLe24(out24, 9))
+        assertEquals(-8_388_607, readLe24(out24, 12))
+        assertEquals(0, readLe24(out24, 15))
+        assertEquals(0, readLe24(out24, 18))
+        assertEquals(0, readLe24(out24, 21))
+
+        // 3. Steady muted fast path zeroes buffer cleanly.
+        out24.fill(0x7F)
+        JavaSoundAudioSink.quantizeFloatToPcmLe(samples, frames, 2, 24, 0f, 0f, out24)
+        assertTrue(out24.all { it == 0.toByte() })
+
+        // 4. Click-free volume ramp (0.0 -> 1.0 across 4 stereo frames of full-scale 1.0f).
+        val rampIn = FloatArray(8) { 1.0f }
+        val rampOut = ByteArray(16)
+        JavaSoundAudioSink.quantizeFloatToPcmLe(rampIn, 4, 2, 16, startGain = 0f, targetGain = 1f, out = rampOut)
+        val s0 = readLe16(rampOut, 0)
+        val s1 = readLe16(rampOut, 4)
+        val s2 = readLe16(rampOut, 8)
+        val s3 = readLe16(rampOut, 12)
+        assertTrue(s0 in 8_000..8_300 && s1 > s0 && s2 > s1 && s3 == 32_767)
+    }
+
+    private fun readLe16(buf: ByteArray, offset: Int): Int {
+        val lo = buf[offset].toInt() and 0xFF
+        val hi = buf[offset + 1].toInt()
+        return (hi shl 8) or lo
+    }
+
+    private fun readLe24(buf: ByteArray, offset: Int): Int {
+        val b0 = buf[offset].toInt() and 0xFF
+        val b1 = buf[offset + 1].toInt() and 0xFF
+        val b2 = buf[offset + 2].toInt()
+        return (b2 shl 16) or (b1 shl 8) or b0
+    }
+
     private suspend fun waitUntil(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (!predicate() && System.currentTimeMillis() < deadline) {

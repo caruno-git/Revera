@@ -14,6 +14,12 @@ data class RateProcessOutput(
     val bypassed: Boolean,
 )
 
+internal class MutableRateOutput(
+    var samples: FloatArray = FloatArray(0),
+    var frames: Int = 0,
+    var bypassed: Boolean = true,
+)
+
 /**
  * Combined playback speed (0.5x..2.0x) and pitch (0.5x..2.0x) processor for interleaved Float32 PCM:
  * - Speech tracks preserve natural 1.0x pitch regardless of pitch/tape settings.
@@ -80,30 +86,51 @@ class DesktopPitchSpeedStage {
         resampler.flush()
     }
 
+    private val scratchOut = MutableRateOutput()
+
     fun process(input: FloatArray, frames: Int): RateProcessOutput {
+        processInto(input, frames, scratchOut)
+        return RateProcessOutput(scratchOut.samples, scratchOut.frames, scratchOut.bypassed)
+    }
+
+    internal fun processInto(input: FloatArray, frames: Int, out: MutableRateOutput) {
         if (frames <= 0 || sampleRate <= 0 || channels < 1) {
-            return RateProcessOutput(input, frames.coerceAtLeast(0), bypassed = true)
+            out.samples = input
+            out.frames = frames.coerceAtLeast(0)
+            out.bypassed = true
+            return
         }
         val effSpeed = effectiveSpeed
         val effPitch = effectivePitch
         if (abs(effSpeed - 1f) < SETTLED && abs(effPitch - 1f) < SETTLED) {
-            return RateProcessOutput(input, frames, bypassed = true)
+            out.samples = input
+            out.frames = frames
+            out.bypassed = true
+            return
         }
 
         // Pure Tape/Vinyl mode: direct cubic Hermite resampling at effSpeed, zero WSOLA artifacts.
         if (abs(effSpeed - effPitch) < SETTLED) {
             val outFrames = resampler.process(input, frames, effSpeed.toDouble())
-            return RateProcessOutput(resampler.outputBuffer, outFrames, bypassed = false)
+            out.samples = resampler.outputBuffer
+            out.frames = outFrames
+            out.bypassed = false
+            return
         }
 
         // Independent speed & pitch: WSOLA time-stretch by (speed / pitch), then cubic resample by pitch.
         val tempoFactor = (effSpeed / effPitch).toDouble()
         val stretchedFrames = wsola.process(input, frames, tempoFactor)
         if (abs(effPitch - 1f) < SETTLED) {
-            return RateProcessOutput(wsola.outputBuffer, stretchedFrames, bypassed = false)
+            out.samples = wsola.outputBuffer
+            out.frames = stretchedFrames
+            out.bypassed = false
+            return
         }
         val resampledFrames = resampler.process(wsola.outputBuffer, stretchedFrames, effPitch.toDouble())
-        return RateProcessOutput(resampler.outputBuffer, resampledFrames, bypassed = false)
+        out.samples = resampler.outputBuffer
+        out.frames = resampledFrames
+        out.bypassed = false
     }
 
     /**
@@ -164,27 +191,64 @@ class DesktopPitchSpeedStage {
 
             var outFrames = 0
             val limit = (historyFrames - 2).toDouble()
-            while (phase < limit) {
-                val i1 = floor(phase).toInt()
-                val t = (phase - i1).toFloat()
-                val base0 = (i1 - 1) * ch
-                val base1 = i1 * ch
-                val base2 = (i1 + 1) * ch
-                val base3 = (i1 + 2) * ch
-                val outBase = outFrames * ch
-                for (c in 0 until ch) {
-                    val y0 = history[base0 + c]
-                    val y1 = history[base1 + c]
-                    val y2 = history[base2 + c]
-                    val y3 = history[base3 + c]
-                    val c1 = 0.5f * (y2 - y0)
-                    val c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3
-                    val c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2)
-                    val sample = ((c3 * t + c2) * t + c1) * t + y1
-                    outputBuffer[outBase + c] = if (sample.isFinite()) sample else 0f
+            val hist = history
+            val out = outputBuffer
+            if (ch == 2) {
+                while (phase < limit) {
+                    val i1 = floor(phase).toInt()
+                    val t = (phase - i1).toFloat()
+                    val base0 = (i1 - 1) shl 1
+                    val base1 = i1 shl 1
+                    val base2 = (i1 + 1) shl 1
+                    val base3 = (i1 + 2) shl 1
+                    val outBase = outFrames shl 1
+
+                    val y0L = hist[base0]
+                    val y1L = hist[base1]
+                    val y2L = hist[base2]
+                    val y3L = hist[base3]
+                    val c1L = 0.5f * (y2L - y0L)
+                    val c2L = y0L - 2.5f * y1L + 2.0f * y2L - 0.5f * y3L
+                    val c3L = 0.5f * (y3L - y0L) + 1.5f * (y1L - y2L)
+                    val sL = ((c3L * t + c2L) * t + c1L) * t + y1L
+                    out[outBase] = if (sL.isFinite()) sL else 0f
+
+                    val y0R = hist[base0 + 1]
+                    val y1R = hist[base1 + 1]
+                    val y2R = hist[base2 + 1]
+                    val y3R = hist[base3 + 1]
+                    val c1R = 0.5f * (y2R - y0R)
+                    val c2R = y0R - 2.5f * y1R + 2.0f * y2R - 0.5f * y3R
+                    val c3R = 0.5f * (y3R - y0R) + 1.5f * (y1R - y2R)
+                    val sR = ((c3R * t + c2R) * t + c1R) * t + y1R
+                    out[outBase + 1] = if (sR.isFinite()) sR else 0f
+
+                    outFrames++
+                    phase += ratio
                 }
-                outFrames++
-                phase += ratio
+            } else {
+                while (phase < limit) {
+                    val i1 = floor(phase).toInt()
+                    val t = (phase - i1).toFloat()
+                    val base0 = (i1 - 1) * ch
+                    val base1 = i1 * ch
+                    val base2 = (i1 + 1) * ch
+                    val base3 = (i1 + 2) * ch
+                    val outBase = outFrames * ch
+                    for (c in 0 until ch) {
+                        val y0 = hist[base0 + c]
+                        val y1 = hist[base1 + c]
+                        val y2 = hist[base2 + c]
+                        val y3 = hist[base3 + c]
+                        val c1 = 0.5f * (y2 - y0)
+                        val c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3
+                        val c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2)
+                        val sample = ((c3 * t + c2) * t + c1) * t + y1
+                        out[outBase + c] = if (sample.isFinite()) sample else 0f
+                    }
+                    outFrames++
+                    phase += ratio
+                }
             }
 
             // Retain 1 frame behind the next integer index for future 4-point lookbehind.
@@ -354,21 +418,35 @@ class DesktopPitchSpeedStage {
 
         private fun similarityScore(startFrame: Int): Double {
             val ch = channels
+            val localIn = inBuf
+            val localRef = refMono
             var dot = 0.0
             var candEnergy = 0.0
             var f = 0
             // Subsample by 2 for fast cross-correlation without sacrificing phase alignment.
-            while (f < synHop) {
-                val base = (startFrame + f) * ch
-                var mono = 0.0
-                for (c in 0 until ch) {
-                    mono += inBuf[base + c]
+            if (ch == 2) {
+                while (f < synHop) {
+                    val base = (startFrame + f) shl 1
+                    val mono = 0.5 * (localIn[base].toDouble() + localIn[base + 1].toDouble())
+                    val ref = localRef[f].toDouble()
+                    dot += mono * ref
+                    candEnergy += mono * mono
+                    f += 2
                 }
-                mono /= ch
-                val ref = refMono[f].toDouble()
-                dot += mono * ref
-                candEnergy += mono * mono
-                f += 2
+            } else {
+                val invCh = 1.0 / ch
+                while (f < synHop) {
+                    val base = (startFrame + f) * ch
+                    var mono = 0.0
+                    for (c in 0 until ch) {
+                        mono += localIn[base + c]
+                    }
+                    mono *= invCh
+                    val ref = localRef[f].toDouble()
+                    dot += mono * ref
+                    candEnergy += mono * mono
+                    f += 2
+                }
             }
             val denom = kotlin.math.sqrt(candEnergy + 1e-12)
             return dot / denom
