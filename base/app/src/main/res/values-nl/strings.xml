@@ -146,7 +146,7 @@
     <string name="pitch_detail">Geldt alleen voor de lokale speler (extensies, downloads en lokale bestanden), net als Equalizer en Snelheid.</string>
     <string name="reverb_title">Galm</string>
     <string name="reverb_enable">Stereogalm gebruiken</string>
-    <string name="reverb_detail">Ingebouwde stereo-Freeverb met zachte piekbegrenzing. Geldt alleen voor de lokale speler (extensies, downloads en lokale bestanden); als dit uit staat of bij een mix van 0%, blijft lossless audio onaangetast.</string>
+    <string name="reverb_detail">Ingebouwde stereo-Freeverb met zachte piekbegrenzing. Geldt alleen voor de lokale speler (extensies, downloads en lokale bestanden); als dit uit staat of bij een mix van 0 procent, blijft lossless audio onaangetast.</string>
     <string name="reverb_preset_off">Uit</string>
     <string name="reverb_preset_room">Kamer</string>
     <string name="reverb_preset_hall">Zaal</string>
