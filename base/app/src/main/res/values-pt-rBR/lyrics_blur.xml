@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_lyrics_blur_title">Desfocar letras inativas</string>
+    <string name="settings_lyrics_blur_detail">Desfoca as linhas inativas e suas traduções no Immersive.</string>
+</resources>

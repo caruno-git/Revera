@@ -7,9 +7,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.music.spotui.ui.immersive.lyrics.BlurEffectCache
+import com.music.spotui.ui.immersive.shell.backdrop.backdrops.BackdropReaderTracker
+import com.music.spotui.ui.immersive.shell.backdrop.effects.blur
 import com.music.spotui.ui.immersive.shell.backdrop.highlight.HighlightRecordCache
 import com.music.spotui.ui.immersive.shell.backdrop.highlight.HighlightStyle
 import com.music.spotui.ui.immersive.shell.backdrop.internal.AmbientHighlightShaderString
@@ -17,6 +20,10 @@ import com.music.spotui.ui.immersive.shell.backdrop.internal.DefaultHighlightSha
 import com.music.spotui.ui.immersive.shell.backdrop.internal.RoundedRectRefractionShaderString
 import com.music.spotui.ui.immersive.shell.backdrop.internal.RoundedRectRefractionWithDispersionShaderString
 import com.music.spotui.ui.immersive.shell.backdrop.shadow.ShadowRecordCache
+import com.music.spotui.ui.immersive.shell.shouldUseInlineLensBlur
+import com.music.spotui.ui.look.MeshBlurCache
+import com.music.spotui.ui.look.computeMeshBlurLayout
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
@@ -96,7 +103,25 @@ class BackdropOptimizationTest {
 
         val changed = cache.get(12f)
         assertNotSame(first, changed)
+        assertNull(cache.get(Float.NaN))
+        assertNull(cache.get(Float.POSITIVE_INFINITY))
         assertNull(cache.get(0f))
+    }
+
+    @Test fun unspecifiedSizeAndNonFiniteBlurRadiusAreRejectedBeforeCreatingRenderEffect() {
+        assertFalse(hasValidBackdropSize(Size.Unspecified))
+        assertFalse(hasValidBackdropSize(Size.Zero))
+        assertFalse(hasValidBackdropSize(Size(Float.NaN, 100f)))
+        assertFalse(hasValidBackdropSize(Size(100f, Float.POSITIVE_INFINITY)))
+        assertTrue(hasValidBackdropSize(Size(100f, 48f)))
+
+        val scope = object : BackdropEffectScopeImpl() {
+            override val shape: androidx.compose.ui.graphics.Shape = androidx.compose.ui.graphics.RectangleShape
+        }
+        scope.apply { blur(Float.NaN) }
+        assertNull("blur(NaN) must not produce a BlurEffect", scope.renderEffect)
+        scope.apply { blur(Float.POSITIVE_INFINITY) }
+        assertNull("blur(Infinity) must not produce a BlurEffect", scope.renderEffect)
     }
 
     @Test fun shadersKeepFp32GeometryAndFixRadiusAtCenteredCoord() {
@@ -111,5 +136,58 @@ class BackdropOptimizationTest {
             assertTrue("$name must call radiusAt(centeredCoord, cornerRadii)", source.contains("radiusAt(centeredCoord, cornerRadii)"))
             assertFalse("$name must not declare geometry as half", forbiddenFp16Geometry.containsMatchIn(source))
         }
+        assertTrue(RoundedRectRefractionShaderString.contains("uniform float blurRadius;"))
+        assertTrue(RoundedRectRefractionWithDispersionShaderString.contains("uniform float blurRadius;"))
+        assertTrue(RoundedRectRefractionWithDispersionShaderString.contains("sampleBackdrop("))
+    }
+
+    @Test fun backdropReaderTrackerCountsWithoutUnderflow() {
+        val tracker = BackdropReaderTracker()
+        assertFalse(tracker.hasReaders)
+        assertEquals(0, tracker.readerCount)
+
+        tracker.detach()
+        assertFalse(tracker.hasReaders)
+        assertEquals(0, tracker.readerCount)
+
+        tracker.attach()
+        tracker.attach()
+        assertTrue(tracker.hasReaders)
+        assertEquals(2, tracker.readerCount)
+
+        tracker.detach()
+        assertTrue(tracker.hasReaders)
+        assertEquals(1, tracker.readerCount)
+
+        tracker.detach()
+        assertFalse(tracker.hasReaders)
+        assertEquals(0, tracker.readerCount)
+    }
+
+    @Test fun inlineLensBlurAppliesToThinBarsAndLeavesLargeSheetsChained() {
+        assertTrue(shouldUseInlineLensBlur(0f))
+        assertTrue(shouldUseInlineLensBlur(0.24f))
+        assertFalse(shouldUseInlineLensBlur(0.5f))
+        assertFalse(shouldUseInlineLensBlur(1f))
+        assertFalse(shouldUseInlineLensBlur(Float.NaN))
+    }
+
+    @Test fun meshBlurLayoutDownscalesLargeSurfacesAndCachesBlurEffect() {
+        val small = computeMeshBlurLayout(180, 180)
+        assertEquals(IntSize(180, 180), small.childSize)
+        assertEquals(1f, small.resolutionScale, 1e-4f)
+
+        val large = computeMeshBlurLayout(720, 1650)
+        assertEquals(IntSize(180, 413), large.childSize)
+        assertTrue(large.resolutionScale <= 0.26f)
+        assertTrue(large.displayScale >= 5.0f)
+
+        val blurCache = MeshBlurCache()
+        assertNull(blurCache.get(0f))
+        assertNull(blurCache.get(Float.NaN))
+        assertNull(blurCache.get(Float.POSITIVE_INFINITY))
+        val first = blurCache.get(16f)
+        assertSame(first, blurCache.get(16f))
+        assertNotSame(first, blurCache.get(20f))
     }
 }

@@ -41,7 +41,7 @@ float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
     float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
     if (cornerCoord.x > 0.0 || cornerCoord.y > 0.0) {
         float2 v = max(cornerCoord, 0.0);
-        return sign(coord) * (v * inversesqrt(dot(v, v)));
+        return sign(coord) * (v * inversesqrt(max(dot(v, v), 1e-12)));
     } else {
         float gradX = step(cornerCoord.y, cornerCoord.x);
         return sign(coord) * float2(gradX, 1.0 - gradX);
@@ -84,10 +84,24 @@ uniform float depthEffect;
 uniform float hasColorControls;
 uniform float colorSaturation;
 uniform float colorBrightness;
+uniform float blurRadius;
 
 $RoundedRectSDF
 
 $ApplyColorControls
+
+half4 sampleBackdrop(float2 p) {
+    if (blurRadius <= 0.0) {
+        return content.eval(p);
+    }
+    float2 d = float2(blurRadius, blurRadius);
+    half4 c = content.eval(p) * 0.28;
+    c += content.eval(p + float2(-d.x, -d.y)) * 0.18;
+    c += content.eval(p + float2( d.x, -d.y)) * 0.18;
+    c += content.eval(p + float2(-d.x,  d.y)) * 0.18;
+    c += content.eval(p + float2( d.x,  d.y)) * 0.18;
+    return c;
+}
 
 float circleMap(float x) {
     return 1.0 - sqrt(max(0.0, 1.0 - x * x));
@@ -99,7 +113,7 @@ half4 main(float2 coord) {
 
     float sd = sdRoundedRect(centeredCoord, halfSize, radius);
     if (-sd >= refractionHeight) {
-        return applyColorControls(content.eval(coord));
+        return applyColorControls(sampleBackdrop(coord));
     }
     sd = min(sd, 0.0);
 
@@ -109,12 +123,13 @@ half4 main(float2 coord) {
     if (depthEffect != 0.0) {
         float cLen2 = dot(centeredCoord, centeredCoord);
         if (cLen2 > 1e-6) {
-            grad = normalize(grad + depthEffect * centeredCoord * inversesqrt(cLen2));
+            float2 normal = grad + depthEffect * centeredCoord * inversesqrt(cLen2);
+            grad = normal * inversesqrt(max(dot(normal, normal), 1e-12));
         }
     }
 
     float2 refractedCoord = coord + d * grad;
-    return applyColorControls(content.eval(refractedCoord));
+    return applyColorControls(sampleBackdrop(refractedCoord));
 }"""
 
 @Language("AGSL")
@@ -133,10 +148,24 @@ uniform float dispersionScale;
 uniform float hasColorControls;
 uniform float colorSaturation;
 uniform float colorBrightness;
+uniform float blurRadius;
 
 $RoundedRectSDF
 
 $ApplyColorControls
+
+half4 sampleBackdrop(float2 p) {
+    if (blurRadius <= 0.0) {
+        return content.eval(p);
+    }
+    float2 d = float2(blurRadius, blurRadius);
+    half4 c = content.eval(p) * 0.28;
+    c += content.eval(p + float2(-d.x, -d.y)) * 0.18;
+    c += content.eval(p + float2( d.x, -d.y)) * 0.18;
+    c += content.eval(p + float2(-d.x,  d.y)) * 0.18;
+    c += content.eval(p + float2( d.x,  d.y)) * 0.18;
+    return c;
+}
 
 float circleMap(float x) {
     return 1.0 - sqrt(max(0.0, 1.0 - x * x));
@@ -148,7 +177,7 @@ half4 main(float2 coord) {
 
     float sd = sdRoundedRect(centeredCoord, halfSize, radius);
     if (-sd >= refractionHeight) {
-        return applyColorControls(content.eval(coord));
+        return applyColorControls(sampleBackdrop(coord));
     }
     sd = min(sd, 0.0);
 
@@ -158,7 +187,8 @@ half4 main(float2 coord) {
     if (depthEffect != 0.0) {
         float cLen2 = dot(centeredCoord, centeredCoord);
         if (cLen2 > 1e-6) {
-            grad = normalize(grad + depthEffect * centeredCoord * inversesqrt(cLen2));
+            float2 normal = grad + depthEffect * centeredCoord * inversesqrt(cLen2);
+            grad = normal * inversesqrt(max(dot(normal, normal), 1e-12));
         }
     }
 
@@ -168,31 +198,30 @@ half4 main(float2 coord) {
     float2 dispersedCoord = refractedDelta * dispersionIntensity;
 
     if (dot(dispersedCoord, dispersedCoord) < 1e-4) {
-        return applyColorControls(content.eval(refractedCoord));
+        return applyColorControls(sampleBackdrop(refractedCoord));
     }
 
-    float2 step1 = dispersedCoord * (1.0 / 3.0);
-    float2 step2 = dispersedCoord * (2.0 / 3.0);
+    if (blurRadius > 0.0) {
+        half4 base = sampleBackdrop(refractedCoord);
+        half red = content.eval(refractedCoord + dispersedCoord).r;
+        half blue = content.eval(refractedCoord - dispersedCoord).b;
+        return applyColorControls(half4(mix(base.r, red, half(0.75)), base.g, mix(base.b, blue, half(0.75)), base.a));
+    }
 
-    const half INV_3_5 = 2.0 / 7.0;
-    const half INV_7 = 1.0 / 7.0;
     const half INV_3 = 1.0 / 3.0;
-
     half4 red = content.eval(refractedCoord + dispersedCoord);
-    half4 orange = content.eval(refractedCoord + step2);
-    half4 yellow = content.eval(refractedCoord + step1);
     half4 green = content.eval(refractedCoord);
-    half4 cyan = content.eval(refractedCoord - step1);
-    half4 blue = content.eval(refractedCoord - step2);
-    half4 purple = content.eval(refractedCoord - dispersedCoord);
+    half4 blue = content.eval(refractedCoord - dispersedCoord);
 
     half4 color = half4(
-        (red.r + orange.r + yellow.r) * INV_3_5 + purple.r * INV_7,
-        (yellow.g + green.g + cyan.g) * INV_3_5 + orange.g * INV_7,
-        (cyan.b + blue.b + purple.b) * INV_3,
-        (red.a + orange.a + yellow.a + green.a + cyan.a + blue.a + purple.a) * INV_7
+        red.r,
+        green.g,
+        blue.b,
+        (red.a + green.a + blue.a) * INV_3
     );
 
+    // Samples can have different alpha. Keep the reconstructed color premultiplied.
+    color.rgb = clamp(color.rgb, half3(0.0), half3(color.a));
     return applyColorControls(color);
 }"""
 
@@ -214,8 +243,8 @@ half4 main(float2 coord) {
     float gradRadius = min(radius * 1.5, minHalfSize);
     float2 grad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
     float d = dot(grad, lightNormal);
-    float absD = abs(d);
-    float intensity = (falloff == 1.0) ? absD : pow(absD, falloff);
+    float absD = clamp(abs(d), 0.0, 1.0);
+    float intensity = (falloff <= 0.0) ? 1.0 : ((falloff == 1.0) ? absD : pow(absD, falloff));
     return color * half(intensity);
 }"""
 
@@ -236,8 +265,8 @@ half4 main(float2 coord) {
     float gradRadius = min(radius * 1.5, minHalfSize);
     float2 grad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
     float d = dot(grad, lightNormal);
-    float absD = abs(d);
-    float intensity = (falloff == 1.0) ? absD : pow(absD, falloff);
+    float absD = clamp(abs(d), 0.0, 1.0);
+    float intensity = (falloff <= 0.0) ? 1.0 : ((falloff == 1.0) ? absD : pow(absD, falloff));
     half t = half(step(0.0, d));
     return half4(t, t, t, 1.0) * half(intensity);
 }"""

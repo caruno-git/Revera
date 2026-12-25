@@ -21,6 +21,10 @@ interface Backdrop {
 
     val isCoordinatesDependent: Boolean
 
+    fun onAttachReader() {}
+
+    fun onDetachReader() {}
+
     fun DrawScope.drawBackdrop(
         density: Density,
         coordinates: LayoutCoordinates?,

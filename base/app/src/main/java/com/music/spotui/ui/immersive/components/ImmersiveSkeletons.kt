@@ -4,11 +4,6 @@
  */
 package com.music.spotui.ui.immersive.components
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import com.music.spotui.ui.components.leavingPlaceholder
@@ -28,6 +23,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,6 +41,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.look.rememberReduceMotion
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /*
  * Grey stand-ins for content still on the wire, laid out to the same metrics as the real rows and
@@ -50,7 +55,45 @@ import com.music.spotui.ui.look.rememberReduceMotion
  */
 
 /** How long one highlight sweep takes to cross a placeholder. */
-private const val SHIMMER_PERIOD_MS = 1400
+private const val SHIMMER_PERIOD_MS = 1400L
+
+/** Tick cadence for the shared skeleton sweep (~30 fps instead of 20 independent 60 fps transitions). */
+private const val SHIMMER_STEP_MS = 32L
+
+/**
+ * Single shared sweep clock for all visible [ImmersiveShimmerBox] placeholders so a loading feed
+ * runs one lightweight coroutine instead of 15-20 separate Compose InfiniteTransitions.
+ */
+private object SharedShimmerClock {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val progress = mutableFloatStateOf(0f)
+    private var subscribers = 0
+    private var job: Job? = null
+
+    val state: State<Float> get() = progress
+
+    fun subscribe() {
+        subscribers++
+        if (subscribers == 1 && job == null) {
+            val start = android.os.SystemClock.uptimeMillis()
+            job = scope.launch {
+                while (isActive) {
+                    val elapsed = android.os.SystemClock.uptimeMillis() - start
+                    progress.floatValue = (elapsed % SHIMMER_PERIOD_MS).toFloat() / SHIMMER_PERIOD_MS.toFloat()
+                    delay(SHIMMER_STEP_MS)
+                }
+            }
+        }
+    }
+
+    fun unsubscribe() {
+        subscribers = (subscribers - 1).coerceAtLeast(0)
+        if (subscribers == 0) {
+            job?.cancel()
+            job = null
+        }
+    }
+}
 
 private val BlockShape = RoundedCornerShape(6.dp)
 private val LineShape = RoundedCornerShape(4.dp)
@@ -70,44 +113,34 @@ private val SubtitleWidths = listOf(0.34f, 0.44f, 0.27f, 0.38f, 0.31f)
 fun ImmersiveShimmerBox(modifier: Modifier = Modifier, shape: Shape = BlockShape) {
     val base = Immersive.Raised
     val highlight = Immersive.Text.copy(alpha = 0.10f).compositeOver(base)
+    val reduceMotion = rememberReduceMotion()
     // Under "reduce motion" the band stays off the block: a flat placeholder, nothing endless running.
-    val sweep = if (rememberReduceMotion()) null else rememberInfiniteTransition(label = "immersive skeleton").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(SHIMMER_PERIOD_MS, easing = LinearEasing)),
-        label = "sweep",
-    )
+    if (!reduceMotion) {
+        DisposableEffect(Unit) {
+            SharedShimmerClock.subscribe()
+            onDispose { SharedShimmerClock.unsubscribe() }
+        }
+    }
+    val sweep = if (reduceMotion) null else SharedShimmerClock.state
     Box(
         modifier
             .clip(shape)
             .drawWithCache {
                 val band = size.width * 0.5f
+                val bandSize = Size(band, size.height)
                 val brush = Brush.horizontalGradient(
                     colors = listOf(base, highlight, base),
                     startX = 0f,
                     endX = band,
                 )
                 onDrawBehind {
-                    val s = sweep
-                    if (s == null) {
-                        drawRect(base)
-                        return@onDrawBehind
-                    }
-                    // The band travels from fully off one edge to fully off the other, which leaves a
-                    // beat of flat grey between passes rather than a highlight parked on the block.
+                    drawRect(base)
+                    val s = sweep ?: return@onDrawBehind
                     val startX = -band + s.value * (size.width + band * 2f)
-                    val endX = startX + band
-                    if (startX > 0f) {
-                        drawRect(base, topLeft = Offset.Zero, size = Size(minOf(startX, size.width), size.height))
-                    }
-                    if (endX > 0f && startX < size.width) {
+                    if (startX + band > 0f && startX < size.width) {
                         translate(left = startX) {
-                            drawRect(brush, topLeft = Offset.Zero, size = Size(band, size.height))
+                            drawRect(brush, topLeft = Offset.Zero, size = bandSize)
                         }
-                    }
-                    if (endX < size.width) {
-                        val rightStart = maxOf(endX, 0f)
-                        drawRect(base, topLeft = Offset(rightStart, 0f), size = Size(size.width - rightStart, size.height))
                     }
                 }
             },

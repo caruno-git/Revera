@@ -16,6 +16,7 @@ import app.myspoti.host.android.AppLog
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
@@ -73,6 +74,8 @@ private class LayerBackdropNode(
 
     /** Until when the page counts as being used (a touch on it, see [onPointerEvent]): the glass follows it closely. */
     private var activeUntil = 0L
+    private var pointerDown = false
+    private var wasRecording = false
 
     // Seen first and never consumed: a scroll, a swipe of a row of cards or a tap is what changes the
     // page without it redrawing itself, so the glass is refreshed quickly for a while after one.
@@ -82,11 +85,18 @@ private class LayerBackdropNode(
         bounds: androidx.compose.ui.unit.IntSize,
     ) {
         if (pass == androidx.compose.ui.input.pointer.PointerEventPass.Initial) {
+            pointerDown = when (pointerEvent.type) {
+                PointerEventType.Release, PointerEventType.Exit -> false
+                PointerEventType.Press, PointerEventType.Move -> true
+                else -> pointerEvent.changes.any { it.pressed }
+            }
             activeUntil = android.os.SystemClock.uptimeMillis() + ACTIVE_MS
         }
     }
 
-    override fun onCancelPointerInput() = Unit
+    override fun onCancelPointerInput() {
+        pointerDown = false
+    }
 
     override fun ContentDrawScope.draw() {
         // Vendored change: record once and composite, rather than upstream's
@@ -106,12 +116,21 @@ private class LayerBackdropNode(
         // A degenerate size would record an empty layer, and unlike upstream there
         // is no direct draw left to fall back on — the page would simply vanish.
         if (size.width < 1f || size.height < 1f) {
+            wasRecording = false
+            drawContent()
+            return
+        }
+        // Skip recording entirely while no glass surface is attached to this backdrop
+        // (for example, the full-screen player while no glass sheet is open).
+        if (!backdrop.hasReaders) {
+            wasRecording = false
             drawContent()
             return
         }
         // One recording per source, read in the draw phase so every frame of a transition redraws it.
         val layer = source.layer
         if (layer == null || layer.isReleased) {
+            wasRecording = false
             if (layer != null) AppLog.d("glass: backdrop source drawn after release, drawing the page directly")
             return drawContent()
         }
@@ -121,7 +140,13 @@ private class LayerBackdropNode(
         }.onFailure { err ->
             BackdropSafeMode.recordRenderFailure("layerBackdrop", err)
         }.isSuccess
-        if (!drawn) drawContent()
+        if (!drawn) {
+            wasRecording = false
+            drawContent()
+        } else if (!wasRecording) {
+            wasRecording = true
+            (registeredIn ?: backdrop).signalChange()
+        }
     }
 
     private val source = LayerBackdrop.Source()
@@ -129,31 +154,38 @@ private class LayerBackdropNode(
 
     override fun onAttach() {
         registeredIn = backdrop
-        source.layer = requireGraphicsContext().createGraphicsLayer()
+        val graphicsContext = requireGraphicsContext()
+        source.layer = graphicsContext.createGraphicsLayer()
         source.alpha = currentValueOf(LocalBackdropSourceAlpha)
         backdrop.addSource(source)
-        backdrop.signalChange()
-        // Reported: after a tab change the glass kept what it showed until the page was scrolled.
-        // The glass draws this page's recording inside its own blurred layer, which the renderer
-        // does not redraw when only the page (or a row of it) changes: the recording is drawn in
-        // two places and its damage counts in one. A page that just arrived fills in over its first
-        // moments (its data, its covers), so the glass is redrawn on every frame while it settles.
-        // Only then: a page animating on its own (a playing row) does not keep the blur running.
-        // Past that, the same holds for anything that changes without the page itself redrawing (a
-        // cover that loads late, a row of cards scrolled sideways, an animated header): the glass
-        // is redrawn a few times a second while the page is being used, once a second at rest.
-        // Driven by frames, so nothing runs while the app is in the background.
+        if (backdrop.hasReaders) backdrop.signalChange()
+        // Keep late-loading covers and scrolling child lists reflected in floating glass without
+        // burning 60 FPS redraws during page load or hammering idle screens after a tap.
         coroutineScope.launch {
             val end = android.os.SystemClock.uptimeMillis() + SETTLE_MS
             while (android.os.SystemClock.uptimeMillis() < end) {
-                androidx.compose.runtime.withFrameNanos { }
-                (registeredIn ?: backdrop).signalChange()
+                kotlinx.coroutines.delay(SETTLE_REFRESH_MS)
+                val target = registeredIn ?: backdrop
+                if (target.hasReaders) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    target.signalChange()
+                }
             }
             activeUntil = android.os.SystemClock.uptimeMillis() + ACTIVE_MS
             while (true) {
-                kotlinx.coroutines.delay(if (android.os.SystemClock.uptimeMillis() < activeUntil) REFRESH_MS else IDLE_REFRESH_MS)
-                androidx.compose.runtime.withFrameNanos { }
-                (registeredIn ?: backdrop).signalChange()
+                val target = registeredIn ?: backdrop
+                val active = pointerDown || android.os.SystemClock.uptimeMillis() < activeUntil
+                kotlinx.coroutines.delay(
+                    when {
+                        !target.hasReaders -> IDLE_REFRESH_MS
+                        active -> REFRESH_MS
+                        else -> IDLE_REFRESH_MS
+                    },
+                )
+                if (target.hasReaders) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    target.signalChange()
+                }
             }
         }
     }
@@ -174,20 +206,26 @@ private class LayerBackdropNode(
     override fun onDetach() {
         registeredIn?.retire(source)
         registeredIn = null
+        wasRecording = false
+        pointerDown = false
         source.coordinates = null
-        source.layer?.let { requireGraphicsContext().releaseGraphicsLayer(it) }
+        val graphicsContext = requireGraphicsContext()
+        source.layer?.let { graphicsContext.releaseGraphicsLayer(it) }
         source.layer = null
     }
 }
 
-/** How long a page that just arrived keeps redrawing the glass as it fills in. */
-private const val SETTLE_MS = 3_000L
+/** How long a page that just arrived refreshes the glass at [SETTLE_REFRESH_MS] as covers fill in. */
+private const val SETTLE_MS = 1_500L
 
-/** How often, once settled, the glass is redrawn over what the page shows now while it is used. */
-private const val REFRESH_MS = 200L
+/** Refresh interval while a newly arrived page settles (10 Hz instead of 60 Hz). */
+private const val SETTLE_REFRESH_MS = 100L
+
+/** How often, once settled, the glass is refreshed while the page is actively touched or flinging. */
+private const val REFRESH_MS = 100L
 
 /** How often at rest (nothing touched for [ACTIVE_MS]). */
-private const val IDLE_REFRESH_MS = 1_000L
+private const val IDLE_REFRESH_MS = 2_000L
 
-/** How long after arriving, or after a touch, the page counts as being used. */
-private const val ACTIVE_MS = 15_000L
+/** How long after a touch or release the page stays in active refresh to follow fling decay. */
+private const val ACTIVE_MS = 2_500L

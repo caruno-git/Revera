@@ -934,7 +934,11 @@ private fun CrossfadePage(back: () -> Unit) {
 private fun DownloadsPage(navController: NavController, open: (SettingsPage) -> Unit, back: () -> Unit) {
     val ctx = LocalContext.current
     val quality = getDownloadQuality(ctx)
-    val size =android.text.format.Formatter.formatShortFileSize(ctx, com.music.spotui.data.offline.OfflineStore.totalBytes())
+    val size = android.text.format.Formatter.formatShortFileSize(
+        ctx,
+        if (com.music.spotui.data.local.MediaLibrary.hasIndexedTracks) com.music.spotui.data.offline.OfflineStore.libraryBytes()
+        else com.music.spotui.data.offline.OfflineStore.totalBytes(),
+    )
     // The first extension of the download order, when it announces settings here; its role quality
     // takes the place of the app's (kept, and still passed to every extension as `quality`).
     val registry by com.music.spotui.extensions.Extensions.registry.collectAsStateWithLifecycle()
@@ -1021,11 +1025,21 @@ internal fun StoragePage(back: () -> Unit) {
     var clearing by remember { mutableStateOf(false) }
     val usage by androidx.compose.runtime.produceState<com.music.spotui.data.AppStorage.Usage?>(null, refresh) { value = storage.usage(ctx) }
     val size = android.text.format.Formatter.formatShortFileSize(ctx, com.music.spotui.data.offline.OfflineStore.totalBytes())
+    val librarySize = android.text.format.Formatter.formatShortFileSize(ctx, com.music.spotui.data.offline.OfflineStore.libraryBytes())
+    val hasLibrary = com.music.spotui.data.local.MediaLibrary.hasIndexedTracks
     val opened = storage.mediaCacheMbOpen
     val labels = storage.MEDIA_CACHE_CHOICES.associateWith { com.music.spotui.ui.screens.cacheSizeLabel(it) }
     ImmersivePage(title = stringResource(R.string.settings_section_storage), onBack = back) {
         immersiveGroup("media", headerRes = R.string.settings_storage_media_cache,
             footerRes = if (opened != null && opened != storage.mediaCacheMb) R.string.settings_storage_media_cache_restart else R.string.settings_storage_media_cache_detail) {
+            if (hasLibrary) {
+                row {
+                    ImmersiveGroupRow(
+                        title = stringResource(R.string.settings_section_media_library),
+                        detail = stringResource(R.string.downloads_size, librarySize),
+                    )
+                }
+            }
             storage.MEDIA_CACHE_CHOICES.forEach { mb ->
                 row { ImmersiveChoiceRow(labels.getValue(mb), selected = storage.mediaCacheMb == mb, onClick = { storage.chooseMediaCacheMb(mb) }) }
             }

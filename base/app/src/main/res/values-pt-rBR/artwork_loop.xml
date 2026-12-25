@@ -1,0 +1,4 @@
+<resources>
+    <string name="artwork_loop_title">Animar capa do álbum</string>
+    <string name="artwork_loop_detail">Amplia a capa devagar enquanto a música toca.</string>
+</resources>

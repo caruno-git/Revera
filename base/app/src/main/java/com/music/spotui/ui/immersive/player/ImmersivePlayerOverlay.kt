@@ -38,7 +38,7 @@ import com.music.spotui.ui.immersive.shell.LocalImmersiveBackdrop
 import com.music.spotui.ui.immersive.shell.LocalImmersiveFrostPage
 import com.music.spotui.ui.immersive.shell.backdrop.backdrops.LocalBackdropSourceAlpha
 import com.music.spotui.ui.immersive.shell.backdrop.backdrops.layerBackdrop
-import com.music.spotui.ui.immersive.shell.backdrop.backdrops.rememberLayerBackdrop
+import com.music.spotui.ui.immersive.shell.rememberImmersiveBackdrop
 import com.music.spotui.ui.navigation.LocalPageSettled
 import com.music.spotui.ui.navigation.PlayerSheet
 import kotlinx.coroutines.flow.drop
@@ -167,7 +167,7 @@ fun ImmersivePlayerOverlay(navController: NavController) {
         // Nothing recorded while neither Liquid Glass nor the recorded frost reads it.
         val outerGlass = LocalImmersiveBackdrop.current
         val outerFrost = LocalImmersiveFrostPage.current
-        val playerPage = if (outerGlass != null || outerFrost != null) rememberLayerBackdrop() else null
+        val playerPage = if (outerGlass != null || outerFrost != null) rememberImmersiveBackdrop() else null
         CompositionLocalProvider(
             LocalPageSettled provides settled,
             LocalPlayerSheetDrag provides sheetDrag,

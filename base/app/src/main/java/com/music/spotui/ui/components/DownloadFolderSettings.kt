@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -93,6 +95,14 @@ internal fun downloadFolderDetail(context: Context): String {
             stringResource(R.string.settings_download_folder_custom_lost, label)
         }
     }
+    val legacy = com.music.spotui.data.local.MediaLibrary.legacyFolder(context)
+    if (legacy != null && legacy.isDirectory) {
+        return if (OfflineStore.canWritePublic(context)) {
+            stringResource(R.string.settings_download_folder_custom_ready, legacy.path)
+        } else {
+            stringResource(R.string.settings_download_folder_custom_lost, legacy.path)
+        }
+    }
     return if (isPublicDownloads(context) && OfflineStore.canWritePublic(context)) {
         stringResource(R.string.settings_download_folder_default_public)
     } else {
@@ -135,5 +145,46 @@ internal fun ClassicDownloadFolderSettings() {
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
+    }
+    val scope = rememberCoroutineScope()
+    val pending = com.music.spotui.data.offline.OfflineMigration.pendingCount(ctx)
+    val running = com.music.spotui.data.offline.OfflineMigration.running
+    if (running || pending > 0) {
+        val pendingSize = android.text.format.Formatter.formatShortFileSize(
+            ctx, com.music.spotui.data.offline.OfflineMigration.pendingBytes(ctx)
+        )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clickable(enabled = !running) {
+                    scope.launch {
+                        val (moved, failed) = com.music.spotui.data.offline.OfflineMigration.migrateAll(ctx)
+                        Toast.makeText(ctx, ctx.getString(R.string.settings_download_migrate_done, moved, failed), Toast.LENGTH_LONG).show()
+                    }
+                }
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+        ) {
+            Text(stringResource(R.string.settings_download_migrate_title), color = AppAccent, fontSize = 15.sp)
+            Text(
+                if (running) stringResource(
+                    R.string.settings_download_migrate_progress,
+                    com.music.spotui.data.offline.OfflineMigration.doneCount,
+                    com.music.spotui.data.offline.OfflineMigration.totalCount,
+                ) else stringResource(R.string.settings_download_migrate_detail, pending, pendingSize),
+                color = AppMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun MediaLibraryUsageRow() {
+    if (!com.music.spotui.data.local.MediaLibrary.hasIndexedTracks) return
+    val size = android.text.format.Formatter.formatShortFileSize(LocalContext.current, OfflineStore.libraryBytes())
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+        Text(stringResource(R.string.settings_section_media_library), color = AppText, fontSize = 16.sp)
+        Text(stringResource(R.string.downloads_size, size), color = AppMuted, fontSize = 12.sp)
     }
 }

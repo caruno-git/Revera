@@ -83,15 +83,20 @@ fun Modifier.immersiveHazeSource(
     frost: LayerBackdrop? = LocalImmersiveFrostPage.current,
 ): Modifier {
     if (LocalLiteGlass.current) return this
-    if (backdrop == null && frost != null) return this.layerBackdrop(frost)
+    // On Android 12+, both Liquid Glass and frost surfaces sample the shared LayerBackdrop directly,
+    // so skip attaching a second full-page Haze source layer for the app's own HazeState.
+    val page = backdrop ?: frost
+    if (page != null && (state == null || state === LocalImmersiveHaze.current)) {
+        return this.layerBackdrop(page)
+    }
     val hazed = if (state == null) this else this.hazeSource(state)
-    return if (backdrop == null) hazed else hazed.layerBackdrop(backdrop)
+    return if (page == null) hazed else hazed.layerBackdrop(page)
 }
 
 /**
  * Keeps Haze's visual style while sampling at a third of the resolution: a blur this wide hides
  * the missing pixels, and the bars are redrawn on every frame of every scroll. Over the app's own
- * page ([LocalImmersiveHaze]) with [LocalImmersiveFrostPage] provided, the same frost is drawn
+ * page ([LocalImmersiveHaze]) with a shared page recording provided, the same frost is drawn
  * from that recording instead ([immersivePageFrost]).
  */
 @OptIn(ExperimentalHazeApi::class)
@@ -102,7 +107,7 @@ internal fun Modifier.immersiveFrost(
     blur: Float = 24f,
 ): Modifier {
     if (LocalLiteGlass.current) return this.background(LiteGlassBrush)
-    val page = LocalImmersiveFrostPage.current
+    val page = LocalImmersiveFrostPage.current ?: LocalImmersiveBackdrop.current
     if (page != null && state === LocalImmersiveHaze.current) return this.immersivePageFrost(page, tint, blur)
     return hazeFrost(state, tint, blur)
 }

@@ -165,11 +165,22 @@ fun playingSourceLabel(): String {
     val label = when {
         com.music.spotui.di.YtmWebPlayback.active -> "YouTube Music"
         !com.music.spotui.di.LocalPlayer.active.value -> spotifyQualityLabel(uri)
-        else -> remember(uri, answers, downloaded) {
-            com.music.spotui.di.LocalPlayer.current()?.let { com.music.spotui.extensions.ExtensionAudio.sourceLabel(it, downloaded) }.orEmpty()
-        }
+        else -> localSourceLabel(uri, answers, downloaded)
     }
     return if (temporary == null || label.isBlank() || uri.startsWith("spotify:episode:")) label else "$label · $temporary"
+}
+
+@Composable
+private fun localSourceLabel(uri: String, answers: Int, downloaded: String): String {
+    val track = com.music.spotui.di.LocalPlayer.current() ?: return ""
+    val format by androidx.compose.runtime.produceState(com.music.spotui.di.LocalPlayer.audioFormat(), uri, answers) {
+        repeat(16) {
+            if (value != null) return@produceState
+            kotlinx.coroutines.delay(250L)
+            value = com.music.spotui.di.LocalPlayer.audioFormat()
+        }
+    }
+    return remember(track, format, answers, downloaded) { com.music.spotui.extensions.ExtensionAudio.sourceLabel(track, downloaded) }
 }
 
 /** How many times (every 2 s, about half a minute) the page is asked for the stream it plays. */
@@ -349,24 +360,22 @@ internal fun streamingLabel(q: com.music.spotui.data.preferences.StreamingQualit
 fun QualitySheet(onDismiss: () -> Unit) {
     val local = com.music.spotui.di.LocalPlayer.active.value
     val webYtm = com.music.spotui.di.YtmWebPlayback.active
-    val sourceLabel = if (local && com.music.spotui.di.LocalPlayer.current()?.uri?.scheme == "file") playingSourceLabel() else ""
-    // Read again when another source plays the song (picked below, see SourcePicker).
     val answers = com.music.spotui.extensions.ExtensionAudio.answers.intValue
     val qualityUri = SongPlayer.nowPlaying.value.uri
     val now by androidx.compose.runtime.produceState<String?>(null, local, webYtm, answers, qualityUri) {
         value = if (webYtm) "YouTube Music" else if (local) {
-            val t = com.music.spotui.di.LocalPlayer.current()
-            val file = t?.let { com.music.spotui.data.offline.OfflineStore.byLocalId(it.id) }
-            file?.let { "${it.file.substringAfterLast('.').uppercase()} · ${it.source}" }
-                // A stream an extension gives: the quality it announced, as it said it.
-                ?: t?.uri?.takeIf { it.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME }
-                    ?.let { com.music.spotui.extensions.ExtensionAudio.qualityOf(it.lastPathSegment.orEmpty()) }
-                ?: ""
+            com.music.spotui.di.LocalPlayer.current()?.let(com.music.spotui.extensions.LocalAudioQuality::detailedLabel).orEmpty()
         } else {
             val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo(qualityUri)
             if (bitrate <= 0 || mime.isBlank()) "" else "${codecName(mime)} · ${bitrate / 1000} kbit/s"
         }
-        if (!local && !webYtm) {
+        if (local) {
+            repeat(16) {
+                if (com.music.spotui.di.LocalPlayer.audioFormat() != null) return@produceState
+                kotlinx.coroutines.delay(250L)
+                value = com.music.spotui.di.LocalPlayer.current()?.let(com.music.spotui.extensions.LocalAudioQuality::detailedLabel).orEmpty()
+            }
+        } else if (!webYtm) {
             repeat(QUALITY_TRIES) {
                 if (!value.isNullOrBlank()) return@produceState
                 kotlinx.coroutines.delay(2000)
@@ -388,11 +397,6 @@ fun QualitySheet(onDismiss: () -> Unit) {
                 },
                 color = Green, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
             )
-            if (sourceLabel.isNotBlank()) {
-                // The player may ellipsize the source; the sheet shows the complete label.
-                Text(sourceLabel, color = AppText, fontSize = 15.sp,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
-            }
             // A song an extension gives: the sources asked for it, and why this one plays.
             val extId = if (local) com.music.spotui.di.LocalPlayer.current()?.uri
                 ?.takeIf { it.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME }?.lastPathSegment else null

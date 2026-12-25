@@ -83,6 +83,7 @@ private val GLYPH_SLOT = 40.dp
 private val GLYPH_SIZE = 32.dp
 private val ART_CORNER = 8.dp
 private val MINI_HEIGHT = 56.dp
+private val MiniPlayerShape = RoundedCornerShape(MINI_HEIGHT / 2)
 
 /** How far the capsule is swiped along to change track. */
 private val TRACK_SWIPE_THRESHOLD = 84.dp
@@ -107,7 +108,7 @@ fun ImmersiveMiniPlayer(modifier: Modifier = Modifier) {
     val playing = vm.currentSongPlayingState.value
     val adPlaying = SongPlayer.adPlaying
     val buffering = SongPlayer.isBuffering
-    val shape = RoundedCornerShape(MINI_HEIGHT / 2)
+    val shape = MiniPlayerShape
     val capsuleSource = remember { MutableInteractionSource() }
     val swipeScope = rememberCoroutineScope()
     val dragX = remember { Animatable(0f) }

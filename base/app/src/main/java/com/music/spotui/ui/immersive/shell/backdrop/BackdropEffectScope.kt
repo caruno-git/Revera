@@ -35,6 +35,10 @@ sealed interface BackdropEffectScope : Density, RuntimeShaderCache {
     var renderEffect: RenderEffect?
 }
 
+/** True only when [size] has finite positive dimensions (rejects [Size.Unspecified] whose width/height are NaN). */
+internal fun hasValidBackdropSize(size: Size): Boolean =
+    size.width.isFinite() && size.height.isFinite() && size.width > 0f && size.height > 0f
+
 internal abstract class BackdropEffectScopeImpl : BackdropEffectScope, RuntimeShaderCache {
 
     override var density: Float = 1f

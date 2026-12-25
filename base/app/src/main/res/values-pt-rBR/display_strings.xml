@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="smooth_display_title">Tela suave</string>
+    <string name="smooth_display_summary">Pede à tela a maior taxa de atualização (120 Hz) enquanto o app estiver aberto</string>
+    <string name="thermal_guard_title">Esfriar quando esquentar</string>
+    <string name="thermal_guard_summary">Quando o celular avisa que está quente, o app cai para 60 Hz e para vídeos de papel de parede e capas animadas até esfriar</string>
+    <string name="thermal_guard_active">O celular está quente: 60 Hz e animações mais leves por enquanto</string>
+</resources>

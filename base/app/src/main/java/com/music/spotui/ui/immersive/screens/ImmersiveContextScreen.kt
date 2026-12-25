@@ -607,7 +607,7 @@ private fun ImmersiveContextContent(navController: NavController, vm: ContextVie
                             // As in the Classic list: the heart and the download of the song, from the same state
                             // (what Spotify last reported, the list's one batch check, the downloads kept on the phone).
                             liked = com.music.spotui.di.trackSaved(song, savedTracks),
-                            offline = OfflineStore.statusOf(com.music.spotui.data.offline.OfflineSongKey.of(song)),
+                            offline = OfflineStore.playbackStatus(song),
                             // Collaborative: the small face of who added the song. Being moved: its handle.
                             trailing = vm.adders.value.let { a -> a["row:" + song.rowUid] ?: a["song:" + song.spotifyTrackId] }.let { m ->
                                 val face: @Composable () -> Unit = {
@@ -897,8 +897,12 @@ private fun ContextHeader(
                 )
                 if (onSpotify || p.uri.startsWith("ytmusic:")) {
                     val ids = p.tracks.map(com.music.spotui.data.offline.OfflineSongKey::of).filter { it.isNotBlank() }.distinct()
-                    val downloadedCount = ids.count {
-                        OfflineStore.isDownloaded(it) || OfflineStore.status[it] is OfflineStatus.Unavailable
+                    val downloadedCount = p.tracks.distinctBy(com.music.spotui.data.offline.OfflineSongKey::of).count { song ->
+                        val id = com.music.spotui.data.offline.OfflineSongKey.of(song)
+                        id.isNotBlank() && (
+                            OfflineStore.playbackStatus(song) == OfflineStatus.Done ||
+                                OfflineStore.status[id] is OfflineStatus.Unavailable
+                            )
                     }
                     val busy = ids.any {
                         val st = OfflineStore.status[it]

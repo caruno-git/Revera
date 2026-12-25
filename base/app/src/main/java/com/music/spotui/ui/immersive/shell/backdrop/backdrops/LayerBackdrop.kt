@@ -41,10 +41,30 @@ private val DefaultOnDraw: ContentDrawScope.() -> Unit = { drawContent() }
  */
 val LocalBackdropSourceAlpha = androidx.compose.runtime.staticCompositionLocalOf<() -> Float> { { 1f } }
 
+/** Compose-observable reader counter so unconsumed backdrops skip offscreen recording. */
+internal class BackdropReaderTracker {
+    private val count = androidx.compose.runtime.mutableIntStateOf(0)
+
+    val hasReaders: Boolean
+        get() = count.intValue > 0
+
+    val readerCount: Int
+        get() = count.intValue
+
+    fun attach() {
+        count.intValue = count.intValue + 1
+    }
+
+    fun detach() {
+        val next = count.intValue - 1
+        count.intValue = if (next > 0) next else 0
+    }
+}
+
 @Composable
 fun rememberLayerBackdrop(
     graphicsLayer: GraphicsLayer = rememberGraphicsLayer(),
-    onDraw: ContentDrawScope.() -> Unit = DefaultOnDraw
+    onDraw: ContentDrawScope.() -> Unit = DefaultOnDraw,
 ): LayerBackdrop {
     return remember(graphicsLayer, onDraw) {
         LayerBackdrop(graphicsLayer, onDraw)
@@ -54,12 +74,25 @@ fun rememberLayerBackdrop(
 @Stable
 class LayerBackdrop internal constructor(
     val graphicsLayer: GraphicsLayer,
-    internal val onDraw: ContentDrawScope.() -> Unit
+    internal val onDraw: ContentDrawScope.() -> Unit,
 ) : Backdrop {
 
     override val isCoordinatesDependent: Boolean = true
 
     internal var layerCoordinates: LayoutCoordinates? by mutableStateOf(null)
+
+    private val readers = BackdropReaderTracker()
+
+    internal val hasReaders: Boolean
+        get() = readers.hasReaders
+
+    override fun onAttachReader() {
+        readers.attach()
+    }
+
+    override fun onDetachReader() {
+        readers.detach()
+    }
 
     /**
      * The nodes recording into this backdrop, oldest first. During a page transition two pages
@@ -138,7 +171,7 @@ class LayerBackdrop internal constructor(
     internal fun DrawScope.drawSources(offsetOf: (LayoutCoordinates) -> Offset) {
         var drew = false
         var holdoverCoords: LayoutCoordinates? = null
-        var holdoverLayer: GraphicsLayer? = null
+        var holdoverSource: Source? = null
         for (s in sources) {
             val c = s.coordinates ?: continue
             val layer = s.layer ?: continue
@@ -150,29 +183,38 @@ class LayerBackdrop internal constructor(
             val a = s.alpha().coerceIn(0f, 1f)
             if (a <= 0f) {
                 holdoverCoords = c
-                holdoverLayer = layer
+                holdoverSource = s
                 continue
             }
             drew = true
-            val o = offsetOf(c)
-            withTransform({ translate(-o.x, -o.y) }) {
-                if (a >= 1f) drawLayer(layer)
-                else drawContext.canvas.let { canvas ->
-                    // The page's fade, as on screen (the recording itself is always opaque).
-                    canvas.saveLayer(androidx.compose.ui.geometry.Rect(Offset.Zero, layer.size.let { androidx.compose.ui.geometry.Size(it.width.toFloat(), it.height.toFloat()) }),
-                        s.transitionPaint.at(a))
-                    drawLayer(layer)
-                    canvas.restore()
-                }
-            }
+            drawSourceLayer(s, offsetOf(c), a)
         }
         val hc = holdoverCoords
-        val hl = holdoverLayer
-        if (!drew && hc != null && hl != null) {
+        val hs = holdoverSource
+        if (!drew && hc != null && hs != null) {
             // Draw the last valid frame if all sources are zero-alpha or unrecorded during cross-fade (#172).
-            val o = offsetOf(hc)
-            withTransform({ translate(-o.x, -o.y) }) {
-                drawLayer(hl)
+            drawSourceLayer(hs, offsetOf(hc), 1f)
+        }
+    }
+
+    private fun DrawScope.drawSourceLayer(source: Source, offset: Offset, alpha: Float) {
+        val target = source.layer ?: return
+        withTransform({ translate(-offset.x, -offset.y) }) {
+            if (alpha >= 1f) {
+                drawLayer(target)
+            } else {
+                drawContext.canvas.let { canvas ->
+                    // The page's fade, as on screen (the recording itself is always opaque).
+                    canvas.saveLayer(
+                        androidx.compose.ui.geometry.Rect(
+                            Offset.Zero,
+                            target.size.let { androidx.compose.ui.geometry.Size(it.width.toFloat(), it.height.toFloat()) },
+                        ),
+                        source.transitionPaint.at(alpha),
+                    )
+                    drawLayer(target)
+                    canvas.restore()
+                }
             }
         }
     }

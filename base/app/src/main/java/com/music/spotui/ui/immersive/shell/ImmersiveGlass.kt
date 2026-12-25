@@ -212,6 +212,14 @@ private val GlassColorFilter = colorControlsColorFilter(brightness = GLASS_BRIGH
 
 private const val PRESS_BULGE = 0.35f
 
+/** Depth threshold below which thin glass bars fold blur into the single-pass lens shader. */
+internal const val INLINE_BLUR_MAX_DEPTH = 0.35f
+
+/** Diagonal Kawase tap offset factor matching a Gaussian sigma on 0.33x downscaled backdrops. */
+internal const val INLINE_BLUR_SPREAD = 0.85f
+
+internal fun shouldUseInlineLensBlur(depth: Float): Boolean = depth.isFinite() && depth < INLINE_BLUR_MAX_DEPTH
+
 private fun mix(a: Float, b: Float, t: Float) = a + (b - a) * t
 
 /**
@@ -246,9 +254,14 @@ internal fun Modifier.immersiveLiquidGlass(
             val k = GLASS_RESOLUTION_SCALE
             val minDp = size.minDimension / k / density
             val depth = ((minDp - THIN_DP) / (LARGE_DP - THIN_DP)).coerceIn(0f, 1f)
-            // Blur first so renderEffect is null (no extra padding under TileMode.Clamp).
-            blur(mix(3.5f, 14f, depth) * density * k)
+            val blurPx = mix(3.5f, 14f, depth) * density * k
             if (bend) {
+                // Thin bars/pills fold their light blur into the lens shader (1 pass instead of 3-4 FBOs);
+                // large sheets keep the deeper chained Gaussian blur so dense text stays legible.
+                val inlineBlur = shouldUseInlineLensBlur(depth)
+                if (!inlineBlur) {
+                    blur(blurPx)
+                }
                 val bulge = 1f + PRESS_BULGE * (press?.invoke() ?: 0f)
                 val height = mix((minDp * 0.42f).coerceAtMost(22f), 30f, depth)
                 val amount = height * mix(1.7f, 1.2f, depth) * bulge
@@ -260,8 +273,10 @@ internal fun Modifier.immersiveLiquidGlass(
                     chromaticAberration = true,
                     brightness = GLASS_BRIGHTNESS,
                     saturation = GLASS_SATURATION,
+                    blurRadius = if (inlineBlur) blurPx * INLINE_BLUR_SPREAD else 0f,
                 )
             } else {
+                blur(blurPx)
                 colorFilter(GlassColorFilter)
             }
         }
@@ -352,6 +367,14 @@ internal fun rememberGlassPress(source: androidx.compose.foundation.interaction.
  */
 internal class PageBackdrop(private val page: LayerBackdrop) : Backdrop {
     override val isCoordinatesDependent: Boolean = true
+
+    override fun onAttachReader() {
+        page.onAttachReader()
+    }
+
+    override fun onDetachReader() {
+        page.onDetachReader()
+    }
 
     override fun DrawScope.drawBackdrop(
         density: Density,

@@ -1,0 +1,6 @@
+<resources>
+    <string name="volume_pause_zero_title">Pausar no volume zero</string>
+    <string name="volume_pause_zero_detail">Pausa a reprodução quando o volume de mídia chega a zero.</string>
+    <string name="volume_resume_positive_title">Retomar ao aumentar o volume</string>
+    <string name="volume_resume_positive_detail">Retoma a reprodução pausada pelo volume zero quando o volume de mídia aumenta.</string>
+</resources>

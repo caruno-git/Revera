@@ -926,4 +926,5 @@
     <string name="autoeq_browse">Browse headphones</string>
     <string name="autoeq_search">Search by brand or model</string>
     <string name="autoeq_from_file">Import a GraphicEQ file</string>
+    <string name="settings_section_media_library">Local media library</string>
 </resources>

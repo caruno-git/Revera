@@ -163,7 +163,7 @@ fun LocalFilesScreen(navController: NavController) {
                         Text(pluralStringResource(R.plurals.local_files_count, n, n), color = AppMuted, fontSize = 14.sp,
                             modifier = Modifier.padding(top = 4.dp))
                         Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            androidx.compose.material3.OutlinedButton(
+                            if (!com.music.spotui.data.local.MediaLibrary.hasAccess(context)) androidx.compose.material3.OutlinedButton(
                                 onClick = { choosingFolders = true },
                                 border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF7F7F7F)),
                             ) { Text(stringResource(R.string.local_folders_button), color = AppText, fontSize = 13.sp) }

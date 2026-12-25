@@ -1376,6 +1376,7 @@ internal fun StorageRows() {
             color = AppMuted, fontSize = 12.sp,
         )
     }
+    com.music.spotui.ui.components.MediaLibraryUsageRow()
 }
 
 /** "Remove all downloads", with the space they take; asks first, like the official app. */

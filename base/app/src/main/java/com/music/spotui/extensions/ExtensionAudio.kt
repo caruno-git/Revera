@@ -145,14 +145,26 @@ object ExtensionAudio {
     /**
      * Where the sound of [t] comes from, for the player: "<extension> · FLAC · 24-bit · 96 kHz" for
      * a stream (the name in its manifest, then the quality it announced, nothing it did not say),
-     * "Downloaded · <FLAC, MP3…> · <source> · <extension>" for a download; "" for the phone's own files and while
-     * the stream's answer is not known yet.
+     * "Downloaded · <codec/quality> · <source> · <extension>" for a download, or "<codec/quality>"
+     * for a local/imported file.
      */
     fun sourceLabel(t: LocalTrack, downloaded: String): String {
-        OfflineStore.byLocalId(t.id)?.takeIf { t.uri.scheme == "file" || t.uri.scheme == "content" }?.let { o ->
-            return listOfNotNull(downloaded, o.file.substringAfterLast('.', "").uppercase().ifBlank { null }, o.source.ifBlank { null }, extensionName(o.providerId)).distinct().joinToString(" · ")
+        val scheme = t.uri.scheme
+        if (scheme == "file" || scheme == "content") {
+            val quality = LocalAudioQuality.of(t)?.formatCompact().orEmpty().ifBlank { null }
+            val offline = OfflineStore.byLocalId(t.id)
+            if (offline != null) {
+                val ext = offline.file.substringAfterLast('.', "").uppercase().ifBlank { null }
+                return listOfNotNull(
+                    downloaded,
+                    quality ?: ext,
+                    offline.source.ifBlank { null },
+                    extensionName(offline.providerId),
+                ).distinct().joinToString(" · ")
+            }
+            return quality.orEmpty()
         }
-        if (t.uri.scheme != SCHEME) return ""
+        if (scheme != SCHEME) return ""
         val s = known[t.uri.lastPathSegment.orEmpty()]?.stream ?: return ""
         return listOfNotNull(extensionName(s.providerId), s.qualityLabel()).joinToString(" · ")
     }

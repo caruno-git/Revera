@@ -4750,7 +4750,8 @@ object SongPlayer {
             if (isPlaying) spotifyDue = null
             bufferingState.value = false
             // A song an extension streams keeps its Spotify uri: its lyrics, Canvas and artists load as for Spotify.
-            val uri = if (trackId.isNotBlank()) SPOTIFY_TRACK_PREFIX + trackId else localSpotifyUri(t)?.takeIf { it.startsWith("ytmusic:") } ?: "local:${t.id}"
+            val uri = if (trackId.isNotBlank()) SPOTIFY_TRACK_PREFIX + trackId else localSpotifyUri(t)
+                ?.takeIf { t.catalogKey.isNotBlank() || it.startsWith("ytmusic:") } ?: "local:${t.id}"
             val songChanged = _nowPlaying.value.uri != uri
             if (songChanged && _abLoop.value.trackUri.isNotBlank() && uri != _abLoop.value.trackUri) clearAbLoop()
             // From the list, its song radio, or the songs the user queued (as Spotify's player says).
@@ -4806,6 +4807,10 @@ object SongPlayer {
     /** The Spotify uri of what the local player plays: a song an extension streams or a download; null for a file of the device. */
     private fun localSpotifyUri(t: com.music.spotui.data.local.LocalTrack?): String? {
         t ?: return null
+        t.catalogKey.takeIf { it.isNotBlank() }?.let { key ->
+            com.music.spotui.data.offline.OfflineSongKey.ytmUri(key)?.let { return it }
+            return SPOTIFY_TRACK_PREFIX + key
+        }
         com.music.spotui.data.offline.OfflineStore.byLocalId(t.id)?.let { offline ->
             com.music.spotui.data.offline.OfflineSongKey.ytmUri(offline.trackId)?.let { return it }
         }

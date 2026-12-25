@@ -652,6 +652,9 @@ private class SelectionPillBackdrop(
 
     override val isCoordinatesDependent: Boolean = true
 
+    override fun onAttachReader() { page.onAttachReader(); bar.onAttachReader(); tabs.onAttachReader() }
+    override fun onDetachReader() { page.onDetachReader(); bar.onDetachReader(); tabs.onDetachReader() }
+
     override fun DrawScope.drawBackdrop(
         density: Density,
         coordinates: LayoutCoordinates?,
@@ -662,11 +665,7 @@ private class SelectionPillBackdrop(
         val color = fill()
         if (color.alpha > 0f) {
             // Past every edge: the recorded area includes the lens's padding.
-            drawRect(
-                color = color,
-                topLeft = Offset(-size.width, -size.height),
-                size = Size(size.width * 3, size.height * 3),
-            )
+            drawRect(color = color, topLeft = Offset(-size.width, -size.height), size = Size(size.width * 3, size.height * 3))
         }
         with(tabs) { drawBackdrop(density, coordinates, layerBlock) }
     }

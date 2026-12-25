@@ -1,6 +1,8 @@
 package com.music.spotui.ui.immersive.pages
 
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import app.myspoti.engine.R
@@ -43,6 +45,34 @@ internal fun LazyListScope.immersiveDownloadFolderGroup() {
                         stringResource(R.string.settings_download_folder_reset_detail)
                     },
                     onClick = { resetCustomDownloadFolder(ctx) },
+                )
+            }
+        }
+        row {
+            val ctx = LocalContext.current
+            val scope = rememberCoroutineScope()
+            val pending = com.music.spotui.data.offline.OfflineMigration.pendingCount(ctx)
+            val running = com.music.spotui.data.offline.OfflineMigration.running
+            if (running || pending > 0) {
+                val pendingSize = android.text.format.Formatter.formatShortFileSize(
+                    ctx, com.music.spotui.data.offline.OfflineMigration.pendingBytes(ctx)
+                )
+                ImmersiveGroupRow(
+                    title = stringResource(R.string.settings_download_migrate_title),
+                    detail = if (running) stringResource(
+                        R.string.settings_download_migrate_progress,
+                        com.music.spotui.data.offline.OfflineMigration.doneCount,
+                        com.music.spotui.data.offline.OfflineMigration.totalCount,
+                    ) else stringResource(R.string.settings_download_migrate_detail, pending, pendingSize),
+                    onClick = {
+                        if (!running) scope.launch {
+                            val (moved, failed) = com.music.spotui.data.offline.OfflineMigration.migrateAll(ctx)
+                            android.widget.Toast.makeText(
+                                ctx, ctx.getString(R.string.settings_download_migrate_done, moved, failed),
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    },
                 )
             }
         }

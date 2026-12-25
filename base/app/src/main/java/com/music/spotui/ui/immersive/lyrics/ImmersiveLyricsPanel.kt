@@ -149,7 +149,7 @@ internal class BlurEffectCache {
     private var lastEffect: BlurEffect? = null
 
     fun get(radius: Float): BlurEffect? {
-        if (radius <= 0f) {
+        if (!radius.isFinite() || radius <= 0f) {
             lastRadius = 0f
             lastEffect = null
             return null

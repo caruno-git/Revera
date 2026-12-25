@@ -175,7 +175,7 @@ private class DrawBackdropElement(
             node.backdropScale != backdropScale
         val exportChanged = node.exportedBackdrop != exportedBackdrop
         val enabledChanged = node.drawEnabled != drawEnabled
-        node.backdrop = backdrop
+        node.updateBackdrop(backdrop)
         node.shapeProvider = shapeProvider
         node.effects = effects
         node.layerBlock = layerBlock
@@ -272,7 +272,19 @@ private class DrawBackdropNode(
     private val layoutLayerBlock: GraphicsLayerScope.() -> Unit = {
         clip = true
         shape = shapeProvider.shape
-        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto
+    }
+
+    private var registeredBackdrop: Backdrop? = null
+
+    fun updateBackdrop(next: Backdrop) {
+        if (backdrop === next) return
+        if (isAttached) {
+            registeredBackdrop?.onDetachReader()
+            registeredBackdrop = next
+            next.onAttachReader()
+        }
+        backdrop = next
     }
 
     private var layoutCoordinates: LayoutCoordinates? by mutableStateOf(null, neverEqualPolicy())
@@ -439,13 +451,14 @@ private class DrawBackdropNode(
 
     private fun updateEffects() {
         if (!isRenderEffectSupported()) return
-        if (effectScope.size.width <= 0f || effectScope.size.height <= 0f) return
+        if (!hasValidBackdropSize(effectScope.size)) return
 
-        val result = runCatching { effectScope.apply(effects) }
-        if (result.isSuccess) {
+        val result = runCatching {
+            effectScope.apply(effects)
             graphicsLayer?.renderEffect = effectScope.renderEffect
             padding = effectScope.padding
-        } else {
+        }
+        if (result.isFailure) {
             result.exceptionOrNull()?.let { BackdropSafeMode.recordRenderFailure("backdropEffects", it) }
             graphicsLayer?.renderEffect = null
             padding = 0f
@@ -455,11 +468,15 @@ private class DrawBackdropNode(
     override fun onAttach() {
         val graphicsContext = requireGraphicsContext()
         graphicsLayer = graphicsContext.createGraphicsLayer()
+        registeredBackdrop = backdrop
+        backdrop.onAttachReader()
 
         observeEffects()
     }
 
     override fun onDetach() {
+        registeredBackdrop?.onDetachReader()
+        registeredBackdrop = null
         val graphicsContext = requireGraphicsContext()
         graphicsLayer?.let { layer ->
             graphicsContext.releaseGraphicsLayer(layer)
