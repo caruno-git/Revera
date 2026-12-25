@@ -406,6 +406,8 @@ class DesktopAuthSessionManager internal constructor(
         handoffJob?.cancel()
         handoffJob = sessionScope.launch {
             sessionLock.withLock { handoffInteractiveSpotifyToHeadlessLocked(expectedSession, browserInfo) }
+            // Login is already saved; quietly retry once instead of surfacing an error to the user.
+            if (_state.value is DesktopAuthState.Error && activeSpotify == null) sessionScope.launch { signInSpotify(interactive = false) }
         }
     }
 

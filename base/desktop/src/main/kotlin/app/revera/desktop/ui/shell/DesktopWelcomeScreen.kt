@@ -137,6 +137,7 @@ fun DesktopWelcomeScreen(
             } catch (e: Exception) {
                 services.logger.warn("DesktopWelcome", "Failed to save onboarding state: ${e.message}", e)
             }
+            raiseReveraWindow()
             onComplete()
         }
     }
@@ -292,14 +293,6 @@ fun DesktopWelcomeScreen(
                             busy = waitingForWindow && authState.isSpotifyFlow(),
                             onClick = startSpotifySignIn,
                         )
-                        Text(
-                            text = strings.t("welcome.spotify_hint"),
-                            color = palette.textSecondary,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(Modifier.height(4.dp))
                         WelcomeBigButton(
                             label = strings.t("welcome.ytm_btn"),
                             icon = DesktopReveraIcons.Radio,
@@ -438,6 +431,16 @@ private fun WelcomeTextLink(label: String, onClick: () -> Unit, modifier: Modifi
             .reveraPressable(pressedScale = 0.97f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 4.dp),
     )
+}
+
+private fun raiseReveraWindow() {
+    java.awt.Window.getWindows().filter { it.isShowing }.forEach { window ->
+        (window as? java.awt.Frame)?.let { frame -> if (frame.state == java.awt.Frame.ICONIFIED) frame.state = java.awt.Frame.NORMAL }
+        window.isAlwaysOnTop = true
+        window.toFront()
+        window.isAlwaysOnTop = false
+        window.requestFocus()
+    }
 }
 
 private fun resolveDesktopHostName(): String = try {

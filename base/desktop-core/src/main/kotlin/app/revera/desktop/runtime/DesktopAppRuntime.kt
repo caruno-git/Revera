@@ -6,6 +6,7 @@ import app.revera.desktop.audio.AutoEqCatalogLoader
 import app.revera.desktop.audio.DesktopAudioEngineImpl
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAppServices
+import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.downloads.DesktopDownloadManagerImpl
 import app.revera.desktop.extensions.DesktopExtensionHostImpl
@@ -23,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -67,14 +69,14 @@ class DesktopAppRuntime private constructor(
                             services.library.refreshLibrary(force = false)
                         }
                         DesktopAccountMode.SPOTIFY -> {
-                            services.auth.signInSpotify(interactive = false)
+                            signInWithOneRetry { services.auth.signInSpotify(interactive = false) }
                             if (services.auth.spotifyApi.value == null) {
                                 services.library.refreshHome(force = false)
                                 services.library.refreshLibrary(force = false)
                             }
                         }
                         DesktopAccountMode.YTMUSIC -> {
-                            services.auth.signInYouTubeMusic(interactive = false)
+                            signInWithOneRetry { services.auth.signInYouTubeMusic(interactive = false) }
                             if (services.auth.ytmAccount.value == null) {
                                 services.library.refreshHome(force = false)
                                 services.library.refreshLibrary(force = false)
@@ -88,6 +90,14 @@ class DesktopAppRuntime private constructor(
                 services.logger.warn(TAG, "Background cold-start step failed: ${e.message}", e)
             }
         }
+    }
+
+    /** Transient browser/profile hiccups on cold start get one silent retry before the user sees anything. */
+    private suspend fun signInWithOneRetry(attempt: suspend () -> DesktopAuthState): DesktopAuthState {
+        val first = attempt()
+        if (first !is DesktopAuthState.Error) return first
+        delay(COLD_START_RETRY_DELAY_MS)
+        return attempt()
     }
 
     fun setWindowVisible(visible: Boolean) {
@@ -185,6 +195,7 @@ class DesktopAppRuntime private constructor(
     companion object {
         private const val TAG = "DesktopAppRuntime"
         private const val SESSION_READY_WAIT_MS = 10_000L
+        private const val COLD_START_RETRY_DELAY_MS = 1_500L
 
         fun create(pathsOverride: DesktopPaths? = null): DesktopAppRuntime {
             val platform = DesktopPlatformPaths.detectPlatform()
