@@ -25,6 +25,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,19 +53,22 @@ import kotlin.math.abs
 @Composable
 internal fun LyricsSyncedList(
     lyrics: DesktopLyrics,
-    positionMs: Long,
+    positionMs: Long = 0L,
     wordSyncEnabled: Boolean,
     showTranslation: Boolean,
     showRomanization: Boolean,
     largeTypography: Boolean,
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    positionMsProvider: () -> Long = { positionMs },
 ) {
     val palette = LocalReveraPalette.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    val activeLineIndex = remember(lyrics, positionMs) {
-        if (lyrics.synced) findActiveLyricLineIndex(lyrics.lines, positionMs) else -1
+    val activeLineIndex by remember(lyrics, positionMsProvider) {
+        derivedStateOf {
+            if (lyrics.synced) findActiveLyricLineIndex(lyrics.lines, positionMsProvider()) else -1
+        }
     }
 
     var userScrolledAway by remember(lyrics.trackKey) { mutableStateOf(false) }
@@ -107,13 +111,15 @@ internal fun LyricsSyncedList(
             items(
                 count = lyrics.lines.size,
                 key = { idx -> "${lyrics.trackKey}:$idx:${lyrics.lines[idx].startMs}" },
+                contentType = { "lyric-line" },
             ) { idx ->
                 val line = lyrics.lines[idx]
                 val isActive = lyrics.synced && idx == activeLineIndex
                 val distance = if (lyrics.synced && activeLineIndex >= 0) abs(idx - activeLineIndex) else 0
                 DesktopSweptLyricRow(
                     line = line,
-                    positionMs = positionMs,
+                    positionMs = 0L,
+                    positionMsProvider = positionMsProvider,
                     distance = distance,
                     synced = lyrics.synced,
                     wordSynced = lyrics.wordSynced && wordSyncEnabled,

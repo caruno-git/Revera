@@ -48,6 +48,19 @@ compose.desktop {
         jvmArgs(
             "-Dfile.encoding=UTF-8",
             "-Dsun.java2d.uiScale.enabled=true",
+            "-Xms48m",
+            "-Xmx256m",
+            "-XX:SoftMaxHeapSize=160m",
+            "-XX:+UseG1GC",
+            "-XX:MaxGCPauseMillis=25",
+            "-XX:G1PeriodicGCInterval=30000",
+            "-XX:+G1PeriodicGCInvokesConcurrent",
+            "-XX:MinHeapFreeRatio=10",
+            "-XX:MaxHeapFreeRatio=25",
+            "-XX:-ShrinkHeapInSteps",
+            "-XX:+UseStringDeduplication",
+            "-XX:MaxMetaspaceSize=160m",
+            "-Xss512k",
         )
         nativeDistributions {
             targetFormats(

@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -49,7 +50,16 @@ import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+@Immutable
+private data class ContextPlaybackSlice(
+    val currentTrack: DesktopAudioTrack?,
+    val isPlaying: Boolean,
+    val shuffle: Boolean,
+)
 
 @Composable
 fun DesktopContextDetailPage(
@@ -64,7 +74,14 @@ fun DesktopContextDetailPage(
     val settings by services.settings.settings.collectAsState()
     val authState by services.auth.state.collectAsState()
     val playlists by services.library.playlists.collectAsState()
-    val playback by services.playback.playback.collectAsState()
+    val playbackFlow = remember(services.playback) {
+        services.playback.playback
+            .map { ContextPlaybackSlice(it.currentTrack, it.isPlaying, it.shuffle) }
+            .distinctUntilChanged()
+    }
+    val playback by playbackFlow.collectAsState(
+        initial = services.playback.playback.value.let { ContextPlaybackSlice(it.currentTrack, it.isPlaying, it.shuffle) },
+    )
     val likedTracks by services.library.likedTracks.collectAsState()
     val downloadItems by services.downloads.items.collectAsState()
     val extensions by services.extensions.extensions.collectAsState()
@@ -307,6 +324,7 @@ fun DesktopContextDetailPage(
                             itemsIndexed(
                                 items = displayedTracks,
                                 key = { idx, tr -> "ctx-tr:${tr.uri}:$idx" },
+                                contentType = { _, _ -> "ctx-track-row" },
                             ) { idx, track ->
                                 ContextDetailTrackItem(
                                     index = idx + 1,

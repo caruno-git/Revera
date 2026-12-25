@@ -61,6 +61,8 @@ private val GlassShadowAmbient = Color.Black.copy(alpha = 0.42f)
 private val GlassShadowSpot = Color.Black.copy(alpha = 0.54f)
 private val TabTrackTint = Color.White.copy(alpha = 0.08f)
 private val TabActiveTint = Color.White.copy(alpha = 0.16f)
+private val TabChipHoverTint = Color.White.copy(alpha = 0.08f)
+private val DefaultLiquidGlassShape = RoundedCornerShape(24.dp)
 private val TabPillShape = RoundedCornerShape(999.dp)
 
 private val GlassPressSpec = tween<Float>(durationMillis = 120)
@@ -72,7 +74,7 @@ private val TabSlideSpringSpec = spring<Dp>(
 
 @Composable
 fun Modifier.reveraLiquidGlass(
-    shape: Shape = RoundedCornerShape(24.dp),
+    shape: Shape = DefaultLiquidGlassShape,
     tint: Color? = null,
     elevated: Boolean = false,
     hovered: Boolean = false,
@@ -286,7 +288,7 @@ private fun GlassTabChip(
 
         !isSelected && hovered -> Modifier
             .clip(TabPillShape)
-            .background(Color.White.copy(alpha = 0.08f), TabPillShape)
+            .background(TabChipHoverTint, TabPillShape)
 
         else -> Modifier.clip(TabPillShape)
     }

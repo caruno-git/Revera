@@ -5,12 +5,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -18,7 +14,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.PaintingStyle
@@ -33,24 +28,19 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.skiaPaint
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.Measurable
-import androidx.compose.ui.layout.MeasureResult
-import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
-import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidateDraw
-import androidx.compose.ui.node.invalidatePlacement
 import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
@@ -80,22 +70,54 @@ class DesktopLayerBackdrop internal constructor() {
     }
 
     private val sources = ArrayList<Source>(2)
+    private val glassNodes = ArrayList<DesktopBackdropGlassNode>(4)
     private val moveVersion = mutableIntStateOf(0)
     internal var clearColor: Color = Color.Black
+    internal var contentGeneration: Int = 0
+        private set
+    internal var sourceRecordCount: Int = 0
+    internal var glassBackdropRecordCount: Int = 0
+    internal var glassDrawCount: Int = 0
 
-    internal val moves: Int
-        get() = moveVersion.intValue
+    internal val moves: Int get() = moveVersion.intValue
+    internal val activeSourceLayerCount: Int
+        get() = sources.count { val layer = it.layer; layer != null && !layer.isReleased }
+    internal val activeGlassLayerCount: Int
+        get() = glassNodes.sumOf { it.activeLayerCount() }
 
     internal fun addSource(source: Source) {
-        if (sources.none { it === source }) {
-            sources.add(source)
-        }
+        if (sources.none { it === source }) sources.add(source)
+        contentGeneration += 1
         signalChange()
     }
 
     internal fun removeSource(source: Source) {
         sources.removeAll { it === source }
+        contentGeneration += 1
         signalChange()
+    }
+
+    internal fun registerGlassNode(node: DesktopBackdropGlassNode) {
+        if (glassNodes.none { it === node }) glassNodes.add(node)
+    }
+
+    internal fun unregisterGlassNode(node: DesktopBackdropGlassNode) {
+        glassNodes.removeAll { it === node }
+    }
+
+    internal fun onSourceRecorded() {
+        contentGeneration += 1
+        sourceRecordCount += 1
+    }
+
+    internal fun sourceCount(): Int = sources.size
+
+    internal fun sourceOffsetAt(index: Int, target: LayoutCoordinates): Offset {
+        val source = sources.getOrNull(index) ?: return Offset.Unspecified
+        val srcCoords = source.coordinates ?: return Offset.Unspecified
+        val layer = source.layer ?: return Offset.Unspecified
+        if (!srcCoords.isAttached || layer.isReleased || layer.size.width <= 0) return Offset.Unspecified
+        return resolveOffset(srcCoords, target)
     }
 
     internal fun signalChange() {
@@ -127,11 +149,7 @@ class DesktopLayerBackdrop internal constructor() {
             val srcCoords = source.coordinates ?: continue
             val layer = source.layer ?: continue
             if (!srcCoords.isAttached || layer.isReleased || layer.size.width <= 0) continue
-            val offset = try {
-                srcCoords.localPositionOf(target)
-            } catch (_: Exception) {
-                target.positionInWindow() - srcCoords.positionInWindow()
-            }
+            val offset = resolveOffset(srcCoords, target)
             with(scope) {
                 withTransform({ translate(-offset.x, -offset.y) }) {
                     drawLayer(layer)
@@ -139,12 +157,20 @@ class DesktopLayerBackdrop internal constructor() {
             }
         }
     }
+
+    private fun resolveOffset(srcCoords: LayoutCoordinates, target: LayoutCoordinates): Offset = try {
+        srcCoords.localPositionOf(target)
+    } catch (_: Exception) {
+        target.positionInWindow() - srcCoords.positionInWindow()
+    }
 }
 
 fun Modifier.desktopBackdropSource(
     backdrop: DesktopLayerBackdrop,
     clearColor: Color = Color.Black,
-): Modifier = this then DesktopBackdropSourceElement(backdrop, clearColor)
+): Modifier = this
+    .graphicsLayer()
+    .then(DesktopBackdropSourceElement(backdrop, clearColor))
 
 private class DesktopBackdropSourceElement(
     val backdrop: DesktopLayerBackdrop,
@@ -153,23 +179,16 @@ private class DesktopBackdropSourceElement(
     override fun create(): DesktopBackdropSourceNode = DesktopBackdropSourceNode(backdrop, clearColor)
 
     override fun update(node: DesktopBackdropSourceNode) {
-        if (node.backdrop !== backdrop) {
-            node.swapBackdrop(backdrop)
-        }
+        if (node.backdrop !== backdrop) node.swapBackdrop(backdrop)
         node.clearColor = clearColor
         backdrop.clearColor = clearColor
         node.invalidateDraw()
     }
 
-    override fun InspectorInfo.inspectableProperties() {
-        name = "desktopBackdropSource"
-    }
+    override fun InspectorInfo.inspectableProperties() { name = "desktopBackdropSource" }
 
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is DesktopBackdropSourceElement) return false
-        return backdrop === other.backdrop && clearColor == other.clearColor
-    }
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is DesktopBackdropSourceElement && backdrop === other.backdrop && clearColor == other.clearColor)
 
     override fun hashCode(): Int = 31 * backdrop.hashCode() + clearColor.hashCode()
 }
@@ -180,6 +199,8 @@ private class DesktopBackdropSourceNode(
 ) : DrawModifierNode, GlobalPositionAwareModifierNode, Modifier.Node() {
     private val source = DesktopLayerBackdrop.Source()
     private val pendingNotify = AtomicBoolean(false)
+    private var lastPosInWindow = Offset.Unspecified
+    private var lastSize = IntSize.Zero
 
     override fun onAttach() {
         backdrop.clearColor = clearColor
@@ -195,27 +216,29 @@ private class DesktopBackdropSourceNode(
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
-        if (coordinates.isAttached) {
-            source.coordinates = coordinates
+        if (!coordinates.isAttached) return
+        val pos = coordinates.positionInWindow()
+        val sz = coordinates.size
+        val changed = source.coordinates !== coordinates || pos != lastPosInWindow || sz != lastSize
+        source.coordinates = coordinates
+        if (changed) {
+            lastPosInWindow = pos
+            lastSize = sz
             backdrop.signalChange()
         }
     }
 
     override fun ContentDrawScope.draw() {
-        if (size.width < 1f || size.height < 1f) {
-            drawContent()
-            return
-        }
         val layer = source.layer
-        if (layer == null || layer.isReleased) {
+        if (size.width < 1f || size.height < 1f || layer == null || layer.isReleased) {
             drawContent()
             return
         }
         val recorded = runCatching {
-            val density = requireDensity()
+            val drawDensity = requireDensity()
             layer.record(size.toIntSize()) {
                 val prevDensity = drawContext.density
-                drawContext.density = density
+                drawContext.density = drawDensity
                 try {
                     drawRect(color = clearColor)
                     this@draw.drawContent()
@@ -225,9 +248,8 @@ private class DesktopBackdropSourceNode(
             }
             drawLayer(layer)
         }.isSuccess
-        if (!recorded) {
-            drawContent()
-        } else {
+        if (!recorded) drawContent() else {
+            backdrop.onSourceRecorded()
             scheduleGlassRefresh()
         }
     }
@@ -237,9 +259,7 @@ private class DesktopBackdropSourceNode(
         coroutineScope.launch {
             try {
                 withFrameNanos { }
-                if (isAttached) {
-                    backdrop.signalChange()
-                }
+                if (isAttached) backdrop.signalChange()
             } finally {
                 pendingNotify.set(false)
             }
@@ -249,6 +269,8 @@ private class DesktopBackdropSourceNode(
     override fun onDetach() {
         backdrop.removeSource(source)
         source.coordinates = null
+        lastPosInWindow = Offset.Unspecified
+        lastSize = IntSize.Zero
         source.layer?.let { layer ->
             requireGraphicsContext().releaseGraphicsLayer(layer)
             source.layer = null
@@ -264,15 +286,15 @@ internal fun Modifier.desktopBackdropGlass(
     refraction: Boolean,
     rim: Boolean,
     pressScale: Float = 1f,
-): Modifier = this then DesktopBackdropGlassElement(
-    backdrop = backdrop,
-    shape = shape,
-    tint = tint,
-    adaptiveTint = adaptiveTint,
-    refraction = refraction,
-    rim = rim,
-    pressScale = pressScale,
-)
+): Modifier = this
+    .graphicsLayer {
+        clip = true
+        this.shape = shape
+        compositingStrategy = CompositingStrategy.Offscreen
+        scaleX = pressScale
+        scaleY = pressScale
+    }
+    .then(DesktopBackdropGlassElement(backdrop, shape, tint, adaptiveTint, refraction, rim))
 
 private class DesktopBackdropGlassElement(
     val backdrop: DesktopLayerBackdrop,
@@ -281,34 +303,19 @@ private class DesktopBackdropGlassElement(
     val adaptiveTint: Boolean,
     val refraction: Boolean,
     val rim: Boolean,
-    val pressScale: Float,
 ) : ModifierNodeElement<DesktopBackdropGlassNode>() {
-    override fun create(): DesktopBackdropGlassNode = DesktopBackdropGlassNode(
-        backdrop = backdrop,
-        shape = shape,
-        tint = tint,
-        adaptiveTint = adaptiveTint,
-        refraction = refraction,
-        rim = rim,
-        pressScale = pressScale,
-    )
+    override fun create(): DesktopBackdropGlassNode =
+        DesktopBackdropGlassNode(backdrop, shape, tint, adaptiveTint, refraction, rim)
 
     override fun update(node: DesktopBackdropGlassNode) {
         val invalidateHighlight = node.shape != shape || node.rim != rim
-        val needsPlacement = node.shape != shape || node.pressScale != pressScale
-        node.backdrop = backdrop
+        if (node.backdrop !== backdrop) node.swapBackdrop(backdrop)
         node.shape = shape
         node.tint = tint
         node.adaptiveTint = adaptiveTint
         node.refraction = refraction
         node.rim = rim
-        node.pressScale = pressScale
-        if (invalidateHighlight) {
-            node.resetCaches()
-        }
-        if (needsPlacement) {
-            node.invalidatePlacement()
-        }
+        if (invalidateHighlight) node.resetCaches()
         node.invalidateDraw()
     }
 
@@ -316,17 +323,10 @@ private class DesktopBackdropGlassElement(
         name = "desktopBackdropGlass"
     }
 
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is DesktopBackdropGlassElement) return false
-        return backdrop === other.backdrop &&
-            shape == other.shape &&
-            tint == other.tint &&
-            adaptiveTint == other.adaptiveTint &&
-            refraction == other.refraction &&
-            rim == other.rim &&
-            pressScale == other.pressScale
-    }
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is DesktopBackdropGlassElement &&
+            backdrop === other.backdrop && shape == other.shape && tint == other.tint &&
+            adaptiveTint == other.adaptiveTint && refraction == other.refraction && rim == other.rim)
 
     override fun hashCode(): Int {
         var result = backdrop.hashCode()
@@ -334,26 +334,27 @@ private class DesktopBackdropGlassElement(
         result = 31 * result + tint.hashCode()
         result = 31 * result + adaptiveTint.hashCode()
         result = 31 * result + refraction.hashCode()
-        result = 31 * result + rim.hashCode()
-        result = 31 * result + pressScale.hashCode()
-        return result
+        return 31 * result + rim.hashCode()
     }
 }
 
-private class DesktopBackdropGlassNode(
-    var backdrop: DesktopLayerBackdrop,
-    var shape: Shape,
-    var tint: Color,
-    var adaptiveTint: Boolean,
-    var refraction: Boolean,
-    var rim: Boolean,
-    var pressScale: Float,
-) : LayoutModifierNode, DrawModifierNode, GlobalPositionAwareModifierNode, Modifier.Node() {
+private data class BackdropRecordStamp(
+    val backdrop: DesktopLayerBackdrop, val contentGen: Int, val primaryOffset: Offset,
+    val scaledW: Int, val scaledH: Int, val clearColor: Color, val effect: RenderEffect?,
+    val density: Float, val fontScale: Float,
+)
+
+internal class DesktopBackdropGlassNode(
+    var backdrop: DesktopLayerBackdrop, var shape: Shape, var tint: Color,
+    var adaptiveTint: Boolean, var refraction: Boolean, var rim: Boolean,
+) : DrawModifierNode, GlobalPositionAwareModifierNode, Modifier.Node() {
     private var backdropLayer: GraphicsLayer? = null
     private var highlightLayer: GraphicsLayer? = null
     private val highlightPaint = Paint().apply { style = PaintingStyle.Stroke }
     private var clipPath = Path()
-    private var coordinates: LayoutCoordinates? by mutableStateOf(null, neverEqualPolicy())
+    private var coordinates: LayoutCoordinates? = null
+    private var lastCoordsPosInWindow = Offset.Unspecified
+    private var lastCoordsSize = IntSize.Zero
 
     private var lastHighlightOutline: Outline? = null
     private var lastHighlightSize = Size.Unspecified
@@ -366,13 +367,16 @@ private class DesktopBackdropGlassNode(
     private var lastEffectShape: Shape? = null
     private var lastEffectDir: LayoutDirection? = null
     private var cachedComposeEffect: RenderEffect? = null
+    private var lastRecordStamp: BackdropRecordStamp? = null
 
-    private val layerBlock: GraphicsLayerScope.() -> Unit = {
-        clip = true
-        this.shape = this@DesktopBackdropGlassNode.shape
-        compositingStrategy = CompositingStrategy.Offscreen
-        scaleX = pressScale
-        scaleY = pressScale
+    fun activeLayerCount(): Int =
+        (if (backdropLayer?.isReleased == false) 1 else 0) + (if (highlightLayer?.isReleased == false) 1 else 0)
+
+    fun swapBackdrop(next: DesktopLayerBackdrop) {
+        if (isAttached) backdrop.unregisterGlassNode(this)
+        backdrop = next
+        if (isAttached) backdrop.registerGlassNode(this)
+        lastRecordStamp = null
     }
 
     fun resetCaches() {
@@ -380,12 +384,14 @@ private class DesktopBackdropGlassNode(
         lastHighlightSize = Size.Unspecified
         lastEffectSize = Size.Unspecified
         cachedComposeEffect = null
+        lastRecordStamp = null
     }
 
     override fun onAttach() {
         val ctx = requireGraphicsContext()
         backdropLayer = ctx.createGraphicsLayer()
         highlightLayer = ctx.createGraphicsLayer()
+        backdrop.registerGlassNode(this)
     }
 
     override fun onDetach() {
@@ -394,24 +400,28 @@ private class DesktopBackdropGlassNode(
         highlightLayer?.let { ctx.releaseGraphicsLayer(it) }
         backdropLayer = null
         highlightLayer = null
+        backdrop.unregisterGlassNode(this)
         coordinates = null
+        lastCoordsPosInWindow = Offset.Unspecified
+        lastCoordsSize = IntSize.Zero
         resetCaches()
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
-        if (coordinates.isAttached) {
-            this.coordinates = coordinates
-        }
-    }
-
-    override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
-        val placeable = measurable.measure(constraints)
-        return layout(placeable.width, placeable.height) {
-            placeable.placeWithLayer(IntOffset.Zero, layerBlock = layerBlock)
+        if (!coordinates.isAttached) return
+        val pos = coordinates.positionInWindow()
+        val sz = coordinates.size
+        val changed = this.coordinates !== coordinates || pos != lastCoordsPosInWindow || sz != lastCoordsSize
+        this.coordinates = coordinates
+        if (changed) {
+            lastCoordsPosInWindow = pos
+            lastCoordsSize = sz
+            invalidateDraw()
         }
     }
 
     override fun ContentDrawScope.draw() {
+        backdrop.glassDrawCount += 1
         val layer = backdropLayer
         val coords = coordinates
         val moveTick = backdrop.moves
@@ -428,12 +438,8 @@ private class DesktopBackdropGlassNode(
             val depth = ((minDp - THIN_SURFACE_DP) / (LARGE_SURFACE_DP - THIN_SURFACE_DP)).coerceIn(0f, 1f)
             val blurSigma = lerpGlassFloat(6f, 14f, depth) * density * scaleFactor
 
-            if (
-                lastEffectSize != scaledSize ||
-                lastEffectDensity != density ||
-                lastEffectRefraction != refraction ||
-                lastEffectShape != shape ||
-                lastEffectDir != layoutDirection
+            if (lastEffectSize != scaledSize || lastEffectDensity != density ||
+                lastEffectRefraction != refraction || lastEffectShape != shape || lastEffectDir != layoutDirection
             ) {
                 lastEffectSize = scaledSize
                 lastEffectDensity = density
@@ -441,36 +447,44 @@ private class DesktopBackdropGlassNode(
                 lastEffectShape = shape
                 lastEffectDir = layoutDirection
                 cachedComposeEffect = DesktopLiquidGlassShaders.buildGlassImageFilter(
-                    scope = this,
-                    shape = shape,
-                    scaledSize = scaledSize,
-                    blurSigma = blurSigma,
-                    depth = depth,
-                    minDp = minDp,
-                    scaleFactor = scaleFactor,
-                    refraction = refraction,
+                    this, shape, scaledSize, blurSigma, depth, minDp, scaleFactor, refraction,
                 )?.asComposeRenderEffect()
             }
             layer.renderEffect = cachedComposeEffect
             layer.topLeft = IntOffset.Zero
 
-            val drawn = runCatching {
-                val drawDensity = requireDensity()
-                layer.record(IntSize(scaledW, scaledH)) {
-                    val prevDensity = drawContext.density
-                    drawContext.density = drawDensity
-                    try {
-                        drawRect(color = backdrop.clearColor)
-                        scale(scaleX = scaleFactor, scaleY = scaleFactor, pivot = Offset.Zero) {
-                            backdrop.drawInto(this, coords)
+            val drawDensity = requireDensity()
+            val clearCol = backdrop.clearColor
+            val targetStamp = if (backdrop.sourceCount() == 1) {
+                BackdropRecordStamp(
+                    backdrop, backdrop.contentGeneration, backdrop.sourceOffsetAt(0, coords),
+                    scaledW, scaledH, clearCol, cachedComposeEffect, drawDensity.density, drawDensity.fontScale,
+                )
+            } else null
+            var recordReady = targetStamp != null && lastRecordStamp == targetStamp
+            if (!recordReady) {
+                recordReady = runCatching {
+                    layer.record(IntSize(scaledW, scaledH)) {
+                        val prevDensity = drawContext.density
+                        drawContext.density = drawDensity
+                        try {
+                            drawRect(color = clearCol)
+                            scale(scaleFactor, scaleFactor, Offset.Zero) { backdrop.drawInto(this, coords) }
+                        } finally {
+                            drawContext.density = prevDensity
                         }
-                    } finally {
-                        drawContext.density = prevDensity
                     }
+                }.isSuccess
+                if (recordReady) {
+                    backdrop.glassBackdropRecordCount += 1
+                    lastRecordStamp = targetStamp
+                } else {
+                    lastRecordStamp = null
                 }
-                scale(scaleX = 1f / scaleFactor, scaleY = 1f / scaleFactor, pivot = Offset.Zero) {
-                    drawLayer(layer)
-                }
+            }
+
+            val drawn = recordReady && runCatching {
+                scale(1f / scaleFactor, 1f / scaleFactor, Offset.Zero) { drawLayer(layer) }
             }.isSuccess
 
             if (!drawn) {
@@ -480,14 +494,12 @@ private class DesktopBackdropGlassNode(
                 drawRect(color = tint.copy(alpha = resolvedAlpha), size = size)
             }
         } else {
+            lastRecordStamp = null
             drawRect(color = tint.copy(alpha = (tint.alpha + 0.22f).coerceAtMost(0.94f)), size = size)
         }
 
         drawContent()
-
-        if (rim) {
-            drawSpecularHighlight()
-        }
+        if (rim) drawSpecularHighlight()
     }
 
     private fun DrawScope.drawSpecularHighlight() {

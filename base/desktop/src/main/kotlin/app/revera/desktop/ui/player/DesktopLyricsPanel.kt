@@ -52,8 +52,11 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.LocalDesktopWindowVisible
 import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @Composable
@@ -65,8 +68,10 @@ fun DesktopLyricsPanel(
 ) {
     val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
-    val playbackState by services.playback.playback.collectAsState()
-    val trackTitle = playbackState.currentTrack?.title
+    val trackTitleFlow = remember(services.playback) {
+        services.playback.playback.map { it.currentTrack?.title }.distinctUntilChanged()
+    }
+    val trackTitle by trackTitleFlow.collectAsState(initial = services.playback.playback.value.currentTrack?.title)
 
     Column(
         modifier = modifier
@@ -131,6 +136,7 @@ fun DesktopLyricsContent(
     }
 
     // Interpolate playback position smoothly between engine ticks for the karaoke wavefront.
+    val windowVisible = LocalDesktopWindowVisible.current
     var displayPositionMs by remember { mutableLongStateOf(playbackState.positionMs) }
     val speedFactor = playbackState.stats.speedFactor.takeIf { it > 0.05f } ?: 1.0f
     val tickMs = if (palette.liteGpuMode || settings.liteGpuMode) 60L else 16L
@@ -141,9 +147,10 @@ fun DesktopLyricsContent(
         playbackState.isBuffering,
         speedFactor,
         tickMs,
+        windowVisible,
     ) {
         displayPositionMs = playbackState.positionMs
-        if (!playbackState.isPlaying || playbackState.isBuffering) return@LaunchedEffect
+        if (!windowVisible || !playbackState.isPlaying || playbackState.isBuffering) return@LaunchedEffect
         val anchorWallMs = System.nanoTime() / 1_000_000L
         val anchorPosMs = playbackState.positionMs
         val maxDurationMs = playbackState.durationMs.takeIf { it > 0L }
@@ -259,7 +266,6 @@ fun DesktopLyricsContent(
             is DesktopLyricsState.Loaded -> {
                 LyricsSyncedList(
                     lyrics = st.lyrics,
-                    positionMs = displayPositionMs,
                     wordSyncEnabled = settings.wordSyncedLyrics,
                     showTranslation = settings.showLyricsTranslation,
                     showRomanization = settings.showLyricsRomanization,
@@ -270,6 +276,7 @@ fun DesktopLyricsContent(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
+                    positionMsProvider = { displayPositionMs },
                 )
             }
         }

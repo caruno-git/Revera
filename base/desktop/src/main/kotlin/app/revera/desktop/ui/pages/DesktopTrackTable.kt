@@ -27,6 +27,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -46,11 +47,38 @@ import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopDownloadItem
+import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.Locale
+
+private val SortHeaderClipShape = RoundedCornerShape(4.dp)
+
+@Immutable
+private data class TrackTablePlaybackSlice(
+    val currentUri: String?,
+    val currentId: String?,
+    val isPlaying: Boolean,
+) {
+    fun matches(track: DesktopAudioTrack): Boolean {
+        val activeUri = currentUri
+        if (activeUri != null && activeUri == track.uri) return true
+        val activeId = currentId
+        return !activeId.isNullOrBlank() && activeId == track.id
+    }
+
+    companion object {
+        fun from(state: DesktopPlaybackState): TrackTablePlaybackSlice = TrackTablePlaybackSlice(
+            currentUri = state.currentTrack?.uri,
+            currentId = state.currentTrack?.id,
+            isPlaying = state.isPlaying,
+        )
+    }
+}
 
 enum class DesktopTrackSortColumn {
     INDEX,
@@ -133,7 +161,11 @@ fun DesktopTrackTable(
     onOpenArtist: ((DesktopAudioTrack) -> Unit)? = null,
 ) {
     val palette = LocalReveraPalette.current
-    val playback by services.playback.playback.collectAsState()
+    val playbackSlice by remember(services.playback) {
+        services.playback.playback
+            .map(TrackTablePlaybackSlice::from)
+            .distinctUntilChanged()
+    }.collectAsState(initial = TrackTablePlaybackSlice.from(services.playback.playback.value))
     val likedTracks by services.library.likedTracks.collectAsState()
     val downloadItems by services.downloads.items.collectAsState()
     val extensions by services.extensions.extensions.collectAsState()
@@ -160,13 +192,18 @@ fun DesktopTrackTable(
         }
     }
     val listState = rememberLazyListState()
+    val onSortColumn = remember(sortable) {
+        { col: DesktopTrackSortColumn ->
+            if (sortable) sortState = sortState.toggle(col)
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         DesktopTrackTableHeader(
             showAlbum = effectiveShowAlbum,
             showSource = effectiveShowSource,
             sortState = if (sortable) sortState else null,
-            onSortColumn = { col -> if (sortable) sortState = sortState.toggle(col) },
+            onSortColumn = onSortColumn,
         )
         HorizontalDivider(color = palette.separator, thickness = 1.dp)
 
@@ -178,10 +215,9 @@ fun DesktopTrackTable(
                 itemsIndexed(
                     items = sortedTracks,
                     key = { idx, track -> "${track.uri}#${track.id}#$idx" },
+                    contentType = { _, _ -> "track-row" },
                 ) { idx, track ->
-                    val isCurrent = playback.currentTrack?.let {
-                        it.uri == track.uri || (it.id.isNotBlank() && it.id == track.id)
-                    } == true
+                    val isCurrent = playbackSlice.matches(track)
                     val isLiked = likedOverrides[track.uri] ?: (track.uri in likedBase)
                     val dlItem = downloadsByKey[track.id] ?: downloadsByKey[track.uri]
 
@@ -191,7 +227,7 @@ fun DesktopTrackTable(
                         services = services,
                         navigator = navigator,
                         isCurrentTrack = isCurrent,
-                        isPlaying = isCurrent && playback.isPlaying,
+                        isPlaying = isCurrent && playbackSlice.isPlaying,
                         isLiked = isLiked,
                         downloadItem = dlItem,
                         audioSources = audioSources,
@@ -304,7 +340,7 @@ private fun DurationSortHeaderCell(
     val active = sortState?.column == DesktopTrackSortColumn.DURATION
     val clickableModifier = if (onSort != null && sortState != null) {
         Modifier
-            .clip(RoundedCornerShape(4.dp))
+            .clip(SortHeaderClipShape)
             .clickable { onSort(DesktopTrackSortColumn.DURATION) }
             .pointerHoverIcon(PointerIcon.Hand)
     } else {
@@ -348,7 +384,7 @@ private fun SortHeaderCell(
     val active = sortState?.column == column
     val clickableModifier = if (onSort != null && sortState != null) {
         Modifier
-            .clip(RoundedCornerShape(4.dp))
+            .clip(SortHeaderClipShape)
             .clickable { onSort(column) }
             .pointerHoverIcon(PointerIcon.Hand)
     } else {

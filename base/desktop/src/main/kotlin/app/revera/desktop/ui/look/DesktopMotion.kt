@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -55,6 +56,8 @@ import app.revera.desktop.ui.LocalReveraPalette
 
 private const val PAUSED_ARTWORK_SCALE = 0.93f
 private const val ARTWORK_FADE_MS = 280
+
+val LocalDesktopWindowVisible = compositionLocalOf { true }
 
 private val PressSpringSpec = spring<Float>(
     dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -217,16 +220,17 @@ fun ReveraNowPlayingBars(
     modifier: Modifier = Modifier,
 ) {
     val liteGpu = LocalReveraPalette.current.liteGpuMode
+    val windowVisible = LocalDesktopWindowVisible.current
     // Keep the last live heights so pausing eases smoothly back down without holding an infinite loop open.
     val lastLiveHeights = remember { BarRestHeights.copyOf() }
-    val activitySpec: AnimationSpec<Float> = if (liteGpu) snap() else BarsActivitySpec
+    val activitySpec: AnimationSpec<Float> = if (liteGpu || !windowVisible) snap() else BarsActivitySpec
     val activity = animateFloatAsState(
         targetValue = if (playing) 1f else 0f,
         animationSpec = activitySpec,
         label = "reveraNowPlayingActivity",
     )
 
-    val liveBars = if (playing && !liteGpu) {
+    val liveBars = if (playing && !liteGpu && windowVisible) {
         val transition = rememberInfiniteTransition(label = "reveraNowPlayingBars")
         List(3) { index ->
             transition.animateFloat(
@@ -269,7 +273,7 @@ fun ReveraNowPlayingBars(
                     lerpFloat(BarRestHeights[index], live, activeWeight)
                 }
 
-                liteGpu -> if (playing) BarStaticPlayingHeights[index] else BarRestHeights[index]
+                liteGpu || !windowVisible -> if (playing) BarStaticPlayingHeights[index] else BarRestHeights[index]
 
                 else -> lerpFloat(BarRestHeights[index], lastLiveHeights[index], activeWeight)
             }.coerceIn(0.12f, 1f)
@@ -323,7 +327,7 @@ fun ReveraAnimatedArtwork(
         }
     }
 
-    val frame = ArtworkFrame(key = artworkKey, bitmap = bitmap)
+    val frame = remember(artworkKey, bitmap) { ArtworkFrame(key = artworkKey, bitmap = bitmap) }
 
     Box(
         modifier = modifier

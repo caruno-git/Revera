@@ -88,6 +88,8 @@ import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.awt.Cursor
 import kotlin.math.abs
@@ -128,7 +130,9 @@ fun DesktopAppShell(
     val scope = rememberCoroutineScope()
     val baseDensity = LocalDensity.current
     val settings by services.settings.settings.collectAsState()
-    val playback by services.playback.playback.collectAsState()
+    val currentTrack by remember(services.playback) {
+        services.playback.playback.map { it.currentTrack }.distinctUntilChanged()
+    }.collectAsState(initial = services.playback.playback.value.currentTrack)
     val currentRoute by navigator.currentRoute.collectAsState()
     val rightPanel by navigator.rightPanel.collectAsState()
     val immersiveFullscreen by navigator.immersiveFullscreen.collectAsState()
@@ -159,7 +163,6 @@ fun DesktopAppShell(
     LaunchedEffect(settings.sidebarWidthDp) { liveSidebarWidthDp = settings.sidebarWidthDp.coerceIn(180, 380).toFloat() }
     LaunchedEffect(settings.rightPanelWidthDp) { liveRightPanelWidthDp = settings.rightPanelWidthDp.coerceIn(260, 520).toFloat() }
 
-    val currentTrack = playback.currentTrack
     val currentArtwork = rememberDesktopArtwork(currentTrack?.coverUrl, currentTrack?.localPath, services)
     val adaptiveAccent = remember(settings.themeMode, currentTrack?.uri, currentArtwork) {
         if (settings.themeMode == DesktopThemeMode.IMMERSIVE) DesktopArtworkLoader.extractAccentColor(currentTrack?.uri, currentArtwork) else null

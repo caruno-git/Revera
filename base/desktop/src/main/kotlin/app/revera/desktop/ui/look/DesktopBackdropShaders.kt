@@ -17,15 +17,19 @@ import org.jetbrains.skia.RuntimeShaderBuilder
 import org.jetbrains.skia.Shader
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 internal const val DESKTOP_GLASS_SCALE = 0.5f
 internal const val THIN_SURFACE_DP = 56f
 internal const val LARGE_SURFACE_DP = 200f
+internal const val SHADER_CACHE_MAX_ENTRIES = 32
 private const val GLASS_BRIGHTNESS = -0.05f
 private const val GLASS_SATURATION = 1.50f
 private const val HIGHLIGHT_ANGLE_DEG = 45f
 private const val HIGHLIGHT_FALLOFF = 1.15f
+private val HIGHLIGHT_LIGHT_NORMAL_X: Float = cos(HIGHLIGHT_ANGLE_DEG * (PI / 180.0)).toFloat()
+private val HIGHLIGHT_LIGHT_NORMAL_Y: Float = sin(HIGHLIGHT_ANGLE_DEG * (PI / 180.0)).toFloat()
 
 private const val RoundedRectGradSdfSksl = """
 float radiusAt(float2 coord, float4 radii) {
@@ -163,7 +167,99 @@ half4 main(float2 coord) {
     return premul * half(intensity);
 }"""
 
+internal data class DesktopShaderCacheStats(
+    val size: Int,
+    val maxEntries: Int,
+    val hits: Long,
+    val misses: Long,
+    val evictions: Long,
+)
+
+private class BoundedShaderLruCache<K : Any, V : Any>(
+    private val maxEntries: Int,
+) {
+    private val lock = Any()
+    private val entries = LinkedHashMap<K, V>(maxEntries + 1, 0.75f, true)
+    private var hits = 0L
+    private var misses = 0L
+    private var evictions = 0L
+
+    fun getOrPut(key: K, create: () -> V?): V? = synchronized(lock) {
+        val cached = entries[key]
+        if (cached != null) {
+            hits += 1L
+            return cached
+        }
+        misses += 1L
+        val created = create() ?: return null
+        entries[key] = created
+        if (entries.size > maxEntries) {
+            val iterator = entries.entries.iterator()
+            if (iterator.hasNext()) {
+                iterator.next()
+                iterator.remove()
+                evictions += 1L
+            }
+        }
+        created
+    }
+
+    fun stats(): DesktopShaderCacheStats = synchronized(lock) {
+        DesktopShaderCacheStats(
+            size = entries.size,
+            maxEntries = maxEntries,
+            hits = hits,
+            misses = misses,
+            evictions = evictions,
+        )
+    }
+
+    fun clear() = synchronized(lock) {
+        entries.clear()
+        hits = 0L
+        misses = 0L
+        evictions = 0L
+    }
+}
+
+private data class CornerRadiiPx(
+    val tl: Float,
+    val tr: Float,
+    val br: Float,
+    val bl: Float,
+)
+
+private val ZeroCornerRadii = CornerRadiiPx(0f, 0f, 0f, 0f)
+
+private data class GlassFilterCacheKey(
+    val refractionActive: Boolean,
+    val widthQ: Int = 0,
+    val heightQ: Int = 0,
+    val r0Q: Int = 0,
+    val r1Q: Int = 0,
+    val r2Q: Int = 0,
+    val r3Q: Int = 0,
+    val blurSigmaQ: Int = 0,
+    val refractionHeightQ: Int = 0,
+    val refractionAmountQ: Int = 0,
+)
+
+private data class HighlightShaderCacheKey(
+    val widthQ: Int,
+    val heightQ: Int,
+    val r0Q: Int,
+    val r1Q: Int,
+    val r2Q: Int,
+    val r3Q: Int,
+)
+
+private fun quantizeParam(value: Float): Int =
+    if (value.isFinite()) (value * 100f).roundToInt() else 0
+
 internal object DesktopLiquidGlassShaders {
+    private val glassFilterCache = BoundedShaderLruCache<GlassFilterCacheKey, ImageFilter>(SHADER_CACHE_MAX_ENTRIES)
+    private val highlightShaderCache = BoundedShaderLruCache<HighlightShaderCacheKey, Shader>(SHADER_CACHE_MAX_ENTRIES)
+
     val refractionEffect: RuntimeEffect? by lazy {
         runCatching { RuntimeEffect.makeForShader(RefractionWithDispersionSksl) }.getOrNull()
     }
@@ -185,6 +281,15 @@ internal object DesktopLiquidGlassShaders {
 
     fun isHighlightShaderAvailable(): Boolean = highlightEffect != null
 
+    fun glassFilterCacheStats(): DesktopShaderCacheStats = glassFilterCache.stats()
+
+    fun highlightShaderCacheStats(): DesktopShaderCacheStats = highlightShaderCache.stats()
+
+    fun clearCaches() {
+        glassFilterCache.clear()
+        highlightShaderCache.clear()
+    }
+
     fun buildGlassImageFilter(
         scope: DrawScope,
         shape: Shape,
@@ -195,38 +300,57 @@ internal object DesktopLiquidGlassShaders {
         scaleFactor: Float,
         refraction: Boolean,
     ): ImageFilter? {
-        val blurFilter = ImageFilter.makeBlur(blurSigma, blurSigma, FilterTileMode.CLAMP, null, null)
         val effect = if (refraction && shape is CornerBasedShape) refractionEffect else null
         val cornerRadii = if (effect != null) computeCornerRadii(scope, shape, scaledSize, scaleFactor) else null
+        val blurSigmaQ = quantizeParam(blurSigma)
         if (effect == null || cornerRadii == null) {
-            return ImageFilter.makeColorFilter(fallbackColorFilter, blurFilter, null)
+            val fallbackKey = GlassFilterCacheKey(refractionActive = false, blurSigmaQ = blurSigmaQ)
+            return glassFilterCache.getOrPut(fallbackKey) {
+                val blurFilter = ImageFilter.makeBlur(blurSigma, blurSigma, FilterTileMode.CLAMP, null, null)
+                ImageFilter.makeColorFilter(fallbackColorFilter, blurFilter, null)
+            }
         }
         val refractionHeightDp = lerpGlassFloat((minDp * 0.42f).coerceAtMost(20f), 28f, depth)
         val refractionAmountDp = refractionHeightDp * lerpGlassFloat(1.65f, 1.25f, depth)
         val refractionHeightPx = refractionHeightDp * scope.density * scaleFactor
         val refractionAmountPx = refractionAmountDp * scope.density * scaleFactor
-        val halfW = scaledSize.width * 0.5f
-        val halfH = scaledSize.height * 0.5f
-        val area = halfW * halfH
+        val key = GlassFilterCacheKey(
+            refractionActive = true,
+            widthQ = quantizeParam(scaledSize.width),
+            heightQ = quantizeParam(scaledSize.height),
+            r0Q = quantizeParam(cornerRadii.tl),
+            r1Q = quantizeParam(cornerRadii.tr),
+            r2Q = quantizeParam(cornerRadii.br),
+            r3Q = quantizeParam(cornerRadii.bl),
+            blurSigmaQ = blurSigmaQ,
+            refractionHeightQ = quantizeParam(refractionHeightPx),
+            refractionAmountQ = quantizeParam(refractionAmountPx),
+        )
 
-        return runCatching {
-            val builder = RuntimeShaderBuilder(effect).apply {
-                uniform("halfSize", halfW, halfH)
-                uniform("minHalfSize", minOf(halfW, halfH))
-                uniform("coordShift", -halfW, -halfH)
-                uniform("cornerRadii", cornerRadii[0], cornerRadii[1], cornerRadii[2], cornerRadii[3])
-                uniform("refractionHeight", refractionHeightPx)
-                uniform("invRefractionHeight", if (refractionHeightPx > 0f) 1f / refractionHeightPx else 0f)
-                uniform("refractionAmount", -refractionAmountPx)
-                uniform("depthEffect", 1f)
-                uniform("dispersionScale", if (area > 0f) 1f / area else 0f)
-                uniform("hasColorControls", 1f)
-                uniform("colorSaturation", GLASS_SATURATION)
-                uniform("colorBrightness", GLASS_BRIGHTNESS)
+        return glassFilterCache.getOrPut(key) {
+            val blurFilter = ImageFilter.makeBlur(blurSigma, blurSigma, FilterTileMode.CLAMP, null, null)
+            val halfW = scaledSize.width * 0.5f
+            val halfH = scaledSize.height * 0.5f
+            val area = halfW * halfH
+            runCatching {
+                val builder = RuntimeShaderBuilder(effect).apply {
+                    uniform("halfSize", halfW, halfH)
+                    uniform("minHalfSize", minOf(halfW, halfH))
+                    uniform("coordShift", -halfW, -halfH)
+                    uniform("cornerRadii", cornerRadii.tl, cornerRadii.tr, cornerRadii.br, cornerRadii.bl)
+                    uniform("refractionHeight", refractionHeightPx)
+                    uniform("invRefractionHeight", if (refractionHeightPx > 0f) 1f / refractionHeightPx else 0f)
+                    uniform("refractionAmount", -refractionAmountPx)
+                    uniform("depthEffect", 1f)
+                    uniform("dispersionScale", if (area > 0f) 1f / area else 0f)
+                    uniform("hasColorControls", 1f)
+                    uniform("colorSaturation", GLASS_SATURATION)
+                    uniform("colorBrightness", GLASS_BRIGHTNESS)
+                }
+                ImageFilter.makeRuntimeShader(builder, "content", blurFilter)
+            }.getOrElse {
+                ImageFilter.makeColorFilter(fallbackColorFilter, blurFilter, null)
             }
-            ImageFilter.makeRuntimeShader(builder, "content", blurFilter)
-        }.getOrElse {
-            ImageFilter.makeColorFilter(fallbackColorFilter, blurFilter, null)
         }
     }
 
@@ -236,20 +360,29 @@ internal object DesktopLiquidGlassShaders {
         surfaceSize: Size,
     ): Shader? {
         val effect = highlightEffect ?: return null
-        val radii = computeCornerRadii(scope, shape, surfaceSize, 1f) ?: floatArrayOf(0f, 0f, 0f, 0f)
-        val halfW = surfaceSize.width * 0.5f
-        val halfH = surfaceSize.height * 0.5f
-        val rad = HIGHLIGHT_ANGLE_DEG * (PI / 180.0)
-        return runCatching {
-            RuntimeShaderBuilder(effect).apply {
-                uniform("halfSize", halfW, halfH)
-                uniform("minHalfSize", minOf(halfW, halfH))
-                uniform("cornerRadii", radii[0], radii[1], radii[2], radii[3])
-                uniform("color", 1f, 1f, 1f, 0.54f)
-                uniform("lightNormal", cos(rad).toFloat(), sin(rad).toFloat())
-                uniform("falloff", HIGHLIGHT_FALLOFF)
-            }.makeShader()
-        }.getOrNull()
+        val radii = computeCornerRadii(scope, shape, surfaceSize, 1f) ?: ZeroCornerRadii
+        val key = HighlightShaderCacheKey(
+            widthQ = quantizeParam(surfaceSize.width),
+            heightQ = quantizeParam(surfaceSize.height),
+            r0Q = quantizeParam(radii.tl),
+            r1Q = quantizeParam(radii.tr),
+            r2Q = quantizeParam(radii.br),
+            r3Q = quantizeParam(radii.bl),
+        )
+        return highlightShaderCache.getOrPut(key) {
+            val halfW = surfaceSize.width * 0.5f
+            val halfH = surfaceSize.height * 0.5f
+            runCatching {
+                RuntimeShaderBuilder(effect).apply {
+                    uniform("halfSize", halfW, halfH)
+                    uniform("minHalfSize", minOf(halfW, halfH))
+                    uniform("cornerRadii", radii.tl, radii.tr, radii.br, radii.bl)
+                    uniform("color", 1f, 1f, 1f, 0.54f)
+                    uniform("lightNormal", HIGHLIGHT_LIGHT_NORMAL_X, HIGHLIGHT_LIGHT_NORMAL_Y)
+                    uniform("falloff", HIGHLIGHT_FALLOFF)
+                }.makeShader()
+            }.getOrNull()
+        }
     }
 
     private fun computeCornerRadii(
@@ -257,15 +390,15 @@ internal object DesktopLiquidGlassShaders {
         shape: Shape,
         targetSize: Size,
         scaleFactor: Float,
-    ): FloatArray? {
+    ): CornerRadiiPx? {
         val maxRadius = targetSize.minDimension * 0.5f
         val fullSize = Size(targetSize.width / scaleFactor, targetSize.height / scaleFactor)
         return when (shape) {
-            is AbsoluteRoundedCornerShape -> floatArrayOf(
-                (shape.topStart.toPx(fullSize, scope) * scaleFactor).coerceAtMost(maxRadius),
-                (shape.topEnd.toPx(fullSize, scope) * scaleFactor).coerceAtMost(maxRadius),
-                (shape.bottomEnd.toPx(fullSize, scope) * scaleFactor).coerceAtMost(maxRadius),
-                (shape.bottomStart.toPx(fullSize, scope) * scaleFactor).coerceAtMost(maxRadius),
+            is AbsoluteRoundedCornerShape -> CornerRadiiPx(
+                tl = (shape.topStart.toPx(fullSize, scope) * scaleFactor).coerceAtMost(maxRadius),
+                tr = (shape.topEnd.toPx(fullSize, scope) * scaleFactor).coerceAtMost(maxRadius),
+                br = (shape.bottomEnd.toPx(fullSize, scope) * scaleFactor).coerceAtMost(maxRadius),
+                bl = (shape.bottomStart.toPx(fullSize, scope) * scaleFactor).coerceAtMost(maxRadius),
             )
 
             is CornerBasedShape -> {
@@ -274,11 +407,11 @@ internal object DesktopLiquidGlassShaders {
                 val tr = (if (isLtr) shape.topEnd else shape.topStart).toPx(fullSize, scope)
                 val br = (if (isLtr) shape.bottomEnd else shape.bottomStart).toPx(fullSize, scope)
                 val bl = (if (isLtr) shape.bottomStart else shape.bottomEnd).toPx(fullSize, scope)
-                floatArrayOf(
-                    (tl * scaleFactor).coerceAtMost(maxRadius),
-                    (tr * scaleFactor).coerceAtMost(maxRadius),
-                    (br * scaleFactor).coerceAtMost(maxRadius),
-                    (bl * scaleFactor).coerceAtMost(maxRadius),
+                CornerRadiiPx(
+                    tl = (tl * scaleFactor).coerceAtMost(maxRadius),
+                    tr = (tr * scaleFactor).coerceAtMost(maxRadius),
+                    br = (br * scaleFactor).coerceAtMost(maxRadius),
+                    bl = (bl * scaleFactor).coerceAtMost(maxRadius),
                 )
             }
 

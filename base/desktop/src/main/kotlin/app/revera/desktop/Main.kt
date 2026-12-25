@@ -25,6 +25,7 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import app.revera.desktop.audio.NativeDesktopDecoder
+import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopThemeMode
 import app.revera.desktop.contracts.DesktopWindowBounds
 import app.revera.desktop.os.MIN_DESKTOP_WINDOW_HEIGHT
@@ -33,13 +34,17 @@ import app.revera.desktop.os.NativeDesktopWindow
 import app.revera.desktop.os.sanitizeWindowBounds
 import app.revera.desktop.runtime.DesktopAppRuntime
 import app.revera.desktop.ui.DesktopNavigator
+import app.revera.desktop.ui.look.LocalDesktopWindowVisible
 import app.revera.desktop.ui.shell.handleDesktopKeyEvent
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.awt.BasicStroke
 import java.awt.Color as AwtColor
 import java.awt.Dimension
@@ -48,6 +53,7 @@ import java.awt.RenderingHints
 import java.awt.Toolkit
 import java.awt.geom.Path2D
 import java.awt.image.BufferedImage
+import java.io.Closeable
 import javax.swing.SwingUtilities
 import javax.swing.text.JTextComponent
 
@@ -60,7 +66,13 @@ fun main() {
         services.logger.error("Uncaught", "Unhandled exception on thread ${thread.name}: ${throwable.message}", throwable)
     }
     Runtime.getRuntime().addShutdownHook(
-        Thread({ runCatching { runtime.close() } }, "revera-shutdown-hook"),
+        Thread(
+            {
+                runCatching { runtime.close() }
+                runCatching { (services.logger as? Closeable)?.close() }
+            },
+            "revera-shutdown-hook",
+        ),
     )
     val initialSettings = services.settings.current()
     val screen = readPrimaryScreenSize()
@@ -74,10 +86,19 @@ fun main() {
     application {
         val navigator = remember { DesktopNavigator() }
         val settings by services.settings.settings.collectAsState()
-        val playback by services.playback.playback.collectAsState()
+        val windowTitleFlow = remember(services.playback) {
+            services.playback.playback
+                .map { state -> formatWindowTitle(state.currentTrack) }
+                .distinctUntilChanged()
+        }
+        val windowTitle by windowTitleFlow.collectAsState(
+            initial = formatWindowTitle(services.playback.playback.value.currentTrack),
+        )
+        val appIconPainter = remember(appIcon) { BitmapPainter(appIcon.toComposeImageBitmap()) }
         val scope = rememberCoroutineScope()
 
         var windowVisible by remember { mutableStateOf(true) }
+        var wasWindowVisible by remember { mutableStateOf(true) }
         var showWelcome by remember { mutableStateOf(!initialSettings.onboardingCompleted) }
 
         val restoredX = restoredBounds.x
@@ -94,6 +115,7 @@ fun main() {
 
         fun shutdownAndExit() {
             runtime.close()
+            runCatching { (services.logger as? Closeable)?.close() }
             exitApplication()
         }
 
@@ -113,7 +135,25 @@ fun main() {
             )
         }
 
-        LaunchedEffect(windowState) {
+        val activelyVisible = windowVisible && !windowState.isMinimized
+        LaunchedEffect(runtime, activelyVisible) {
+            runtime.setWindowVisible(activelyVisible)
+        }
+
+        LaunchedEffect(windowVisible) {
+            if (windowVisible) {
+                wasWindowVisible = true
+            } else if (wasWindowVisible) {
+                wasWindowVisible = false
+                delay(TRAY_UNMOUNT_GC_DELAY_MS)
+                withContext(Dispatchers.IO) {
+                    System.gc()
+                }
+            }
+        }
+
+        LaunchedEffect(windowState, windowVisible, windowState.isMinimized) {
+            if (!windowVisible || windowState.isMinimized) return@LaunchedEffect
             snapshotFlow {
                 val pos = windowState.position
                 val absX = if (pos is WindowPosition.Absolute) pos.x.value.toInt() else null
@@ -147,13 +187,6 @@ fun main() {
             }
         }
 
-        val track = playback.currentTrack
-        val windowTitle = if (track != null) {
-            if (track.artist.isNotBlank()) "${track.title} - ${track.artist} | Revera" else "${track.title} | Revera"
-        } else {
-            "Revera"
-        }
-
         val windowExceptionFactory = remember(services, navigator) {
             WindowExceptionHandlerFactory { _ ->
                 WindowExceptionHandler { throwable ->
@@ -165,77 +198,90 @@ fun main() {
         }
 
         CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides windowExceptionFactory) {
-        Window(
-            onCloseRequest = {
-                if (settings.closeToTray && services.os.traySupported) {
-                    windowVisible = false
-                } else {
-                    shutdownAndExit()
-                }
-            },
-            visible = windowVisible,
-            state = windowState,
-            title = windowTitle,
-            icon = BitmapPainter(appIcon.toComposeImageBitmap()),
-            onPreviewKeyEvent = { keyEvent ->
-                handleDesktopKeyEvent(
-                    event = keyEvent,
-                    isTextInputFocused = isTextFieldCurrentlyFocused(),
-                    navigator = navigator,
-                    services = services,
-                    scope = scope,
-                )
-            },
-        ) {
-            LaunchedEffect(window) {
-                window.minimumSize = Dimension(MIN_DESKTOP_WINDOW_WIDTH, MIN_DESKTOP_WINDOW_HEIGHT)
-                window.background = AwtColor(0, 0, 0)
-            }
-
-            LaunchedEffect(window, windowVisible, settings.themeMode, settings.accentArgb) {
-                if (!windowVisible) return@LaunchedEffect
-                window.background = AwtColor(0, 0, 0)
-                val (captionRgb, borderRgb) = titleBarColorsFor(settings.themeMode, settings.accentArgb)
-                var applied = false
-                val retryDelaysMs = longArrayOf(0L, 80L, 180L, 350L, 700L)
-                for (waitMs in retryDelaysMs) {
-                    if (waitMs > 0L) delay(waitMs)
-                    if (!window.isDisplayable) continue
-                    val ok = NativeDesktopWindow.applyDarkTitleBar(
-                        captionRgb = captionRgb,
-                        borderRgb = borderRgb,
-                        textRgb = 0xFFFFFF,
-                        darkMode = true,
-                    )
-                    if (ok && window.isShowing) {
-                        applied = true
-                        break
-                    }
-                }
-                services.logger.info(
-                    "WindowChrome",
-                    "Dark titlebar applied=$applied nativeLoaded=${NativeDesktopDecoder.isAvailable} mode=${settings.themeMode}",
-                )
-            }
-
-            ReveraDesktopRoot(
-                services = services,
-                navigator = navigator,
-                showWelcome = showWelcome,
-                onDismissWelcome = {
-                    showWelcome = false
-                    scope.launch {
-                        services.settings.update { it.copy(onboardingCompleted = true) }
-                        services.library.refreshHome(force = false)
-                        services.library.refreshLibrary(force = false)
+            Window(
+                onCloseRequest = {
+                    if (settings.closeToTray && services.os.traySupported) {
+                        windowVisible = false
+                    } else {
+                        shutdownAndExit()
                     }
                 },
-                onOpenWelcome = { showWelcome = true },
-            )
-        }
+                visible = windowVisible,
+                state = windowState,
+                title = windowTitle,
+                icon = appIconPainter,
+                onPreviewKeyEvent = { keyEvent ->
+                    handleDesktopKeyEvent(
+                        event = keyEvent,
+                        isTextInputFocused = isTextFieldCurrentlyFocused(),
+                        navigator = navigator,
+                        services = services,
+                        scope = scope,
+                    )
+                },
+            ) {
+                LaunchedEffect(window) {
+                    window.minimumSize = Dimension(MIN_DESKTOP_WINDOW_WIDTH, MIN_DESKTOP_WINDOW_HEIGHT)
+                    window.background = AwtColor(0, 0, 0)
+                }
+
+                LaunchedEffect(window, windowVisible, settings.themeMode, settings.accentArgb) {
+                    if (!windowVisible) return@LaunchedEffect
+                    window.background = AwtColor(0, 0, 0)
+                    val (captionRgb, borderRgb) = titleBarColorsFor(settings.themeMode, settings.accentArgb)
+                    var applied = false
+                    val retryDelaysMs = longArrayOf(0L, 80L, 180L, 350L, 700L)
+                    for (waitMs in retryDelaysMs) {
+                        if (waitMs > 0L) delay(waitMs)
+                        if (!window.isDisplayable) continue
+                        val ok = NativeDesktopWindow.applyDarkTitleBar(
+                            captionRgb = captionRgb,
+                            borderRgb = borderRgb,
+                            textRgb = 0xFFFFFF,
+                            darkMode = true,
+                        )
+                        if (ok && window.isShowing) {
+                            applied = true
+                            break
+                        }
+                    }
+                    services.logger.info(
+                        "WindowChrome",
+                        "Dark titlebar applied=$applied nativeLoaded=${NativeDesktopDecoder.isAvailable} mode=${settings.themeMode}",
+                    )
+                }
+
+                if (windowVisible) {
+                    CompositionLocalProvider(LocalDesktopWindowVisible provides activelyVisible) {
+                        ReveraDesktopRoot(
+                            services = services,
+                            navigator = navigator,
+                            showWelcome = showWelcome,
+                            onDismissWelcome = {
+                                showWelcome = false
+                                scope.launch {
+                                    services.settings.update { it.copy(onboardingCompleted = true) }
+                                    services.library.refreshHome(force = false)
+                                    services.library.refreshLibrary(force = false)
+                                }
+                            },
+                            onOpenWelcome = { showWelcome = true },
+                        )
+                    }
+                }
+            }
         }
     }
 }
+
+private const val TRAY_UNMOUNT_GC_DELAY_MS = 150L
+
+private fun formatWindowTitle(track: DesktopAudioTrack?): String =
+    if (track != null) {
+        if (track.artist.isNotBlank()) "${track.title} - ${track.artist} | Revera" else "${track.title} | Revera"
+    } else {
+        "Revera"
+    }
 
 private fun isTextFieldCurrentlyFocused(): Boolean {
     val owner = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner ?: return false

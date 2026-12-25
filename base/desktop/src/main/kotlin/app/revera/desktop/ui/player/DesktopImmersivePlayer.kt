@@ -96,7 +96,7 @@ fun DesktopImmersivePlayer(
     val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
-    val state by services.playback.playback.collectAsState()
+    val state by rememberPlayerUiPlaybackSlice(services.playback)
     val settings by services.settings.settings.collectAsState()
     val likedTracks by services.library.likedTracks.collectAsState()
     val sleepTimerRemainingMs by services.playback.sleepTimerRemainingMs.collectAsState()
@@ -414,15 +414,15 @@ fun DesktopImmersivePlayer(
                             }
                         }
 
-                        DesktopSeekBar(
+                        DesktopLiveSeekBar(
+                            playbackController = services.playback,
                             trackKey = track?.id,
-                            positionMs = state.positionMs,
                             durationMs = state.durationMs.takeIf { it > 0L } ?: (track?.durationMs ?: 0L),
                             enabled = track != null,
                             isLive = track?.isLive == true,
                             isPlaying = state.isPlaying,
                             isBuffering = state.isBuffering,
-                            speedFactor = state.stats.speedFactor,
+                            speedFactor = state.speedFactor,
                             idleHeight = 6.dp,
                             activeHeight = 11.dp,
                             activeColor = Color.White,

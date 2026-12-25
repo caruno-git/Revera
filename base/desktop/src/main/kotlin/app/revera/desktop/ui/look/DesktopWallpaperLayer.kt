@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
@@ -27,6 +28,7 @@ fun DesktopWallpaperLayer(
     val bitmap = rememberDesktopFileImage(wallpaperPath) ?: return
     val scrimAlpha = dimPercent.coerceIn(15, 95) / 100f
     val blurRadius = if (blurDp > 0 && !liteGpuMode) blurDp.dp else 0.dp
+    val resolvedScrim = remember(scrimColor, scrimAlpha) { scrimColor.copy(alpha = scrimAlpha) }
 
     Box(
         modifier = modifier
@@ -56,7 +58,7 @@ fun DesktopWallpaperLayer(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(scrimColor.copy(alpha = scrimAlpha)),
+                .background(resolvedScrim),
         )
     }
 }

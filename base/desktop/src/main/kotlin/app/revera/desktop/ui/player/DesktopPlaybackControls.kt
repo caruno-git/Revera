@@ -26,7 +26,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -47,18 +50,64 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.myspoti.api.Repeat
+import app.revera.desktop.contracts.DesktopAudioTrack
+import app.revera.desktop.contracts.DesktopPlaybackController
+import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.DesktopThinSlider
+import app.revera.desktop.ui.look.LocalDesktopWindowVisible
 import app.revera.desktop.ui.look.ReveraGlyphSwap
 import app.revera.desktop.ui.look.reveraHoverLift
 import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlin.math.abs
 
 private val PlayButtonDarkInk = Color(0xFF0A0A0D)
 private val LiveTimestampRed = Color(0xFFFF4557)
+private val SeekTimestampStyle = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")
+private val SeekLiveTimestampStyle = SeekTimestampStyle.copy(fontWeight = FontWeight.Bold)
+
+@Immutable
+internal data class PlayerUiPlaybackSlice(
+    val currentTrack: DesktopAudioTrack?,
+    val isPlaying: Boolean,
+    val isBuffering: Boolean,
+    val durationMs: Long,
+    val volume: Float,
+    val muted: Boolean,
+    val shuffle: Boolean,
+    val repeat: Repeat,
+    val dspBypassActive: Boolean,
+    val speedFactor: Float,
+) {
+    companion object {
+        fun from(state: DesktopPlaybackState): PlayerUiPlaybackSlice = PlayerUiPlaybackSlice(
+            currentTrack = state.currentTrack,
+            isPlaying = state.isPlaying,
+            isBuffering = state.isBuffering,
+            durationMs = state.durationMs,
+            volume = state.volume,
+            muted = state.muted,
+            shuffle = state.shuffle,
+            repeat = state.repeat,
+            dspBypassActive = state.stats.dspBypassActive,
+            speedFactor = state.stats.speedFactor,
+        )
+    }
+}
+
+@Composable
+internal fun rememberPlayerUiPlaybackSlice(
+    playbackController: DesktopPlaybackController,
+): State<PlayerUiPlaybackSlice> = remember(playbackController) {
+    playbackController.playback
+        .map(PlayerUiPlaybackSlice::from)
+        .distinctUntilChanged()
+}.collectAsState(initial = PlayerUiPlaybackSlice.from(playbackController.playback.value))
 
 internal fun nextRepeatMode(current: Repeat): Repeat = when (current) {
     Repeat.OFF -> Repeat.CONTEXT
@@ -189,6 +238,51 @@ internal fun DesktopPlaybackTransport(
 }
 
 @Composable
+internal fun DesktopLiveSeekBar(
+    playbackController: DesktopPlaybackController,
+    trackKey: String?,
+    durationMs: Long,
+    enabled: Boolean,
+    isLive: Boolean,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+    isPlaying: Boolean = false,
+    isBuffering: Boolean = false,
+    speedFactor: Float = 1.0f,
+    idleHeight: Dp = 4.dp,
+    activeHeight: Dp = 8.dp,
+    activeColor: Color? = null,
+    inactiveColor: Color? = null,
+    showThumbOnHover: Boolean? = null,
+    stackedTimestamps: Boolean = false,
+) {
+    val positionMs by remember(playbackController) {
+        playbackController.playback
+            .map { it.positionMs }
+            .distinctUntilChanged()
+    }.collectAsState(initial = playbackController.playback.value.positionMs)
+
+    DesktopSeekBar(
+        trackKey = trackKey,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        enabled = enabled,
+        isLive = isLive,
+        onSeek = onSeek,
+        modifier = modifier,
+        isPlaying = isPlaying,
+        isBuffering = isBuffering,
+        speedFactor = speedFactor,
+        idleHeight = idleHeight,
+        activeHeight = activeHeight,
+        activeColor = activeColor,
+        inactiveColor = inactiveColor,
+        showThumbOnHover = showThumbOnHover,
+        stackedTimestamps = stackedTimestamps,
+    )
+}
+
+@Composable
 internal fun DesktopSeekBar(
     trackKey: String?,
     positionMs: Long,
@@ -229,6 +323,7 @@ internal fun DesktopSeekBar(
     }
 
     // Smoothly interpolate playback position between controller ticks so the bar and timer stay fluid.
+    val windowVisible = LocalDesktopWindowVisible.current
     val safeSpeed = speedFactor.takeIf { it.isFinite() && it > 0.05f } ?: 1.0f
     val tickStepMs = if (palette.liteGpuMode) 100L else 50L
     LaunchedEffect(
@@ -242,9 +337,10 @@ internal fun DesktopSeekBar(
         pendingSeekMs,
         safeSpeed,
         tickStepMs,
+        windowVisible,
     ) {
         displayPosMs = positionMs
-        if (!isPlaying || isBuffering || isLive || isDragging || pendingSeekMs != null || safeDuration <= 0L) {
+        if (!windowVisible || !isPlaying || isBuffering || isLive || isDragging || pendingSeekMs != null || safeDuration <= 0L) {
             return@LaunchedEffect
         }
         val anchorWallMs = System.nanoTime() / 1_000_000L
@@ -276,10 +372,7 @@ internal fun DesktopSeekBar(
     val resolvedActiveColor = activeColor ?: if (palette.isImmersive) Color.White else palette.accent
     val resolvedInactiveColor = inactiveColor ?: Color.White.copy(alpha = 0.20f)
     val resolvedShowThumb = showThumbOnHover ?: !palette.isImmersive
-    val timeStyle = TextStyle(
-        fontSize = 11.sp,
-        fontFeatureSettings = "tnum",
-    )
+    val endTimeStyle = if (isLive) SeekLiveTimestampStyle else SeekTimestampStyle
 
     val sliderContent: @Composable (Modifier) -> Unit = { sliderModifier ->
         DesktopThinSlider(
@@ -319,15 +412,13 @@ internal fun DesktopSeekBar(
                 Text(
                     text = formatDurationMs(effectivePos),
                     color = palette.textSecondary,
-                    style = timeStyle,
+                    style = SeekTimestampStyle,
                     maxLines = 1,
                 )
                 Text(
                     text = if (isLive) "LIVE" else formatDurationMs(safeDuration),
                     color = if (isLive) LiveTimestampRed else palette.textSecondary,
-                    style = timeStyle.copy(
-                        fontWeight = if (isLive) FontWeight.Bold else FontWeight.Normal,
-                    ),
+                    style = endTimeStyle,
                     maxLines = 1,
                 )
             }
@@ -341,7 +432,7 @@ internal fun DesktopSeekBar(
             Text(
                 text = formatDurationMs(effectivePos),
                 color = palette.textSecondary,
-                style = timeStyle,
+                style = SeekTimestampStyle,
                 textAlign = TextAlign.End,
                 maxLines = 1,
                 modifier = Modifier.widthIn(min = 38.dp),
@@ -350,9 +441,7 @@ internal fun DesktopSeekBar(
             Text(
                 text = if (isLive) "LIVE" else formatDurationMs(safeDuration),
                 color = if (isLive) LiveTimestampRed else palette.textSecondary,
-                style = timeStyle.copy(
-                    fontWeight = if (isLive) FontWeight.Bold else FontWeight.Normal,
-                ),
+                style = endTimeStyle,
                 maxLines = 1,
                 modifier = Modifier.widthIn(min = 38.dp),
             )

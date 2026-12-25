@@ -22,12 +22,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -52,13 +55,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopLyricLine
 import app.revera.desktop.ui.LocalReveraPalette
+import kotlin.math.round
 
 private val LineFalloffAlpha = floatArrayOf(1.0f, 0.78f, 0.56f, 0.40f, 0.28f)
 private val LineFalloffBlur = arrayOf(0.dp, 1.0.dp, 1.3.dp, 1.7.dp, 2.0.dp)
 private val LyricHandoverEasing = CubicBezierEasing(0.41f, 0f, 0.12f, 0.99f)
+private val LyricRowShape = RoundedCornerShape(10.dp)
+private val LyricRowHoverBackground = Color.White.copy(alpha = 0.08f)
+private val UnsungLyricWordColor = Color.White.copy(alpha = 0.42f)
 private const val LYRIC_SETTLE_MS = 400
 private const val INACTIVE_LINE_SCALE = 0.95f
-private const val UNSUNG_WORD_ALPHA = 0.42f
 private const val WORD_RISE_SETTLE_MS = 280f
 private const val WORD_RISE_MIN_MS = 90f
 private val WordRisePeak = 1.5.dp
@@ -179,6 +185,7 @@ internal fun DesktopSweptLyricRow(
     largeTypography: Boolean,
     liteGpuMode: Boolean,
     onClick: (() -> Unit)?,
+    positionMsProvider: () -> Long = { positionMs },
 ) {
     val palette = LocalReveraPalette.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -221,11 +228,10 @@ internal fun DesktopSweptLyricRow(
         fontWeight = FontWeight.Bold,
         textAlign = textAlign,
     )
-    val shape = RoundedCornerShape(10.dp)
     val rowModifier = Modifier
         .fillMaxWidth()
-        .clip(shape)
-        .background(if (hovered && onClick != null) Color.White.copy(alpha = 0.08f) else Color.Transparent)
+        .clip(LyricRowShape)
+        .background(if (hovered && onClick != null) LyricRowHoverBackground else Color.Transparent)
         .hoverable(interactionSource = interactionSource, enabled = onClick != null)
         .let { m ->
             if (onClick != null) {
@@ -259,10 +265,10 @@ internal fun DesktopSweptLyricRow(
         if (isActive && wordSynced && sweptModel.words.isNotEmpty()) {
             DesktopSweptLyricText(
                 model = sweptModel,
-                positionMs = positionMs,
+                positionMsProvider = positionMsProvider,
                 style = mainStyle,
                 sungColor = litColor,
-                unsungColor = Color.White.copy(alpha = UNSUNG_WORD_ALPHA),
+                unsungColor = UnsungLyricWordColor,
                 glowColor = lerp(Color.White, palette.accent, 0.35f),
                 enableGlow = !liteGpuMode,
                 modifier = Modifier.fillMaxWidth(),
@@ -313,10 +319,35 @@ internal fun DesktopSweptLyricRow(
     }
 }
 
+private class SweepBrushCache {
+    private var lastQuantizedFeather = Float.NaN
+    private var lastRtl = false
+    private var cachedBrush: Brush? = null
+
+    fun obtain(featherPx: Float, rtl: Boolean): Brush {
+        val quantized = (round(featherPx * 4f) / 4f).coerceAtLeast(0.5f)
+        val existing = cachedBrush
+        if (existing != null && lastQuantizedFeather == quantized && lastRtl == rtl) {
+            return existing
+        }
+        val endOffset = if (rtl) -quantized else quantized
+        val created = Brush.horizontalGradient(
+            0f to Color.White,
+            1f to Color.Transparent,
+            startX = 0f,
+            endX = endOffset,
+        )
+        lastQuantizedFeather = quantized
+        lastRtl = rtl
+        cachedBrush = created
+        return created
+    }
+}
+
 @Composable
 private fun DesktopSweptLyricText(
     model: DesktopSweptLineModel,
-    positionMs: Long,
+    positionMsProvider: () -> Long,
     style: TextStyle,
     sungColor: Color,
     unsungColor: Color,
@@ -325,19 +356,26 @@ private fun DesktopSweptLyricText(
     modifier: Modifier = Modifier,
 ) {
     var layout by remember(model) { mutableStateOf<TextLayoutResult?>(null) }
-    val revealedChars = model.revealedChars(positionMs)
+    val brushCache = remember { SweepBrushCache() }
+    val latestPositionProvider by rememberUpdatedState(positionMsProvider)
 
-    val riseModifier = Modifier.drawWithContent {
-        val measured = layout
-        if (measured == null || !model.isAnyWordLifted(positionMs)) {
-            drawContent()
-        } else {
-            drawRisenWords(measured, model, positionMs, WordRisePeak.toPx())
+    val riseModifier = remember(model) {
+        Modifier.drawWithContent {
+            val measured = layout
+            val currentPositionMs = latestPositionProvider()
+            if (measured == null || !model.isAnyWordLifted(currentPositionMs)) {
+                drawContent()
+            } else {
+                drawRisenWords(measured, model, currentPositionMs, WordRisePeak.toPx())
+            }
         }
     }
-    val sweepModifier = Modifier.drawWithContent {
-        val measured = layout ?: return@drawWithContent
-        drawFeatheredSweep(measured, revealedChars, model.wordSpans, WavefrontFeather.toPx())
+    val sweepModifier = remember(model, brushCache) {
+        Modifier.drawWithContent {
+            val measured = layout ?: return@drawWithContent
+            val revealed = model.revealedChars(latestPositionProvider())
+            drawFeatheredSweep(measured, revealed, model.wordSpans, WavefrontFeather.toPx(), brushCache)
+        }
     }
 
     Box(modifier = modifier.padding(top = WordRisePeak)) {
@@ -348,7 +386,7 @@ private fun DesktopSweptLyricText(
             onTextLayout = { layout = it },
             modifier = Modifier.fillMaxWidth().then(riseModifier),
         )
-        if (enableGlow && revealedChars > 0f) {
+        if (enableGlow) {
             Text(
                 text = model.displayText,
                 style = style,
@@ -428,6 +466,7 @@ private fun ContentDrawScope.drawFeatheredSweep(
     revealedChars: Float,
     spans: List<IntRange>,
     featherPxMax: Float,
+    brushCache: SweepBrushCache,
 ) {
     val textLen = layout.layoutInput.text.length
     if (textLen == 0 || revealedChars <= 0f) return
@@ -464,12 +503,19 @@ private fun ContentDrawScope.drawFeatheredSweep(
         val bottom = layout.getLineBottom(visualLine)
         clipRect(clipLeft, top, clipRight, bottom) { this@drawFeatheredSweep.drawContent() }
         if (featherPx >= 0.5f) {
-            val endX = if (rtl) charX - featherPx else charX + featherPx
-            clipRect(top = top, bottom = bottom) {
-                drawRect(
-                    brush = Brush.horizontalGradient(0f to Color.White, 1f to Color.Transparent, startX = charX, endX = endX),
-                    blendMode = BlendMode.DstIn,
-                )
+            val lineHeight = (bottom - top).coerceAtLeast(0f)
+            if (lineHeight > 0f) {
+                val sweepBrush = brushCache.obtain(featherPx, rtl)
+                clipRect(top = top, bottom = bottom) {
+                    translate(left = charX) {
+                        drawRect(
+                            brush = sweepBrush,
+                            topLeft = Offset(-charX, top),
+                            size = Size(size.width, lineHeight),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    }
+                }
             }
         }
     }

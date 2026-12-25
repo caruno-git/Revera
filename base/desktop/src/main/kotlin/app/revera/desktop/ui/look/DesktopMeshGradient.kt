@@ -86,10 +86,12 @@ fun DesktopMeshGradient(
     )
 
     // Phase is read inside Canvas draw so orbit updates invalidate drawing rather than recomposition.
+    val windowVisible = LocalDesktopWindowVisible.current
     val phase = remember { Animatable(0f) }
-    LaunchedEffect(trackKey, liteGpuMode, continuous) {
+    LaunchedEffect(trackKey, liteGpuMode, continuous, windowVisible) {
         when {
             liteGpuMode -> phase.snapTo(0f)
+            !windowVisible -> Unit
             continuous -> while (isActive) {
                 phase.animateTo(
                     targetValue = phase.value + (2.0 * PI).toFloat(),

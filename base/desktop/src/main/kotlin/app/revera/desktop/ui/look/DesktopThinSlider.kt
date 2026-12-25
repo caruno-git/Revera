@@ -243,7 +243,8 @@ private fun DesktopSliderLoadingSheen(
     color: Color,
     liteGpuMode: Boolean,
 ) {
-    val phase = if (liteGpuMode) {
+    val windowVisible = LocalDesktopWindowVisible.current
+    val phase = if (liteGpuMode || !windowVisible) {
         null
     } else {
         rememberInfiniteTransition(label = "desktopSliderSheen").animateFloat(

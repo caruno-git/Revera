@@ -83,7 +83,7 @@ fun DesktopPlayerBar(
     val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
-    val state by services.playback.playback.collectAsState()
+    val state by rememberPlayerUiPlaybackSlice(services.playback)
     val settings by services.settings.settings.collectAsState()
     val likedTracks by services.library.likedTracks.collectAsState()
     val sleepTimerRemainingMs by services.playback.sleepTimerRemainingMs.collectAsState()
@@ -401,15 +401,15 @@ fun DesktopPlayerBar(
                             scope.launch { services.playback.setRepeat(nextRepeatMode(state.repeat)) }
                         },
                     )
-                    DesktopSeekBar(
+                    DesktopLiveSeekBar(
+                        playbackController = services.playback,
                         trackKey = track?.id,
-                        positionMs = state.positionMs,
                         durationMs = state.durationMs.takeIf { it > 0L } ?: (track?.durationMs ?: 0L),
                         enabled = track != null,
                         isLive = track?.isLive == true,
                         isPlaying = state.isPlaying,
                         isBuffering = state.isBuffering,
-                        speedFactor = state.stats.speedFactor,
+                        speedFactor = state.speedFactor,
                         idleHeight = 4.dp,
                         activeHeight = 8.dp,
                         activeColor = if (palette.isImmersive) Color.White else palette.accent,
@@ -490,7 +490,7 @@ fun DesktopPlayerBar(
                     }
 
                     if (settings.showPlayerDspButton) {
-                        val dspProcessing = !state.stats.dspBypassActive
+                        val dspProcessing = !state.dspBypassActive
                         DesktopIconButton(
                             icon = Icons.Rounded.Equalizer,
                             contentDescription = s.t("player.dsp"),

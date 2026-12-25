@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +81,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 private val TrackRowShape = RoundedCornerShape(8.dp)
+private val TrackRowArtworkShape = RoundedCornerShape(6.dp)
+private val TrackOverflowMenuShape = RoundedCornerShape(10.dp)
+private val TrackRowHoverFill = Color.White.copy(alpha = 0.08f)
+private val TrackRowFocusBorder = Color.White.copy(alpha = 0.45f)
+private val TrackHeartHoverFill = Color.White.copy(alpha = 0.10f)
 
 @Composable
 fun DesktopTrackRow(
@@ -108,88 +114,111 @@ fun DesktopTrackRow(
     val hovered by interaction.collectIsHoveredAsState()
     var rowFocused by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
+    var menuEverOpened by remember { mutableStateOf(false) }
     var showSourcePicker by remember { mutableStateOf(false) }
     val revealActions = hovered || menuExpanded || rowFocused
     val downloadState = downloadItem?.state
     val isDownloadActive = downloadState.isActiveDownload()
     val showDownloadAction = isDownloadActive || downloadState == DesktopDownloadState.COMPLETED || revealActions
 
+    val latestOnPlay by rememberUpdatedState(onPlay)
+    val latestOnToggleLike by rememberUpdatedState(onToggleLike)
+    val latestOnOpenAlbum by rememberUpdatedState(onOpenAlbum)
+    val latestOnOpenArtist by rememberUpdatedState(onOpenArtist)
+    val latestOnRemove by rememberUpdatedState(onRemoveFromPlaylist)
+
     val revealPath = track.localPath?.takeIf { it.isNotBlank() } ?: downloadItem?.outputPath?.takeIf { it.isNotBlank() }
-    val enqueueTrack: (Boolean) -> Unit = { playNext ->
-        scope.launch {
-            runTrackAction(navigator, "Failed to update queue") {
-                services.playback.enqueue(track, playNext = playNext)
-                navigator.showStatus(if (playNext) "Playing next: ${track.title}" else "Added to queue: ${track.title}")
-            }
-        }
-    }
-    val downloadTrack: () -> Unit = {
-        scope.launch {
-            runTrackAction(navigator, "Failed to enqueue download") {
-                services.downloads.enqueue(track)
-                navigator.showStatus("Queued download: ${track.title}")
-            }
-        }
-    }
-    val startRadioAction: () -> Unit = {
-        scope.launch {
-            val radio = runTrackAction(navigator, "Could not start track radio") {
-                services.library.startRadioFrom(track.uri)
-            }
-            if (radio != null) {
-                if (radio.uri.isNotBlank()) {
-                    navigator.navigate(DesktopRoute.ContextDetail(radio.uri, radio.kind, radio.title))
-                } else if (radio.tracks.isNotEmpty()) {
-                    services.playback.play(radio.tracks.first(), radio.tracks)
-                }
-            } else {
-                navigator.showStatus("Track radio is unavailable for this item")
-            }
-        }
-    }
-    val openAlbumAction: () -> Unit = {
-        val albumUri = track.albumUri
-        when {
-            onOpenAlbum != null -> onOpenAlbum(track)
-            !albumUri.isNullOrBlank() -> navigator.navigate(DesktopRoute.ContextDetail(albumUri, MediaKind.ALBUM, track.album))
-            track.album.isNotBlank() -> navigator.navigate(DesktopRoute.Search(initialQuery = track.album))
-        }
-    }
-    val openArtistAction: () -> Unit = {
-        val artistUri = track.primaryArtistUri
-        when {
-            onOpenArtist != null -> onOpenArtist(track)
-            !artistUri.isNullOrBlank() -> navigator.navigate(DesktopRoute.ContextDetail(artistUri, MediaKind.ARTIST, track.artist))
-            track.artist.isNotBlank() -> navigator.navigate(DesktopRoute.Search(initialQuery = track.artist))
-        }
-    }
-    val revealFileAction: () -> Unit = {
-        revealPath?.let { targetPath ->
+    val enqueueTrack: (Boolean) -> Unit = remember(scope, services, navigator, track) {
+        { playNext ->
             scope.launch {
-                val opened = withContext(Dispatchers.IO) { services.os.revealInFileManager(File(targetPath)) }
-                if (!opened) navigator.showStatus("Could not reveal file: $targetPath")
+                runTrackAction(navigator, "Failed to update queue") {
+                    services.playback.enqueue(track, playNext = playNext)
+                    navigator.showStatus(if (playNext) "Playing next: ${track.title}" else "Added to queue: ${track.title}")
+                }
             }
         }
     }
+    val downloadTrack: () -> Unit = remember(scope, services, navigator, track) {
+        {
+            scope.launch {
+                runTrackAction(navigator, "Failed to enqueue download") {
+                    services.downloads.enqueue(track)
+                    navigator.showStatus("Queued download: ${track.title}")
+                }
+            }
+        }
+    }
+    val startRadioAction: () -> Unit = remember(scope, services, navigator, track.uri) {
+        {
+            scope.launch {
+                val radio = runTrackAction(navigator, "Could not start track radio") {
+                    services.library.startRadioFrom(track.uri)
+                }
+                if (radio != null) {
+                    if (radio.uri.isNotBlank()) {
+                        navigator.navigate(DesktopRoute.ContextDetail(radio.uri, radio.kind, radio.title))
+                    } else if (radio.tracks.isNotEmpty()) {
+                        services.playback.play(radio.tracks.first(), radio.tracks)
+                    }
+                } else {
+                    navigator.showStatus("Track radio is unavailable for this item")
+                }
+            }
+        }
+    }
+    val openAlbumAction = remember(navigator, track) {
+        {
+            val customHandler = latestOnOpenAlbum
+            val albumUri = track.albumUri
+            when {
+                customHandler != null -> customHandler(track)
+                !albumUri.isNullOrBlank() -> navigator.navigate(DesktopRoute.ContextDetail(albumUri, MediaKind.ALBUM, track.album))
+                track.album.isNotBlank() -> navigator.navigate(DesktopRoute.Search(initialQuery = track.album))
+            }
+        }
+    }
+    val openArtistAction = remember(navigator, track) {
+        {
+            val customHandler = latestOnOpenArtist
+            val artistUri = track.primaryArtistUri
+            when {
+                customHandler != null -> customHandler(track)
+                !artistUri.isNullOrBlank() -> navigator.navigate(DesktopRoute.ContextDetail(artistUri, MediaKind.ARTIST, track.artist))
+                track.artist.isNotBlank() -> navigator.navigate(DesktopRoute.Search(initialQuery = track.artist))
+            }
+        }
+    }
+    val revealFileAction: () -> Unit = remember(scope, services, navigator, revealPath) {
+        {
+            revealPath?.let { targetPath ->
+                scope.launch {
+                    val opened = withContext(Dispatchers.IO) { services.os.revealInFileManager(File(targetPath)) }
+                    if (!opened) navigator.showStatus("Could not reveal file: $targetPath")
+                }
+            }
+        }
+    }
+    val addToPlaylistAction = remember(navigator, track) { { navigator.openAddToPlaylist(track) } }
 
     val canOpenAlbum = track.album.isNotBlank() || !track.albumUri.isNullOrBlank()
     val canOpenArtist = track.artist.isNotBlank() || !track.primaryArtistUri.isNullOrBlank()
+    val hasRemoveAction = onRemoveFromPlaylist != null
     val contextItems = remember(
         track.uri, isPlaying, isLiked, revealPath, audioSources,
-        track.album, track.albumUri, track.artist, track.primaryArtistUri, onRemoveFromPlaylist, strings,
+        canOpenAlbum, canOpenArtist, hasRemoveAction, strings,
     ) {
         buildList {
-            add(ContextMenuItem(if (isPlaying) strings.t("hero.pause") else strings.t("hero.play")) { onPlay() })
+            add(ContextMenuItem(if (isPlaying) strings.t("hero.pause") else strings.t("hero.play")) { latestOnPlay() })
             add(ContextMenuItem(strings.t("row.play_next")) { enqueueTrack(true) })
             add(ContextMenuItem(strings.t("row.add_to_queue")) { enqueueTrack(false) })
-            add(ContextMenuItem(strings.t("row.add_to_playlist")) { navigator.openAddToPlaylist(track) })
-            if (onRemoveFromPlaylist != null) {
-                add(ContextMenuItem(strings.t("row.remove_from_playlist")) { onRemoveFromPlaylist() })
+            add(ContextMenuItem(strings.t("row.add_to_playlist"), addToPlaylistAction))
+            if (hasRemoveAction) {
+                add(ContextMenuItem(strings.t("row.remove_from_playlist")) { latestOnRemove?.invoke() })
             }
-            add(ContextMenuItem(if (isLiked) strings.t("player.unlike") else strings.t("player.like")) { onToggleLike() })
-            add(ContextMenuItem(strings.t("row.start_radio")) { startRadioAction() })
+            add(ContextMenuItem(if (isLiked) strings.t("player.unlike") else strings.t("player.like")) { latestOnToggleLike() })
+            add(ContextMenuItem(strings.t("row.start_radio"), startRadioAction))
             add(ContextMenuItem(strings.t("row.view_credits")) { navigator.openTrackCredits(track.uri, track.title) })
-            add(ContextMenuItem(strings.t("row.download")) { downloadTrack() })
+            add(ContextMenuItem(strings.t("row.download"), downloadTrack))
             for ((extId, extName) in audioSources) {
                 add(
                     ContextMenuItem("${strings.t("hero.play")} ($extName)") {
@@ -201,19 +230,22 @@ fun DesktopTrackRow(
                     },
                 )
             }
-            if (canOpenAlbum) add(ContextMenuItem(strings.t("row.open_album")) { openAlbumAction() })
-            if (canOpenArtist) add(ContextMenuItem(strings.t("row.open_artist")) { openArtistAction() })
-            if (revealPath != null) add(ContextMenuItem(strings.t("row.reveal_file")) { revealFileAction() })
+            if (canOpenAlbum) add(ContextMenuItem(strings.t("row.open_album"), openAlbumAction))
+            if (canOpenArtist) add(ContextMenuItem(strings.t("row.open_artist"), openArtistAction))
+            if (revealPath != null) add(ContextMenuItem(strings.t("row.reveal_file"), revealFileAction))
         }
     }
+    val contextItemsProvider = remember(contextItems) { { contextItems } }
+    val qualityBadgeText = remember(track) { track.qualityBadge() }
+    val durationText = remember(track.durationMs) { if (track.durationMs > 0L) formatDurationMs(track.durationMs) else "" }
 
     val rowBackground = when {
-        revealActions -> Color.White.copy(alpha = 0.08f)
+        revealActions -> TrackRowHoverFill
         isCurrentTrack -> palette.accent.copy(alpha = 0.10f)
         else -> Color.Transparent
     }
 
-    ContextMenuArea(items = { contextItems }) {
+    ContextMenuArea(items = contextItemsProvider) {
         Row(
             modifier = modifier
                 .fillMaxWidth()
@@ -221,7 +253,7 @@ fun DesktopTrackRow(
                 .reveraPressable(pressedScale = 0.99f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
                 .clip(TrackRowShape)
                 .then(
-                    if (rowFocused) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.45f), TrackRowShape)
+                    if (rowFocused) Modifier.border(1.5.dp, TrackRowFocusBorder, TrackRowShape)
                     else Modifier,
                 )
                 .background(rowBackground)
@@ -240,7 +272,7 @@ fun DesktopTrackRow(
             }
             Spacer(Modifier.width(8.dp))
             Row(modifier = Modifier.weight(2.4f), verticalAlignment = Alignment.CenterVertically) {
-                DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(40.dp), RoundedCornerShape(6.dp), MediaKind.TRACK)
+                DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(40.dp), TrackRowArtworkShape, MediaKind.TRACK)
                 Spacer(Modifier.width(11.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -274,12 +306,12 @@ fun DesktopTrackRow(
             if (showSource) {
                 Spacer(Modifier.width(12.dp))
                 Box(modifier = Modifier.width(142.dp)) {
-                    Text(track.qualityBadge(), color = palette.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(qualityBadgeText, color = palette.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             Spacer(Modifier.width(10.dp))
             Text(
-                text = if (track.durationMs > 0L) formatDurationMs(track.durationMs) else "",
+                text = durationText,
                 color = palette.textSecondary,
                 fontSize = 12.sp,
                 textAlign = TextAlign.End,
@@ -293,7 +325,7 @@ fun DesktopTrackRow(
                     Spacer(Modifier.size(30.dp))
                 }
                 if (revealActions) {
-                    DesktopIconButton(Icons.AutoMirrored.Rounded.PlaylistAdd, strings.t("row.add_to_playlist"), { navigator.openAddToPlaylist(track) }, size = 30.dp, iconSize = 18.dp)
+                    DesktopIconButton(Icons.AutoMirrored.Rounded.PlaylistAdd, strings.t("row.add_to_playlist"), addToPlaylistAction, size = 30.dp, iconSize = 18.dp)
                 } else {
                     Spacer(Modifier.size(30.dp))
                 }
@@ -307,40 +339,42 @@ fun DesktopTrackRow(
                         DesktopIconButton(
                             icon = Icons.Rounded.MoreHoriz,
                             contentDescription = strings.t("row.more_actions"),
-                            onClick = { showSourcePicker = false; menuExpanded = true },
+                            onClick = { showSourcePicker = false; menuEverOpened = true; menuExpanded = true },
                             size = 30.dp,
                             iconSize = 18.dp,
                         )
                     }
-                    TrackOverflowMenu(
-                        expanded = menuExpanded,
-                        showSourcePicker = showSourcePicker,
-                        onDismiss = { menuExpanded = false; showSourcePicker = false },
-                        onToggleSourcePicker = { showSourcePicker = !showSourcePicker },
-                        track = track,
-                        audioSources = audioSources,
-                        revealPath = revealPath,
-                        hasRemoveFromPlaylist = onRemoveFromPlaylist != null,
-                        onPlayNext = { menuExpanded = false; enqueueTrack(true) },
-                        onAddToQueue = { menuExpanded = false; enqueueTrack(false) },
-                        onAddToPlaylist = { menuExpanded = false; navigator.openAddToPlaylist(track) },
-                        onRemoveFromPlaylist = { menuExpanded = false; onRemoveFromPlaylist?.invoke() },
-                        onStartRadio = { menuExpanded = false; startRadioAction() },
-                        onViewCredits = { menuExpanded = false; navigator.openTrackCredits(track.uri, track.title) },
-                        onPlayWithSource = { sourceId ->
-                            menuExpanded = false
-                            showSourcePicker = false
-                            scope.launch {
-                                runTrackAction(navigator, "Failed to switch audio source") {
-                                    services.playback.playWithSource(track, sourceId)
+                    if (menuExpanded || menuEverOpened) {
+                        TrackOverflowMenu(
+                            expanded = menuExpanded,
+                            showSourcePicker = showSourcePicker,
+                            onDismiss = { menuExpanded = false; showSourcePicker = false },
+                            onToggleSourcePicker = { showSourcePicker = !showSourcePicker },
+                            track = track,
+                            audioSources = audioSources,
+                            revealPath = revealPath,
+                            hasRemoveFromPlaylist = hasRemoveAction,
+                            onPlayNext = { menuExpanded = false; enqueueTrack(true) },
+                            onAddToQueue = { menuExpanded = false; enqueueTrack(false) },
+                            onAddToPlaylist = { menuExpanded = false; addToPlaylistAction() },
+                            onRemoveFromPlaylist = { menuExpanded = false; latestOnRemove?.invoke() },
+                            onStartRadio = { menuExpanded = false; startRadioAction() },
+                            onViewCredits = { menuExpanded = false; navigator.openTrackCredits(track.uri, track.title) },
+                            onPlayWithSource = { sourceId ->
+                                menuExpanded = false
+                                showSourcePicker = false
+                                scope.launch {
+                                    runTrackAction(navigator, "Failed to switch audio source") {
+                                        services.playback.playWithSource(track, sourceId)
+                                    }
                                 }
-                            }
-                        },
-                        onDownload = { menuExpanded = false; downloadTrack() },
-                        onOpenAlbum = { menuExpanded = false; openAlbumAction() },
-                        onOpenArtist = { menuExpanded = false; openArtistAction() },
-                        onReveal = { menuExpanded = false; revealFileAction() },
-                    )
+                            },
+                            onDownload = { menuExpanded = false; downloadTrack() },
+                            onOpenAlbum = { menuExpanded = false; openAlbumAction() },
+                            onOpenArtist = { menuExpanded = false; openArtistAction() },
+                            onReveal = { menuExpanded = false; revealFileAction() },
+                        )
+                    }
                 }
             }
         }
@@ -389,7 +423,7 @@ private fun TrackHeartButton(isLiked: Boolean, onToggleLike: () -> Unit) {
             .size(30.dp)
             .reveraPressable(pressedScale = 0.90f, liteGpuMode = palette.liteGpuMode, onClick = onToggleLike)
             .clip(CircleShape)
-            .background(if (hovered) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+            .background(if (hovered) TrackHeartHoverFill else Color.Transparent)
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand),
         contentAlignment = Alignment.Center,
@@ -466,7 +500,7 @@ private fun TrackOverflowMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
         containerColor = palette.surfaceRaised,
-        shape = RoundedCornerShape(10.dp),
+        shape = TrackOverflowMenuShape,
     ) {
         DropdownMenuItem(
             text = { Text(strings.t("row.play_next"), fontSize = 13.sp) },
