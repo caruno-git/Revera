@@ -1,0 +1,322 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+package app.revera.desktop.ui.pages
+
+import androidx.compose.foundation.VerticalScrollbar
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.revera.desktop.contracts.DesktopAppServices
+import app.revera.desktop.contracts.DesktopAudioTrack
+import app.revera.desktop.contracts.DesktopDownloadItem
+import app.revera.desktop.ui.DesktopNavigator
+import app.revera.desktop.ui.LocalReveraPalette
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+enum class DesktopTrackSortColumn {
+    INDEX,
+    TITLE,
+    ALBUM,
+    QUALITY,
+    DURATION,
+}
+
+data class DesktopTrackSortState(
+    val column: DesktopTrackSortColumn = DesktopTrackSortColumn.INDEX,
+    val ascending: Boolean = true,
+) {
+    fun toggle(target: DesktopTrackSortColumn): DesktopTrackSortState =
+        if (column == target) copy(ascending = !ascending)
+        else DesktopTrackSortState(column = target, ascending = true)
+}
+
+fun sortDesktopTracks(
+    tracks: List<DesktopAudioTrack>,
+    sort: DesktopTrackSortState,
+): List<DesktopAudioTrack> {
+    if (tracks.size <= 1) return tracks
+    if (sort.column == DesktopTrackSortColumn.INDEX) {
+        return if (sort.ascending) tracks else tracks.asReversed()
+    }
+    val comparator = when (sort.column) {
+        DesktopTrackSortColumn.INDEX -> compareBy<DesktopAudioTrack> { 0 }
+        DesktopTrackSortColumn.TITLE -> compareBy<DesktopAudioTrack>(
+            { it.title.lowercase(Locale.ROOT) },
+            { it.artist.lowercase(Locale.ROOT) },
+        )
+        DesktopTrackSortColumn.ALBUM -> compareBy<DesktopAudioTrack>(
+            { it.album.lowercase(Locale.ROOT) },
+            { it.title.lowercase(Locale.ROOT) },
+        )
+        DesktopTrackSortColumn.QUALITY -> compareBy<DesktopAudioTrack>(
+            { it.qualityBadge().lowercase(Locale.ROOT) },
+            { it.title.lowercase(Locale.ROOT) },
+        )
+        DesktopTrackSortColumn.DURATION -> compareBy<DesktopAudioTrack> { it.durationMs }
+    }
+    return tracks.sortedWith(if (sort.ascending) comparator else comparator.reversed())
+}
+
+@Composable
+fun DesktopTrackTable(
+    tracks: List<DesktopAudioTrack>,
+    services: DesktopAppServices,
+    navigator: DesktopNavigator,
+    modifier: Modifier = Modifier,
+    showAlbum: Boolean = true,
+    showSource: Boolean = true,
+    sortable: Boolean = true,
+    onPlayTrack: ((DesktopAudioTrack, List<DesktopAudioTrack>) -> Unit)? = null,
+    onOpenAlbum: ((DesktopAudioTrack) -> Unit)? = null,
+    onOpenArtist: ((DesktopAudioTrack) -> Unit)? = null,
+) {
+    val palette = LocalReveraPalette.current
+    val playback by services.playback.playback.collectAsState()
+    val likedTracks by services.library.likedTracks.collectAsState()
+    val downloadItems by services.downloads.items.collectAsState()
+    val extensions by services.extensions.extensions.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    var sortState by remember { mutableStateOf(DesktopTrackSortState()) }
+    val sortedTracks = remember(tracks, sortState) { sortDesktopTracks(tracks, sortState) }
+    val likedBase = remember(likedTracks) { likedTracks.mapTo(HashSet()) { it.uri } }
+    val likedOverrides = remember { mutableStateMapOf<String, Boolean>() }
+    val downloadsByKey = remember(downloadItems) {
+        buildMap<String, DesktopDownloadItem> {
+            for (item in downloadItems) {
+                put(item.trackId, item)
+                put(item.uri, item)
+            }
+        }
+    }
+    val audioSources = remember(extensions) {
+        services.extensions.audioSourceIds().map { id ->
+            val label = extensions.firstOrNull { it.id == id }?.name ?: id
+            id to label
+        }
+    }
+    val listState = rememberLazyListState()
+
+    Column(modifier = modifier.fillMaxSize()) {
+        DesktopTrackTableHeader(
+            showAlbum = showAlbum,
+            showSource = showSource,
+            sortState = if (sortable) sortState else null,
+            onSortColumn = { col -> if (sortable) sortState = sortState.toggle(col) },
+        )
+        HorizontalDivider(color = palette.border, thickness = 1.dp)
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+            ) {
+                itemsIndexed(
+                    items = sortedTracks,
+                    key = { idx, track -> "${track.uri}#${track.id}#$idx" },
+                ) { idx, track ->
+                    val isCurrent = playback.currentTrack?.let {
+                        it.uri == track.uri || (it.id.isNotBlank() && it.id == track.id)
+                    } == true
+                    val isLiked = likedOverrides[track.uri] ?: (track.uri in likedBase)
+                    val dlItem = downloadsByKey[track.id] ?: downloadsByKey[track.uri]
+
+                    DesktopTrackRow(
+                        index = idx + 1,
+                        track = track,
+                        services = services,
+                        navigator = navigator,
+                        isCurrentTrack = isCurrent,
+                        isPlaying = isCurrent && playback.isPlaying,
+                        isLiked = isLiked,
+                        downloadItem = dlItem,
+                        audioSources = audioSources,
+                        showAlbum = showAlbum,
+                        showSource = showSource,
+                        onPlay = {
+                            if (isCurrent) {
+                                scope.launch { services.playback.togglePlayPause() }
+                            } else if (onPlayTrack != null) {
+                                onPlayTrack(track, sortedTracks)
+                            } else {
+                                scope.launch { services.playback.play(track, sortedTracks) }
+                            }
+                        },
+                        onToggleLike = {
+                            scope.launch {
+                                val updated = runTrackAction(navigator, "Failed to update liked state") {
+                                    services.library.toggleLike(track)
+                                }
+                                if (updated != null) {
+                                    likedOverrides[track.uri] = updated
+                                }
+                            }
+                        },
+                        onOpenAlbum = onOpenAlbum,
+                        onOpenArtist = onOpenArtist,
+                    )
+                }
+            }
+            VerticalScrollbar(
+                adapter = rememberScrollbarAdapter(listState),
+                style = desktopScrollbarStyle(palette),
+                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+            )
+        }
+    }
+}
+
+@Composable
+fun DesktopTrackTableHeader(
+    showAlbum: Boolean = true,
+    showSource: Boolean = true,
+    sortState: DesktopTrackSortState? = null,
+    onSortColumn: ((DesktopTrackSortColumn) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalReveraPalette.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SortHeaderCell(
+            label = "#",
+            column = DesktopTrackSortColumn.INDEX,
+            sortState = sortState,
+            onSort = onSortColumn,
+            alignEnd = false,
+            modifier = Modifier.width(38.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        SortHeaderCell(
+            label = "Title",
+            column = DesktopTrackSortColumn.TITLE,
+            sortState = sortState,
+            onSort = onSortColumn,
+            modifier = Modifier.weight(2.4f),
+        )
+        if (showAlbum) {
+            Spacer(Modifier.width(12.dp))
+            SortHeaderCell(
+                label = "Album",
+                column = DesktopTrackSortColumn.ALBUM,
+                sortState = sortState,
+                onSort = onSortColumn,
+                modifier = Modifier.weight(1.4f),
+            )
+        }
+        if (showSource) {
+            Spacer(Modifier.width(12.dp))
+            SortHeaderCell(
+                label = "Source / Quality",
+                column = DesktopTrackSortColumn.QUALITY,
+                sortState = sortState,
+                onSort = onSortColumn,
+                modifier = Modifier.width(142.dp),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        SortHeaderCell(
+            label = "Time",
+            column = DesktopTrackSortColumn.DURATION,
+            sortState = sortState,
+            onSort = onSortColumn,
+            alignEnd = true,
+            modifier = Modifier.width(62.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = "Actions",
+            color = palette.textSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(128.dp),
+        )
+    }
+}
+
+@Composable
+private fun SortHeaderCell(
+    label: String,
+    column: DesktopTrackSortColumn,
+    sortState: DesktopTrackSortState?,
+    onSort: ((DesktopTrackSortColumn) -> Unit)?,
+    modifier: Modifier = Modifier,
+    alignEnd: Boolean = false,
+) {
+    val palette = LocalReveraPalette.current
+    val active = sortState?.column == column
+    val clickableModifier = if (onSort != null && sortState != null) {
+        Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .clickable { onSort(column) }
+            .pointerHoverIcon(PointerIcon.Hand)
+    } else {
+        Modifier
+    }
+
+    Row(
+        modifier = modifier.then(clickableModifier),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = if (alignEnd) Arrangement.End else Arrangement.Start,
+    ) {
+        Text(
+            text = label,
+            color = if (active) palette.textPrimary else palette.textSecondary,
+            fontSize = 12.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (sortState != null && sortState.column == column) {
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                imageVector = if (sortState.ascending) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                contentDescription = if (sortState.ascending) "Sorted ascending" else "Sorted descending",
+                tint = palette.accent,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+    }
+}

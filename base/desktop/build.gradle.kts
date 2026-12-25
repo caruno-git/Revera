@@ -1,0 +1,101 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+
+plugins {
+    alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.compose.multiplatform)
+    alias(libs.plugins.kotlin.serialization)
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+val appFontsDir = rootProject.layout.projectDirectory.dir("app/src/main/res/font")
+val nativeResourcesDir = layout.projectDirectory.dir("resources")
+
+tasks.processResources {
+    from(appFontsDir) {
+        include("*.ttf")
+        into("fonts")
+    }
+}
+
+dependencies {
+    implementation(project(":desktop-core"))
+    implementation(compose.desktop.currentOs)
+    implementation("org.jetbrains.compose.runtime:runtime:1.12.2")
+    implementation("org.jetbrains.compose.foundation:foundation:1.12.2")
+    implementation("org.jetbrains.compose.ui:ui:1.12.2")
+    implementation("org.jetbrains.compose.material3:material3:1.9.0")
+    implementation("org.jetbrains.compose.material:material-icons-extended:1.7.3")
+    implementation(libs.coroutines.swing)
+    implementation("com.google.zxing:core:3.5.3")
+
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.junit.jupiter)
+    testImplementation(libs.coroutines.test)
+    testRuntimeOnly(libs.junit.launcher)
+}
+
+val rawVersion = (rootProject.extra["reveraVersionName"] as String)
+val desktopPackageVersion = rawVersion.substringBefore('-').ifBlank { "1.1.0" }
+
+compose.desktop {
+    application {
+        mainClass = "app.revera.desktop.MainKt"
+        jvmArgs(
+            "-Dfile.encoding=UTF-8",
+            "-Dsun.java2d.uiScale.enabled=true",
+        )
+        nativeDistributions {
+            targetFormats(
+                TargetFormat.Msi,
+                TargetFormat.Exe,
+                TargetFormat.Deb,
+                TargetFormat.AppImage,
+            )
+            packageName = "Revera"
+            packageVersion = desktopPackageVersion
+            description = "Revera desktop music client"
+            vendor = "Revera"
+            copyright = "GPL-3.0-only"
+            licenseFile.set(rootProject.file("../LICENSE"))
+            if (nativeResourcesDir.asFile.isDirectory) {
+                appResourcesRootDir.set(nativeResourcesDir)
+            }
+            modules(
+                "java.desktop",
+                "java.logging",
+                "java.naming",
+                "java.net.http",
+                "java.sql",
+                "java.xml",
+                "jdk.crypto.ec",
+                "jdk.unsupported",
+            )
+            windows {
+                menuGroup = "Revera"
+                shortcut = true
+                dirChooser = true
+                perUserInstall = true
+                upgradeUuid = "78F89C3C-4E12-4F55-97E4-6620C6AC2E91"
+            }
+            linux {
+                packageName = "revera-desktop"
+                debMaintainer = "Revera Contributors"
+                menuGroup = "AudioVideo;Audio;Player;"
+                appCategory = "AudioVideo"
+            }
+        }
+    }
+}
+
+tasks.test {
+    useJUnitPlatform()
+    testLogging {
+        events("passed", "failed", "skipped")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}
