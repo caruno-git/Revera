@@ -42,7 +42,11 @@ import app.revera.desktop.runtime.DesktopLibraryMappers.toDesktopHomeChip
 import app.revera.desktop.runtime.DesktopLibraryMappers.toMediaItem
 import app.revera.desktop.runtime.DesktopLibraryMappers.toYtmMediaItem
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
@@ -57,6 +61,75 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+internal class TimedLruFlightCache<V : Any>(
+    private val maxEntries: Int,
+    private val ttlMs: Long,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) {
+    private data class Entry<V>(val value: V, val expiresAtMs: Long)
+
+    private val lock = Any()
+    private val generation = AtomicLong(0L)
+    private val lru = object : LinkedHashMap<String, Entry<V>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry<V>>): Boolean = size > maxEntries
+    }
+    private val inFlight = ConcurrentHashMap<String, Deferred<V>>()
+
+    fun peek(key: String): V? {
+        val now = clockMs()
+        synchronized(lock) {
+            val entry = lru[key] ?: return null
+            if (now < entry.expiresAtMs) return entry.value
+            lru.remove(key)
+            return null
+        }
+    }
+
+    fun put(key: String, value: V) {
+        val expiresAt = clockMs() + ttlMs
+        synchronized(lock) { generation.incrementAndGet(); lru[key] = Entry(value, expiresAt) }
+        inFlight.remove(key)
+    }
+
+    fun invalidate(key: String) {
+        synchronized(lock) { generation.incrementAndGet(); lru.remove(key) }
+        inFlight.remove(key)
+    }
+
+    fun clear() {
+        synchronized(lock) { generation.incrementAndGet(); lru.clear() }
+        inFlight.clear()
+    }
+
+    suspend fun getOrLoad(key: String, shouldCache: (V) -> Boolean = { true }, loader: suspend () -> V): V =
+        getOrLoadWithPolicy(key) { val loaded = loader(); loaded to shouldCache(loaded) }
+
+    suspend fun getOrLoadWithPolicy(key: String, loader: suspend () -> Pair<V, Boolean>): V {
+        peek(key)?.let { return it }
+        var isOwner = false
+        val deferred = inFlight.computeIfAbsent(key) {
+            isOwner = true
+            val genAtStart = generation.get()
+            scope.async(start = CoroutineStart.LAZY) {
+                peek(key)?.let { return@async it }
+                val (loaded, cacheable) = loader()
+                if (cacheable) {
+                    val expiresAt = clockMs() + ttlMs
+                    synchronized(lock) { if (generation.get() == genAtStart) lru[key] = Entry(loaded, expiresAt) }
+                }
+                loaded
+            }
+        }
+        if (isOwner) deferred.invokeOnCompletion { inFlight.remove(key, deferred) }
+        deferred.start()
+        val loaded = deferred.await()
+        return peek(key) ?: loaded
+    }
+}
 
 internal class DesktopLocalPlayHistoryStore(
     private val file: File,
@@ -94,9 +167,7 @@ internal class DesktopLocalPlayHistoryStore(
         val raw = runCatching { AtomicFileStore.readTextOrNull(file) }.getOrNull() ?: return emptyList()
         if (raw.isBlank()) return emptyList()
         return runCatching {
-            json.decodeFromString<List<DesktopLocalPlayRecord>>(raw)
-                .sortedByDescending { it.playedAtMs }
-                .take(MAX_RECORDS)
+            json.decodeFromString<List<DesktopLocalPlayRecord>>(raw).sortedByDescending { it.playedAtMs }.take(MAX_RECORDS)
         }.getOrDefault(emptyList())
     }
 
@@ -139,8 +210,7 @@ internal class DesktopLocalLikesStore(
                 items.remove(track.uri); false
             } else {
                 items[track.uri] = StoredLikedTrack(
-                    track.id, track.uri, track.title, track.artist,
-                    track.album, track.durationMs, track.coverUrl, track.localPath,
+                    track.id, track.uri, track.title, track.artist, track.album, track.durationMs, track.coverUrl, track.localPath,
                 )
                 true
             }
@@ -173,10 +243,8 @@ internal data class DesktopLocalRecapStats(
 )
 
 internal fun DesktopRecapSnapshot.withLocalStats(stats: DesktopLocalRecapStats): DesktopRecapSnapshot = copy(
-    localPlayCount = stats.playCount,
-    localListeningMinutes = stats.listeningMinutes,
-    topLocalTracks = stats.topTracks,
-    topLocalArtists = stats.topArtists,
+    localPlayCount = stats.playCount, localListeningMinutes = stats.listeningMinutes,
+    topLocalTracks = stats.topTracks, topLocalArtists = stats.topArtists,
 )
 
 internal object DesktopLibraryExtras {
@@ -201,30 +269,21 @@ internal object DesktopLibraryExtras {
         return chips.firstOrNull { chip -> chip.subChips.any { it.id == trimmed } }?.id.orEmpty()
     }
 
-    fun buildSpotifyHomeFeed(
-        feed: HomeFeed,
-        activeFacet: String,
-        settings: DesktopSettings,
-    ): DesktopHomeFeedSnapshot {
-        val chips = feed.chips
-            .map { it.toDesktopHomeChip() }
-            .filterNot { chip ->
-                (settings.hidePodcasts && chip.id.contains("podcast", ignoreCase = true)) ||
-                    (settings.hideAudiobooks && chip.id.contains("audiobook", ignoreCase = true))
+    fun buildSpotifyHomeFeed(feed: HomeFeed, activeFacet: String, settings: DesktopSettings): DesktopHomeFeedSnapshot {
+        val chips = feed.chips.map { it.toDesktopHomeChip() }.filterNot { chip ->
+            (settings.hidePodcasts && chip.id.contains("podcast", ignoreCase = true)) ||
+                (settings.hideAudiobooks && chip.id.contains("audiobook", ignoreCase = true))
+        }.ifEmpty {
+            buildList {
+                add(DesktopHomeChip(id = "music-chip", label = "Music"))
+                if (!settings.hidePodcasts) add(DesktopHomeChip(id = "podcasts-chip", label = "Podcasts"))
+                if (!settings.hideAudiobooks) add(DesktopHomeChip(id = "audiobooks-chip", label = "Audiobooks"))
             }
-            .ifEmpty {
-                buildList {
-                    add(DesktopHomeChip(id = "music-chip", label = "Music"))
-                    if (!settings.hidePodcasts) add(DesktopHomeChip(id = "podcasts-chip", label = "Podcasts"))
-                    if (!settings.hideAudiobooks) add(DesktopHomeChip(id = "audiobooks-chip", label = "Audiobooks"))
-                }
-            }
+        }
         var shortcutSeen = false
         val shelves = feed.shelves.mapIndexedNotNull { idx, shelf ->
-            val visibleItems = shelf.items
-                .map { it.toMediaItem(DesktopTrackSource.SPOTIFY_WEB) }
-                .filter { isVisibleHomeItem(it, settings) }
-                .distinctBy { it.uri }
+            val visibleItems = shelf.items.map { it.toMediaItem(DesktopTrackSource.SPOTIFY_WEB) }
+                .filter { isVisibleHomeItem(it, settings) }.distinctBy { it.uri }
             val rawTitle = shelf.title?.trim().orEmpty()
             if (rawTitle.isEmpty() && !shortcutSeen) {
                 shortcutSeen = true
@@ -235,11 +294,8 @@ internal object DesktopLibraryExtras {
                         (item.uri.startsWith("spotify:user:") && item.uri.endsWith(":collection")) ||
                         item.title.trim().equals("Liked Songs", ignoreCase = true)
                 }
-                val shortcuts = if (includeLiked && !hasLiked) {
-                    (listOf(likedSongsShortcut()) + visibleItems).take(MAX_SHORTCUT_ITEMS)
-                } else {
-                    visibleItems.take(MAX_SHORTCUT_ITEMS)
-                }
+                val shortcuts = if (includeLiked && !hasLiked) (listOf(likedSongsShortcut()) + visibleItems).take(MAX_SHORTCUT_ITEMS)
+                else visibleItems.take(MAX_SHORTCUT_ITEMS)
                 shortcuts.takeIf { it.isNotEmpty() }?.let {
                     DesktopHomeShelf(id = shelf.uri ?: "spotify-shortcuts", title = "", items = it, isShortcutGrid = true)
                 }
@@ -304,8 +360,7 @@ internal object DesktopLibraryExtras {
         val (name, subtitle) = labels(group)
         DesktopLocalPlaySummary(
             name = name, subtitle = subtitle, playCount = group.size,
-            totalMs = group.sumOf { it.durationMs.coerceAtLeast(0L) },
-            coverUrl = group.firstNotNullOfOrNull { it.coverUrl },
+            totalMs = group.sumOf { it.durationMs.coerceAtLeast(0L) }, coverUrl = group.firstNotNullOfOrNull { it.coverUrl },
         )
     }.sortedWith(compareByDescending<DesktopLocalPlaySummary> { it.playCount }.thenByDescending { it.totalMs })
         .take(MAX_LOCAL_RECAP_ITEMS)
@@ -338,10 +393,7 @@ internal object DesktopLibraryExtras {
         return snapshot to unseenIds
     }
 
-    suspend fun fetchSpotifyWhatsNew(
-        spotify: SpotifyApi,
-        filter: DesktopWhatsNewFilter,
-    ): Pair<DesktopWhatsNewSnapshot, List<String>> {
+    suspend fun fetchSpotifyWhatsNew(spotify: SpotifyApi, filter: DesktopWhatsNewFilter): Pair<DesktopWhatsNewSnapshot, List<String>> {
         val content = when (filter) {
             DesktopWhatsNewFilter.ALL -> WhatsNewContent.ALL
             DesktopWhatsNewFilter.MUSIC -> WhatsNewContent.MUSIC
@@ -406,16 +458,12 @@ internal object DesktopLibraryExtras {
         return (localEntries + ytmEntries).distinctBy { "${it.uri}:${it.playedAtMs}" }
     }
 
-    suspend fun fetchSpotifyFriendActivity(
-        spotify: SpotifyApi,
-        logger: DesktopLogger,
-    ): List<DesktopFriendActivity> = try {
+    suspend fun fetchSpotifyFriendActivity(spotify: SpotifyApi, logger: DesktopLogger): List<DesktopFriendActivity> = try {
         spotify.users.friendActivity().mapNotNull { entry ->
             val track = entry.track ?: return@mapNotNull null
             DesktopFriendActivity(
                 userUri = entry.user.uri, userName = entry.user.name, userAvatarUrl = entry.user.imageUrl,
-                trackUri = track.uri, trackTitle = track.name,
-                artistName = track.artists.joinToString(", ") { it.name },
+                trackUri = track.uri, trackTitle = track.name, artistName = track.artists.joinToString(", ") { it.name },
                 artistUri = track.artists.firstOrNull()?.uri?.takeIf { it.isNotBlank() },
                 albumName = track.album?.name?.takeIf { it.isNotBlank() },
                 albumImageUrl = entry.trackImageUrl ?: track.album?.images?.best(300)?.url,
@@ -425,8 +473,7 @@ internal object DesktopLibraryExtras {
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        logger.debug(TAG, "Friend activity unavailable: ${e.message}")
-        emptyList()
+        logger.debug(TAG, "Friend activity unavailable: ${e.message}"); emptyList()
     }
 
     suspend fun fetchSpotifyTrackCredits(spotify: SpotifyApi, trackUri: Uri): DesktopTrackCredits = coroutineScope {
@@ -444,12 +491,16 @@ internal object DesktopLibraryExtras {
         return DesktopLibraryMappers.loadSpotifyContext(spotify, radioUri)
     }
 
-    suspend fun toggleSpotifyFollowContext(spotify: SpotifyApi, uri: Uri, kind: MediaKind): Boolean {
+    suspend fun toggleSpotifyFollowContext(
+        spotify: SpotifyApi,
+        uri: Uri,
+        kind: MediaKind,
+        savedChecker: suspend (Uri) -> Boolean = { isSpotifySaved(spotify, it) },
+    ): Boolean {
         val resolvedUri = canonicalUri(uri)
-        val resolvedKind = if (kind == MediaKind.UNKNOWN) MediaKind.of(resolvedUri) else kind
-        return when (resolvedKind) {
+        return when (if (kind == MediaKind.UNKNOWN) MediaKind.of(resolvedUri) else kind) {
             MediaKind.PLAYLIST -> {
-                val saved = isSpotifySaved(spotify, resolvedUri)
+                val saved = savedChecker(resolvedUri)
                 if (saved) spotify.playlists.unfollow(resolvedUri) else spotify.playlists.follow(resolvedUri)
                 !saved
             }
@@ -459,12 +510,12 @@ internal object DesktopLibraryExtras {
                 !following
             }
             MediaKind.EPISODE -> {
-                val saved = isSpotifySaved(spotify, resolvedUri)
+                val saved = savedChecker(resolvedUri)
                 spotify.podcasts.setEpisodeSaved(resolvedUri, !saved)
                 !saved
             }
             else -> {
-                val saved = isSpotifySaved(spotify, resolvedUri)
+                val saved = savedChecker(resolvedUri)
                 if (saved) spotify.library.remove(listOf(resolvedUri)) else spotify.library.add(listOf(resolvedUri))
                 !saved
             }
@@ -477,8 +528,7 @@ internal object DesktopLibraryExtras {
     )
 
     private fun mapWhatsNewItem(item: WhatsNewItem, today: LocalDate): DesktopWhatsNewItem? {
-        val album = item.album
-        if (album != null) {
+        item.album?.let { album ->
             val typeLabel = when (album.type.uppercase(Locale.ROOT)) {
                 "SINGLE" -> "Single"
                 "EP" -> "EP"
@@ -490,8 +540,7 @@ internal object DesktopLibraryExtras {
             return DesktopWhatsNewItem(
                 id = item.id, uri = album.uri, kind = MediaKind.ALBUM, title = album.name,
                 subtitle = listOf(typeLabel, artists).filter { it.isNotBlank() }.joinToString(" · "),
-                imageUrl = album.images.best(300)?.url,
-                releaseDateMs = parsedDate?.first ?: 0L,
+                imageUrl = album.images.best(300)?.url, releaseDateMs = parsedDate?.first ?: 0L,
                 releaseLabel = parsedDate?.second?.let { formatDateLabel(it, today) }.orEmpty(),
                 unseen = item.state == WhatsNewState.NEW,
             )

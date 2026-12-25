@@ -15,6 +15,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PixelMap
+import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
@@ -22,25 +23,97 @@ import app.revera.desktop.contracts.DesktopAppServices
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jetbrains.skia.Image as SkiaImage
+import org.jetbrains.skia.Rect
+import org.jetbrains.skia.SamplingMode
+import org.jetbrains.skia.Surface
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Collections
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
-/**
- * Bounded LRU artwork cache + Skia decoder + 4-color mesh/header color extractor.
- */
+internal class ByteBoundedBitmapLruCache(private val maxBytes: Long) {
+    private data class Entry(val bitmap: ImageBitmap, val byteSize: Long)
+
+    private val lock = Any()
+    private val map = LinkedHashMap<String, Entry>(64, 0.75f, true)
+    private var currentBytes: Long = 0L
+
+    operator fun get(key: String): ImageBitmap? = synchronized(lock) { map[key]?.bitmap }
+    operator fun set(key: String, bitmap: ImageBitmap) = put(key, bitmap)
+
+    fun put(key: String, bitmap: ImageBitmap) {
+        val entryBytes = DesktopArtworkLoader.estimateBitmapBytes(bitmap)
+        val budget = maxBytes.coerceAtLeast(0L)
+        synchronized(lock) {
+            map.remove(key)?.let { prev -> currentBytes -= prev.byteSize }
+            if (entryBytes > budget) {
+                evictToBudgetLocked(budget)
+                return
+            }
+            map[key] = Entry(bitmap, entryBytes)
+            currentBytes += entryBytes
+            evictToBudgetLocked(budget)
+        }
+    }
+
+    fun remove(key: String): ImageBitmap? = synchronized(lock) {
+        val removed = map.remove(key) ?: return null
+        currentBytes = if (map.isEmpty()) 0L else (currentBytes - removed.byteSize).coerceAtLeast(0L)
+        removed.bitmap
+    }
+
+    fun clear() = synchronized(lock) { map.clear(); currentBytes = 0L }
+    fun sizeBytes(): Long = synchronized(lock) { currentBytes }
+    fun entryCount(): Int = synchronized(lock) { map.size }
+
+    private fun evictToBudgetLocked(budget: Long) {
+        val iterator = map.entries.iterator()
+        while (currentBytes > budget && iterator.hasNext()) {
+            val eldest = iterator.next()
+            currentBytes -= eldest.value.byteSize
+            iterator.remove()
+        }
+        if (map.isEmpty() || currentBytes < 0L) currentBytes = 0L
+    }
+}
+
+/** Byte-bounded LRU artwork cache + deduplicated Skia decoder + 48x48 downsampled color extractor. */
 object DesktopArtworkLoader {
-    private const val MAX_MEMORY_ENTRIES = 180
+    internal const val DEFAULT_MAX_MEMORY_BYTES = 32L * 1024L * 1024L
+    internal const val DEFAULT_MAX_DISK_CACHE_BYTES = 150L * 1024L * 1024L
+    internal const val MAX_COVER_DIMENSION_PX = 384
+    internal const val MAX_WALLPAPER_DIMENSION_PX = 1920
+    internal const val COLOR_EXTRACTION_MAX_DIM = 48
+
+    private const val MAX_PALETTE_ENTRIES = 256
+    private const val MAX_CONCURRENT_DOWNLOADS = 6
     private const val MAX_IMAGE_BYTES = 10 * 1024 * 1024
+    private const val DISK_TOUCH_INTERVAL_MS = 60_000L
+    private const val DISK_PRUNE_WRITE_INTERVAL = 16
     private const val HUE_BIN_COUNT = 18
     private const val HUE_BIN_DEGREES = 360f / HUE_BIN_COUNT
     private const val ACCENT_GRID_SIZE = 24
@@ -52,63 +125,55 @@ object DesktopArtworkLoader {
     private const val MIN_CHROMATIC_RATIO = 0.06f
     private const val MIN_WINNING_BIN_RATIO = 0.03f
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .build()
+    private val httpClient = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
 
-    private val memoryCache: MutableMap<String, ImageBitmap> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, ImageBitmap>(64, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>): Boolean =
-                size > MAX_MEMORY_ENTRIES
+    private val loaderScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val downloadSemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
+    private val inFlightLoads = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
+    private val diskWriteCounter = AtomicInteger(0)
+    private val diskPruneRunning = AtomicBoolean(false)
+    private val memoryCache = ByteBoundedBitmapLruCache(DEFAULT_MAX_MEMORY_BYTES)
+    private val accentCache: MutableMap<String, Color> = boundedLruMap(MAX_PALETTE_ENTRIES)
+    private val meshPaletteCache: MutableMap<String, List<Color>> = boundedLruMap(MAX_PALETTE_ENTRIES)
+
+    private fun <V> boundedLruMap(maxEntries: Int): MutableMap<String, V> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, V>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, V>): Boolean = size > maxEntries
         },
     )
 
-    private val accentCache: MutableMap<String, Color> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, Color>(64, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Color>): Boolean =
-                size > MAX_MEMORY_ENTRIES
-        },
-    )
+    internal fun estimateBitmapBytes(bitmap: ImageBitmap): Long =
+        max(4L, bitmap.width.toLong() * bitmap.height.toLong() * 4L)
 
-    private val meshPaletteCache: MutableMap<String, List<Color>> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, List<Color>>(64, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Color>>): Boolean =
-                size > MAX_MEMORY_ENTRIES
-        },
-    )
+    internal fun memoryCacheBytes(): Long = memoryCache.sizeBytes()
+    internal fun memoryCacheEntryCount(): Int = memoryCache.entryCount()
 
-    fun peekCached(coverUrl: String?, localPath: String?): ImageBitmap? {
-        val key = buildKey(coverUrl, localPath) ?: return null
-        return memoryCache[key]
+    internal fun evictMemoryKey(key: String) {
+        memoryCache.remove(key); accentCache.remove(key); meshPaletteCache.remove(key)
     }
+
+    internal fun clearMemoryCache() {
+        memoryCache.clear(); accentCache.clear(); meshPaletteCache.clear()
+    }
+
+    fun peekCached(coverUrl: String?, localPath: String?): ImageBitmap? =
+        buildKey(coverUrl, localPath)?.let { memoryCache[it] }
 
     internal fun seedArtworkCache(coverUrl: String, bitmap: ImageBitmap) {
         memoryCache["url:$coverUrl"] = bitmap
     }
 
-    suspend fun load(
-        coverUrl: String?,
-        localPath: String?,
-        services: DesktopAppServices,
-    ): ImageBitmap? {
+    suspend fun load(coverUrl: String?, localPath: String?, services: DesktopAppServices): ImageBitmap? {
         val key = buildKey(coverUrl, localPath) ?: return null
         memoryCache[key]?.let { return it }
-
-        val bytes = withContext(Dispatchers.IO) {
-            when {
-                !localPath.isNullOrBlank() -> services.localMusic.readCoverArt(localPath)
+        return loadOrPut(key) {
+            val bytes = when {
+                !localPath.isNullOrBlank() -> withContext(Dispatchers.IO) { services.localMusic.readCoverArt(localPath) }
                 !coverUrl.isNullOrBlank() -> loadRemoteOrFileBytes(coverUrl, services.os.paths.cacheDir)
                 else -> null
-            }
-        } ?: return null
-
-        val bitmap = withContext(Dispatchers.Default) {
-            decodeSkiaBitmap(bytes)
-        } ?: return null
-
-        memoryCache[key] = bitmap
-        return bitmap
+            } ?: return@loadOrPut null
+            withContext(Dispatchers.Default) { decodeSkiaBitmap(bytes, MAX_COVER_DIMENSION_PX) }
+        }
     }
 
     suspend fun loadFileImage(path: String?): ImageBitmap? {
@@ -116,70 +181,71 @@ object DesktopArtworkLoader {
         if (trimmed.isEmpty()) return null
         val key = "file-img:$trimmed"
         memoryCache[key]?.let { return it }
-        val file = File(trimmed)
-        if (!file.isFile || file.length() !in 1L..MAX_IMAGE_BYTES) return null
-        val bytes = withContext(Dispatchers.IO) { runCatching { file.readBytes() }.getOrNull() } ?: return null
-        val bitmap = withContext(Dispatchers.Default) { decodeSkiaBitmap(bytes) } ?: return null
-        memoryCache[key] = bitmap
-        return bitmap
+        return loadOrPut(key) {
+            val bytes = withContext(Dispatchers.IO) { readBoundedFile(File(trimmed)) } ?: return@loadOrPut null
+            withContext(Dispatchers.Default) { decodeSkiaBitmap(bytes, MAX_WALLPAPER_DIMENSION_PX) }
+        }
+    }
+
+    internal suspend fun loadOrPut(key: String, fetcher: suspend () -> ImageBitmap?): ImageBitmap? {
+        memoryCache[key]?.let { return it }
+        var isOwner = false
+        val deferred = inFlightLoads.computeIfAbsent(key) {
+            isOwner = true
+            loaderScope.async(start = CoroutineStart.LAZY) {
+                memoryCache[key]?.let { return@async it }
+                val loaded = try {
+                    fetcher()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (loaded != null) memoryCache[key] = loaded
+                loaded
+            }
+        }
+        if (isOwner) deferred.invokeOnCompletion { inFlightLoads.remove(key, deferred) }
+        deferred.start()
+        return deferred.await()
     }
 
     fun extractAccentColor(key: String?, bitmap: ImageBitmap?): Color? {
         if (bitmap == null) return null
         if (!key.isNullOrBlank()) {
-            accentCache[key]?.let { cached ->
-                return cached.takeUnless { it == Color.Unspecified }
-            }
+            accentCache[key]?.let { cached -> return cached.takeUnless { it == Color.Unspecified } }
         }
-        val pixels = runCatching { bitmap.toPixelMap() }.getOrNull() ?: return null
-        val w = pixels.width
-        val h = pixels.height
-        if (w <= 0 || h <= 0) return null
-        // Sample the full bitmap so sparse edge or JPEG artifacts cannot hijack the header tint.
-        val dominant = sampleRegionDominantColor(
-            pixels = pixels,
-            x0 = 0,
-            x1 = w,
-            y0 = 0,
-            y1 = h,
-            maxGridSize = ACCENT_GRID_SIZE,
-            fallbackToAverage = false,
-        )
+        val pixels = toSampledPixelMap(bitmap) ?: return null
+        if (pixels.width <= 0 || pixels.height <= 0) return null
+        val dominant = sampleRegionDominantColor(pixels, 0, pixels.width, 0, pixels.height, ACCENT_GRID_SIZE, false)
         val tuned = dominant?.let(::boostAccentReadability)
-        if (!key.isNullOrBlank()) {
-            accentCache[key] = tuned ?: Color.Unspecified
-        }
+        if (!key.isNullOrBlank()) accentCache[key] = tuned ?: Color.Unspecified
         return tuned
     }
 
     /** Samples 4 quadrant dominant colors for Revera's animated MeshGradientBackground. */
     fun extractMeshColors(key: String?, bitmap: ImageBitmap?): List<Color> {
         if (bitmap == null) return emptyList()
-        if (!key.isNullOrBlank()) {
-            meshPaletteCache[key]?.let { return it }
-        }
-        val pixels = runCatching { bitmap.toPixelMap() }.getOrNull() ?: return emptyList()
+        if (!key.isNullOrBlank()) meshPaletteCache[key]?.let { return it }
+        val pixels = toSampledPixelMap(bitmap) ?: return emptyList()
         val w = pixels.width
         val h = pixels.height
         if (w <= 0 || h <= 0) return emptyList()
 
         val halfW = max(1, w / 2)
         val halfH = max(1, h / 2)
-        val quadrants = listOf(
+        val nonNull = listOfNotNull(
             sampleRegionVibrant(pixels, 0, halfW, 0, halfH),
             sampleRegionVibrant(pixels, halfW, w, 0, halfH),
             sampleRegionVibrant(pixels, halfW, w, halfH, h),
             sampleRegionVibrant(pixels, 0, halfW, halfH, h),
         )
-        val nonNull = quadrants.filterNotNull()
         val result = when {
             nonNull.size >= 4 -> nonNull.take(4)
             nonNull.isNotEmpty() -> List(4) { idx -> nonNull[idx % nonNull.size] }
             else -> emptyList()
         }
-        if (!key.isNullOrBlank() && result.isNotEmpty()) {
-            meshPaletteCache[key] = result
-        }
+        if (!key.isNullOrBlank() && result.isNotEmpty()) meshPaletteCache[key] = result
         return result
     }
 
@@ -187,21 +253,23 @@ object DesktopArtworkLoader {
     fun headerTint(color: Color, darkenAmount: Float = 0.52f): Color =
         lerp(color, Color.Black, darkenAmount.coerceIn(0f, 1f))
 
-    private fun sampleRegionVibrant(
-        pixels: PixelMap,
-        x0: Int,
-        x1: Int,
-        y0: Int,
-        y1: Int,
-    ): Color? = sampleRegionDominantColor(
-        pixels = pixels,
-        x0 = x0,
-        x1 = x1,
-        y0 = y0,
-        y1 = y1,
-        maxGridSize = MESH_GRID_SIZE,
-        fallbackToAverage = true,
-    )
+    internal fun toSampledPixelMap(bitmap: ImageBitmap): PixelMap? = runCatching {
+        val srcW = bitmap.width
+        val srcH = bitmap.height
+        if (srcW <= 0 || srcH <= 0) return@runCatching null
+        if (srcW <= COLOR_EXTRACTION_MAX_DIM && srcH <= COLOR_EXTRACTION_MAX_DIM) return@runCatching bitmap.toPixelMap()
+        val dstW = min(srcW, COLOR_EXTRACTION_MAX_DIM)
+        val dstH = min(srcH, COLOR_EXTRACTION_MAX_DIM)
+        val skiaImage = SkiaImage.makeFromBitmap(bitmap.asSkiaBitmap())
+        try {
+            scaleSkiaImageToComposeBitmap(skiaImage, srcW, srcH, dstW, dstH).toPixelMap()
+        } finally {
+            skiaImage.close()
+        }
+    }.getOrNull()
+
+    private fun sampleRegionVibrant(pixels: PixelMap, x0: Int, x1: Int, y0: Int, y1: Int): Color? =
+        sampleRegionDominantColor(pixels, x0, x1, y0, y1, MESH_GRID_SIZE, fallbackToAverage = true)
 
     private fun sampleRegionDominantColor(
         pixels: PixelMap,
@@ -234,20 +302,16 @@ object DesktopArtworkLoader {
                 val x = (x0 + ((sx + 0.5f) * width / sampleW).toInt()).coerceIn(x0, x1 - 1)
                 val c = pixels[x, y]
                 if (c.alpha < MIN_OPAQUE_ALPHA) continue
-                avgR += c.red
-                avgG += c.green
-                avgB += c.blue
-                opaqueCount++
+                avgR += c.red; avgG += c.green; avgB += c.blue; opaqueCount++
 
                 val mx = max(c.red, max(c.green, c.blue))
                 val mn = min(c.red, min(c.green, c.blue))
                 val chroma = mx - mn
                 val luma = 0.5f * (mx + mn)
-                if (chroma < MIN_CHROMATIC_CHROMA || luma < MIN_CHROMATIC_LUMA || luma > MAX_CHROMATIC_LUMA) {
-                    continue
-                }
-                val hue = rgbToHue(c.red, c.green, c.blue, mx, chroma)
-                val bin = (hue / HUE_BIN_DEGREES).toInt().coerceIn(0, HUE_BIN_COUNT - 1)
+                if (chroma < MIN_CHROMATIC_CHROMA || luma < MIN_CHROMATIC_LUMA || luma > MAX_CHROMATIC_LUMA) continue
+                val bin = (rgbToHue(c.red, c.green, c.blue, mx, chroma) / HUE_BIN_DEGREES)
+                    .toInt()
+                    .coerceIn(0, HUE_BIN_COUNT - 1)
                 val weight = chroma * (1f - abs(luma - 0.5f))
                 binWeight[bin] += weight
                 binRed[bin] += c.red * weight
@@ -263,28 +327,22 @@ object DesktopArtworkLoader {
             var bestBin = -1
             var bestWeight = 0f
             for (bin in 0 until HUE_BIN_COUNT) {
-                val countRatio = binCount[bin].toFloat() / opaqueCount
-                if (countRatio >= MIN_WINNING_BIN_RATIO && binWeight[bin] > bestWeight) {
+                if (binCount[bin].toFloat() / opaqueCount >= MIN_WINNING_BIN_RATIO && binWeight[bin] > bestWeight) {
                     bestWeight = binWeight[bin]
                     bestBin = bin
                 }
             }
             if (bestBin >= 0 && bestWeight > 0f) {
                 return Color(
-                    red = (binRed[bestBin] / bestWeight).coerceIn(0f, 1f),
-                    green = (binGreen[bestBin] / bestWeight).coerceIn(0f, 1f),
-                    blue = (binBlue[bestBin] / bestWeight).coerceIn(0f, 1f),
-                    alpha = 1f,
+                    (binRed[bestBin] / bestWeight).coerceIn(0f, 1f),
+                    (binGreen[bestBin] / bestWeight).coerceIn(0f, 1f),
+                    (binBlue[bestBin] / bestWeight).coerceIn(0f, 1f),
+                    1f,
                 )
             }
         }
         return if (fallbackToAverage) {
-            Color(
-                red = (avgR / opaqueCount).coerceIn(0f, 1f),
-                green = (avgG / opaqueCount).coerceIn(0f, 1f),
-                blue = (avgB / opaqueCount).coerceIn(0f, 1f),
-                alpha = 1f,
-            )
+            Color((avgR / opaqueCount).coerceIn(0f, 1f), (avgG / opaqueCount).coerceIn(0f, 1f), (avgB / opaqueCount).coerceIn(0f, 1f), 1f)
         } else {
             null
         }
@@ -311,10 +369,7 @@ object DesktopArtworkLoader {
         val l = (mx + mn) * 0.5f
         val s = delta / (1f - abs(2f * l - 1f)).coerceAtLeast(1e-4f)
         val h = rgbToHue(r, g, b, mx, delta)
-
-        val targetS = (s * 1.15f).coerceIn(0.32f, 0.85f)
-        val targetL = l.coerceIn(0.54f, 0.66f)
-        return hslToColor(h, targetS, targetL)
+        return hslToColor(h, (s * 1.15f).coerceIn(0.32f, 0.85f), l.coerceIn(0.54f, 0.66f))
     }
 
     private fun hslToColor(h: Float, s: Float, l: Float): Color {
@@ -329,45 +384,100 @@ object DesktopArtworkLoader {
             h < 300f -> Triple(x, 0f, c)
             else -> Triple(c, 0f, x)
         }
-        return Color(
-            red = (r1 + m).coerceIn(0f, 1f),
-            green = (g1 + m).coerceIn(0f, 1f),
-            blue = (b1 + m).coerceIn(0f, 1f),
-            alpha = 1f,
-        )
+        return Color((r1 + m).coerceIn(0f, 1f), (g1 + m).coerceIn(0f, 1f), (b1 + m).coerceIn(0f, 1f), 1f)
     }
 
-    private fun loadRemoteOrFileBytes(url: String, cacheRoot: File): ByteArray? {
+    private suspend fun loadRemoteOrFileBytes(url: String, cacheRoot: File): ByteArray? {
         val candidates = resolveArtworkUrlCandidates(url)
         val first = candidates.firstOrNull() ?: return null
         if (first.startsWith("file://")) {
-            val f = File(first.removePrefix("file://"))
-            return if (f.isFile && f.length() <= MAX_IMAGE_BYTES) f.readBytes() else null
+            return withContext(Dispatchers.IO) { readBoundedFile(File(first.removePrefix("file://"))) }
         }
         if (!first.startsWith("http://") && !first.startsWith("https://")) {
-            val f = File(first)
-            return if (f.isFile && f.length() <= MAX_IMAGE_BYTES) f.readBytes() else null
+            return withContext(Dispatchers.IO) { readBoundedFile(File(first)) }
         }
-        val artworkDir = File(cacheRoot, "artwork").apply { mkdirs() }
+        val artworkDir = withContext(Dispatchers.IO) { File(cacheRoot, "artwork").apply { mkdirs() } }
         for (candidate in candidates) {
             val diskFile = File(artworkDir, "${sha256Hex(candidate)}.img")
-            if (diskFile.isFile && diskFile.length() in 1L..MAX_IMAGE_BYTES) {
-                val cached = runCatching { diskFile.readBytes() }.getOrNull()
-                if (cached != null) return cached
-            }
-            val downloaded = runCatching {
-                val req = Request.Builder().url(candidate).get().build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val bytes = resp.body.bytes()
-                    if (bytes.isEmpty() || bytes.size > MAX_IMAGE_BYTES) return@use null
-                    runCatching { diskFile.writeBytes(bytes) }
-                    bytes
+            val cached = withContext(Dispatchers.IO) { readDiskCacheHit(diskFile) }
+            if (cached != null) return cached
+
+            val downloaded = downloadSemaphore.withPermit {
+                withContext(Dispatchers.IO) {
+                    readDiskCacheHit(diskFile) ?: downloadAndPersistCandidate(candidate, artworkDir, diskFile)
                 }
-            }.getOrNull()
+            }
             if (downloaded != null) return downloaded
         }
         return null
+    }
+
+    private fun readBoundedFile(file: File): ByteArray? =
+        if (file.isFile && file.length() in 1L..MAX_IMAGE_BYTES) runCatching { file.readBytes() }.getOrNull() else null
+
+    private fun readDiskCacheHit(diskFile: File): ByteArray? {
+        val bytes = readBoundedFile(diskFile) ?: return null
+        val now = System.currentTimeMillis()
+        if (now - diskFile.lastModified() > DISK_TOUCH_INTERVAL_MS) runCatching { diskFile.setLastModified(now) }
+        return bytes
+    }
+
+    private fun downloadAndPersistCandidate(candidate: String, artworkDir: File, diskFile: File): ByteArray? =
+        runCatching {
+            val req = Request.Builder().url(candidate).get().build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val bytes = resp.body.bytes()
+                if (bytes.isEmpty() || bytes.size > MAX_IMAGE_BYTES) return@use null
+                writeDiskCacheAtomically(artworkDir, diskFile, bytes)
+                scheduleDiskCachePruneIfNeeded(artworkDir)
+                bytes
+            }
+        }.getOrNull()
+
+    private fun writeDiskCacheAtomically(artworkDir: File, diskFile: File, bytes: ByteArray) {
+        val tmpFile = File(artworkDir, "${diskFile.name}.${Thread.currentThread().id}.tmp")
+        try {
+            tmpFile.writeBytes(bytes)
+            Files.move(tmpFile.toPath(), diskFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: Exception) {
+            runCatching {
+                if (tmpFile.isFile) Files.move(tmpFile.toPath(), diskFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                else diskFile.writeBytes(bytes)
+            }
+        } finally {
+            if (tmpFile.exists()) runCatching { tmpFile.delete() }
+        }
+    }
+
+    private fun scheduleDiskCachePruneIfNeeded(artworkDir: File) {
+        val writes = diskWriteCounter.incrementAndGet()
+        if (writes != 1 && writes % DISK_PRUNE_WRITE_INTERVAL != 0) return
+        if (!diskPruneRunning.compareAndSet(false, true)) return
+        loaderScope.launch {
+            try {
+                pruneDiskCache(artworkDir, DEFAULT_MAX_DISK_CACHE_BYTES)
+            } finally {
+                diskPruneRunning.set(false)
+            }
+        }
+    }
+
+    internal fun pruneDiskCache(artworkDir: File, maxBytes: Long = DEFAULT_MAX_DISK_CACHE_BYTES) {
+        if (!artworkDir.isDirectory) return
+        data class DiskEntry(val file: File, val length: Long, val lastModified: Long)
+        val rawFiles = artworkDir.listFiles { f -> f.isFile && f.name.endsWith(".img") } ?: return
+        val entries = rawFiles.map { f -> DiskEntry(f, f.length().coerceAtLeast(0L), f.lastModified()) }
+        val budget = maxBytes.coerceAtLeast(0L)
+        var totalBytes = entries.sumOf { it.length }
+        if (totalBytes <= budget) return
+
+        for (entry in entries.sortedWith(compareBy<DiskEntry> { it.lastModified }.thenBy { it.file.name })) {
+            if (totalBytes <= budget) break
+            if (runCatching { entry.file.delete() }.getOrDefault(false) || !entry.file.exists()) {
+                totalBytes -= entry.length
+            }
+        }
     }
 
     internal fun resolveArtworkUrlCandidates(rawUrl: String): List<String> {
@@ -375,9 +485,7 @@ object DesktopArtworkLoader {
         if (trimmed.isEmpty()) return emptyList()
         if (trimmed.startsWith("spotify:image:", ignoreCase = true)) {
             val id = trimmed.substringAfter("spotify:image:")
-            val primary = "https://i.scdn.co/image/$id"
-            val cdnFallback = "https://image-cdn-ak.spotifycdn.com/image/$id"
-            return listOf(primary, cdnFallback)
+            return listOf("https://i.scdn.co/image/$id", "https://image-cdn-ak.spotifycdn.com/image/$id")
         }
         val upgraded = when {
             trimmed.contains("/ab67616d00004851") -> trimmed.replace("/ab67616d00004851", "/ab67616d0000b273")
@@ -389,9 +497,40 @@ object DesktopArtworkLoader {
         return if (upgraded != null && upgraded != trimmed) listOf(upgraded, trimmed) else listOf(trimmed)
     }
 
-    private fun decodeSkiaBitmap(bytes: ByteArray): ImageBitmap? = runCatching {
-        SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
-    }.getOrNull()
+    internal fun decodeSkiaBitmap(bytes: ByteArray, maxDimensionPx: Int = MAX_COVER_DIMENSION_PX): ImageBitmap? =
+        runCatching {
+            val decoded = SkiaImage.makeFromEncoded(bytes)
+            try {
+                val srcW = decoded.width
+                val srcH = decoded.height
+                if (srcW <= 0 || srcH <= 0) return@runCatching null
+                val cap = maxDimensionPx.coerceAtLeast(1)
+                if (srcW <= cap && srcH <= cap) return@runCatching decoded.toComposeImageBitmap()
+                val scale = min(cap.toFloat() / srcW.toFloat(), cap.toFloat() / srcH.toFloat())
+                val dstW = (srcW * scale).roundToInt().coerceIn(1, cap)
+                val dstH = (srcH * scale).roundToInt().coerceIn(1, cap)
+                scaleSkiaImageToComposeBitmap(decoded, srcW, srcH, dstW, dstH)
+            } finally {
+                decoded.close()
+            }
+        }.getOrNull()
+
+    private fun scaleSkiaImageToComposeBitmap(src: SkiaImage, srcW: Int, srcH: Int, dstW: Int, dstH: Int): ImageBitmap {
+        val surface = Surface.makeRasterN32Premul(dstW, dstH)
+        try {
+            val srcRect = Rect.makeWH(srcW.toFloat(), srcH.toFloat())
+            val dstRect = Rect.makeWH(dstW.toFloat(), dstH.toFloat())
+            surface.canvas.drawImageRect(src, srcRect, dstRect, SamplingMode.LINEAR, null, true)
+            val snapshot = surface.makeImageSnapshot()
+            try {
+                return snapshot.toComposeImageBitmap()
+            } finally {
+                snapshot.close()
+            }
+        } finally {
+            surface.close()
+        }
+    }
 
     private fun buildKey(coverUrl: String?, localPath: String?): String? = when {
         !localPath.isNullOrBlank() -> "local:$localPath"
@@ -402,26 +541,18 @@ object DesktopArtworkLoader {
     private fun sha256Hex(text: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
         val sb = StringBuilder(digest.size * 2)
-        for (b in digest) {
-            sb.append(String.format(java.util.Locale.ROOT, "%02x", b.toInt() and 0xFF))
-        }
+        for (b in digest) sb.append(String.format(Locale.ROOT, "%02x", b.toInt() and 0xFF))
         return sb.toString()
     }
 }
 
 @Composable
-fun rememberDesktopArtwork(
-    coverUrl: String?,
-    localPath: String? = null,
-    services: DesktopAppServices,
-): ImageBitmap? {
+fun rememberDesktopArtwork(coverUrl: String?, localPath: String? = null, services: DesktopAppServices): ImageBitmap? {
     var bitmap by remember(coverUrl, localPath) {
         mutableStateOf(DesktopArtworkLoader.peekCached(coverUrl, localPath))
     }
     LaunchedEffect(coverUrl, localPath) {
-        if (bitmap == null) {
-            bitmap = DesktopArtworkLoader.load(coverUrl, localPath, services)
-        }
+        if (bitmap == null) bitmap = DesktopArtworkLoader.load(coverUrl, localPath, services)
     }
     return bitmap
 }
@@ -429,45 +560,24 @@ fun rememberDesktopArtwork(
 @Composable
 fun rememberDesktopFileImage(path: String?): ImageBitmap? {
     var bitmap by remember(path) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(path) {
-        bitmap = DesktopArtworkLoader.loadFileImage(path)
-    }
+    LaunchedEffect(path) { bitmap = DesktopArtworkLoader.loadFileImage(path) }
     return bitmap
 }
 
 @Composable
-fun DesktopQrCode(
-    data: String,
-    modifier: Modifier = Modifier,
-    darkColor: Color = Color(0xFF0A0A0C),
-    lightColor: Color = Color.White,
-) {
+fun DesktopQrCode(data: String, modifier: Modifier = Modifier, darkColor: Color = Color(0xFF0A0A0C), lightColor: Color = Color.White) {
     val matrix = remember(data) {
-        if (data.isBlank()) {
-            null
-        } else {
-            runCatching {
-                val hints = mapOf(EncodeHintType.MARGIN to 1)
-                QRCodeWriter().encode(data, BarcodeFormat.QR_CODE, 64, 64, hints)
-            }.getOrNull()
-        }
+        if (data.isBlank()) null
+        else runCatching { QRCodeWriter().encode(data, BarcodeFormat.QR_CODE, 64, 64, mapOf(EncodeHintType.MARGIN to 1)) }.getOrNull()
     }
     Canvas(modifier = modifier.background(lightColor)) {
         val m = matrix ?: return@Canvas
-        val cols = m.width
-        val rows = m.height
-        if (cols <= 0 || rows <= 0) return@Canvas
-        val cellW = size.width / cols
-        val cellH = size.height / rows
-        for (y in 0 until rows) {
-            for (x in 0 until cols) {
-                if (m.get(x, y)) {
-                    drawRect(
-                        color = darkColor,
-                        topLeft = Offset(x * cellW, y * cellH),
-                        size = Size(cellW + 0.5f, cellH + 0.5f),
-                    )
-                }
+        if (m.width <= 0 || m.height <= 0) return@Canvas
+        val cellW = size.width / m.width
+        val cellH = size.height / m.height
+        for (y in 0 until m.height) {
+            for (x in 0 until m.width) {
+                if (m.get(x, y)) drawRect(darkColor, Offset(x * cellW, y * cellH), Size(cellW + 0.5f, cellH + 0.5f))
             }
         }
     }
@@ -478,9 +588,6 @@ fun formatDurationMs(ms: Long): String {
     val hours = totalSeconds / 3_600L
     val minutes = (totalSeconds % 3_600L) / 60L
     val seconds = totalSeconds % 60L
-    return if (hours > 0L) {
-        String.format(java.util.Locale.ROOT, "%d:%02d:%02d", hours, minutes, seconds)
-    } else {
-        String.format(java.util.Locale.ROOT, "%d:%02d", minutes, seconds)
-    }
+    return if (hours > 0L) String.format(Locale.ROOT, "%d:%02d:%02d", hours, minutes, seconds)
+    else String.format(Locale.ROOT, "%d:%02d", minutes, seconds)
 }

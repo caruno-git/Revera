@@ -44,7 +44,30 @@ import java.util.Locale
 internal object DesktopLibraryMappers {
     const val LIKED_SONGS_URI = "spotify:collection:tracks"
     private const val SPOTIFY_DJ_PLAYLIST_ID = "37i9dQZF1EYkqdzj48dyYq"
+    private const val ARTIST_AVATAR_CACHE_MAX = 256
+    private const val ARTIST_AVATAR_TTL_MS = 10L * 60_000L
     private val DJ_WORD_REGEX = Regex("""(?i)\bdj\b""")
+    private val artistAvatarCache = TimedLruFlightCache<String>(
+        maxEntries = ARTIST_AVATAR_CACHE_MAX,
+        ttlMs = ARTIST_AVATAR_TTL_MS,
+    )
+
+    internal fun clearArtistAvatarCache() = artistAvatarCache.clear()
+
+    internal suspend fun resolveSpotifyArtistAvatar(spotify: SpotifyApi, artistUri: Uri): String? {
+        val key = canonicalUri(artistUri)
+        val cachedOrLoaded = artistAvatarCache.getOrLoadWithPolicy(key) {
+            try {
+                val url = spotify.catalog.artist(key).images.best(640)?.url.orEmpty()
+                url to true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                "" to false
+            }
+        }
+        return cachedOrLoaded.ifEmpty { null }
+    }
 
     fun Track.toAudioTrack(source: DesktopTrackSource): DesktopAudioTrack = DesktopAudioTrack(
         id = uri.substringAfterLast(':'), uri = uri, title = name,
@@ -128,14 +151,10 @@ internal object DesktopLibraryMappers {
 
     private fun isSpotifyDjItem(item: DesktopMediaItem): Boolean {
         if (item.uri.contains(SPOTIFY_DJ_PLAYLIST_ID, ignoreCase = true)) return true
-        val playlistLike = item.kind == MediaKind.PLAYLIST ||
-            item.kind == MediaKind.COLLECTION ||
-            item.kind == MediaKind.UNKNOWN
+        val playlistLike = item.kind == MediaKind.PLAYLIST || item.kind == MediaKind.COLLECTION || item.kind == MediaKind.UNKNOWN
         if (!playlistLike) return false
         val title = item.title.trim()
-        return title.equals("DJ", ignoreCase = true) ||
-            DJ_WORD_REGEX.containsMatchIn(title) ||
-            item.uri.contains(":dj", ignoreCase = true)
+        return title.equals("DJ", ignoreCase = true) || DJ_WORD_REGEX.containsMatchIn(title) || item.uri.contains(":dj", ignoreCase = true)
     }
 
     fun buildOfflineHomeShelves(
@@ -156,9 +175,7 @@ internal object DesktopLibraryMappers {
                 ),
             )
         }
-        val completed = downloads
-            .filter { it.state == DesktopDownloadState.COMPLETED && !it.outputPath.isNullOrBlank() }
-            .take(12)
+        val completed = downloads.filter { it.state == DesktopDownloadState.COMPLETED && !it.outputPath.isNullOrBlank() }.take(12)
         if (completed.isNotEmpty()) {
             add(
                 DesktopHomeShelf(
@@ -200,16 +217,12 @@ internal object DesktopLibraryMappers {
     }
 
     fun mapCategoryPage(page: BrowsePage, fallbackTitle: String, settings: DesktopSettings): DesktopContextPage {
-        val items = page.shelves
-            .flatMap { it.items }
+        val items = page.shelves.flatMap { it.items }
             .map { it.toMediaItem(DesktopTrackSource.SPOTIFY_WEB) }
             .filter { isVisibleHomeItem(it, settings) }
             .distinctBy { it.uri }
-        val subtitle = page.shelves
-            .mapNotNull { it.title?.trim()?.takeIf(String::isNotEmpty) }
-            .take(3)
-            .joinToString(" · ")
-            .ifBlank { "${items.size} items" }
+        val subtitle = page.shelves.mapNotNull { it.title?.trim()?.takeIf(String::isNotEmpty) }
+            .take(3).joinToString(" · ").ifBlank { "${items.size} items" }
         return DesktopContextPage(
             uri = page.uri, kind = MediaKind.PLAYLIST, title = page.title.ifBlank { fallbackTitle },
             subtitle = subtitle, imageUrl = items.firstOrNull()?.imageUrl, relatedItems = items,
@@ -273,8 +286,7 @@ internal object DesktopLibraryMappers {
                 imageUrl = album.coverTrackPath,
                 primaryArtistUri = album.artist.takeIf { it.isNotBlank() }?.let { "local:artist:$it" },
                 primaryArtistName = album.artist.takeIf { it.isNotBlank() },
-                releaseDate = album.year?.toString(),
-                tracks = album.tracks.map { it.toAudioTrack() },
+                releaseDate = album.year?.toString(), tracks = album.tracks.map { it.toAudioTrack() },
             )
         }
         if (uri.startsWith("local:artist:")) {
@@ -301,7 +313,11 @@ internal object DesktopLibraryMappers {
     suspend fun isSpotifySaved(spotify: SpotifyApi, uri: Uri): Boolean =
         safeCall(false) { spotify.library.contains(listOf(uri)).firstOrNull() == true }
 
-    suspend fun loadSpotifyContext(spotify: SpotifyApi, uri: Uri): DesktopContextPage {
+    suspend fun loadSpotifyContext(
+        spotify: SpotifyApi,
+        uri: Uri,
+        savedChecker: suspend (Uri) -> Boolean = { isSpotifySaved(spotify, it) },
+    ): DesktopContextPage {
         val resolvedUri = canonicalUri(uri)
         if (resolvedUri == LIKED_SONGS_URI ||
             (resolvedUri.startsWith("spotify:user:") && resolvedUri.endsWith(":collection"))
@@ -319,41 +335,38 @@ internal object DesktopLibraryMappers {
             MediaKind.ALBUM -> coroutineScope {
                 val albumD = async { spotify.catalog.album(resolvedUri) }
                 val tracksD = async { spotify.catalog.albumTracks(resolvedUri, 0, 100).items }
-                val savedD = async { isSpotifySaved(spotify, resolvedUri) }
+                val savedD = async { savedChecker(resolvedUri) }
                 val album = albumD.await()
                 val primaryArtistUri = album.artists.firstOrNull()?.uri?.takeIf { it.startsWith("spotify:artist:") }
-                val artistAvatarUrl = primaryArtistUri?.let { artistUri ->
-                    safeCall(null) { spotify.catalog.artist(artistUri).images.best(640)?.url }
-                }
+                val artistAvatarUrl = primaryArtistUri?.let { resolveSpotifyArtistAvatar(spotify, it) }
                 albumContextPage(
-                    uri = resolvedUri,
-                    album = album,
-                    tracks = tracksD.await(),
-                    source = DesktopTrackSource.SPOTIFY_WEB,
-                    saved = savedD.await(),
+                    uri = resolvedUri, album = album, tracks = tracksD.await(),
+                    source = DesktopTrackSource.SPOTIFY_WEB, saved = savedD.await(),
                     primaryArtistAvatarUrl = artistAvatarUrl,
                 )
             }
-            MediaKind.PLAYLIST -> loadSpotifyPlaylist(spotify, resolvedUri)
+            MediaKind.PLAYLIST -> loadSpotifyPlaylist(spotify, resolvedUri, savedChecker)
             MediaKind.ARTIST -> coroutineScope {
                 val pageD = async { spotify.catalog.artistPage(resolvedUri) }
                 val discographyD = async { safeCall(emptyList()) { spotify.catalog.discography(resolvedUri, 0, 40).items } }
                 val appearsOnD = async { safeCall(emptyList()) { spotify.catalog.appearsOn(resolvedUri) } }
-                val savedD = async { isSpotifySaved(spotify, resolvedUri) }
+                val savedD = async { savedChecker(resolvedUri) }
+                val page = pageD.await()
+                page.artist.images.best(640)?.url?.let { artistAvatarCache.put(resolvedUri, it) }
                 artistContextPage(
-                    uri = resolvedUri, page = pageD.await(), source = DesktopTrackSource.SPOTIFY_WEB,
+                    uri = resolvedUri, page = page, source = DesktopTrackSource.SPOTIFY_WEB,
                     extraReleases = discographyD.await(), extraAppearsOn = appearsOnD.await(), saved = savedD.await(),
                 )
             }
-            MediaKind.SHOW -> loadSpotifyShow(spotify, resolvedUri)
-            MediaKind.AUDIOBOOK -> loadSpotifyAudiobook(spotify, resolvedUri)
+            MediaKind.SHOW -> loadSpotifyShow(spotify, resolvedUri, savedChecker)
+            MediaKind.AUDIOBOOK -> loadSpotifyAudiobook(spotify, resolvedUri, savedChecker)
             MediaKind.TRACK -> coroutineScope {
                 val trackD = async { spotify.catalog.track(resolvedUri) }
-                val savedD = async { isSpotifySaved(spotify, resolvedUri) }
+                val savedD = async { savedChecker(resolvedUri) }
                 val track = trackD.await()
                 val primaryArtist = track.artists.firstOrNull()
                 val artistAvatarUrl = primaryArtist?.uri?.takeIf { it.startsWith("spotify:artist:") }?.let { artistUri ->
-                    safeCall(null) { spotify.catalog.artist(artistUri).images.best(640)?.url }
+                    resolveSpotifyArtistAvatar(spotify, artistUri)
                 }
                 DesktopContextPage(
                     uri = resolvedUri, kind = MediaKind.TRACK, title = track.name,
@@ -368,7 +381,7 @@ internal object DesktopLibraryMappers {
             }
             MediaKind.EPISODE -> coroutineScope {
                 val epD = async { spotify.podcasts.episode(resolvedUri) }
-                val savedD = async { isSpotifySaved(spotify, resolvedUri) }
+                val savedD = async { savedChecker(resolvedUri) }
                 val ep = epD.await()
                 DesktopContextPage(
                     uri = resolvedUri, kind = MediaKind.EPISODE, title = ep.name, subtitle = ep.show?.name,
@@ -434,8 +447,7 @@ internal object DesktopLibraryMappers {
             primaryArtistUri = primaryArtist?.uri?.takeIf { it.isNotBlank() },
             primaryArtistName = primaryArtist?.name?.takeIf { it.isNotBlank() },
             primaryArtistAvatarUrl = primaryArtistAvatarUrl,
-            releaseDate = cleanDate,
-            label = cleanLabel,
+            releaseDate = cleanDate, label = cleanLabel,
             tracks = tracks.map { it.toAudioTrack(source) }, trackUids = tracks.map { it.uid }, saved = saved,
         )
     }
@@ -459,9 +471,7 @@ internal object DesktopLibraryMappers {
         val appearsOn = (page.appearsOn + extraAppearsOn).distinctBy { it.uri }.map { it.toMediaItem(source) }
         return DesktopContextPage(
             uri = uri, kind = MediaKind.ARTIST, title = page.artist.name,
-            subtitle = page.artist.monthlyListeners
-                ?.takeIf { it > 0L }
-                ?.let { "${formatCompactListenerCount(it)} monthly listeners" },
+            subtitle = page.artist.monthlyListeners?.takeIf { it > 0L }?.let { "${formatCompactListenerCount(it)} monthly listeners" },
             description = page.biography,
             imageUrl = page.artist.images.best(640)?.url ?: page.headerImages.best(640)?.url,
             headerImageUrl = page.headerImages.best(960)?.url ?: page.artist.images.best(640)?.url,
@@ -473,10 +483,14 @@ internal object DesktopLibraryMappers {
         )
     }
 
-    private suspend fun loadSpotifyPlaylist(spotify: SpotifyApi, uri: Uri): DesktopContextPage = coroutineScope {
+    private suspend fun loadSpotifyPlaylist(
+        spotify: SpotifyApi,
+        uri: Uri,
+        savedChecker: suspend (Uri) -> Boolean,
+    ): DesktopContextPage = coroutineScope {
         val plD = async { spotify.playlists.playlist(uri) }
         val tracksD = async { spotify.playlists.tracks(uri, 0, 100).items }
-        val savedD = async { isSpotifySaved(spotify, uri) }
+        val savedD = async { savedChecker(uri) }
         val pl = plD.await()
         val tracks = tracksD.await()
         DesktopContextPage(
@@ -491,10 +505,14 @@ internal object DesktopLibraryMappers {
         )
     }
 
-    private suspend fun loadSpotifyShow(spotify: SpotifyApi, uri: Uri): DesktopContextPage = coroutineScope {
+    private suspend fun loadSpotifyShow(
+        spotify: SpotifyApi,
+        uri: Uri,
+        savedChecker: suspend (Uri) -> Boolean,
+    ): DesktopContextPage = coroutineScope {
         val showD = async { spotify.podcasts.show(uri) }
         val episodesD = async { spotify.podcasts.episodes(uri, 0, 50).items }
-        val savedD = async { isSpotifySaved(spotify, uri) }
+        val savedD = async { savedChecker(uri) }
         val show = showD.await()
         val episodes = episodesD.await()
         val cover = show.images.best(300)?.url
@@ -506,10 +524,14 @@ internal object DesktopLibraryMappers {
         )
     }
 
-    private suspend fun loadSpotifyAudiobook(spotify: SpotifyApi, uri: Uri): DesktopContextPage = coroutineScope {
+    private suspend fun loadSpotifyAudiobook(
+        spotify: SpotifyApi,
+        uri: Uri,
+        savedChecker: suspend (Uri) -> Boolean,
+    ): DesktopContextPage = coroutineScope {
         val bookD = async { spotify.podcasts.audiobook(uri) }
         val chaptersD = async { spotify.podcasts.chapters(uri, 0, 50).items }
-        val savedD = async { isSpotifySaved(spotify, uri) }
+        val savedD = async { savedChecker(uri) }
         val book = bookD.await()
         val chapters = chaptersD.await()
         val authors = book.authors.joinToString(", ")
@@ -528,9 +550,7 @@ internal object DesktopLibraryMappers {
         val profile = profileD.await()
         DesktopContextPage(
             uri = uri, kind = MediaKind.USER, title = profile.name,
-            subtitle = profile.followers
-                ?.takeIf { it >= 0 }
-                ?.let { "${formatCompactListenerCount(it.toLong())} followers" },
+            subtitle = profile.followers?.takeIf { it >= 0 }?.let { "${formatCompactListenerCount(it.toLong())} followers" },
             imageUrl = profile.images.best(480)?.url, headerImageUrl = profile.images.best(640)?.url,
             relatedItems = profile.publicPlaylists.map { it.toMediaItem(DesktopTrackSource.SPOTIFY_WEB) },
             followersCount = profile.followers?.toLong(), saved = followingD.await(),
@@ -563,6 +583,4 @@ internal fun formatCompactListenerCount(count: Long): String {
 }
 
 private fun formatScaledCount(value: Double, pattern: String, suffix: String): String =
-    String.format(Locale.ROOT, pattern, value)
-        .trimEnd('0')
-        .trimEnd('.') + suffix
+    String.format(Locale.ROOT, pattern, value).trimEnd('0').trimEnd('.') + suffix
