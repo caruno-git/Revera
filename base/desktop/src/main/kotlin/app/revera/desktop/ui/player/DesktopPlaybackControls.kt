@@ -16,12 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeDown
-import androidx.compose.material.icons.automirrored.rounded.VolumeMute
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -219,7 +213,7 @@ internal fun DesktopPlaybackTransport(
             tint = secondaryTint ?: palette.textPrimary,
         )
         DesktopIconButton(
-            icon = if (repeat == Repeat.TRACK) Icons.Rounded.RepeatOne else DesktopReveraIcons.Repeat,
+            icon = if (repeat == Repeat.TRACK) DesktopReveraIcons.RepeatOne else DesktopReveraIcons.Repeat,
             contentDescription = when (repeat) {
                 Repeat.OFF -> "Enable repeat all"
                 Repeat.CONTEXT -> "Enable repeat track"
@@ -491,10 +485,9 @@ internal fun DesktopVolumeControl(
     }
 
     val volumeIcon = when {
-        muted || effectiveVolume <= 0.001f -> Icons.AutoMirrored.Rounded.VolumeOff
-        effectiveVolume < 0.08f -> Icons.AutoMirrored.Rounded.VolumeMute
-        effectiveVolume < 0.50f -> Icons.AutoMirrored.Rounded.VolumeDown
-        else -> Icons.AutoMirrored.Rounded.VolumeUp
+        muted || effectiveVolume <= 0.001f -> DesktopReveraIcons.VolumeMute
+        effectiveVolume < 0.50f -> DesktopReveraIcons.VolumeLow
+        else -> DesktopReveraIcons.VolumeHigh
     }
 
     val resolvedActive = when {

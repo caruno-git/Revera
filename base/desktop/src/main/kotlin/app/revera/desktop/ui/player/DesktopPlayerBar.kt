@@ -23,16 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.CloseFullscreen
-import androidx.compose.material.icons.rounded.Equalizer
-import androidx.compose.material.icons.rounded.Loop
-import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.material.icons.rounded.OpenInFull
-import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -126,19 +116,11 @@ fun DesktopPlayerBar(
     } else {
         modifier
             .fillMaxWidth()
-            .height(84.dp)
+            .height(82.dp)
             .background(palette.playerBar)
     }
 
     Column(modifier = barModifier) {
-        if (!palette.isImmersive) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(palette.separator),
-            )
-        }
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isWide = maxWidth >= 1080.dp
             val isCompact = maxWidth < 820.dp
@@ -277,7 +259,7 @@ fun DesktopPlayerBar(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Spacer(Modifier.width(2.dp))
                                         DesktopIconButton(
-                                            icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                            icon = DesktopReveraIcons.AddToPlaylist,
                                             contentDescription = s.t("player.add_to_playlist"),
                                             onClick = {
                                                 val active = track ?: return@DesktopIconButton
@@ -435,7 +417,7 @@ fun DesktopPlayerBar(
                                 else -> s.t("player.end_of_track")
                             }
                             DesktopCompactStatusPill(
-                                icon = Icons.Rounded.Bedtime,
+                                icon = DesktopReveraIcons.SleepTimer,
                                 label = sleepLabel,
                                 active = activePanel == DesktopRightPanel.DSP,
                                 onClick = { navigator.openRightPanel(DesktopRightPanel.DSP) },
@@ -444,7 +426,7 @@ fun DesktopPlayerBar(
                         }
                         if (abLoop.active) {
                             DesktopCompactStatusPill(
-                                icon = Icons.Rounded.Loop,
+                                icon = DesktopReveraIcons.AbLoop,
                                 label = "A-B",
                                 active = activePanel == DesktopRightPanel.DSP,
                                 onClick = { navigator.openRightPanel(DesktopRightPanel.DSP) },
@@ -455,7 +437,7 @@ fun DesktopPlayerBar(
 
                     if (!isCompact && settings.showPlayerNowPlayingButton) {
                         DesktopIconButton(
-                            icon = Icons.Rounded.SmartDisplay,
+                            icon = DesktopReveraIcons.NowPlaying,
                             contentDescription = s.t("player.now_playing_view"),
                             onClick = { navigator.toggleRightPanel(DesktopRightPanel.NOW_PLAYING) },
                             active = activePanel == DesktopRightPanel.NOW_PLAYING,
@@ -467,7 +449,7 @@ fun DesktopPlayerBar(
 
                     if (!isCompact && settings.showPlayerLyricsButton) {
                         DesktopIconButton(
-                            icon = Icons.Rounded.Lyrics,
+                            icon = DesktopReveraIcons.Lyrics,
                             contentDescription = s.t("player.lyrics"),
                             onClick = { navigator.toggleRightPanel(DesktopRightPanel.LYRICS) },
                             active = activePanel == DesktopRightPanel.LYRICS,
@@ -479,7 +461,7 @@ fun DesktopPlayerBar(
 
                     if (!isCompact && settings.showPlayerQueueButton) {
                         DesktopIconButton(
-                            icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                            icon = DesktopReveraIcons.Queue,
                             contentDescription = s.t("player.queue"),
                             onClick = { navigator.toggleRightPanel(DesktopRightPanel.QUEUE) },
                             active = activePanel == DesktopRightPanel.QUEUE,
@@ -492,7 +474,7 @@ fun DesktopPlayerBar(
                     if (settings.showPlayerDspButton) {
                         val dspProcessing = !state.dspBypassActive
                         DesktopIconButton(
-                            icon = Icons.Rounded.Equalizer,
+                            icon = DesktopReveraIcons.Dsp,
                             contentDescription = s.t("player.dsp"),
                             onClick = { navigator.toggleRightPanel(DesktopRightPanel.DSP) },
                             active = activePanel == DesktopRightPanel.DSP,
@@ -531,7 +513,7 @@ fun DesktopPlayerBar(
                     )
                     Spacer(Modifier.width(2.dp))
                     DesktopIconButton(
-                        icon = if (immersiveOpen) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
+                        icon = if (immersiveOpen) DesktopReveraIcons.FullscreenExit else DesktopReveraIcons.FullscreenEnter,
                         contentDescription = if (immersiveOpen) s.t("player.fullscreen_exit") else s.t("player.fullscreen_enter"),
                         onClick = { navigator.toggleImmersiveFullscreen() },
                         active = immersiveOpen,

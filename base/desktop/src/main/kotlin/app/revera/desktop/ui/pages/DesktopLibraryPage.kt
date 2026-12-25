@@ -32,10 +32,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -72,6 +68,7 @@ import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.ReveraStrings
+import app.revera.desktop.ui.look.DesktopLibrarySkeleton
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.CancellationException
@@ -163,7 +160,7 @@ fun DesktopLibraryPage(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 HeroTooltip(text = strings.t("library.create_playlist")) {
                     DesktopIconButton(
-                        icon = Icons.Rounded.Add,
+                        icon = DesktopReveraIcons.Add,
                         contentDescription = strings.t("library.create_playlist"),
                         onClick = { navigator.openCreatePlaylistDialog() },
                         size = 38.dp,
@@ -178,7 +175,7 @@ fun DesktopLibraryPage(
                 )
                 HeroTooltip(text = strings.t("common.refresh")) {
                     DesktopIconButton(
-                        icon = Icons.Rounded.Refresh,
+                        icon = DesktopReveraIcons.Refresh,
                         contentDescription = strings.t("common.refresh"),
                         enabled = !libraryLoading && accountMode != DesktopAccountMode.NONE,
                         onClick = refreshLibraryAction,
@@ -232,7 +229,7 @@ fun DesktopLibraryPage(
                     onAction = onOpenWelcome,
                     secondaryActionLabel = strings.t("library.open_local_files"),
                     onSecondaryAction = { navigator.navigate(DesktopRoute.LocalFiles) },
-                    icon = Icons.Rounded.LibraryMusic,
+                    icon = DesktopReveraIcons.Library,
                 )
 
                 loadError != null && rawEmpty -> DesktopErrorState(
@@ -244,10 +241,7 @@ fun DesktopLibraryPage(
                     onSecondary = onOpenWelcome,
                 )
 
-                libraryLoading && rawEmpty -> DesktopLoadingState(
-                    label = "${strings.libraryTabLabel(activeTab)}…",
-                    detail = accountModeLabel(accountMode),
-                )
+                libraryLoading && rawEmpty -> DesktopLibrarySkeleton()
 
                 else -> when (activeTab) {
                     DesktopLibraryTab.PLAYLISTS -> PlaylistsGridView(

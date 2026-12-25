@@ -21,9 +21,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -93,6 +90,10 @@ fun DesktopWelcomeScreen(
     var qrInviteUri by remember { mutableStateOf<String?>(null) }
     var qrError by remember { mutableStateOf<String?>(null) }
     var uriCopied by remember { mutableStateOf(false) }
+    var browserLoginExpanded by remember { mutableStateOf(false) }
+    var browserCookieInput by remember { mutableStateOf("") }
+    var browserHelperUrl by remember { mutableStateOf<String?>(null) }
+    var browserLoginError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         try {
@@ -241,8 +242,9 @@ fun DesktopWelcomeScreen(
             },
     ) {
         DesktopWelcomeCoverWall(
-            liteGpuMode = false,
+            liteGpuMode = palette.liteGpuMode,
             pageColor = palette.page,
+            services = services,
             modifier = Modifier
                 .weight(0.46f)
                 .fillMaxHeight(),
@@ -325,10 +327,51 @@ fun DesktopWelcomeScreen(
                     )
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        WelcomeBrowserSignInSection(
+                            expanded = browserLoginExpanded,
+                            cookieInput = browserCookieInput,
+                            helperUrl = browserHelperUrl,
+                            errorMessage = browserLoginError,
+                            busy = authBusy,
+                            onToggleExpand = {
+                                browserLoginExpanded = !browserLoginExpanded
+                                browserLoginError = null
+                                if (!browserLoginExpanded) {
+                                    browserHelperUrl = null
+                                    scope.launch { services.auth.stopBrowserSessionHelper() }
+                                }
+                            },
+                            onCookieInputChange = {
+                                browserCookieInput = it
+                                browserLoginError = null
+                            },
+                            onOpenSpotifyInBrowser = {
+                                scope.launch(Dispatchers.IO) { services.auth.openSystemBrowserSpotifyLogin() }
+                            },
+                            onOpenLocalHelper = {
+                                pendingCompletion = true
+                                browserLoginError = null
+                                scope.launch {
+                                    val url = services.auth.startBrowserSessionHelper()
+                                    if (url.isNotBlank()) browserHelperUrl = url
+                                }
+                            },
+                            onConnectSession = {
+                                browserLoginError = null
+                                pendingCompletion = true
+                                scope.launch {
+                                    val result = services.auth.importSpotifySessionCookies(browserCookieInput)
+                                    if (result is DesktopAuthState.Error) {
+                                        pendingCompletion = false
+                                        browserLoginError = strings.t("welcome.browser_invalid")
+                                    }
+                                }
+                            },
+                        )
                         ProviderActionButton(
-                            title = strings.t("welcome.spotify_btn"),
-                            subtitle = "Opens an isolated Chromium session for your library, playlists, and devices.",
-                            icon = Icons.Rounded.MusicNote,
+                            title = strings.t("welcome.builtin_btn"),
+                            subtitle = strings.t("welcome.builtin_sub"),
+                            icon = DesktopReveraIcons.Playlists,
                             emphasized = true,
                             outlined = false,
                             enabled = !authBusy,
@@ -336,7 +379,7 @@ fun DesktopWelcomeScreen(
                         )
                         ProviderActionButton(
                             title = strings.t("welcome.ytm_btn"),
-                            subtitle = "Opens an isolated Chromium session for YouTube Music playback and mixes.",
+                            subtitle = strings.t("welcome.ytm_sub"),
                             icon = DesktopReveraIcons.Play,
                             emphasized = false,
                             outlined = false,
@@ -345,7 +388,7 @@ fun DesktopWelcomeScreen(
                         )
                         ProviderActionButton(
                             title = strings.t("welcome.local_btn"),
-                            subtitle = "Play local audio folders and installed extensions with no cloud sign-in.",
+                            subtitle = strings.t("welcome.local_sub"),
                             icon = DesktopReveraIcons.LocalFiles,
                             emphasized = false,
                             outlined = true,
@@ -408,7 +451,7 @@ private fun WelcomeDismissButton(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Icon(Icons.Rounded.Close, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+        Icon(DesktopReveraIcons.Close, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
         Text(strings.t("welcome.back_to_app"), color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }

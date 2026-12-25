@@ -35,7 +35,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.Role
@@ -98,15 +103,36 @@ internal fun LyricsSyncedList(
         }
     }
 
+    val applyEdgeFade = !palette.liteGpuMode && (largeTypography || palette.isImmersive)
+    val listModifier = if (applyEdgeFade) {
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+            .drawWithContent {
+                drawContent()
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.09f to Color.Black,
+                        0.87f to Color.Black,
+                        1.0f to Color.Transparent,
+                    ),
+                    blendMode = BlendMode.DstIn,
+                )
+            }
+    } else {
+        Modifier.fillMaxSize()
+    }
+
     Box(modifier = modifier) {
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(
                 horizontal = if (largeTypography) 28.dp else 14.dp,
-                vertical = if (largeTypography) 44.dp else 22.dp,
+                vertical = if (largeTypography) 48.dp else 22.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(if (largeTypography) 16.dp else 10.dp),
-            modifier = Modifier.fillMaxSize(),
+            modifier = listModifier,
         ) {
             items(
                 count = lyrics.lines.size,

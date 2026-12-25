@@ -1,21 +1,37 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.myspoti.api.MediaKind
 import app.myspoti.api.Uri
+import app.revera.desktop.contracts.DesktopAuthSession
+import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopContextPage
+import app.revera.desktop.contracts.DesktopFontChoice
 import app.revera.desktop.contracts.DesktopLibraryStore
+import app.revera.desktop.contracts.DesktopPlaybackController
 import app.revera.desktop.contracts.DesktopSettings
 import app.revera.desktop.contracts.DesktopThemeMode
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.DesktopRoute
+import app.revera.desktop.ui.shell.ReveraDesktopTheme
 import app.revera.desktop.ui.shell.buildDesktopPalette
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.jetbrains.skia.EncodedImageFormat
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -290,6 +306,91 @@ class DesktopUiAndScreenshotTest {
                 onDismissWelcome = {},
                 onOpenWelcome = {},
             )
+        }
+
+        // 11. Classic Spotify mode with collapsed sidebar rail.
+        val classicCollapsedServices = createFakeDesktopServices(File(outDir, "sandbox-classic-collapsed"), DesktopThemeMode.DARK)
+        kotlinx.coroutines.runBlocking {
+            classicCollapsedServices.settings.update { it.copy(sidebarCollapsed = true) }
+        }
+        renderScreenPng(File(outDir, "11_home_classic_collapsed.png")) {
+            val nav = DesktopNavigator(DesktopRoute.Home)
+            ReveraDesktopRoot(
+                services = classicCollapsedServices,
+                navigator = nav,
+                showWelcome = false,
+                onDismissWelcome = {},
+                onOpenWelcome = {},
+            )
+        }
+
+        // 12. Fullscreen player on solid bright-red (#E50000) cover with B&W center photo.
+        val basePlayback = immersiveServices.playback
+        val redTrack = basePlayback.playback.value.currentTrack?.copy(
+            id = "red-1",
+            title = "Crimson Static",
+            artist = "Monochrome Signal",
+            album = "Acidic Cover Stress Test",
+            coverUrl = DesktopUiTestArtwork.COVER_SOLID_RED,
+        )
+        val redPlaybackFlow = MutableStateFlow(basePlayback.playback.value.copy(currentTrack = redTrack))
+        val redCoverServices = immersiveServices.copy(
+            playback = object : DesktopPlaybackController by basePlayback {
+                override val playback = redPlaybackFlow
+            },
+        )
+        renderScreenPng(File(outDir, "12_fullscreen_solid_red_cover.png")) {
+            val nav = DesktopNavigator(DesktopRoute.Home)
+            nav.setImmersiveFullscreen(true)
+            ReveraDesktopRoot(
+                services = redCoverServices,
+                navigator = nav,
+                showWelcome = false,
+                onDismissWelcome = {},
+                onOpenWelcome = {},
+            )
+        }
+
+        // 13. Welcome screen with curated cover mosaic and default-browser sign-in (signed-out first run).
+        val baseWelcomeServices = createFakeDesktopServices(File(outDir, "sandbox-welcome"), DesktopThemeMode.DARK)
+        val signedOutAuth = object : DesktopAuthSession by baseWelcomeServices.auth {
+            override val state = MutableStateFlow<DesktopAuthState>(DesktopAuthState.SignedOut)
+        }
+        val welcomeServices = baseWelcomeServices.copy(auth = signedOutAuth)
+        kotlinx.coroutines.runBlocking {
+            welcomeServices.settings.update { it.copy(language = "ru", onboardingCompleted = false) }
+        }
+        renderScreenPng(File(outDir, "13_welcome_artwork_mosaic.png")) {
+            val nav = DesktopNavigator(DesktopRoute.Home)
+            ReveraDesktopRoot(
+                services = welcomeServices,
+                navigator = nav,
+                showWelcome = true,
+                onDismissWelcome = {},
+                onOpenWelcome = {},
+            )
+        }
+
+        // 14. Typography comparison across MANROPE, INTER, and SYSTEM (English + Cyrillic).
+        val cyrillicHeading = "\u041C\u043E\u044F \u043C\u0435\u0434\u0438\u0430\u0442\u0435\u043A\u0430 \u2022 \u041B\u044E\u0431\u0438\u043C\u044B\u0435 \u0442\u0440\u0435\u043A\u0438"
+        renderScreenPng(File(outDir, "14_fonts_comparison.png")) {
+            Column(
+                modifier = Modifier.fillMaxSize().background(Color(0xFF0A0A0D)).padding(40.dp),
+                verticalArrangement = Arrangement.spacedBy(28.dp),
+            ) {
+                for (choice in DesktopFontChoice.entries) {
+                    ReveraDesktopTheme(settings = DesktopSettings(fontChoice = choice)) {
+                        Column(
+                            modifier = Modifier.background(Color(0xFF14141B)).padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(choice.name, color = Color(0xFF1ED760), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text("Revera Desktop Typography 0123456789", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                            Text(cyrillicHeading, color = Color(0xFFD6D6E0), fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
         }
     }
 

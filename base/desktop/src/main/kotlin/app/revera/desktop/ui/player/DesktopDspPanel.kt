@@ -120,7 +120,7 @@ fun DesktopDspPanel(
     }
 
     val bypassActive = playback.stats.dspBypassActive
-    val panelBackground = if (showCloseButton) palette.surface else Color.Transparent
+    val panelBackground = Color.Transparent
 
     Column(
         modifier = modifier

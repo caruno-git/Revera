@@ -40,9 +40,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -261,7 +258,7 @@ internal fun DesktopContextHero(
                     HeroActionIconButton(DesktopReveraIcons.Downloads, strings.t("hero.download_all"), false, onDownloadAll)
                 }
                 Box {
-                    HeroActionIconButton(Icons.Rounded.MoreHoriz, strings.t("hero.more"), overflowExpanded, { overflowExpanded = true }, accentWhenActive = false)
+                    HeroActionIconButton(DesktopReveraIcons.More, strings.t("hero.more"), overflowExpanded, { overflowExpanded = true }, accentWhenActive = false)
                     DropdownMenu(
                         expanded = overflowExpanded,
                         onDismissRequest = { overflowExpanded = false },
@@ -275,9 +272,9 @@ internal fun DesktopContextHero(
                             HeroMenuItem(strings.t("hero.start_radio"), DesktopReveraIcons.Radio, { overflowExpanded = false; onStartRadio() })
                         }
                         if (page.kind == MediaKind.PLAYLIST && !isLikedCollection) {
-                            HeroMenuItem(if (isPinned) strings.t("hero.unpin") else strings.t("hero.pin"), Icons.Rounded.PushPin, { overflowExpanded = false; onTogglePin() })
+                            HeroMenuItem(if (isPinned) strings.t("hero.unpin") else strings.t("hero.pin"), DesktopReveraIcons.Pin, { overflowExpanded = false; onTogglePin() })
                         }
-                        HeroMenuItem(strings.t("hero.refresh"), Icons.Rounded.Refresh, { overflowExpanded = false; onRefresh() }, enabled = !refreshing)
+                        HeroMenuItem(strings.t("hero.refresh"), DesktopReveraIcons.Refresh, { overflowExpanded = false; onRefresh() }, enabled = !refreshing)
                         if (page.editable) {
                             HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 4.dp))
                             HeroMenuItem(strings.t("hero.rename"), Icons.Rounded.Edit, { overflowExpanded = false; showRenameDialog = true })

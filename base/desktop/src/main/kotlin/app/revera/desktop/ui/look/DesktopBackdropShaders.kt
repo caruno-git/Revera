@@ -24,8 +24,10 @@ internal const val DESKTOP_GLASS_SCALE = 0.5f
 internal const val THIN_SURFACE_DP = 56f
 internal const val LARGE_SURFACE_DP = 200f
 internal const val SHADER_CACHE_MAX_ENTRIES = 32
-private const val GLASS_BRIGHTNESS = -0.05f
-private const val GLASS_SATURATION = 1.50f
+internal const val INLINE_BLUR_MAX_DEPTH = 0.35f
+internal const val INLINE_BLUR_SPREAD = 0.85f
+private const val GLASS_BRIGHTNESS = -0.03f
+private const val GLASS_SATURATION = 1.60f
 private const val HIGHLIGHT_ANGLE_DEG = 45f
 private const val HIGHLIGHT_FALLOFF = 1.15f
 private val HIGHLIGHT_LIGHT_NORMAL_X: Float = cos(HIGHLIGHT_ANGLE_DEG * (PI / 180.0)).toFloat()
@@ -41,8 +43,7 @@ float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
     float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
     if (cornerCoord.x > 0.0 || cornerCoord.y > 0.0) {
         float2 v = max(cornerCoord, 0.0);
-        float len2 = max(dot(v, v), 1e-8);
-        return sign(coord) * (v * inversesqrt(len2));
+        return sign(coord) * (v * inversesqrt(max(dot(v, v), 1e-12)));
     } else {
         float gradX = step(cornerCoord.y, cornerCoord.x);
         return sign(coord) * float2(gradX, 1.0 - gradX);
@@ -74,6 +75,7 @@ uniform float dispersionScale;
 uniform float hasColorControls;
 uniform float colorSaturation;
 uniform float colorBrightness;
+uniform float blurRadius;
 
 $RoundedRectSdfSksl
 
@@ -82,6 +84,19 @@ half4 applyColorControls(half4 c) {
         half luma = dot(c.rgb, half3(0.213, 0.715, 0.072));
         c.rgb = clamp(mix(half3(luma), c.rgb, half(colorSaturation)) + half(colorBrightness) * c.a, half3(0.0), half3(c.a));
     }
+    return c;
+}
+
+half4 sampleBackdrop(float2 p) {
+    if (blurRadius <= 0.0) {
+        return content.eval(p);
+    }
+    float2 d = float2(blurRadius, blurRadius);
+    half4 c = content.eval(p) * 0.28;
+    c += content.eval(p + float2(-d.x, -d.y)) * 0.18;
+    c += content.eval(p + float2( d.x, -d.y)) * 0.18;
+    c += content.eval(p + float2(-d.x,  d.y)) * 0.18;
+    c += content.eval(p + float2( d.x,  d.y)) * 0.18;
     return c;
 }
 
@@ -96,7 +111,7 @@ half4 main(float2 coord) {
 
     float sd = sdRoundedRect(centeredCoord, halfSize, radius);
     if (-sd >= refractionHeight) {
-        return applyColorControls(content.eval(coord));
+        return applyColorControls(sampleBackdrop(coord));
     }
     sd = min(sd, 0.0);
 
@@ -106,7 +121,8 @@ half4 main(float2 coord) {
     if (depthEffect != 0.0) {
         float cLen2 = dot(centeredCoord, centeredCoord);
         if (cLen2 > 1e-6) {
-            grad = normalize(grad + depthEffect * centeredCoord * inversesqrt(cLen2));
+            float2 normal = grad + depthEffect * centeredCoord * inversesqrt(cLen2);
+            grad = normal * inversesqrt(max(dot(normal, normal), 1e-12));
         }
     }
 
@@ -116,31 +132,30 @@ half4 main(float2 coord) {
     float2 dispersedCoord = refractedDelta * dispersionIntensity;
 
     if (dot(dispersedCoord, dispersedCoord) < 1e-4) {
-        return applyColorControls(content.eval(refractedCoord));
+        return applyColorControls(sampleBackdrop(refractedCoord));
     }
 
-    float2 step1 = dispersedCoord * (1.0 / 3.0);
-    float2 step2 = dispersedCoord * (2.0 / 3.0);
+    if (blurRadius > 0.0) {
+        half4 base = sampleBackdrop(refractedCoord);
+        half red = content.eval(refractedCoord + dispersedCoord).r;
+        half blue = content.eval(refractedCoord - dispersedCoord).b;
+        half4 mixed = half4(mix(base.r, red, half(0.75)), base.g, mix(base.b, blue, half(0.75)), base.a);
+        mixed.rgb = clamp(mixed.rgb, half3(0.0), half3(mixed.a));
+        return applyColorControls(mixed);
+    }
 
-    const half INV_3_5 = 2.0 / 7.0;
-    const half INV_7 = 1.0 / 7.0;
     const half INV_3 = 1.0 / 3.0;
-
     half4 red = content.eval(refractedCoord + dispersedCoord);
-    half4 orange = content.eval(refractedCoord + step2);
-    half4 yellow = content.eval(refractedCoord + step1);
     half4 green = content.eval(refractedCoord);
-    half4 cyan = content.eval(refractedCoord - step1);
-    half4 blue = content.eval(refractedCoord - step2);
-    half4 purple = content.eval(refractedCoord - dispersedCoord);
+    half4 blue = content.eval(refractedCoord - dispersedCoord);
 
     half4 color = half4(
-        (red.r + orange.r + yellow.r) * INV_3_5 + purple.r * INV_7,
-        (yellow.g + green.g + cyan.g) * INV_3_5 + orange.g * INV_7,
-        (cyan.b + blue.b + purple.b) * INV_3,
-        (red.a + orange.a + yellow.a + green.a + cyan.a + blue.a + purple.a) * INV_7
+        red.r,
+        green.g,
+        blue.b,
+        (red.a + green.a + blue.a) * INV_3
     );
-
+    color.rgb = clamp(color.rgb, half3(0.0), half3(color.a));
     return applyColorControls(color);
 }"""
 
@@ -160,9 +175,8 @@ half4 main(float2 coord) {
     float gradRadius = min(radius * 1.5, minHalfSize);
     float2 grad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
     float d = dot(grad, lightNormal);
-    float absD = abs(d);
-    float safeD = max(absD, 1e-5);
-    float intensity = (falloff == 1.0) ? absD : pow(safeD, falloff);
+    float absD = clamp(abs(d), 0.0, 1.0);
+    float intensity = (falloff <= 0.0) ? 1.0 : ((falloff == 1.0) ? absD : pow(max(absD, 1e-5), falloff));
     half4 premul = half4(color.rgb * color.a, color.a);
     return premul * half(intensity);
 }"""
@@ -240,6 +254,7 @@ private data class GlassFilterCacheKey(
     val r2Q: Int = 0,
     val r3Q: Int = 0,
     val blurSigmaQ: Int = 0,
+    val inlineBlur: Boolean = false,
     val refractionHeightQ: Int = 0,
     val refractionAmountQ: Int = 0,
 )
@@ -300,18 +315,27 @@ internal object DesktopLiquidGlassShaders {
         scaleFactor: Float,
         refraction: Boolean,
     ): ImageFilter? {
+        if (!scaledSize.width.isFinite() || !scaledSize.height.isFinite() ||
+            scaledSize.width <= 0.5f || scaledSize.height <= 0.5f ||
+            !blurSigma.isFinite() || blurSigma < 0f
+        ) {
+            return null
+        }
+        val safeBlurSigma = blurSigma.coerceAtLeast(0.5f)
         val effect = if (refraction && shape is CornerBasedShape) refractionEffect else null
         val cornerRadii = if (effect != null) computeCornerRadii(scope, shape, scaledSize, scaleFactor) else null
-        val blurSigmaQ = quantizeParam(blurSigma)
+        val blurSigmaQ = quantizeParam(safeBlurSigma)
         if (effect == null || cornerRadii == null) {
             val fallbackKey = GlassFilterCacheKey(refractionActive = false, blurSigmaQ = blurSigmaQ)
             return glassFilterCache.getOrPut(fallbackKey) {
-                val blurFilter = ImageFilter.makeBlur(blurSigma, blurSigma, FilterTileMode.CLAMP, null, null)
+                val blurFilter = ImageFilter.makeBlur(safeBlurSigma, safeBlurSigma, FilterTileMode.CLAMP, null, null)
                 ImageFilter.makeColorFilter(fallbackColorFilter, blurFilter, null)
             }
         }
-        val refractionHeightDp = lerpGlassFloat((minDp * 0.42f).coerceAtMost(20f), 28f, depth)
-        val refractionAmountDp = refractionHeightDp * lerpGlassFloat(1.65f, 1.25f, depth)
+        val clampedDepth = depth.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
+        val inlineBlur = clampedDepth < INLINE_BLUR_MAX_DEPTH
+        val refractionHeightDp = lerpGlassFloat((minDp * 0.42f).coerceAtMost(22f), 30f, clampedDepth)
+        val refractionAmountDp = refractionHeightDp * lerpGlassFloat(1.70f, 1.20f, clampedDepth)
         val refractionHeightPx = refractionHeightDp * scope.density * scaleFactor
         val refractionAmountPx = refractionAmountDp * scope.density * scaleFactor
         val key = GlassFilterCacheKey(
@@ -323,12 +347,17 @@ internal object DesktopLiquidGlassShaders {
             r2Q = quantizeParam(cornerRadii.br),
             r3Q = quantizeParam(cornerRadii.bl),
             blurSigmaQ = blurSigmaQ,
+            inlineBlur = inlineBlur,
             refractionHeightQ = quantizeParam(refractionHeightPx),
             refractionAmountQ = quantizeParam(refractionAmountPx),
         )
 
         return glassFilterCache.getOrPut(key) {
-            val blurFilter = ImageFilter.makeBlur(blurSigma, blurSigma, FilterTileMode.CLAMP, null, null)
+            val inputFilter = if (inlineBlur) {
+                null
+            } else {
+                ImageFilter.makeBlur(safeBlurSigma, safeBlurSigma, FilterTileMode.CLAMP, null, null)
+            }
             val halfW = scaledSize.width * 0.5f
             val halfH = scaledSize.height * 0.5f
             val area = halfW * halfH
@@ -346,10 +375,13 @@ internal object DesktopLiquidGlassShaders {
                     uniform("hasColorControls", 1f)
                     uniform("colorSaturation", GLASS_SATURATION)
                     uniform("colorBrightness", GLASS_BRIGHTNESS)
+                    uniform("blurRadius", if (inlineBlur) safeBlurSigma * INLINE_BLUR_SPREAD else 0f)
                 }
-                ImageFilter.makeRuntimeShader(builder, "content", blurFilter)
+                ImageFilter.makeRuntimeShader(builder, "content", inputFilter)
             }.getOrElse {
-                ImageFilter.makeColorFilter(fallbackColorFilter, blurFilter, null)
+                val fallbackBlur = inputFilter
+                    ?: ImageFilter.makeBlur(safeBlurSigma, safeBlurSigma, FilterTileMode.CLAMP, null, null)
+                ImageFilter.makeColorFilter(fallbackColorFilter, fallbackBlur, null)
             }
         }
     }

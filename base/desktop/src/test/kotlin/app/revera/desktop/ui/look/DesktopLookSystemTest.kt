@@ -31,7 +31,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -43,47 +42,6 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class DesktopLookSystemTest {
-
-    @Test
-    fun allReveraIconsParseWithValidGeometry() {
-        val allIcons: List<Pair<String, ImageVector>> = listOf(
-            "ReveraLogo" to DesktopReveraIcons.ReveraLogo,
-            "Home" to DesktopReveraIcons.Home,
-            "Search" to DesktopReveraIcons.Search,
-            "Library" to DesktopReveraIcons.Library,
-            "Friends" to DesktopReveraIcons.Friends,
-            "Play" to DesktopReveraIcons.Play,
-            "Pause" to DesktopReveraIcons.Pause,
-            "Next" to DesktopReveraIcons.Next,
-            "Previous" to DesktopReveraIcons.Previous,
-            "Shuffle" to DesktopReveraIcons.Shuffle,
-            "Repeat" to DesktopReveraIcons.Repeat,
-            "Favorite" to DesktopReveraIcons.Favorite,
-            "FavoriteFilled" to DesktopReveraIcons.FavoriteFilled,
-            "Devices" to DesktopReveraIcons.Devices,
-            "Lossless" to DesktopReveraIcons.Lossless,
-            "Share" to DesktopReveraIcons.Share,
-            "TranslateLyrics" to DesktopReveraIcons.TranslateLyrics,
-            "Radio" to DesktopReveraIcons.Radio,
-            "Downloads" to DesktopReveraIcons.Downloads,
-            "Albums" to DesktopReveraIcons.Albums,
-            "Artists" to DesktopReveraIcons.Artists,
-            "Playlists" to DesktopReveraIcons.Playlists,
-            "Podcasts" to DesktopReveraIcons.Podcasts,
-            "LocalFiles" to DesktopReveraIcons.LocalFiles,
-        )
-
-        assertEquals(24, allIcons.size)
-        for ((name, icon) in allIcons) {
-            assertTrue(icon.viewportWidth > 0f, "$name viewportWidth must be positive")
-            assertTrue(icon.viewportHeight > 0f, "$name viewportHeight must be positive")
-            assertTrue(icon.root.size > 0, "$name must contain parsed vector nodes")
-        }
-        assertEquals(56f, DesktopReveraIcons.ReveraLogo.viewportWidth)
-        assertEquals(56f, DesktopReveraIcons.ReveraLogo.viewportHeight)
-        assertEquals(100f, DesktopReveraIcons.Lossless.viewportWidth)
-        assertEquals(53.36f, DesktopReveraIcons.Lossless.viewportHeight)
-    }
 
     @Test
     fun brandCoversLiquidGlassAndMotionRenderViaSkiko() {

@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -21,11 +22,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.CloseFullscreen
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Loop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -156,7 +153,7 @@ fun DesktopImmersivePlayer(
                 }
             },
     ) {
-        // MeshGradient is reserved strictly for Fullscreen Now Playing, refracted by floating glass chrome.
+        // Layered cinematic Fullscreen backdrop (blurred artwork + normalized mesh + vignette + grain).
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -164,12 +161,13 @@ fun DesktopImmersivePlayer(
         ) {
             DesktopMeshGradient(
                 colors = meshColors,
+                artwork = coverBitmap,
                 modifier = Modifier.fillMaxSize(),
                 trackKey = track?.id,
                 liteGpuMode = liteGpu,
                 continuous = false,
-                blurRadius = 72.dp,
-                scrimAlpha = 0.30f,
+                blurRadius = 74.dp,
+                scrimAlpha = 0.42f,
             )
         }
 
@@ -188,23 +186,43 @@ fun DesktopImmersivePlayer(
                 onClose = { navigator.setImmersiveFullscreen(false) },
             )
 
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .padding(start = 42.dp, end = 36.dp, top = 8.dp, bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(36.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
             ) {
+                val isUltrawide = maxWidth >= 1560.dp
+                val isCompact = maxWidth < 960.dp
+                val artSize = when {
+                    isUltrawide -> 376.dp
+                    isCompact -> 244.dp
+                    maxHeight < 680.dp -> 260.dp
+                    else -> 336.dp
+                }
+                val hPad = if (isCompact) 22.dp else if (isUltrawide) 56.dp else 40.dp
+                val splitGap = if (isCompact) 22.dp else 38.dp
+                val coverGlowColor = remember(meshColors, palette.accent) {
+                    meshColors.firstOrNull()?.copy(alpha = 0.55f) ?: palette.accent.copy(alpha = 0.45f)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = 1520.dp)
+                        .fillMaxSize()
+                        .padding(start = hPad, end = hPad, top = 8.dp, bottom = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(splitGap),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                 Column(
-                    modifier = Modifier.weight(0.44f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                    modifier = Modifier.weight(if (isUltrawide) 0.42f else 0.44f).fillMaxHeight().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Column(
-                        modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
+                        modifier = Modifier.widthIn(max = if (isUltrawide) 450.dp else 410.dp).fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isCompact) 12.dp else 16.dp),
                     ) {
                         ReveraAnimatedArtwork(
                             bitmap = coverBitmap,
@@ -212,7 +230,15 @@ fun DesktopImmersivePlayer(
                             isPlaying = state.isPlaying || track == null,
                             contentDescription = track?.title ?: "Album artwork",
                             shape = ImmersiveArtShape,
-                            modifier = Modifier.size(336.dp),
+                            modifier = Modifier
+                                .size(artSize)
+                                .shadow(
+                                    elevation = if (liteGpu) 0.dp else 28.dp,
+                                    shape = ImmersiveArtShape,
+                                    clip = false,
+                                    ambientColor = coverGlowColor,
+                                    spotColor = Color.Black.copy(alpha = 0.85f),
+                                ),
                             pauseShrink = true,
                             liteGpuMode = liteGpu,
                         ) {
@@ -372,7 +398,7 @@ fun DesktopImmersivePlayer(
                             val creditsOpen = rightView == ImmersiveRightView.CREDITS
                             DesktopSwapIconButton(
                                 targetState = creditsOpen,
-                                iconFor = { Icons.Rounded.Info },
+                                iconFor = { DesktopReveraIcons.Info },
                                 contentDescriptionFor = { s.t("now_playing.show_credits") },
                                 active = creditsOpen,
                                 enabled = track != null,
@@ -386,7 +412,7 @@ fun DesktopImmersivePlayer(
                             val sleepActive = sleepTimerRemainingMs != null || sleepTimerEndOfTrack
                             DesktopSwapIconButton(
                                 targetState = sleepActive,
-                                iconFor = { Icons.Rounded.Bedtime },
+                                iconFor = { DesktopReveraIcons.SleepTimer },
                                 contentDescriptionFor = { "Sleep timer settings" },
                                 active = sleepActive,
                                 size = 36.dp,
@@ -398,7 +424,7 @@ fun DesktopImmersivePlayer(
                             )
                             DesktopSwapIconButton(
                                 targetState = abLoop.active,
-                                iconFor = { active -> if (active) DesktopReveraIcons.Repeat else Icons.Rounded.Loop },
+                                iconFor = { active -> if (active) DesktopReveraIcons.Repeat else DesktopReveraIcons.AbLoop },
                                 contentDescriptionFor = { "A-B loop settings" },
                                 active = abLoop.active,
                                 size = 36.dp,
@@ -468,11 +494,11 @@ fun DesktopImmersivePlayer(
 
                 Box(
                     modifier = Modifier
-                        .weight(0.56f)
+                        .weight(if (isUltrawide) 0.58f else 0.56f)
                         .fillMaxHeight()
                         .reveraLiquidGlass(
                             shape = ImmersiveStageShape,
-                            tint = Color(0x9E0D0D12),
+                            tint = Color(0xA60B0B10),
                             elevated = true,
                             refraction = true,
                             rim = true,
@@ -487,6 +513,7 @@ fun DesktopImmersivePlayer(
                         ImmersiveRightView.CREDITS -> DesktopTrackCreditsContent(track, services, modifier = fill)
                         ImmersiveRightView.STATS -> DesktopStatsPanel(services, navigator, modifier = fill, showCloseButton = false)
                     }
+                }
                 }
             }
         }
@@ -539,7 +566,7 @@ private fun ImmersiveTopBar(
         )
 
         DesktopIconButton(
-            icon = Icons.Rounded.CloseFullscreen,
+            icon = DesktopReveraIcons.FullscreenExit,
             contentDescription = s.t("player.fullscreen_exit"),
             onClick = onClose,
             size = 34.dp,

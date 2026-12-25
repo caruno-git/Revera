@@ -119,7 +119,7 @@ fun DesktopNowPlayingPanel(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize().background(if (palette.isImmersive) Color.Transparent else palette.page)) {
+    Column(modifier = modifier.fillMaxSize().background(Color.Transparent)) {
         val headerTitle = track?.album?.takeIf { it.isNotBlank() } ?: s.t("now_playing.title")
         val headerAlbumUri = track?.albumUri?.takeIf { it.isNotBlank() }
         Row(

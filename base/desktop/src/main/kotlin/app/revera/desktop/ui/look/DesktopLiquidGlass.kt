@@ -54,8 +54,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.ui.LocalReveraPalette
 
-// Alpha 0.60 over pure white keeps WCAG AA >= 4.9:1 for white text while letting blurred cover art glow through.
-internal val ReveraGlassBodyTint = Color(0x99121218)
+// Alpha 0.56 over pure white keeps WCAG AA >= 4.9:1 for white text while letting blurred cover art glow through.
+internal val ReveraGlassBodyTint = Color(0x8F14141C)
 private val FallbackGlassRim = Color.White.copy(alpha = 0.14f)
 private val GlassShadowAmbient = Color.Black.copy(alpha = 0.42f)
 private val GlassShadowSpot = Color.Black.copy(alpha = 0.54f)

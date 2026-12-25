@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalDensity
@@ -114,7 +115,7 @@ fun DesktopQueuePanel(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(palette.surface),
+            .background(Color.Transparent),
     ) {
         DesktopDrawerHeader(
             title = s.t("panel.queue_title"),

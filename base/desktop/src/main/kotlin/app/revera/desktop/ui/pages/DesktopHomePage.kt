@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,11 +44,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
@@ -90,6 +91,7 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.ReveraStrings
 import app.revera.desktop.ui.formatDurationMs
+import app.revera.desktop.ui.look.DesktopHomeFeedSkeleton
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.LocalDesktopOverlayInsets
 import app.revera.desktop.ui.look.ReveraNowPlayingBars
@@ -208,11 +210,14 @@ fun DesktopHomePage(
 
     val listState = rememberLazyListState()
     val overlayInsets = LocalDesktopOverlayInsets.current
+    val layoutDir = LocalLayoutDirection.current
+    val startInset = overlayInsets.calculateStartPadding(layoutDir)
+    val endInset = overlayInsets.calculateEndPadding(layoutDir)
     val ambientAlpha = when {
         palette.isAmoled -> 0.14f
-        palette.isImmersive -> 0.16f
+        palette.isImmersive -> 0.18f
         palette.hasWallpaper -> 0.22f
-        else -> 0.28f
+        else -> 0.24f
     }
     Box(modifier = modifier.fillMaxSize().background(palette.pageFill)) {
         Box(
@@ -224,8 +229,8 @@ fun DesktopHomePage(
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(
-                start = 26.dp,
-                end = 30.dp,
+                start = 26.dp + startInset,
+                end = 30.dp + endInset,
                 top = 18.dp + overlayInsets.calculateTopPadding(),
                 bottom = 32.dp + overlayInsets.calculateBottomPadding(),
             ),
@@ -249,7 +254,7 @@ fun DesktopHomePage(
                             CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.padding(end = 8.dp).size(18.dp))
                         }
                         HomeRefreshTooltip(strings.t("home.refresh")) {
-                            DesktopIconButton(Icons.Rounded.Refresh, strings.t("home.refresh"), refreshAction, enabled = !isLoading, size = 36.dp, iconSize = 20.dp)
+                            DesktopIconButton(DesktopReveraIcons.Refresh, strings.t("home.refresh"), refreshAction, enabled = !isLoading, size = 36.dp, iconSize = 20.dp)
                         }
                     }
                     if (!isOfflineMode && effectiveChips.isNotEmpty()) {
@@ -260,7 +265,7 @@ fun DesktopHomePage(
 
             if (!isOfflineMode && isLoading && filteredShelves.isEmpty()) {
                 item(key = "home-loading") {
-                    DesktopLoadingState("Loading your home feed…", detail = "Fetching recommendations from ${accountModeLabel(accountMode)}")
+                    DesktopHomeFeedSkeleton()
                 }
             } else if (!isOfflineMode && feedError != null && filteredShelves.isEmpty()) {
                 item(key = "home-error") {
@@ -348,7 +353,14 @@ fun DesktopHomePage(
         VerticalScrollbar(
             adapter = rememberScrollbarAdapter(listState),
             style = desktopScrollbarStyle(palette),
-            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 3.dp),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .padding(
+                    top = overlayInsets.calculateTopPadding(),
+                    bottom = overlayInsets.calculateBottomPadding(),
+                    end = 3.dp + endInset,
+                ),
         )
     }
 }
@@ -379,7 +391,7 @@ private fun HomeFilterChipsRow(
                 modifier = Modifier.size(34.dp).reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode) { onSelectFacet("") }.then(resetMod).pointerHoverIcon(PointerIcon.Hand),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Close, "Reset filter", tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                Icon(DesktopReveraIcons.Close, "Reset filter", tint = palette.textPrimary, modifier = Modifier.size(16.dp))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                 DesktopFilterPill(activeParent.label, selected = activeFacet == activeParent.id, shape = JoinedChipStart, onClick = { onSelectFacet(activeParent.id) })

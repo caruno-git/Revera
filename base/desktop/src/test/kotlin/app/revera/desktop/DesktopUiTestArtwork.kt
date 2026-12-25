@@ -19,6 +19,7 @@ internal object DesktopUiTestArtwork {
     const val COVER_DISCOVER = "memory://cover/discover-weekly"
     const val COVER_ON_REPEAT = "memory://cover/on-repeat"
     const val COVER_HUSKY = "memory://cover/husky"
+    const val COVER_SOLID_RED = "memory://cover/solid-red-bw"
 
     private var seeded = false
 
@@ -34,6 +35,29 @@ internal object DesktopUiTestArtwork {
         seed(COVER_DISCOVER, 0xFF0D1F3C.toInt(), 0xFF2563EB.toInt(), 0xFF06B6D4.toInt(), 0xFFCFFAFE.toInt(), 1)
         seed(COVER_ON_REPEAT, 0xFF27180B.toInt(), 0xFFD97706.toInt(), 0xFFF43F5E.toInt(), 0xFFFEF3C7.toInt(), 3)
         seed(COVER_HUSKY, 0xFF1F2937.toInt(), 0xFF6366F1.toInt(), 0xFF22D3EE.toInt(), 0xFFFFFFFF.toInt(), 0)
+        seedSolidRedWithBwCenter(COVER_SOLID_RED)
+    }
+
+    private fun seedSolidRedWithBwCenter(url: String) {
+        val size = 320
+        val surface = Surface.makeRasterN32Premul(size, size)
+        try {
+            val canvas = surface.canvas
+            val paint = Paint().apply { isAntiAlias = true }
+            // Pure acidic red background reproducing the problematic monochrome cover edge case.
+            paint.color = 0xFFE50000.toInt()
+            canvas.drawRect(Rect.makeWH(size.toFloat(), size.toFloat()), paint)
+            // High-contrast monochrome photo insert in center.
+            paint.color = 0xFF121212.toInt()
+            canvas.drawRect(Rect.makeXYWH(76f, 76f, 168f, 168f), paint)
+            paint.color = 0xFFEDEDED.toInt()
+            canvas.drawCircle(160f, 138f, 34f, paint)
+            paint.color = 0xFF9A9A9A.toInt()
+            canvas.drawRect(Rect.makeXYWH(106f, 178f, 108f, 44f), paint)
+            DesktopArtworkLoader.seedArtworkCache(url, surface.makeImageSnapshot().toComposeImageBitmap())
+        } finally {
+            surface.close()
+        }
     }
 
     private fun seed(

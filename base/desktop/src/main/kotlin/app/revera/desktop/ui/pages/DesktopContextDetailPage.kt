@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,6 +52,8 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.look.DesktopContextDetailSkeleton
+import app.revera.desktop.ui.look.LocalDesktopOverlayInsets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -156,20 +161,26 @@ fun DesktopContextDetailPage(
         playback.isPlaying && rawTracks.any { it.uri == cur.uri || (it.id.isNotBlank() && it.id == cur.id) }
     }
     val listState = rememberLazyListState()
+    val overlayInsets = LocalDesktopOverlayInsets.current
+    val layoutDir = LocalLayoutDirection.current
+    val startInset = overlayInsets.calculateStartPadding(layoutDir)
+    val endInset = overlayInsets.calculateEndPadding(layoutDir)
 
     Box(modifier = modifier.fillMaxSize().background(palette.pageFill)) {
         when {
-            loading && currentPage == null -> DesktopLoadingState(
-                label = "${route.titleHint.ifBlank { strings.kindLabel(route.kind) }}…",
-            )
+            loading && currentPage == null -> Box(Modifier.fillMaxSize().padding(overlayInsets)) {
+                DesktopContextDetailSkeleton(circularArtwork = route.kind == MediaKind.ARTIST)
+            }
 
             loadError != null && (currentPage == null || (currentPage.tracks.isEmpty() && currentPage.relatedItems.isEmpty() && currentPage.releases.isEmpty())) ->
-                DesktopErrorState(
-                    title = route.titleHint.ifBlank { strings.kindLabel(route.kind) },
-                    message = loadError.orEmpty(),
-                    onRetry = { refreshNonce += 1 },
-                    retryLabel = strings.t("common.retry"),
-                )
+                Box(Modifier.fillMaxSize().padding(overlayInsets)) {
+                    DesktopErrorState(
+                        title = route.titleHint.ifBlank { strings.kindLabel(route.kind) },
+                        message = loadError.orEmpty(),
+                        onRetry = { refreshNonce += 1 },
+                        retryLabel = strings.t("common.retry"),
+                    )
+                }
 
             currentPage != null -> {
                 val isArtist = currentPage.kind == MediaKind.ARTIST
@@ -178,7 +189,12 @@ fun DesktopContextDetailPage(
 
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(bottom = 36.dp),
+                    contentPadding = PaddingValues(
+                        start = startInset,
+                        end = endInset,
+                        top = overlayInsets.calculateTopPadding(),
+                        bottom = 36.dp + overlayInsets.calculateBottomPadding(),
+                    ),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     item(key = "ctx-hero") {
@@ -416,7 +432,14 @@ fun DesktopContextDetailPage(
                 VerticalScrollbar(
                     adapter = rememberScrollbarAdapter(listState),
                     style = desktopScrollbarStyle(palette),
-                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 3.dp),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .padding(
+                            top = overlayInsets.calculateTopPadding(),
+                            bottom = overlayInsets.calculateBottomPadding(),
+                            end = 3.dp + endInset,
+                        ),
                 )
             }
         }

@@ -111,7 +111,7 @@ fun DesktopFriendsPanel(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(if (palette.isImmersive) Color.Transparent else palette.surface),
+            .background(Color.Transparent),
     ) {
         DesktopDrawerHeader(
             title = s.t("panel.friends_title"),

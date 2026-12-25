@@ -78,7 +78,7 @@ fun DesktopStatsPanel(
         else -> "Off"
     }
 
-    Column(modifier = modifier.fillMaxSize().background(if (showCloseButton) palette.surface else Color.Transparent)) {
+    Column(modifier = modifier.fillMaxSize().background(Color.Transparent)) {
         DesktopDrawerHeader(
             title = s.t("panel.stats_title"),
             subtitle = stats.sourceLabel.ifBlank { "Idle" },
@@ -244,7 +244,7 @@ fun DesktopDevicesPanel(
     val activeSourceOverride = currentTrack?.sourceExtensionId
         ?: currentTrack?.let { settings.perTrackSourceOverrides[it.id] }
 
-    Column(modifier = modifier.fillMaxSize().background(palette.surface)) {
+    Column(modifier = modifier.fillMaxSize().background(Color.Transparent)) {
         DesktopDrawerHeader(
             title = s.t("panel.devices_title"),
             subtitle = currentTrack?.source?.badgeLabel ?: "Local desktop output",

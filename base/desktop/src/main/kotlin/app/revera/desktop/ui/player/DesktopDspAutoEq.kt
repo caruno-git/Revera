@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -547,6 +548,7 @@ private fun DesktopTextInputBox(
                 onValueChange = onValueChange,
                 singleLine = singleLine,
                 textStyle = TextStyle(
+                    fontFamily = LocalTextStyle.current.fontFamily,
                     color = palette.textPrimary,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,

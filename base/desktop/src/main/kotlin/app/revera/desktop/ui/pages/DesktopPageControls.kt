@@ -24,9 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -247,7 +246,7 @@ internal fun DesktopFilterPill(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Close,
+                    imageVector = DesktopReveraIcons.Close,
                     contentDescription = "Remove $label",
                     tint = if (selected) selectedInk else palette.textSecondary,
                     modifier = Modifier.size(13.dp),
@@ -313,7 +312,12 @@ internal fun DesktopSearchInput(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
-                textStyle = TextStyle(color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Normal),
+                textStyle = TextStyle(
+                    fontFamily = LocalTextStyle.current.fontFamily,
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Normal,
+                ),
                 cursorBrush = SolidColor(palette.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
@@ -344,7 +348,7 @@ internal fun DesktopSearchInput(
         }
         if (value.isNotEmpty()) {
             Spacer(Modifier.width(6.dp))
-            DesktopIconButton(icon = Icons.Rounded.Close, contentDescription = "Clear search", onClick = onClear, size = 26.dp)
+            DesktopIconButton(icon = DesktopReveraIcons.Close, contentDescription = "Clear search", onClick = onClear, size = 26.dp)
         }
     }
 }

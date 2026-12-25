@@ -12,12 +12,12 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.platform.Font
 import androidx.compose.ui.unit.sp
@@ -32,67 +32,87 @@ import app.revera.desktop.ui.look.DesktopReveraBrandLogo
 
 private val ReveraDefaultAccent = Color(0xFFFF4F7B)
 private val ReveraImmersiveDefaultAccent = Color(0xFFFF4F7B)
-private const val BUNDLED_MANROPE_RESOURCE = "fonts/app_sans.ttf"
-private const val BUNDLED_INTER_RESOURCE = "fonts/inter.ttf"
-private val VariableFontWeights = listOf(400, 500, 600, 700, 800)
 
-private object DesktopThemeFonts {
+val LocalReveraTypography = staticCompositionLocalOf { Typography() }
+
+private data class FontWeightResource(
+    val resourcePath: String,
+    val weight: FontWeight,
+)
+
+private val ManropeFontResources = listOf(
+    FontWeightResource("fonts/Manrope-Regular.ttf", FontWeight.Normal),
+    FontWeightResource("fonts/Manrope-Medium.ttf", FontWeight.Medium),
+    FontWeightResource("fonts/Manrope-SemiBold.ttf", FontWeight.SemiBold),
+    FontWeightResource("fonts/Manrope-Bold.ttf", FontWeight.Bold),
+    FontWeightResource("fonts/Manrope-Bold.ttf", FontWeight.ExtraBold),
+)
+
+private val InterFontResources = listOf(
+    FontWeightResource("fonts/Inter-Regular.ttf", FontWeight.Normal),
+    FontWeightResource("fonts/Inter-Medium.ttf", FontWeight.Medium),
+    FontWeightResource("fonts/Inter-SemiBold.ttf", FontWeight.SemiBold),
+    FontWeightResource("fonts/Inter-Bold.ttf", FontWeight.Bold),
+    FontWeightResource("fonts/Inter-Bold.ttf", FontWeight.ExtraBold),
+)
+
+internal object DesktopThemeFonts {
     val manrope: FontFamily by lazy {
-        loadVariableFontFamily(
-            resourcePath = BUNDLED_MANROPE_RESOURCE,
-            opticalSize = null,
+        loadStaticFontFamily(
+            resources = ManropeFontResources,
+            fallbackResource = "fonts/app_sans.ttf",
         )
     }
 
     val inter: FontFamily by lazy {
-        loadVariableFontFamily(
-            resourcePath = BUNDLED_INTER_RESOURCE,
-            opticalSize = 14f,
+        loadStaticFontFamily(
+            resources = InterFontResources,
+            fallbackResource = "fonts/inter.ttf",
         )
     }
 
-    // Both bundled typefaces are variable fonts; setting the wght axis avoids default hairline 200 rendering.
-    private fun loadVariableFontFamily(
-        resourcePath: String,
-        opticalSize: Float?,
+    fun resolve(choice: DesktopFontChoice): FontFamily = when (choice) {
+        DesktopFontChoice.MANROPE -> manrope
+        DesktopFontChoice.INTER -> inter
+        DesktopFontChoice.SYSTEM -> FontFamily.SansSerif
+    }
+
+    internal fun hasResource(resourcePath: String): Boolean =
+        Thread.currentThread().contextClassLoader?.getResource(resourcePath) != null ||
+            DesktopThemeFonts::class.java.classLoader?.getResource(resourcePath) != null
+
+    private fun loadStaticFontFamily(
+        resources: List<FontWeightResource>,
+        fallbackResource: String,
     ): FontFamily {
-        val resourcePresent =
-            Thread.currentThread().contextClassLoader?.getResource(resourcePath) != null ||
-                DesktopThemeFonts::class.java.classLoader?.getResource(resourcePath) != null
-        if (!resourcePresent) {
-            return FontFamily.SansSerif
-        }
-        return runCatching {
-            val fonts = VariableFontWeights.map { weight ->
-                val settings = if (opticalSize != null) {
-                    FontVariation.Settings(
-                        FontVariation.weight(weight),
-                        FontVariation.Setting("opsz", opticalSize),
-                    )
-                } else {
-                    FontVariation.Settings(FontVariation.weight(weight))
-                }
-                Font(
-                    resource = resourcePath,
-                    weight = FontWeight(weight),
-                    variationSettings = settings,
+        val available = resources.filter { hasResource(it.resourcePath) }
+        if (available.isNotEmpty()) {
+            return runCatching {
+                FontFamily(
+                    available.map { spec ->
+                        Font(
+                            resource = spec.resourcePath,
+                            weight = spec.weight,
+                        )
+                    },
                 )
-            }
-            FontFamily(fonts)
-        }.getOrElse { FontFamily.SansSerif }
+            }.getOrElse { FontFamily.SansSerif }
+        }
+        if (hasResource(fallbackResource)) {
+            return runCatching {
+                FontFamily(
+                    Font(resource = fallbackResource, weight = FontWeight.Normal),
+                    Font(resource = fallbackResource, weight = FontWeight.Medium),
+                    Font(resource = fallbackResource, weight = FontWeight.SemiBold),
+                    Font(resource = fallbackResource, weight = FontWeight.Bold),
+                )
+            }.getOrElse { FontFamily.SansSerif }
+        }
+        return FontFamily.SansSerif
     }
 }
 
-private fun resolveDesktopFontFamily(settings: DesktopSettings): FontFamily =
-    when (settings.fontChoice) {
-        DesktopFontChoice.SYSTEM -> FontFamily.SansSerif
-        DesktopFontChoice.INTER -> DesktopThemeFonts.inter
-        DesktopFontChoice.MANROPE -> if (settings.themeMode == DesktopThemeMode.IMMERSIVE) {
-            DesktopThemeFonts.inter
-        } else {
-            DesktopThemeFonts.manrope
-        }
-    }
+fun resolveDesktopFontFamily(choice: DesktopFontChoice): FontFamily = DesktopThemeFonts.resolve(choice)
 
 // Luminance 0.1791 is the WCAG crossover keeping >= 4.5:1 ink contrast on any opaque accent.
 internal fun readableInkOn(background: Color): Color =
@@ -114,30 +134,31 @@ fun buildDesktopPalette(
     val hasWallpaper = !settings.wallpaperPath.isNullOrBlank() && settings.themeMode != DesktopThemeMode.AMOLED
     return when (settings.themeMode) {
         DesktopThemeMode.DARK -> {
-            val pageColor = Color(0xFF14141A)
+            // Classic Spotify Desktop visual language: pure #000000 shell frame with #121212 rounded panel cards.
+            val pageColor = Color(0xFF121212)
             DesktopUiPalette(
-                outerFrame = Color(0xFF0E0E13),
+                outerFrame = Color.Black,
                 page = pageColor,
                 pageFill = if (hasWallpaper) Color.Transparent else pageColor,
-                sidebar = Color(0xFF0E0E14),
-                surface = Color(0xFF1C1C24),
-                surfaceRaised = Color(0xFF252530),
-                surfaceHover = Color(0xFF2F2F3D),
-                border = Color.White.copy(alpha = 0.10f),
-                separator = Color.White.copy(alpha = 0.09f),
-                glassFill = Color(0xE0181822),
-                glassEdge = Color.White.copy(alpha = 0.14f),
+                sidebar = Color(0xFF121212),
+                surface = Color(0xFF181818),
+                surfaceRaised = Color(0xFF242424),
+                surfaceHover = Color(0xFF2A2A2A),
+                border = Color.White.copy(alpha = 0.09f),
+                separator = Color.White.copy(alpha = 0.08f),
+                glassFill = Color(0xE0181818),
+                glassEdge = Color.White.copy(alpha = 0.12f),
                 accent = userAccent,
                 onAccent = readableInkOn(userAccent),
                 textPrimary = Color.White,
-                textSecondary = Color(0xFFD5D5E2),
-                textMuted = Color(0xFFB8B8C8),
+                textSecondary = Color(0xFFD4D4DC),
+                textMuted = Color(0xFFB3B3BC),
                 destructive = Color(0xFFF15E6C),
                 warning = Color(0xFFF5A623),
-                playerBar = Color(0xFF101016),
+                playerBar = Color.Black,
                 isAmoled = false,
                 isImmersive = false,
-                liteGpuMode = false,
+                liteGpuMode = settings.liteGpuMode,
                 hasWallpaper = hasWallpaper,
             )
         }
@@ -146,7 +167,7 @@ fun buildDesktopPalette(
             outerFrame = Color.Black,
             page = Color.Black,
             pageFill = Color.Black,
-            sidebar = Color.Black,
+            sidebar = Color(0xFF050506),
             surface = Color(0xFF0E0E10),
             surfaceRaised = Color(0xFF18181C),
             surfaceHover = Color(0xFF222228),
@@ -164,7 +185,7 @@ fun buildDesktopPalette(
             playerBar = Color.Black,
             isAmoled = true,
             isImmersive = false,
-            liteGpuMode = false,
+            liteGpuMode = settings.liteGpuMode,
             hasWallpaper = false,
         )
 
@@ -174,18 +195,18 @@ fun buildDesktopPalette(
             } else {
                 userAccent
             }
-            // Authentic Revera Immersive uses a pure black page ground; glass is reserved for floating chrome.
+            // Authentic Revera Immersive: pure black canvas with refractive Liquid Glass floating chrome.
             DesktopUiPalette(
                 outerFrame = Color.Black,
                 page = Color.Black,
                 pageFill = if (hasWallpaper) Color.Transparent else Color.Black,
-                sidebar = Color(0xFF070709),
+                sidebar = Color(0xFF0A0A0E),
                 surface = Color(0xFF15151A),
                 surfaceRaised = Color(0xFF1D1D23),
                 surfaceHover = Color(0xFF27272F),
                 border = Color.White.copy(alpha = 0.10f),
                 separator = Color.White.copy(alpha = 0.08f),
-                glassFill = Color(0x9E121218),
+                glassFill = Color(0x9916161C),
                 glassEdge = Color.White.copy(alpha = 0.16f),
                 accent = effectiveAccent,
                 onAccent = readableInkOn(effectiveAccent),
@@ -197,7 +218,7 @@ fun buildDesktopPalette(
                 playerBar = Color(0xFF0B0B0F),
                 isAmoled = false,
                 isImmersive = true,
-                liteGpuMode = false,
+                liteGpuMode = settings.liteGpuMode,
                 hasWallpaper = hasWallpaper,
             )
         }
@@ -239,7 +260,7 @@ private fun buildMaterialColorScheme(palette: DesktopUiPalette): ColorScheme = d
     scrim = Color.Black,
 )
 
-private fun buildDesktopTypography(
+fun buildDesktopTypography(
     fontFamily: FontFamily,
     palette: DesktopUiPalette,
 ): Typography = Typography(
@@ -348,8 +369,8 @@ fun ReveraDesktopTheme(
     ) {
         buildDesktopPalette(settings, adaptiveAccent)
     }
-    val fontFamily = remember(settings.fontChoice, settings.themeMode) {
-        resolveDesktopFontFamily(settings)
+    val fontFamily = remember(settings.fontChoice) {
+        resolveDesktopFontFamily(settings.fontChoice)
     }
     val strings = remember(settings.language) {
         DesktopStringsLoader.resolve(settings.language)
@@ -368,6 +389,7 @@ fun ReveraDesktopTheme(
     CompositionLocalProvider(
         LocalReveraPalette provides palette,
         LocalReveraStrings provides strings,
+        LocalReveraTypography provides typography,
         LocalContextMenuRepresentation provides contextMenuRepresentation,
     ) {
         MaterialTheme(

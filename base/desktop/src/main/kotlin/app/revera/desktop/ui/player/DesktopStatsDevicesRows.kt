@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -238,7 +239,11 @@ internal fun SpotifyJamCard(
                             value = joinToken,
                             onValueChange = { joinToken = it },
                             singleLine = true,
-                            textStyle = TextStyle(color = palette.textPrimary, fontSize = 12.sp),
+                            textStyle = TextStyle(
+                                fontFamily = LocalTextStyle.current.fontFamily,
+                                color = palette.textPrimary,
+                                fontSize = 12.sp,
+                            ),
                             cursorBrush = SolidColor(palette.accent),
                             modifier = Modifier.fillMaxWidth(),
                         )

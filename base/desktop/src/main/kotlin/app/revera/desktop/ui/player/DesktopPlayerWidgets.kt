@@ -26,8 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -490,7 +488,7 @@ internal fun DesktopDrawerHeader(
             }
             actions()
             if (showCloseButton) {
-                DesktopIconButton(Icons.Rounded.Close, "Close panel", onClose, size = 30.dp, iconSize = 18.dp)
+                DesktopIconButton(DesktopReveraIcons.Close, "Close panel", onClose, size = 30.dp, iconSize = 18.dp)
             }
         }
         HorizontalDivider(color = if (palette.isImmersive) palette.glassEdge else palette.border, thickness = 1.dp)

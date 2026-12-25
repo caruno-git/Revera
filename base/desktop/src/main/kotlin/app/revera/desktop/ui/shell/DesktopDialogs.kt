@@ -33,12 +33,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -82,6 +79,7 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
@@ -160,7 +158,17 @@ private fun DialogScrimFrame(
     val palette = LocalReveraPalette.current
     val scrimInteraction = remember { MutableInteractionSource() }
     val cardInteraction = remember { MutableInteractionSource() }
-    val surfaceModifier = Modifier.clip(DialogCardShape).background(palette.surfaceRaised).border(1.dp, palette.border, DialogCardShape)
+    val surfaceModifier = if (palette.isImmersive) {
+        Modifier.reveraLiquidGlass(
+            shape = DialogCardShape,
+            elevated = true,
+            refraction = true,
+            rim = true,
+            liteGpuMode = palette.liteGpuMode,
+        )
+    } else {
+        Modifier.clip(DialogCardShape).background(palette.surfaceRaised).border(1.dp, palette.border, DialogCardShape)
+    }
 
     Box(
         contentAlignment = Alignment.Center,
@@ -257,7 +265,12 @@ private fun CreatePlaylistModal(
                 onValueChange = { name = it; if (errorMessage != null) errorMessage = null },
                 enabled = !submitting,
                 singleLine = true,
-                textStyle = TextStyle(color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                textStyle = TextStyle(
+                    fontFamily = LocalTextStyle.current.fontFamily,
+                    color = palette.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
                 cursorBrush = SolidColor(palette.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { submit() }),
@@ -304,7 +317,7 @@ private fun AddToPlaylistModal(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            DialogArtworkThumb(trackArt, Icons.Rounded.MusicNote, sizeDp = 40)
+            DialogArtworkThumb(trackArt, DesktopReveraIcons.Playlists, sizeDp = 40)
             Column(modifier = Modifier.weight(1f)) {
                 Text(track.title, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (track.artist.isNotBlank()) Text(track.artist, color = palette.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -319,7 +332,7 @@ private fun AddToPlaylistModal(
             onClick = onCreateNew,
             leading = {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.size(34.dp).clip(DialogThumbShape).background(palette.accent.copy(alpha = 0.18f))) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                    Icon(DesktopReveraIcons.Add, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
                 }
             },
         )
@@ -503,7 +516,7 @@ private fun DialogCloseButton(onClick: () -> Unit) {
             .pointerHoverIcon(PointerIcon.Hand)
             .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onClick),
     ) {
-        Icon(Icons.Rounded.Close, contentDescription = null, tint = if (hovered) palette.textPrimary else palette.textSecondary, modifier = Modifier.size(16.dp))
+        Icon(DesktopReveraIcons.Close, contentDescription = null, tint = if (hovered) palette.textPrimary else palette.textSecondary, modifier = Modifier.size(16.dp))
     }
 }
 

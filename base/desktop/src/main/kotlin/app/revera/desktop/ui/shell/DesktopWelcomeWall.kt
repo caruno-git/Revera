@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.shell
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
@@ -43,16 +46,19 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraGlyphSwap
 import app.revera.desktop.ui.look.reveraPressable
+import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.isActive
 
 private val CoverTileShape = RoundedCornerShape(12.dp)
@@ -87,6 +93,35 @@ private val CuratedSleeves = listOf(
     SleevePalette(Color(0xFF38BDF8), Color(0xFF0369A1), Color(0xFF082032), Color(0xFFBAE6FD), 5),
 )
 
+// Curated iconic album artwork from Apple Music CDN (ported 1:1 from mobile WelcomeLayout.kt).
+// Cached on disk by DesktopArtworkLoader; VibrantSleeveTile renders seamlessly underneath while loading or offline.
+internal val CuratedWelcomeCoverUrls: List<String> = listOf(
+    "Music122/v4/67/b5/01/67b501d5-362e-797e-7dbd-942b9e273084/22UM1IM24801.rgb.jpg",
+    "Music125/v4/2b/b9/fe/2bb9fef5-d7f3-8345-25a9-db0e79fde4e4/20UMGIM11048.rgb.jpg",
+    "Music211/v4/92/9f/69/929f69f1-9977-3a44-d674-11f70c852d1b/24UMGIM36186.rgb.jpg",
+    "Music221/v4/54/28/14/54281424-eece-0935-299d-fdd2ab403f92/24UM1IM28978.rgb.jpg",
+    "Music122/v4/62/93/13/6293132e-20ff-67ab-3d1f-96bb6797a6ba/196589564955.jpg",
+    "Music126/v4/2a/19/fb/2a19fb85-2f70-9e44-f2a9-82abe679b88e/886449990061.jpg",
+    "Music116/v4/9e/0d/17/9e0d17e0-c068-fbd9-fd85-610cc87c86aa/23UMGIM71511.rgb.jpg",
+    "Music126/v4/7d/4f/94/7d4f9468-56e1-3a2d-7186-c8088170ef58/196871341899.jpg",
+    "Music221/v4/a1/1c/ca/a11ccab6-7d4c-e041-d028-998bcebeb709/24UMGIM61704.rgb.jpg",
+    "Music112/v4/2e/88/88/2e8888ad-a0cf-eece-70a7-1ff81377a3ab/24UMGIM00198.rgb.jpg",
+    "Music221/v4/b6/ef/ee/b6efeefa-fc99-37d1-ad21-0d769b2a4958/196872796971.jpg",
+    "Music211/v4/69/9c/b5/699cb5d6-115c-ff73-9d26-e57ea4350d72/887828031795.png",
+    "Music115/v4/e8/43/5f/e8435ffa-b6b9-b171-40ab-4ff3959ab661/886443919266.jpg",
+    "Music126/v4/9c/da/90/9cda90c9-df1a-078b-319c-bdf2801e8d1f/16UMGIM03373.rgb.jpg",
+    "Music128/v4/39/25/2d/39252d65-2d50-b991-0962-f7a98a761271/00602517483507.rgb.jpg",
+    "Music112/v4/fe/ba/43/feba43be-99e8-ad8c-9fad-1bfdea7a4e98/196589344267.jpg",
+    "Music126/v4/42/a0/c5/42a0c5e6-6b98-f1f9-7d6b-6d6c61aba562/23UMGIM84225.rgb.jpg",
+    "Music211/v4/59/10/66/591066ea-3c85-3dfe-ef82-ffdbbcdfc8b9/12UMGIM00033.rgb.jpg",
+    "Music116/v4/4f/4b/ee/4f4bee71-d197-67ab-2a42-913dc416df0d/886449138869.jpg",
+    "Music115/v4/95/f5/87/95f587f7-21c3-d5f9-d81a-4350f9caa020/16UMGIM27643.rgb.jpg",
+    "Music115/v4/6c/13/27/6c13279a-399b-2631-3cb2-6233a91d7a53/19UMGIM78325.rgb.jpg",
+    "Music125/v4/e3/47/a0/e347a0cc-87ce-5d05-d560-176c7d48f66e/075679904119.jpg",
+    "Music128/v4/ea/ac/03/eaac03e5-8e9d-847e-d5b9-af7dee6a970b/00606949063221.rgb.jpg",
+    "Music115/v4/5d/4d/f9/5d4df96a-e95e-2fe9-404a-5d570513762d/20UMGIM15390.rgb.jpg",
+).map { "https://is1-ssl.mzstatic.com/image/thumb/$it/300x300bb.jpg" }
+
 internal fun computeDriftTranslationY(
     seconds: Float,
     speedPx: Float,
@@ -105,6 +140,7 @@ internal fun DesktopWelcomeCoverWall(
     liteGpuMode: Boolean,
     pageColor: Color,
     modifier: Modifier = Modifier,
+    services: DesktopAppServices? = null,
 ) {
     val palette = LocalReveraPalette.current
     var motionPaused by remember { mutableStateOf(false) }
@@ -164,9 +200,14 @@ internal fun DesktopWelcomeCoverWall(
                 ) {
                     repeat(tilesPerColumn) { rowIndex ->
                         val slot = (rowIndex + col * 3) % COVERS_PER_COLUMN
-                        val sleeve = CuratedSleeves[(col * COVERS_PER_COLUMN + slot) % CuratedSleeves.size]
-                        VibrantSleeveTile(
+                        val coverIndex = col * COVERS_PER_COLUMN + slot
+                        val sleeve = CuratedSleeves[coverIndex % CuratedSleeves.size]
+                        val coverUrl = CuratedWelcomeCoverUrls[coverIndex % CuratedWelcomeCoverUrls.size]
+                        WelcomeAlbumArtworkTile(
+                            coverUrl = coverUrl,
                             sleeve = sleeve,
+                            services = services,
+                            liteGpuMode = liteGpuMode,
                             modifier = Modifier
                                 .size(tileSize)
                                 .clip(CoverTileShape),
@@ -179,12 +220,21 @@ internal fun DesktopWelcomeCoverWall(
         val edgeFade = remember(pageColor) {
             Brush.horizontalGradient(
                 0.0f to pageColor.copy(alpha = 0.08f),
-                0.58f to pageColor.copy(alpha = 0.34f),
-                0.86f to pageColor.copy(alpha = 0.84f),
+                0.56f to pageColor.copy(alpha = 0.30f),
+                0.84f to pageColor.copy(alpha = 0.84f),
                 1.0f to pageColor,
             )
         }
+        val verticalVignette = remember(pageColor) {
+            Brush.verticalGradient(
+                0.0f to pageColor.copy(alpha = 0.65f),
+                0.16f to Color.Transparent,
+                0.84f to Color.Transparent,
+                1.0f to pageColor.copy(alpha = 0.72f),
+            )
+        }
         Box(Modifier.fillMaxSize().background(edgeFade))
+        Box(Modifier.fillMaxSize().background(verticalVignette))
 
         if (!liteGpuMode) {
             WallMotionToggleButton(
@@ -263,6 +313,49 @@ private fun WallMotionToggleButton(
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
         )
+    }
+}
+
+@Composable
+private fun WelcomeAlbumArtworkTile(
+    coverUrl: String,
+    sleeve: SleevePalette,
+    services: DesktopAppServices?,
+    liteGpuMode: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val bitmap = if (services != null) {
+        rememberDesktopArtwork(coverUrl = coverUrl, services = services)
+    } else {
+        null
+    }
+    val artAlpha by animateFloatAsState(
+        targetValue = if (bitmap != null) 1f else 0f,
+        animationSpec = tween(durationMillis = if (liteGpuMode) 0 else 420),
+        label = "welcomeCoverFade",
+    )
+    Box(modifier = modifier) {
+        VibrantSleeveTile(sleeve = sleeve, modifier = Modifier.fillMaxSize())
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = artAlpha },
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = 0.14f),
+                            0.24f to Color.Transparent,
+                        ),
+                    ),
+            )
+        }
     }
 }
 

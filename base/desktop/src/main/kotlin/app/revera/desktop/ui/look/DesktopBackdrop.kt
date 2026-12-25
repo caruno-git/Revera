@@ -52,9 +52,9 @@ import org.jetbrains.skia.MaskFilter
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
 
-private const val HIGHLIGHT_WIDTH_DP = 0.85f
-private const val HIGHLIGHT_BLUR_DP = 0.45f
-private const val HIGHLIGHT_ALPHA = 0.82f
+private const val HIGHLIGHT_WIDTH_DP = 0.80f
+private const val HIGHLIGHT_BLUR_DP = 0.40f
+private const val HIGHLIGHT_ALPHA = 0.88f
 
 val LocalDesktopBackdrop = compositionLocalOf<DesktopLayerBackdrop?> { null }
 val LocalDesktopOverlayInsets = compositionLocalOf { PaddingValues(0.dp) }
@@ -436,7 +436,7 @@ internal class DesktopBackdropGlassNode(
             val scaledSize = Size(scaledW.toFloat(), scaledH.toFloat())
             val minDp = size.minDimension / density
             val depth = ((minDp - THIN_SURFACE_DP) / (LARGE_SURFACE_DP - THIN_SURFACE_DP)).coerceIn(0f, 1f)
-            val blurSigma = lerpGlassFloat(6f, 14f, depth) * density * scaleFactor
+            val blurSigma = lerpGlassFloat(4.5f, 14f, depth) * density * scaleFactor
 
             if (lastEffectSize != scaledSize || lastEffectDensity != density ||
                 lastEffectRefraction != refraction || lastEffectShape != shape || lastEffectDir != layoutDirection
@@ -490,7 +490,7 @@ internal class DesktopBackdropGlassNode(
             if (!drawn) {
                 drawRect(color = tint.copy(alpha = (tint.alpha + 0.18f).coerceAtMost(0.92f)), size = size)
             } else {
-                val resolvedAlpha = if (adaptiveTint) lerpGlassFloat(tint.alpha, 0.70f, depth) else tint.alpha
+                val resolvedAlpha = if (adaptiveTint) lerpGlassFloat(tint.alpha, 0.66f, depth) else tint.alpha
                 drawRect(color = tint.copy(alpha = resolvedAlpha), size = size)
             }
         } else {

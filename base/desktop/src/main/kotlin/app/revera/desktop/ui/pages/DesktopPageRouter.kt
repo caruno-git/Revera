@@ -18,10 +18,7 @@ fun DesktopPageContent(
     modifier: Modifier = Modifier,
 ) {
     val overlayInsets = LocalDesktopOverlayInsets.current
-    val clearedModifier = modifier.padding(
-        top = overlayInsets.calculateTopPadding(),
-        bottom = overlayInsets.calculateBottomPadding(),
-    )
+    val clearedModifier = modifier.padding(overlayInsets)
     when (route) {
         DesktopRoute.Home -> DesktopHomePage(
             services = services,
@@ -106,7 +103,7 @@ fun DesktopPageContent(
             route = route,
             services = services,
             navigator = navigator,
-            modifier = clearedModifier,
+            modifier = modifier,
         )
     }
 }
