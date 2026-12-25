@@ -6,7 +6,6 @@ import app.revera.desktop.audio.AutoEqCatalogLoader
 import app.revera.desktop.audio.DesktopAudioEngineImpl
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAppServices
-import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.downloads.DesktopDownloadManagerImpl
 import app.revera.desktop.extensions.DesktopExtensionHostImpl
@@ -23,7 +22,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import java.io.Closeable
 import java.util.concurrent.TimeUnit
@@ -40,10 +42,15 @@ class DesktopAppRuntime private constructor(
 ) : Closeable {
     private val started = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
+    private val shutdownHook = Thread(
+        { closeInternal(fromShutdownHook = true) },
+        "revera-desktop-shutdown",
+    )
 
     fun start(onShowWindow: () -> Unit, onQuit: () -> Unit) {
         if (closed.get() || !started.compareAndSet(false, true)) return
         services.os.start(onShowWindow = onShowWindow, onQuit = onQuit)
+        observeSessionConnections()
         scope.launch {
             try {
                 services.extensions.initialize()
@@ -54,31 +61,23 @@ class DesktopAppRuntime private constructor(
                 }
                 if (currentSettings.onboardingCompleted) {
                     when (currentSettings.accountMode) {
-                        DesktopAccountMode.NONE -> services.auth.useNoAccountMode()
-                        DesktopAccountMode.SPOTIFY -> services.auth.signInSpotify(interactive = false)
-                        DesktopAccountMode.YTMUSIC -> services.auth.signInYouTubeMusic(interactive = false)
-                    }
-                    services.library.refreshHome(force = false)
-                    services.library.refreshLibrary(force = false)
-                    if (currentSettings.accountMode != DesktopAccountMode.NONE &&
-                        services.auth.state.value is DesktopAuthState.Connected
-                    ) {
-                        scope.launch {
-                            try {
-                                services.library.refreshWhatsNew()
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                services.logger.debug(TAG, "Background What's New refresh failed: ${e.message}")
+                        DesktopAccountMode.NONE -> {
+                            services.auth.useNoAccountMode()
+                            services.library.refreshHome(force = false)
+                            services.library.refreshLibrary(force = false)
+                        }
+                        DesktopAccountMode.SPOTIFY -> {
+                            services.auth.signInSpotify(interactive = false)
+                            if (services.auth.spotifyApi.value == null) {
+                                services.library.refreshHome(force = false)
+                                services.library.refreshLibrary(force = false)
                             }
                         }
-                        scope.launch {
-                            try {
-                                services.library.refreshCategories()
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                services.logger.debug(TAG, "Background categories refresh failed: ${e.message}")
+                        DesktopAccountMode.YTMUSIC -> {
+                            services.auth.signInYouTubeMusic(interactive = false)
+                            if (services.auth.ytmAccount.value == null) {
+                                services.library.refreshHome(force = false)
+                                services.library.refreshLibrary(force = false)
                             }
                         }
                     }
@@ -92,7 +91,83 @@ class DesktopAppRuntime private constructor(
     }
 
     override fun close() {
+        closeInternal(fromShutdownHook = false)
+    }
+
+    private fun observeSessionConnections() {
+        scope.launch {
+            services.auth.spotifyApi.collectLatest { api ->
+                if (api == null) return@collectLatest
+                if (!api.ready.value) {
+                    withTimeoutOrNull(SESSION_READY_WAIT_MS) { api.awaitReady() }
+                }
+                refreshConnectedLibraryContent("Spotify")
+            }
+        }
+        scope.launch {
+            services.auth.ytmAccount.collectLatest { account ->
+                if (account == null) return@collectLatest
+                refreshConnectedLibraryContent("YouTube Music")
+            }
+        }
+    }
+
+    private suspend fun refreshConnectedLibraryContent(providerLabel: String) {
+        coroutineScope {
+            launch {
+                runRefreshStep("$providerLabel home refresh") {
+                    services.library.refreshHome(force = true)
+                }
+            }
+            launch {
+                runRefreshStep("$providerLabel library refresh") {
+                    services.library.refreshLibrary(force = true)
+                }
+            }
+            launch {
+                runRefreshStep("$providerLabel What's New refresh") {
+                    services.library.refreshWhatsNew()
+                }
+            }
+            launch {
+                runRefreshStep("$providerLabel categories refresh") {
+                    services.library.refreshCategories()
+                }
+            }
+        }
+    }
+
+    private suspend fun runRefreshStep(label: String, action: suspend () -> Unit) {
+        try {
+            action()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            services.logger.debug(TAG, "$label failed: ${e.message}")
+        }
+    }
+
+    private fun registerShutdownHook() {
+        try {
+            Runtime.getRuntime().addShutdownHook(shutdownHook)
+        } catch (e: IllegalStateException) {
+            services.logger.debug(TAG, "JVM shutdown already in progress; skipped hook registration: ${e.message}")
+        } catch (e: SecurityException) {
+            services.logger.warn(TAG, "Unable to register JVM shutdown hook: ${e.message}")
+        }
+    }
+
+    private fun closeInternal(fromShutdownHook: Boolean) {
         if (!closed.compareAndSet(false, true)) return
+        if (!fromShutdownHook) {
+            try {
+                Runtime.getRuntime().removeShutdownHook(shutdownHook)
+            } catch (e: IllegalStateException) {
+                services.logger.debug(TAG, "JVM already shutting down while removing hook: ${e.message}")
+            } catch (e: SecurityException) {
+                services.logger.debug(TAG, "Unable to remove JVM shutdown hook: ${e.message}")
+            }
+        }
         runCatching { playbackController.close() }
         runCatching { audioEngine.close() }
         runCatching { services.downloads.close() }
@@ -104,6 +179,7 @@ class DesktopAppRuntime private constructor(
 
     companion object {
         private const val TAG = "DesktopAppRuntime"
+        private const val SESSION_READY_WAIT_MS = 10_000L
 
         fun create(pathsOverride: DesktopPaths? = null): DesktopAppRuntime {
             val platform = DesktopPlatformPaths.detectPlatform()
@@ -254,7 +330,9 @@ class DesktopAppRuntime private constructor(
                 autoEqCatalog = { AutoEqCatalogLoader.loadCatalog() },
                 radio = radioService,
             )
-            return DesktopAppRuntime(services, scope, audioEngine, playbackController)
+            val runtime = DesktopAppRuntime(services, scope, audioEngine, playbackController)
+            runtime.registerShutdownHook()
+            return runtime
         }
     }
 }

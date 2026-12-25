@@ -1,12 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.host
 
-import app.myspoti.host.cdp.CdpHost
 import app.myspoti.pass.PassClient
 import app.myspoti.pass.PassCookie
 import app.myspoti.pass.PassExtension
 import app.myspoti.pass.PassPayload
-import app.myspoti.spotify.SpotifyApi
 import app.myspoti.ytmusic.Ytm
 import app.myspoti.ytmusic.YtmAccount
 import app.revera.desktop.contracts.DesktopAccountMode
@@ -19,9 +17,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.jupiter.api.Assertions.assertArrayEquals
@@ -29,17 +24,13 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
-import java.io.Closeable
 import java.io.File
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.ServerSocket
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -78,7 +69,6 @@ class DesktopPassAndSessionTest {
                     ),
                 ),
             )
-
             PassClient.send(listening.invite, payload)
 
             val deadline = System.currentTimeMillis() + 5_000L
@@ -90,7 +80,6 @@ class DesktopPassAndSessionTest {
             assertEquals("Pixel 9", completed?.fromDevice)
             assertEquals(2, completed?.cookieCount)
             assertEquals(1, completed?.extensionCount)
-
             assertEquals(listOf("sp_dc", "sp_key"), receivedCookies.map { c -> c.name })
             assertEquals(1, receivedExtensions.size)
             assertEquals("audio.sample.ext", receivedExtensions.single().first)
@@ -111,6 +100,46 @@ class DesktopPassAndSessionTest {
             assertEquals(PassReceiveStatus.Cancelled, it.status.value)
             assertNull(it.activeInvite())
         }
+    }
+
+    @Test
+    fun `DesktopSessionCookieVault atomically saves loads merges and clears Spotify cookies`(
+        @TempDir tempDir: File,
+    ) {
+        val paths = createTestPaths(tempDir)
+        val logger = RecordingDesktopLogger()
+        val vault = DesktopSessionCookieVault(paths, logger)
+
+        assertTrue(vault.loadSpotifyCookies().isEmpty())
+
+        vault.saveSpotifyCookies(
+            listOf(
+                PassCookie("sp_dc", "token-v1"),
+                PassCookie("sp_key", "key-v1"),
+                PassCookie("   ", "ignored-blank"),
+            ),
+        )
+        val expectedFile = File(paths.dataDir, DesktopSessionCookieVault.SPOTIFY_SESSION_FILE_NAME)
+        assertTrue(expectedFile.isFile)
+
+        val reloaded = DesktopSessionCookieVault(paths, logger).loadSpotifyCookies()
+        assertEquals(
+            listOf(PassCookie("sp_dc", "token-v1"), PassCookie("sp_key", "key-v1")),
+            reloaded,
+        )
+
+        val merged = DesktopSessionCookieVault.mergeCookies(
+            primary = listOf(PassCookie("sp_dc", "token-v2")),
+            fallback = reloaded,
+        )
+        assertEquals(
+            listOf(PassCookie("sp_dc", "token-v2"), PassCookie("sp_key", "key-v1")),
+            merged,
+        )
+
+        vault.clearSpotifyCookies()
+        assertFalse(expectedFile.exists())
+        assertTrue(vault.loadSpotifyCookies().isEmpty())
     }
 
     @Test
@@ -142,9 +171,7 @@ class DesktopPassAndSessionTest {
             assertEquals(DesktopAccountMode.NONE, settings.current().accountMode)
             assertNull(manager.spotifyApi.value)
             assertNull(manager.ytmAccount.value)
-
-            val reconnected = manager.reconnect()
-            assertEquals(expected, reconnected)
+            assertEquals(expected, manager.reconnect())
         } finally {
             manager.close()
             scope.cancel()
@@ -200,14 +227,11 @@ class DesktopPassAndSessionTest {
             override fun probeVersion(executablePath: String): String? = null
         }
 
-        val httpClient = OkHttpClient.Builder()
-            .connectTimeout(2, TimeUnit.SECONDS)
-            .readTimeout(2, TimeUnit.SECONDS)
-            .build()
+        val httpClient = createTestHttpClient()
         val processHandle = FakeBrowserProcessHandle(aliveInitially = true)
         val fakeSpotifySession = FakeSpotifyCdpSession(
             scope = scope,
-            onCookiesApplied = { cookies -> appliedCookies.addAll(cookies) },
+            onCookiesApplied = { appliedCookies.addAll(it) },
             connectedProfile = DesktopAuthState.Connected(
                 mode = DesktopAccountMode.SPOTIFY,
                 accountName = "Ada Lovelace",
@@ -218,52 +242,33 @@ class DesktopPassAndSessionTest {
         )
 
         ReadyCdpServer().use { cdpServer ->
+            val paths = createTestPaths(tempDir)
             val launcher = DesktopBrowserLauncher(
                 httpClient = httpClient,
                 logger = logger,
                 portAllocator = { cdpServer.port },
                 processStarter = { processHandle },
+                orphanCleaner = {},
             )
-            val connector = object : DesktopCdpConnector {
-                override suspend fun connectSpotify(
-                    cdpUrl: String,
-                    httpClient: OkHttpClient,
-                    parentScope: CoroutineScope,
-                ): SpotifyCdpSession = fakeSpotifySession
-
-                override suspend fun connectYouTubeMusic(
-                    cdpUrl: String,
-                    httpClient: OkHttpClient,
-                    parentScope: CoroutineScope,
-                ): YtmCdpSession {
-                    throw IllegalStateException("YouTube Music connector should not be called in Spotify test")
-                }
-            }
-            val manager = DesktopAuthSessionManager(
-                paths = createTestPaths(tempDir),
+            val manager = createTestSessionManager(
+                paths = paths,
                 settingsStore = settings,
                 logger = logger,
                 scope = scope,
                 httpClient = httpClient,
                 browserDiscovery = BrowserDiscovery(toggleEnv),
-                onPassExtension = { id, bytes -> receivedZip.complete(id to bytes) },
                 browserLauncher = launcher,
-                cdpConnector = connector,
-                passHostAddressProvider = { "127.0.0.1" },
-                loginPollIntervalMs = 25L,
-                initialReadyTimeoutMs = 500L,
-                bridgeReadyTimeoutMs = 500L,
+                cdpConnector = FakeDesktopCdpConnector(spotifyFactory = { fakeSpotifySession }),
+                onPassExtension = { id, bytes -> receivedZip.complete(id to bytes) },
             )
             try {
-                // Start Pass QR receive while no browser is available yet.
                 val uri = manager.startPassQrReceive("Revera PC")
                 assertTrue(uri.startsWith("orpheon://pass?v=1&a=127.0.0.1:"))
                 assertTrue(manager.state.value is DesktopAuthState.AwaitingPassQr)
 
-                val invite = manager.passReceiver.activeInvite()
-                assertNotNull(invite)
+                val invite = requireNotNull(manager.passReceiver.activeInvite())
                 PassClient.send(
-                    requireNotNull(invite),
+                    invite,
                     PassPayload(
                         from = "Phone Revera",
                         cookies = listOf(PassCookie("sp_dc", "qr-sp-dc-token")),
@@ -287,19 +292,16 @@ class DesktopPassAndSessionTest {
                 assertEquals(listOf("sp_dc"), manager.pendingSpotifyCookies().map { it.name })
                 assertFalse(manager.state.value is DesktopAuthState.AwaitingPassQr)
 
-                // Make browser available and connect Spotify: pending cookies must apply and clear.
                 browserAvailable.set(true)
                 val discovered = manager.discoverBrowsers()
                 assertEquals(listOf(DesktopBrowserKind.CHROME), discovered.map { it.kind })
                 assertEquals(discovered, manager.detectedBrowsers.value)
 
-                val connected = manager.signInSpotify(interactive = false)
-                assertTrue(connected is DesktopAuthState.Connected)
-                val connectedSpotify = connected as DesktopAuthState.Connected
-                assertEquals(DesktopAccountMode.SPOTIFY, connectedSpotify.mode)
-                assertEquals("Ada Lovelace", connectedSpotify.accountName)
-                assertEquals("ada_music", connectedSpotify.accountHandle)
-                assertTrue(connectedSpotify.isPremium)
+                val connected = manager.signInSpotify(interactive = false) as DesktopAuthState.Connected
+                assertEquals(DesktopAccountMode.SPOTIFY, connected.mode)
+                assertEquals("Ada Lovelace", connected.accountName)
+                assertEquals("ada_music", connected.accountHandle)
+                assertTrue(connected.isPremium)
                 assertEquals(DesktopAccountMode.SPOTIFY, settings.current().accountMode)
                 assertEquals(listOf("sp_dc"), appliedCookies.map { it.name })
                 assertTrue(manager.pendingSpotifyCookies().isEmpty())
@@ -311,6 +313,166 @@ class DesktopPassAndSessionTest {
                 assertEquals(DesktopAccountMode.NONE, settings.current().accountMode)
                 assertNull(manager.spotifyApi.value)
                 assertFalse(processHandle.isAlive)
+                assertTrue(DesktopSessionCookieVault(paths, logger).loadSpotifyCookies().isEmpty())
+            } finally {
+                manager.close()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `cold-start Spotify sign-in restores cookies from vault and retries hydration delays`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val paths = createTestPaths(tempDir)
+        val logger = RecordingDesktopLogger()
+        val settings = InMemorySettingsStore(DesktopSettings(accountMode = DesktopAccountMode.SPOTIFY))
+        val cookieVault = DesktopSessionCookieVault(paths, logger)
+        cookieVault.saveSpotifyCookies(
+            listOf(
+                PassCookie("sp_dc", "vault-sp-dc-token"),
+                PassCookie("sp_t", "vault-sp-t-token"),
+            ),
+        )
+
+        val discovery = BrowserDiscovery(FakeBrowserEnvironment("Linux", executablePaths = setOf("/usr/bin/google-chrome")))
+        val httpClient = createTestHttpClient()
+        val processHandle = FakeBrowserProcessHandle(aliveInitially = true)
+        val appliedCookies = CopyOnWriteArrayList<PassCookie>()
+        val fakeSession = FakeSpotifyCdpSession(
+            scope = scope,
+            onCookiesApplied = { appliedCookies.addAll(it) },
+            connectedProfile = DesktopAuthState.Connected(
+                mode = DesktopAccountMode.SPOTIFY,
+                accountName = "Grace Hopper",
+                accountHandle = "ghopper",
+                isPremium = true,
+            ),
+            failSignInChecksCount = 2,
+        )
+
+        ReadyCdpServer().use { cdpServer ->
+            val launcher = DesktopBrowserLauncher(
+                httpClient = httpClient,
+                logger = logger,
+                portAllocator = { cdpServer.port },
+                processStarter = { processHandle },
+                orphanCleaner = {},
+            )
+            val manager = createTestSessionManager(
+                paths = paths,
+                settingsStore = settings,
+                logger = logger,
+                scope = scope,
+                httpClient = httpClient,
+                browserDiscovery = discovery,
+                browserLauncher = launcher,
+                cdpConnector = FakeDesktopCdpConnector(spotifyFactory = { fakeSession }),
+                cookieVault = cookieVault,
+            )
+            try {
+                val state = manager.signInSpotify(interactive = false) as DesktopAuthState.Connected
+                assertEquals("Grace Hopper", state.accountName)
+                assertEquals(listOf("sp_dc", "sp_t"), appliedCookies.map { it.name })
+                assertTrue(fakeSession.signInCheckCount.get() >= 3)
+                assertTrue(fakeSession.exportCookiesCount.get() >= 1)
+                assertSame(fakeSession.api, manager.spotifyApi.value)
+
+                manager.signOut()
+                assertTrue(cookieVault.loadSpotifyCookies().isEmpty())
+            } finally {
+                manager.close()
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `interactive Spotify login persists cookies and hands off to headless browser`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val paths = createTestPaths(tempDir)
+        val logger = RecordingDesktopLogger()
+        val settings = InMemorySettingsStore()
+        val cookieVault = DesktopSessionCookieVault(paths, logger)
+        val discovery = BrowserDiscovery(FakeBrowserEnvironment("Linux", executablePaths = setOf("/usr/bin/google-chrome")))
+        val httpClient = createTestHttpClient()
+
+        val interactiveHandle = FakeBrowserProcessHandle(aliveInitially = true)
+        val headlessHandle = FakeBrowserProcessHandle(aliveInitially = true)
+        val launchedCommands = CopyOnWriteArrayList<List<String>>()
+        val headlessAppliedCookies = CopyOnWriteArrayList<PassCookie>()
+        val launchIndex = AtomicInteger(0)
+        val connectIndex = AtomicInteger(0)
+        val profile = DesktopAuthState.Connected(
+            mode = DesktopAccountMode.SPOTIFY,
+            accountName = "Alan Turing",
+            accountHandle = "aturing",
+            isPremium = true,
+        )
+        val interactiveSession = FakeSpotifyCdpSession(scope = scope, connectedProfile = profile)
+        val headlessSession = FakeSpotifyCdpSession(
+            scope = scope,
+            onCookiesApplied = { headlessAppliedCookies.addAll(it) },
+            connectedProfile = profile,
+        )
+
+        ReadyCdpServer().use { cdpServer ->
+            val launcher = DesktopBrowserLauncher(
+                httpClient = httpClient,
+                logger = logger,
+                portAllocator = { cdpServer.port },
+                processStarter = { cmd ->
+                    launchedCommands += cmd
+                    if (launchIndex.incrementAndGet() == 1) interactiveHandle else headlessHandle
+                },
+                orphanCleaner = {},
+            )
+            val manager = createTestSessionManager(
+                paths = paths,
+                settingsStore = settings,
+                logger = logger,
+                scope = scope,
+                httpClient = httpClient,
+                browserDiscovery = discovery,
+                browserLauncher = launcher,
+                cdpConnector = FakeDesktopCdpConnector(
+                    spotifyFactory = { if (connectIndex.incrementAndGet() == 1) interactiveSession else headlessSession },
+                ),
+                cookieVault = cookieVault,
+            )
+            try {
+                val awaiting = manager.signInSpotify(interactive = true)
+                assertTrue(awaiting is DesktopAuthState.AwaitingLogin)
+                assertTrue(interactiveHandle.isAlive)
+
+                interactiveSession.completeInteractiveLogin(
+                    listOf(PassCookie("sp_dc", "fresh-interactive-sp-dc")),
+                )
+
+                val deadline = System.currentTimeMillis() + 5_000L
+                while (
+                    (interactiveHandle.isAlive || manager.spotifyApi.value !== headlessSession.api) &&
+                    System.currentTimeMillis() < deadline
+                ) {
+                    delay(20L)
+                }
+
+                assertFalse(interactiveHandle.isAlive)
+                assertTrue(headlessHandle.isAlive)
+                assertSame(headlessSession.api, manager.spotifyApi.value)
+                assertTrue(manager.state.value is DesktopAuthState.Connected)
+                assertEquals(listOf("sp_dc"), headlessAppliedCookies.map { it.name })
+                assertEquals(
+                    listOf(PassCookie("sp_dc", "fresh-interactive-sp-dc")),
+                    cookieVault.loadSpotifyCookies(),
+                )
+                assertEquals(2, launchedCommands.size)
+                assertFalse("--headless=new" in launchedCommands[0])
+                assertTrue("--headless=new" in launchedCommands[1])
             } finally {
                 manager.close()
                 scope.cancel()
@@ -325,17 +487,8 @@ class DesktopPassAndSessionTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val settings = InMemorySettingsStore()
         val logger = RecordingDesktopLogger()
-        val httpClient = OkHttpClient.Builder()
-            .connectTimeout(2, TimeUnit.SECONDS)
-            .readTimeout(2, TimeUnit.SECONDS)
-            .build()
-        val chromePath = "/usr/bin/google-chrome"
-        val discovery = BrowserDiscovery(
-            FakeBrowserEnvironment(
-                osName = "Linux",
-                executablePaths = setOf(chromePath),
-            ),
-        )
+        val httpClient = createTestHttpClient()
+        val discovery = BrowserDiscovery(FakeBrowserEnvironment("Linux", executablePaths = setOf("/usr/bin/google-chrome")))
         val processHandle = FakeBrowserProcessHandle(aliveInitially = true)
         val pageHost = FakePageHost(initialCookieHeader = null)
         val ytmAccount = YtmAccount(pageHost, pageHost, httpClient, scope)
@@ -347,34 +500,17 @@ class DesktopPassAndSessionTest {
                 logger = logger,
                 portAllocator = { cdpServer.port },
                 processStarter = { processHandle },
+                orphanCleaner = {},
             )
-            val connector = object : DesktopCdpConnector {
-                override suspend fun connectSpotify(
-                    cdpUrl: String,
-                    httpClient: OkHttpClient,
-                    parentScope: CoroutineScope,
-                ): SpotifyCdpSession {
-                    throw IllegalStateException("Spotify connector should not be called in YTM test")
-                }
-
-                override suspend fun connectYouTubeMusic(
-                    cdpUrl: String,
-                    httpClient: OkHttpClient,
-                    parentScope: CoroutineScope,
-                ): YtmCdpSession = fakeYtmSession
-            }
-            val manager = DesktopAuthSessionManager(
+            val manager = createTestSessionManager(
                 paths = createTestPaths(tempDir),
                 settingsStore = settings,
                 logger = logger,
                 scope = scope,
                 httpClient = httpClient,
                 browserDiscovery = discovery,
-                onPassExtension = { _, _ -> },
                 browserLauncher = launcher,
-                cdpConnector = connector,
-                passHostAddressProvider = { "127.0.0.1" },
-                loginPollIntervalMs = 25L,
+                cdpConnector = FakeDesktopCdpConnector(ytmFactory = { fakeYtmSession }),
             )
             try {
                 val awaiting = manager.signInYouTubeMusic(interactive = true)
@@ -382,7 +518,6 @@ class DesktopPassAndSessionTest {
                 assertEquals(DesktopAccountMode.YTMUSIC, (awaiting as DesktopAuthState.AwaitingLogin).mode)
                 assertTrue(Ytm.SIGN_IN_URL in pageHost.navigatedUrls)
 
-                // Simulate user finishing Google sign-in and landing back on music.youtube.com.
                 pageHost.cookieHeader = "SAPISID=test-sapisid-cookie; SID=12345"
                 pageHost.emitLoad(Ytm.HOME_URL)
 
@@ -396,7 +531,6 @@ class DesktopPassAndSessionTest {
                 assertEquals(DesktopAccountMode.YTMUSIC, settings.current().accountMode)
                 assertNotNull(manager.ytmAccount.value)
 
-                // Cancel Pass QR restores the Connected state cleanly.
                 manager.startPassQrReceive("Desktop YTM")
                 assertTrue(manager.state.value is DesktopAuthState.AwaitingPassQr)
                 manager.cancelPassQrReceive()
@@ -411,113 +545,6 @@ class DesktopPassAndSessionTest {
                 manager.close()
                 scope.cancel()
             }
-        }
-    }
-
-    private class FakeSpotifyCdpSession(
-        scope: CoroutineScope,
-        private val onCookiesApplied: (List<PassCookie>) -> Unit,
-        private val connectedProfile: DesktopAuthState.Connected,
-    ) : SpotifyCdpSession {
-        private val bridgeHost = FakeBridgeHost()
-        private val loads = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
-        override val api = SpotifyApi(bridgeHost, scope, OkHttpClient())
-        override val cdpHost: CdpHost? = null
-        val reloadCount = AtomicInteger(0)
-        @Volatile
-        private var signedIn = false
-
-        override suspend fun applyCookies(cookies: List<PassCookie>) {
-            onCookiesApplied(cookies)
-            if (cookies.any { it.name == "sp_dc" && it.value.isNotBlank() }) {
-                signedIn = true
-            }
-        }
-
-        override suspend fun reload() {
-            reloadCount.incrementAndGet()
-            loads.tryEmit(Unit)
-        }
-
-        override suspend fun awaitLoad() {
-            loads.first()
-        }
-
-        override suspend fun isSignedIn(): Boolean = signedIn
-
-        override suspend fun fetchConnectedProfile(): DesktopAuthState.Connected = connectedProfile
-
-        override fun close() = Unit
-    }
-
-    private class FakeYtmCdpSession(
-        private val pageHost: FakePageHost,
-        override val account: YtmAccount,
-    ) : YtmCdpSession {
-        override val loads: Flow<String>
-            get() = pageHost.loads
-
-        override suspend fun navigate(url: String) = pageHost.navigate(url)
-
-        override suspend fun open() = account.open()
-
-        override suspend fun refreshSignIn(): Boolean = account.refreshSignIn()
-
-        override suspend fun signOut() = account.signOut()
-
-        override fun close() = Unit
-    }
-
-    private class ReadyCdpServer : Closeable {
-        private val running = AtomicBoolean(true)
-        private val serverSocket = ServerSocket().apply {
-            reuseAddress = true
-            soTimeout = 200
-            bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0))
-        }
-        val port: Int = serverSocket.localPort
-
-        private val thread = Thread({
-            while (running.get()) {
-                val client = try {
-                    serverSocket.accept()
-                } catch (_: Exception) {
-                    continue
-                }
-                client.use { socket ->
-                    val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
-                    while (true) {
-                        val line = reader.readLine()
-                        if (line.isNullOrEmpty()) break
-                    }
-                    val body = """{"Browser":"Chrome/132.0","webSocketDebuggerUrl":"ws://127.0.0.1:$port/devtools/browser/test"}"""
-                    val bytes = body.toByteArray(Charsets.UTF_8)
-                    val out = socket.getOutputStream()
-                    out.write(
-                        (
-                            "HTTP/1.1 200 OK\r\n" +
-                                "Content-Type: application/json\r\n" +
-                                "Content-Length: ${bytes.size}\r\n" +
-                                "Connection: close\r\n\r\n"
-                            ).toByteArray(Charsets.UTF_8),
-                    )
-                    out.write(bytes)
-                    out.flush()
-                }
-            }
-        }, "ready-cdp-test-server").apply {
-            isDaemon = true
-            start()
-        }
-
-        override fun close() {
-            running.set(false)
-            try {
-                serverSocket.close()
-            } catch (_: Exception) {
-                // Socket already closed during shutdown.
-            }
-            thread.join(1_000L)
         }
     }
 }

@@ -14,9 +14,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -63,6 +66,29 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                 }
             }.awaitAll()
         }
+    }
+
+    /** Returns `(name to value)` cookie pairs visible to [urls] in the current browser session. */
+    suspend fun getCookies(
+        urls: List<String> = listOf("https://open.spotify.com", "https://accounts.spotify.com"),
+    ): List<Pair<String, String>> {
+        val result = send(
+            "Network.getCookies",
+            buildJsonObject {
+                put("urls", buildJsonArray { urls.forEach { add(JsonPrimitive(it)) } })
+            },
+        )
+        val cookies = (result["cookies"] as? JsonArray).orEmpty()
+        val seen = LinkedHashMap<String, String>(cookies.size)
+        for (entry in cookies) {
+            val obj = entry as? JsonObject ?: continue
+            val name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val value = (obj["value"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            if (name.isNotEmpty() && (value.isNotEmpty() || name !in seen)) {
+                seen[name] = value
+            }
+        }
+        return seen.entries.map { it.key to it.value }
     }
 
     suspend fun reload() {

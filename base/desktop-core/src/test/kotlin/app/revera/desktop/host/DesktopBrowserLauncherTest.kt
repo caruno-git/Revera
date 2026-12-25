@@ -3,6 +3,7 @@ package app.revera.desktop.host
 
 import app.revera.desktop.contracts.DesktopBrowserInfo
 import app.revera.desktop.contracts.DesktopBrowserKind
+import app.revera.desktop.contracts.DesktopLogLevel
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -110,6 +111,7 @@ class DesktopBrowserLauncherTest {
                     capturedCommand = cmd
                     processHandle
                 },
+                orphanCleaner = {},
             )
             val profileDir = File(tempDir, "spotify-profile")
             val launched = launcher.launch(
@@ -148,6 +150,7 @@ class DesktopBrowserLauncherTest {
             logger = RecordingDesktopLogger(),
             portAllocator = { 49152 },
             processStarter = { processHandle },
+            orphanCleaner = {},
         )
 
         val thrown = assertThrows(IllegalStateException::class.java) {
@@ -182,6 +185,7 @@ class DesktopBrowserLauncherTest {
                 logger = RecordingDesktopLogger(),
                 portAllocator = { server.port },
                 processStarter = { processHandle },
+                orphanCleaner = {},
             )
 
             assertThrows(IllegalStateException::class.java) {
@@ -200,6 +204,75 @@ class DesktopBrowserLauncherTest {
             }
             assertFalse(processHandle.isAlive)
             assertEquals(1, processHandle.terminateCalls.get())
+        }
+    }
+
+    @Test
+    fun `cleans orphaned profile processes and retries once when browser exits with code 21`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val logger = RecordingDesktopLogger()
+        val httpClient = OkHttpClient.Builder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(2, TimeUnit.SECONDS)
+            .build()
+        val firstHandle = FakeBrowserProcessHandle(aliveInitially = false, exitCodeWhenDead = 21)
+        val secondHandle = FakeBrowserProcessHandle(aliveInitially = true)
+        val startCount = AtomicInteger(0)
+        val cleanupCount = AtomicInteger(0)
+        val portAllocationCount = AtomicInteger(0)
+        val cleanedDirs = ArrayList<File>()
+        val capturedCommands = ArrayList<List<String>>()
+
+        LoopbackCdpVersionServer(failFirstRequests = 0).use { server ->
+            val firstPort = if (server.port == 49152) 49153 else 49152
+            val launcher = DesktopBrowserLauncher(
+                httpClient = httpClient,
+                logger = logger,
+                portAllocator = {
+                    if (portAllocationCount.incrementAndGet() == 1) firstPort else server.port
+                },
+                processStarter = { cmd ->
+                    capturedCommands += cmd
+                    if (startCount.incrementAndGet() == 1) firstHandle else secondHandle
+                },
+                orphanCleaner = { dir ->
+                    cleanupCount.incrementAndGet()
+                    cleanedDirs += dir
+                },
+                profileLockRetryDelayMs = 15L,
+            )
+
+            val profileDir = File(tempDir, "spotify-locked")
+            val launched = launcher.launch(
+                BrowserLaunchConfig(
+                    browser = testBrowser,
+                    profileDir = profileDir,
+                    startUrl = "https://open.spotify.com/",
+                    headless = true,
+                    readyTimeoutMs = 5_000L,
+                    pollIntervalMs = 20L,
+                ),
+            )
+
+            assertEquals(2, startCount.get())
+            assertEquals(2, cleanupCount.get())
+            assertEquals(listOf(profileDir, profileDir), cleanedDirs)
+            assertEquals(2, portAllocationCount.get())
+            assertEquals(1, firstHandle.terminateCalls.get())
+            assertEquals(server.port, launched.debuggingPort)
+            assertTrue(launched.isAlive)
+            assertTrue("--remote-debugging-port=$firstPort" in capturedCommands[0])
+            assertTrue("--remote-debugging-port=${server.port}" in capturedCommands[1])
+            assertTrue(
+                logger.entries.value.any { entry ->
+                    entry.level == DesktopLogLevel.WARN && entry.message.contains("21")
+                },
+            )
+
+            launched.stop()
+            assertFalse(launched.isAlive)
+            assertEquals(1, secondHandle.terminateCalls.get())
         }
     }
 

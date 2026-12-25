@@ -1,6 +1,8 @@
 pub mod dash_flac;
 #[cfg(not(target_os = "android"))]
 pub mod desktop_decoder;
+#[cfg(not(target_os = "android"))]
+pub mod desktop_window;
 pub mod dsp;
 pub mod safe_net;
 
@@ -266,7 +268,8 @@ pub extern "system" fn Java_app_myspoti_extensions_SafeNet_isPrivateAddressNativ
 #[cfg(not(target_os = "android"))]
 mod desktop_jni {
     use super::desktop_decoder;
-    use jni::objects::{JByteArray, JFloatArray, JObject, JString};
+    use super::desktop_window;
+    use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JString};
     use jni::sys::{jboolean, jint, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
     use jni::JNIEnv;
 
@@ -426,6 +429,30 @@ mod desktop_jni {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             desktop_decoder::close(handle);
         }));
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_os_NativeDesktopWindow_applyWindowChromeNative(
+        _env: JNIEnv,
+        _class: JClass,
+        caption_bgr: jint,
+        border_bgr: jint,
+        text_bgr: jint,
+        dark_mode: jboolean,
+    ) -> jboolean {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if desktop_window::apply_process_dark_titlebar(
+                caption_bgr as u32,
+                border_bgr as u32,
+                text_bgr as u32,
+                dark_mode != JNI_FALSE,
+            ) {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            }
+        }))
+        .unwrap_or(JNI_FALSE)
     }
 }
 

@@ -20,6 +20,8 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URI
+import java.nio.file.Files
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -130,6 +132,8 @@ class DesktopBrowserLauncher(
     private val portAllocator: () -> Int = ::allocateEphemeralPort,
     private val processStarter: (List<String>) -> BrowserProcessHandle = ::startJvmProcess,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val orphanCleaner: (File) -> Unit = ::cleanupOrphanedProfileProcesses,
+    private val profileLockRetryDelayMs: Long = DEFAULT_PROFILE_LOCK_RETRY_DELAY_MS,
 ) {
     fun buildCommand(config: BrowserLaunchConfig, port: Int): List<String> {
         val args = ArrayList<String>(14)
@@ -156,51 +160,78 @@ class DesktopBrowserLauncher(
     }
 
     suspend fun launch(config: BrowserLaunchConfig): LaunchedBrowser {
+        withContext(Dispatchers.IO) {
+            orphanCleaner(config.profileDir)
+        }
         if (!config.profileDir.exists() && !config.profileDir.mkdirs()) {
             throw IOException("Failed to create browser profile directory: ${config.profileDir.absolutePath}")
         }
-        val port = config.debuggingPort ?: portAllocator()
-        require(port in 1..65535) { "Invalid CDP debugging port: $port" }
-        val command = buildCommand(config, port)
-        val cdpBase = cdpBaseUrl(port)
-        val versionUrl = cdpVersionUrl(port)
 
-        logger.info(
-            TAG,
-            "Launching ${config.browser.name} (headless=${config.headless}, port=$port, profile=${config.profileDir.name})",
-        )
-        val handle = withContext(Dispatchers.IO) {
-            processStarter(command)
-        }
+        var attempt = 0
+        while (true) {
+            val port = if (attempt == 0) config.debuggingPort ?: portAllocator() else portAllocator()
+            require(port in 1..65535) { "Invalid CDP debugging port: $port" }
+            val command = buildCommand(config, port)
+            val cdpBase = cdpBaseUrl(port)
+            val versionUrl = cdpVersionUrl(port)
 
-        try {
-            awaitCdpReady(
-                handle = handle,
-                versionUrl = versionUrl,
-                timeoutMs = config.readyTimeoutMs,
-                pollIntervalMs = config.pollIntervalMs,
+            logger.info(
+                TAG,
+                "Launching ${config.browser.name} (headless=${config.headless}, port=$port, " +
+                    "profile=${config.profileDir.name}${if (attempt > 0) ", retry=$attempt" else ""})",
             )
-        } catch (e: CancellationException) {
-            withContext(NonCancellable + Dispatchers.IO) {
-                handle.terminate()
+            val handle = withContext(Dispatchers.IO) {
+                processStarter(command)
             }
-            throw e
-        } catch (e: Exception) {
-            withContext(NonCancellable + Dispatchers.IO) {
-                handle.terminate()
-            }
-            throw e
-        }
 
-        return LaunchedBrowser(
-            browser = config.browser,
-            profileDir = config.profileDir,
-            debuggingPort = port,
-            cdpUrl = cdpBase,
-            headless = config.headless,
-            process = handle,
-            logger = logger,
-        )
+            try {
+                awaitCdpReady(
+                    handle = handle,
+                    versionUrl = versionUrl,
+                    timeoutMs = config.readyTimeoutMs,
+                    pollIntervalMs = config.pollIntervalMs,
+                )
+                return LaunchedBrowser(
+                    browser = config.browser,
+                    profileDir = config.profileDir,
+                    debuggingPort = port,
+                    cdpUrl = cdpBase,
+                    headless = config.headless,
+                    process = handle,
+                    logger = logger,
+                )
+            } catch (e: CancellationException) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    handle.terminate()
+                }
+                throw e
+            } catch (e: BrowserExitedBeforeCdpException) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    handle.terminate()
+                }
+                if (e.exitCode == CHROME_PROFILE_IN_USE_EXIT_CODE && attempt == 0) {
+                    logger.warn(
+                        TAG,
+                        "${config.browser.name} exited with code $CHROME_PROFILE_IN_USE_EXIT_CODE " +
+                            "(profile in use); cleaning orphaned processes and retrying",
+                    )
+                    withContext(Dispatchers.IO) {
+                        orphanCleaner(config.profileDir)
+                    }
+                    if (profileLockRetryDelayMs > 0L) {
+                        delay(profileLockRetryDelayMs)
+                    }
+                    attempt++
+                    continue
+                }
+                throw e
+            } catch (e: Exception) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    handle.terminate()
+                }
+                throw e
+            }
+        }
     }
 
     private suspend fun awaitCdpReady(
@@ -213,9 +244,7 @@ class DesktopBrowserLauncher(
         val stepMs = pollIntervalMs.coerceAtLeast(10L)
         while (true) {
             if (!handle.isAlive) {
-                throw IllegalStateException(
-                    "Browser exited before CDP became ready (exitCode=${handle.exitCode})",
-                )
+                throw BrowserExitedBeforeCdpException(handle.exitCode)
             }
             if (probeVersionEndpoint(versionUrl)) {
                 return
@@ -246,9 +275,38 @@ class DesktopBrowserLauncher(
         }
     }
 
+    private class BrowserExitedBeforeCdpException(
+        val exitCode: Int?,
+    ) : IllegalStateException("Browser exited before CDP became ready (exitCode=$exitCode)")
+
     companion object {
         private const val TAG = "BrowserLauncher"
         private const val LOOPBACK_HOST = "127.0.0.1"
+        private const val CHROME_PROFILE_IN_USE_EXIT_CODE = 21
+        private const val DEFAULT_PROFILE_LOCK_RETRY_DELAY_MS = 450L
+        private const val ORPHAN_CLEANUP_TIMEOUT_SECONDS = 5L
+        private const val WINDOWS_ORPHAN_ENV = "REVERA_ORPHAN_PROFILE_DIR"
+        private val STALE_LOCK_FILES = listOf(
+            "SingletonLock",
+            "SingletonSocket",
+            "SingletonCookie",
+            "lockfile",
+        )
+        private val WINDOWS_ORPHAN_SCRIPT = listOf(
+            "\$ProgressPreference = 'SilentlyContinue';",
+            "\$target = \$env:$WINDOWS_ORPHAN_ENV;",
+            "if ([string]::IsNullOrWhiteSpace(\$target)) { exit 0 };",
+            "\$procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {",
+            "  if (\$_.ProcessId -eq \$PID -or -not \$_.CommandLine) { return \$false };",
+            "  if (\$_.Name -match '^(powershell|pwsh|cmd|java|javaw|conhost)\\.exe\$') { return \$false };",
+            "  if (\$_.CommandLine.IndexOf('--user-data-dir', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { return \$false };",
+            "  \$idx = \$_.CommandLine.IndexOf(\$target, [System.StringComparison]::OrdinalIgnoreCase);",
+            "  if (\$idx -lt 0) { return \$false };",
+            "  \$end = \$idx + \$target.Length;",
+            "  \$end -eq \$_.CommandLine.Length -or \$_.CommandLine[\$end] -in @(' ', [char]34, [char]39, '\\', '/')",
+            "};",
+            "foreach (\$p in \$procs) { Stop-Process -Id \$p.ProcessId -Force -ErrorAction SilentlyContinue }",
+        ).joinToString(" ")
         private val json = Json { ignoreUnknownKeys = true }
 
         fun loopbackUri(port: Int, path: String? = null): URI =
@@ -263,6 +321,92 @@ class DesktopBrowserLauncher(
                 socket.reuseAddress = true
                 socket.localPort
             }
+        }
+
+        fun cleanupOrphanedProfileProcesses(profileDir: File) {
+            if (!profileDir.exists()) return
+            val canonicalPath = try {
+                profileDir.canonicalPath
+            } catch (_: IOException) {
+                profileDir.absolutePath
+            }.trimEnd('\\', '/')
+            if (canonicalPath.isBlank()) return
+
+            val osName = System.getProperty("os.name", "").lowercase(Locale.ROOT)
+            if (osName.contains("win")) {
+                terminateWindowsOrphanedProcesses(canonicalPath)
+            } else {
+                terminatePosixOrphanedProcesses(canonicalPath)
+            }
+            for (lockName in STALE_LOCK_FILES) {
+                deleteStaleLockFile(File(profileDir, lockName))
+            }
+        }
+
+        private fun terminateWindowsOrphanedProcesses(canonicalPath: String): Boolean {
+            val pb = ProcessBuilder(
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-InputFormat",
+                "None",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                WINDOWS_ORPHAN_SCRIPT,
+            )
+                .redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            pb.environment()[WINDOWS_ORPHAN_ENV] = canonicalPath
+            return runBoundedProcess(pb)
+        }
+
+        private fun terminatePosixOrphanedProcesses(canonicalPath: String): Boolean {
+            val pattern = "--user-data-dir=${escapeExtendedRegex(canonicalPath)}( |$)"
+            val pb = ProcessBuilder("pkill", "-f", "--", pattern)
+                .redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            return runBoundedProcess(pb)
+        }
+
+        private fun runBoundedProcess(processBuilder: ProcessBuilder): Boolean {
+            val process = try {
+                processBuilder.start()
+            } catch (_: IOException) {
+                return false
+            } catch (_: SecurityException) {
+                return false
+            }
+            return try {
+                val finished = process.waitFor(ORPHAN_CLEANUP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                if (!finished) {
+                    process.destroyForcibly()
+                }
+                finished
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                process.destroyForcibly()
+                false
+            }
+        }
+
+        private fun deleteStaleLockFile(file: File): Boolean = try {
+            Files.deleteIfExists(file.toPath())
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+
+        private fun escapeExtendedRegex(raw: String): String {
+            val out = StringBuilder(raw.length + 8)
+            for (ch in raw) {
+                if (ch in "\\.^$*+?()[]{}|") {
+                    out.append('\\')
+                }
+                out.append(ch)
+            }
+            return out.toString()
         }
 
         private fun startJvmProcess(command: List<String>): BrowserProcessHandle {

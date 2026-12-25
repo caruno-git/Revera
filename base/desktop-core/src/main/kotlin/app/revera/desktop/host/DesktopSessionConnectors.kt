@@ -23,6 +23,8 @@ internal interface SpotifyCdpSession {
 
     suspend fun applyCookies(cookies: List<PassCookie>)
 
+    suspend fun exportCookies(): List<PassCookie>
+
     suspend fun reload()
 
     suspend fun awaitLoad()
@@ -103,6 +105,9 @@ private class RealSpotifyCdpSession(
     override suspend fun applyCookies(cookies: List<PassCookie>) {
         DesktopPassReceiver.applyCookies(cdpHost, cookies)
     }
+
+    override suspend fun exportCookies(): List<PassCookie> =
+        cdpHost.getCookies().map { (name, value) -> PassCookie(name = name, value = value) }
 
     override suspend fun reload() {
         cdpHost.reload()

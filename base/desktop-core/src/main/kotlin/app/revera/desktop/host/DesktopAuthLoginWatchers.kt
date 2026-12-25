@@ -9,13 +9,20 @@ import app.revera.desktop.contracts.DesktopLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.TimeUnit
 
 private const val WATCHER_TAG = "AuthLoginWatchers"
+internal const val DEFAULT_SPOTIFY_SIGN_IN_ATTEMPTS = 8
+internal const val DEFAULT_SPOTIFY_SIGN_IN_DELAY_MS = 1_200L
 
 internal suspend fun prepareSpotifySessionBridge(
     session: SpotifyCdpSession,
@@ -148,6 +155,39 @@ internal suspend fun checkSpotifySignedInSafely(
     }
 }
 
+internal suspend fun awaitSpotifySignedIn(
+    session: SpotifyCdpSession,
+    logger: DesktopLogger,
+    attempts: Int = DEFAULT_SPOTIFY_SIGN_IN_ATTEMPTS,
+    delayMs: Long = DEFAULT_SPOTIFY_SIGN_IN_DELAY_MS,
+): Boolean {
+    val totalAttempts = attempts.coerceAtLeast(1)
+    val waitMs = delayMs.coerceAtLeast(0L)
+    repeat(totalAttempts) { attempt ->
+        if (checkSpotifySignedInSafely(session, logger)) {
+            return true
+        }
+        if (attempt + 1 < totalAttempts && waitMs > 0L) {
+            delay(waitMs)
+        }
+    }
+    return false
+}
+
+internal suspend fun exportSpotifyCookiesSafely(
+    session: SpotifyCdpSession,
+    logger: DesktopLogger,
+): List<PassCookie> {
+    return try {
+        session.exportCookies().filter { it.name.isNotBlank() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logger.debug(WATCHER_TAG, "Failed to export Spotify cookies from CDP: ${e.message}")
+        emptyList()
+    }
+}
+
 internal suspend fun checkYtmSignedInSafely(
     session: YtmCdpSession,
     logger: DesktopLogger,
@@ -180,3 +220,143 @@ internal suspend fun fetchSpotifyProfileWithFallback(
         )
     }
 }
+
+internal suspend fun activatePassCookiesOnSession(
+    session: SpotifyCdpSession,
+    cookies: List<PassCookie>,
+    appliedDirectly: Boolean,
+    onCookiesApplied: () -> Unit,
+    bridgeReadyTimeoutMs: Long,
+    signInAttempts: Int,
+    signInDelayMs: Long,
+    logger: DesktopLogger,
+): Boolean {
+    return try {
+        if (!appliedDirectly) {
+            session.applyCookies(cookies)
+            onCookiesApplied()
+        }
+        session.reload()
+        withTimeoutOrNull(bridgeReadyTimeoutMs) { session.api.awaitReady() }
+        awaitSpotifySignedIn(session, logger, signInAttempts, signInDelayMs)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logger.error(WATCHER_TAG, "Failed to activate Pass cookies on active Spotify session: ${e.message}", e)
+        false
+    }
+}
+
+internal suspend fun signOutActiveProvidersSafely(
+    ytm: YtmCdpSession?,
+    spotify: SpotifyCdpSession?,
+    logger: DesktopLogger,
+) {
+    ytm?.let { activeYtm ->
+        try {
+            activeYtm.signOut()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn(WATCHER_TAG, "YouTube Music sign-out warning: ${e.message}", e)
+        }
+    }
+    spotify?.let { activeSpotify ->
+        try {
+            activeSpotify.api.forgetAccount()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn(WATCHER_TAG, "Spotify forgetAccount warning: ${e.message}", e)
+        }
+    }
+}
+
+internal suspend fun deleteBrowserProfiles(rootDir: File, vararg subdirs: String) {
+    withContext(Dispatchers.IO) {
+        subdirs.forEach { subdir -> File(rootDir, subdir).deleteRecursively() }
+    }
+}
+
+internal const val SPOTIFY_HOME_URL = "https://open.spotify.com/"
+internal const val SPOTIFY_LOGIN_URL = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
+internal const val SPOTIFY_PROFILE_DIR = "spotify"
+internal const val YTM_PROFILE_DIR = "ytmusic"
+internal const val DEFAULT_LOGIN_POLL_MS = 1_500L
+internal const val DEFAULT_INITIAL_READY_TIMEOUT_MS = 5_000L
+internal const val DEFAULT_BRIDGE_READY_TIMEOUT_MS = 20_000L
+
+internal fun noAccountConnectedState(): DesktopAuthState.Connected = DesktopAuthState.Connected(
+    mode = DesktopAccountMode.NONE,
+    accountName = "Local & Extensions",
+    accountHandle = "offline",
+    isPremium = false,
+)
+
+internal fun ytmConnectedState(): DesktopAuthState.Connected = DesktopAuthState.Connected(
+    mode = DesktopAccountMode.YTMUSIC,
+    accountName = "YouTube Music",
+    accountHandle = "music.youtube.com",
+    avatarUrl = null,
+    isPremium = false,
+)
+
+internal fun noBrowserAuthError(mode: DesktopAccountMode): DesktopAuthState.Error = DesktopAuthState.Error(
+    mode = mode,
+    message = "No supported Chromium browser found (Chrome, Chromium, Edge, or Brave). " +
+        "Install a supported browser or configure a custom browser path in Settings.",
+    recoverable = true,
+)
+
+internal fun providerConnectError(
+    mode: DesktopAccountMode,
+    providerLabel: String,
+    error: Exception,
+): DesktopAuthState.Error = DesktopAuthState.Error(
+    mode = mode,
+    message = error.message?.takeIf { it.isNotBlank() } ?: "Failed to connect $providerLabel browser session",
+    recoverable = true,
+)
+
+internal fun headlessHandoffError(detail: String): DesktopAuthState.Error = DesktopAuthState.Error(
+    mode = DesktopAccountMode.SPOTIFY,
+    message = detail,
+    recoverable = true,
+)
+
+internal suspend fun persistExportedSpotifyCookies(
+    session: SpotifyCdpSession,
+    cookieVault: DesktopSessionCookieVault,
+    logger: DesktopLogger,
+) {
+    val exported = exportSpotifyCookiesSafely(session, logger)
+    if (exported.isNotEmpty()) {
+        withContext(Dispatchers.IO) { cookieVault.saveSpotifyCookies(exported) }
+        logger.debug(WATCHER_TAG, "Saved ${exported.size} Spotify session cookie(s) to vault")
+    }
+}
+
+internal fun resolvePassStatusTransition(
+    current: DesktopAuthState,
+    previous: DesktopAuthState?,
+    passStatus: PassReceiveStatus,
+): Pair<DesktopAuthState, Boolean>? {
+    if (current !is DesktopAuthState.AwaitingPassQr) return null
+    return when (passStatus) {
+        is PassReceiveStatus.Failed ->
+            DesktopAuthState.Error(DesktopAccountMode.SPOTIFY, passStatus.message, recoverable = true) to false
+        is PassReceiveStatus.Completed -> if (passStatus.cookieCount == 0) {
+            (previous ?: DesktopAuthState.SignedOut) to true
+        } else {
+            null
+        }
+        PassReceiveStatus.Idle, is PassReceiveStatus.Listening, PassReceiveStatus.Cancelled -> null
+    }
+}
+
+internal fun buildDefaultAuthHttpClient(): OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .writeTimeout(15, TimeUnit.SECONDS)
+    .readTimeout(0, TimeUnit.MILLISECONDS)
+    .pingInterval(30, TimeUnit.SECONDS)
+    .build()
