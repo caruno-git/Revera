@@ -52,6 +52,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import java.io.File
@@ -183,19 +185,22 @@ class DesktopLibraryStoreImpl(
     }
 
     private suspend fun refreshSpotifyLibrary(spotify: SpotifyApi, force: Boolean, pinned: Set<String>) = coroutineScope {
-        val mineD = async { guarded("Load Spotify playlists", emptyList()) { spotify.playlists.mine(force) } }
+        val gate = Semaphore(2)
+        val mineD = async { gate.withPermit { guarded("Load Spotify playlists", emptyList()) { spotify.playlists.mine(force) } } }
         val coversD = async {
-            guarded("Load playlist covers", emptyMap()) {
-                spotify.library.items(filter = LibraryFilter.PLAYLISTS, limit = 80).items.mapNotNull { item ->
-                    val url = item.images.best(640)?.url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
-                    url?.let { canonicalUri(item.uri) to it }
-                }.toMap()
+            gate.withPermit {
+                guarded("Load playlist covers", emptyMap()) {
+                    spotify.library.items(filter = LibraryFilter.PLAYLISTS, limit = 80).items.mapNotNull { item ->
+                        val url = item.images.best(640)?.url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                        url?.let { canonicalUri(item.uri) to it }
+                    }.toMap()
+                }
             }
         }
-        val likedD = async { guarded("Load liked tracks", emptyList()) { spotify.library.likedTracks(0, 100).items } }
-        val albumsD = async { loadSpotifyItems(spotify, LibraryFilter.ALBUMS, MediaKind.ALBUM) }
-        val artistsD = async { loadSpotifyItems(spotify, LibraryFilter.ARTISTS, MediaKind.ARTIST) }
-        val podcastsD = async { loadSpotifyItems(spotify, LibraryFilter.PODCASTS, MediaKind.SHOW) }
+        val likedD = async { gate.withPermit { guarded("Load liked tracks", emptyList()) { spotify.library.likedTracks(0, 100).items } } }
+        val albumsD = async { gate.withPermit { loadSpotifyItems(spotify, LibraryFilter.ALBUMS, MediaKind.ALBUM) } }
+        val artistsD = async { gate.withPermit { loadSpotifyItems(spotify, LibraryFilter.ARTISTS, MediaKind.ARTIST) } }
+        val podcastsD = async { gate.withPermit { loadSpotifyItems(spotify, LibraryFilter.PODCASTS, MediaKind.SHOW) } }
 
         val libraryPlaylistCovers = coversD.await()
         _playlists.value = mineD.await().map { pl ->

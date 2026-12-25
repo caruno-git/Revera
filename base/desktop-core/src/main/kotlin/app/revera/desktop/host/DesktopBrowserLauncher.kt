@@ -210,11 +210,10 @@ class DesktopBrowserLauncher(
         args += "--disable-speech-api"
         args += "--disable-plugins-discovery"
         args += "--disable-features=$DISABLED_CHROME_FEATURES"
-        args += "--process-per-site"
         args += "--renderer-process-limit=$RENDERER_PROCESS_LIMIT"
         args += "--disk-cache-size=$DISK_CACHE_SIZE_BYTES"
         args += "--media-cache-size=$MEDIA_CACHE_SIZE_BYTES"
-        args += "--js-flags=--max-old-space-size=$V8_MAX_OLD_SPACE_MB --optimize-for-size"
+        args += "--js-flags=--max-old-space-size=$V8_MAX_OLD_SPACE_MB"
         args += "--disable-background-timer-throttling"
         args += "--autoplay-policy=no-user-gesture-required"
         args += "--disable-backgrounding-occluded-windows"
@@ -392,16 +391,16 @@ class DesktopBrowserLauncher(
         private const val WINDOWS_ORPHAN_ENV = "REVERA_ORPHAN_PROFILE_DIR"
         private const val BACKGROUND_WINDOW_WIDTH = 360
         private const val BACKGROUND_WINDOW_HEIGHT = 260
-        private const val RENDERER_PROCESS_LIMIT = 1
+        private const val RENDERER_PROCESS_LIMIT = 2
         private const val DISK_CACHE_SIZE_BYTES = 8_388_608
-        private const val MEDIA_CACHE_SIZE_BYTES = 8_388_608
-        private const val V8_MAX_OLD_SPACE_MB = 128
+        private const val MEDIA_CACHE_SIZE_BYTES = 16_777_216
+        private const val V8_MAX_OLD_SPACE_MB = 256
         private const val DISABLED_CHROME_FEATURES =
             "SpareRendererForSitePerProcess,BackForwardCache,OptimizationGuideModelDownloading," +
                 "OptimizationHintsFetching,MediaRouter,DialMediaRouteProvider,Translate," +
                 "InterestFeedContentSuggestions,CalculateNativeWinOcclusion," +
                 "HeavyAdIntervention,AutofillServerCommunication," +
-                "CertificateTransparencyComponentUpdater,MediaEngagementBypassAutoplayPolicies"
+                "CertificateTransparencyComponentUpdater"
         internal val TRANSIENT_PROFILE_CACHE_DIRS = listOf(
             "Crashpad",
             "BrowserMetrics",

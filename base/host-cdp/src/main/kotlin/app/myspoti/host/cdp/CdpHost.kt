@@ -170,15 +170,12 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         } catch (_: Exception) {
             // Ignore transient navigation evaluation failures.
         }
-        if (enabled) {
-            purgeJavaScriptMemory()
-        }
     }
 
     /**
-     * Reclaims transient V8 heap, Blink caches, and ResourceTiming buffer memory while background
-     * playback is idle. Never calls `Page.setWebLifecycleState("frozen")` so Spotify Connect dealer
-     * WebSockets and Widevine EME sessions stay alive.
+     * Reclaims transient V8 heap and ResourceTiming buffer memory while background playback is
+     * paused >60s. Never calls `Memory.forciblyPurgeJavaScriptMemory` (which broadcasts
+     * `MEMORY_PRESSURE_LEVEL_CRITICAL` and purges MSE audio SourceBuffers) or freezes lifecycle.
      */
     suspend fun trimIdleMemory() {
         try {
@@ -192,17 +189,10 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         } catch (_: Exception) {
             // Ignore transient navigation evaluation failures.
         }
-        purgeJavaScriptMemory()
+        collectV8Garbage()
     }
 
-    private suspend fun purgeJavaScriptMemory() {
-        try {
-            send("Memory.forciblyPurgeJavaScriptMemory", EMPTY_OBJECT)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // Optional Blink/V8 memory purge hint.
-        }
+    private suspend fun collectV8Garbage() {
         try {
             send("HeapProfiler.collectGarbage", EMPTY_OBJECT)
         } catch (e: CancellationException) {
@@ -267,6 +257,9 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                     webSocket.send(reply)
                 }
                 "Page.loadEventFired" -> loads.tryEmit(Unit)
+                "Inspector.targetCrashed" -> {
+                    webSocket.send("""{"id":${ids.incrementAndGet()},"method":"Page.reload","params":{}}""")
+                }
             }
         }
 
@@ -296,8 +289,6 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             "*://thisis-images.spotifycdn.com/*",
             "*://wrapped-images.spotifycdn.com/*",
             "*://pickasso.spotifycdn.com/*",
-            "*://lexicon-assets.spotifycdn.com/*",
-            "*://misc.scdn.co/*",
             "*://canvas.scdn.co/*",
             "*://*.canvas.scdn.co/*",
             "*://canvaz.scdn.co/*",
@@ -428,6 +419,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             val host = CdpHost(socket, listener)
             coroutineScope {
                 listOf(
+                    async { host.send("Inspector.enable", EMPTY_OBJECT) },
                     async { host.send("Runtime.enable", EMPTY_OBJECT) },
                     async { host.send("Page.enable", EMPTY_OBJECT) },
                     async { host.send("Runtime.addBinding", buildJsonObject { put("name", BINDING) }) },

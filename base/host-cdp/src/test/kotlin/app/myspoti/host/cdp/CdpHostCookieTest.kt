@@ -121,8 +121,6 @@ class CdpHostCookieTest {
             "https://seed-mix-image.spotifycdn.com/v6/img/artist/123/en/default",
             "https://daily-mix.scdn.co/v2/img/ab6761610000e5eb/1/en/default",
             "https://newjams-images.scdn.co/image/ab676477000033ad/dt/v3/discover-weekly",
-            "https://lexicon-assets.spotifycdn.com/made-for-you.png",
-            "https://misc.scdn.co/liked-songs/liked-songs-300.png",
             "https://canvaz.scdn.co/upload/artist/123/video/abc.cnvs.mp4",
             "https://gew1-canvaz.canvas.scdn.co/upload/artist/123/video/abc.cnvs.mp4",
             "https://o12345.ingest.sentry.io/api/54321/envelope/",

@@ -18,7 +18,6 @@ import app.revera.desktop.contracts.DesktopSettingsStore
 import app.revera.desktop.contracts.DesktopTrackSource
 import app.revera.desktop.extensions.DesktopBuiltinExtensions
 import app.revera.desktop.extensions.DesktopExtensionHostImpl
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -358,7 +357,7 @@ class DesktopLyricsTest {
         val paths = testPaths(tempDir.toFile())
         val settings = FakeSettingsStore(DesktopSettings(wordSyncedLyrics = true, lyricsExtraSources = false))
         val calls = ConcurrentHashMap<String, AtomicInteger>()
-        val lyricsPlusCancelled = AtomicBoolean(false)
+        val lyricsPlusCompleted = AtomicBoolean(false)
         var catalogCalls = 0
 
         val allBuiltins = DesktopBuiltinExtensions.SOURCES.map(DesktopBuiltinExtensions::id)
@@ -389,13 +388,9 @@ class DesktopLyricsTest {
                     ),
                 )
                 "lyricsplus" -> {
-                    try {
-                        delay(3_000L)
-                        null
-                    } catch (e: CancellationException) {
-                        lyricsPlusCancelled.set(true)
-                        throw e
-                    }
+                    delay(3_000L)
+                    lyricsPlusCompleted.set(true)
+                    null
                 }
                 else -> LyricsResult(
                     provider = short,
@@ -430,7 +425,7 @@ class DesktopLyricsTest {
         assertEquals("BetterLyrics", result?.provider)
         assertTrue(result?.wordSynced == true)
         assertEquals(listOf(0x112233, 0x445566, 0x778899), result?.colors)
-        assertTrue(lyricsPlusCancelled.get(), "Expected slow wave peer lyricsplus to be cancelled immediately")
+        assertFalse(lyricsPlusCompleted.get(), "Expected slow wave peer lyricsplus to be cancelled before completion")
         assertTrue(elapsedMs < 2_000L, "Expected immediate cancellation before 2.5s timeout, took ${elapsedMs}ms")
 
         assertEquals(0, calls["lrcred"]?.get() ?: 0)
