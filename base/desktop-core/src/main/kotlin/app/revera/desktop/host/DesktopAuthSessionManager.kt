@@ -262,14 +262,10 @@ class DesktopAuthSessionManager internal constructor(
             return err
         }
         browserLoginServer.stop()
+        cancelWatchers(cancelHandoff = true, cancelSignIn = true)
         synchronized(cookieLock) { storedSpotifyCookies.clear(); storedSpotifyCookies.addAll(cookies) }
         withContext(Dispatchers.IO) { cookieVault.mergeAndSaveSpotifyCookies(cookies) }
-        val active = activeSpotify
-        return if (active != null) {
-            activatePassOnActiveSpotify(active, cookies, appliedDirectly = false); _state.value
-        } else {
-            signInSpotify(interactive = false)
-        }
+        return signInSpotify(interactive = false)
     }
 
     override suspend fun reconnect(): DesktopAuthState = when (settingsStore.current().accountMode) {
@@ -518,9 +514,13 @@ class DesktopAuthSessionManager internal constructor(
         sessionScope.launch {
             withContext(Dispatchers.IO) { cookieVault.mergeAndSaveSpotifyCookies(cookies) }
             val active = activeSpotify
-            if (active != null) {
+            val activated = if (active != null) {
                 activatePassOnActiveSpotify(active, cookies, appliedDirectly)
-            } else if (discoverBrowsers().firstOrNull() != null) {
+            } else {
+                false
+            }
+            if (activated) return@launch
+            if (discoverBrowsers().firstOrNull() != null) {
                 signInSpotify(interactive = false)
             } else {
                 logger.info(TAG, "Stored ${cookies.size} Spotify Pass cookie(s); they will apply when Spotify connects")
@@ -535,7 +535,8 @@ class DesktopAuthSessionManager internal constructor(
         active: SpotifyCdpSession,
         cookies: List<PassCookie>,
         appliedDirectly: Boolean,
-    ) {
+    ): Boolean {
+        var connected = false
         val handoffInfo = sessionLock.withLock {
             if (activeSpotify !== active) return@withLock null
             val signedIn = activatePassCookiesOnSession(
@@ -549,11 +550,13 @@ class DesktopAuthSessionManager internal constructor(
                 logger = logger,
             )
             if (!signedIn) return@withLock null
+            connected = true
             completeSpotifyConnectedLocked(active)
             val browser = activeBrowser
             if (hideOrNeedSpotifyHandoff(active, browser)) browser?.browser else null
         }
         if (handoffInfo != null) scheduleSpotifyHeadlessHandoff(active, handoffInfo)
+        return connected
     }
 
     private suspend fun hideOrNeedSpotifyHandoff(session: SpotifyCdpSession, browser: LaunchedBrowser?): Boolean {

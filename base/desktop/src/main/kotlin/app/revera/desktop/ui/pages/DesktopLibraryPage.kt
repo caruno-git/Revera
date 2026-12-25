@@ -59,6 +59,7 @@ import app.myspoti.api.MediaKind
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioTrack
+import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopMediaItem
 import app.revera.desktop.contracts.DesktopPlaylistSummary
 import app.revera.desktop.contracts.DesktopTrackSource
@@ -93,6 +94,7 @@ fun DesktopLibraryPage(
     val libraryLoading by services.library.libraryLoading.collectAsState()
     val settings by services.settings.settings.collectAsState()
     val accountMode by services.auth.accountMode.collectAsState()
+    val authState by services.auth.state.collectAsState()
 
     var filterQuery by remember { mutableStateOf("") }
     var loadError by remember { mutableStateOf<String?>(null) }
@@ -241,7 +243,7 @@ fun DesktopLibraryPage(
                     onSecondary = onOpenWelcome,
                 )
 
-                libraryLoading && rawEmpty -> DesktopLibrarySkeleton()
+                (libraryLoading || authState is DesktopAuthState.LaunchingBrowser) && rawEmpty -> DesktopLibrarySkeleton()
 
                 else -> when (activeTab) {
                     DesktopLibraryTab.PLAYLISTS -> PlaylistsGridView(

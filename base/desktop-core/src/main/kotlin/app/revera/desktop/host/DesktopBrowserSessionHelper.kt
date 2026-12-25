@@ -98,7 +98,15 @@ object DesktopBrowserSessionHelper {
         if (withoutHeader.isEmpty()) return emptyList()
 
         val extracted = ArrayList<PassCookie>()
-        if (withoutHeader.contains('=')) {
+        if (withoutHeader.contains('\t')) {
+            for (line in withoutHeader.lines()) {
+                val cols = line.split('\t').map { it.trim() }.filter { it.isNotEmpty() }
+                if (cols.size >= 2 && cols[0] in ALLOWED_COMPANION_COOKIES) {
+                    extracted += PassCookie(cols[0], cols[1])
+                }
+            }
+        }
+        if (extracted.isEmpty() && withoutHeader.contains('=')) {
             for (segment in withoutHeader.split(';', '\n', '\r')) {
                 val part = segment.trim()
                 if (part.isEmpty()) continue
@@ -106,15 +114,8 @@ object DesktopBrowserSessionHelper {
                 if (eq <= 0) continue
                 val name = part.substring(0, eq).trim()
                 val value = part.substring(eq + 1).trim().trim('"', '\'')
-                if (name.isNotEmpty() && value.isNotEmpty()) {
+                if (name in ALLOWED_COMPANION_COOKIES && value.isNotEmpty()) {
                     extracted += PassCookie(name, value)
-                }
-            }
-        } else if (withoutHeader.contains('\t')) {
-            for (line in withoutHeader.lines()) {
-                val cols = line.split('\t').map { it.trim() }.filter { it.isNotEmpty() }
-                if (cols.size >= 2 && cols[0] in ALLOWED_COMPANION_COOKIES) {
-                    extracted += PassCookie(cols[0], cols[1])
                 }
             }
         }
@@ -123,7 +124,7 @@ object DesktopBrowserSessionHelper {
 
         val singleToken = withoutHeader.trim('"', '\'')
         val isTokenSafe = singleToken.length >= MIN_SP_DC_LENGTH &&
-            singleToken.none { it.isWhitespace() || it == ';' || it == '=' }
+            singleToken.trimEnd('=').none { it.isWhitespace() || it == ';' || it == '=' }
         return if (isTokenSafe) listOf(PassCookie("sp_dc", singleToken)) else emptyList()
     }
 
@@ -142,7 +143,7 @@ object DesktopBrowserSessionHelper {
     private fun tryOsBrowserFallback(url: String, logger: DesktopLogger?): Boolean {
         val os = System.getProperty("os.name", "").lowercase(Locale.ROOT)
         val cmd = when {
-            os.contains("win") -> listOf("rundll32", "url.dll,FileProtocolHandler", url)
+            os.contains("win") -> listOf("cmd.exe", "/c", "start", "", url)
             os.contains("mac") -> listOf("open", url)
             else -> listOf("xdg-open", url)
         }
@@ -337,23 +338,23 @@ class DesktopBrowserLoginServer(
             return """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Revera Desktop — Connect Spotify</title>
 <style>
-body{margin:0;background:#0a0a0f;color:#f5f5f7;font-family:system-ui,-apple-system,Segoe UI,sans-serif;display:flex;justify-content:center;padding:40px 20px}
-.card{max-width:560px;width:100%;background:#14141c;border:1px solid #262634;border-radius:16px;padding:28px;box-sizing:border-box}
-h1{margin:0 0 8px;font-size:22px}p,li{color:#b3b3c2;font-size:14px;line-height:1.55}
-ol{padding-left:20px}code{background:#1f1f2b;padding:2px 6px;border-radius:6px;color:#1ed760}
-textarea{width:100%;min-height:96px;box-sizing:border-box;background:#0e0e14;color:#fff;border:1px solid #2e2e40;border-radius:10px;padding:12px;font-family:monospace;font-size:13px;resize:vertical}
-.row{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap}
+body{margin:0;background:#08080c;color:#f5f5f7;font-family:system-ui,-apple-system,Segoe UI,sans-serif;display:flex;justify-content:center;padding:40px 20px}
+.card{max-width:580px;width:100%;background:#13131b;border:1px solid #262634;border-radius:18px;padding:30px;box-sizing:border-box;box-shadow:0 24px 60px rgba(0,0,0,.55)}
+h1{margin:0 0 8px;font-size:22px;letter-spacing:-.3px}p,li{color:#b8b8c8;font-size:14px;line-height:1.58}
+ol{padding-left:20px}code{background:#1e1e2b;padding:2px 6px;border-radius:6px;color:#1ed760}
+textarea{width:100%;min-height:92px;box-sizing:border-box;background:#0b0b11;color:#fff;border:1px solid #2e2e40;border-radius:10px;padding:12px;font-family:monospace;font-size:13px;resize:vertical}
+.row{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;align-items:center}
 .btn{display:inline-block;border:0;border-radius:999px;padding:10px 18px;font-weight:700;font-size:14px;cursor:pointer;text-decoration:none}
 .primary{background:#1ed760;color:#08100a}.secondary{background:#232332;color:#f5f5f7}
 .err{background:#3a161b;border:1px solid #8a2c38;color:#ffd0d6;padding:10px 12px;border-radius:10px;margin-bottom:14px;font-size:13px}
 </style></head><body><div class="card">
 <h1>Connect Spotify to Revera Desktop</h1>
-<p>Sign in with your already authenticated browser without entering Google 2FA again. Everything stays strictly local on this machine.</p>
+<p>Transfer your existing browser session locally without re-entering Google 2FA. Data never leaves this PC.</p>
 $errBanner
 <ol>
-<li>Open <a class="secondary btn" style="padding:4px 10px;font-size:12px" href="https://open.spotify.com/" target="_blank" rel="noopener">open.spotify.com</a> and verify you are logged in.</li>
-<li>Press <code>F12</code> &rarr; <b>Application</b> (or <b>Storage</b>) &rarr; <b>Cookies</b> &rarr; <code>https://open.spotify.com</code> &rarr; copy the value of <code>sp_dc</code>.</li>
-<li>Paste <code>sp_dc</code> (or a full <code>Cookie:</code> header / JSON cookie export) below and click <b>Send to Revera</b>.</li>
+<li>Open <a class="secondary btn" style="padding:4px 12px;font-size:12px" href="https://open.spotify.com/" target="_blank" rel="noopener">open.spotify.com</a> (make sure you are logged in).</li>
+<li>Press <code>F12</code> &rarr; <b>Application</b> (or <b>Storage</b>) &rarr; <b>Cookies</b> &rarr; <code>https://open.spotify.com</code> &rarr; double-click and copy the value of <code>sp_dc</code>.</li>
+<li>Paste <code>sp_dc</code> below (or a full <code>Cookie:</code> header / Cookie-Editor JSON) and click <b>Send to Revera</b>.</li>
 </ol>
 <form method="POST" action="/submit">
 <textarea name="cookie" placeholder="Paste sp_dc value, Cookie header, or JSON cookie export..." required></textarea>

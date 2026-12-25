@@ -85,11 +85,14 @@ internal fun AuthProgressBanner(
         }
 
         is DesktopAuthState.AwaitingLogin -> {
-            WelcomeConnectingBanner(
-                stepIndex = 1,
-                headline = strings.t("welcome.connecting_session"),
-                detail = authState.browserName.ifBlank { providerLabel(authState.mode, strings) },
-            )
+            StatusCardContainer(borderColor = palette.accent.copy(alpha = 0.55f)) {
+                Text(
+                    text = strings.t("welcome.session_expired"),
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                )
+            }
         }
 
         is DesktopAuthState.Error -> {

@@ -28,9 +28,9 @@ class DesktopBrowserSessionHelperTest {
         )
 
         val devToolsRow = DesktopBrowserSessionHelper.parseSpotifyCookieInput(
-            "sp_dc\tAQDevToolsValue99999\t.spotify.com\t/",
+            "sp_dc\tAQDevToolsValue99999==\t.spotify.com\t/",
         )
-        assertEquals(listOf(PassCookie("sp_dc", "AQDevToolsValue99999")), devToolsRow)
+        assertEquals(listOf(PassCookie("sp_dc", "AQDevToolsValue99999==")), devToolsRow)
 
         val jsonExport = DesktopBrowserSessionHelper.parseSpotifyCookieInput(
             """[{"name":"sp_dc","value":"AQJsonExportToken777"},{"name":"sp_t","value":"t-42"},{"name":"_fbp","value":"drop"}]""",

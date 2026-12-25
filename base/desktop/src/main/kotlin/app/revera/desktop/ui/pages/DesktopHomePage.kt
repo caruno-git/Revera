@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import app.myspoti.api.MediaKind
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAppServices
+import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopDownloadItem
 import app.revera.desktop.contracts.DesktopDownloadState
 import app.revera.desktop.contracts.DesktopHomeChip
@@ -125,6 +126,7 @@ fun DesktopHomePage(
     val localLibrary by services.library.localLibrary.collectAsState()
     val downloadItems by services.downloads.items.collectAsState()
     val accountMode by services.auth.accountMode.collectAsState()
+    val authState by services.auth.state.collectAsState()
     val playback by services.playback.playback.collectAsState()
     val settings by services.settings.settings.collectAsState()
 
@@ -263,9 +265,26 @@ fun DesktopHomePage(
                 }
             }
 
-            if (!isOfflineMode && isLoading && filteredShelves.isEmpty()) {
+            val awaitingHomeContent = !isOfflineMode && filteredShelves.isEmpty() && feedError == null &&
+                (isLoading || authState is DesktopAuthState.LaunchingBrowser || authState is DesktopAuthState.Connected)
+            val needsAccountSignIn = !isOfflineMode && filteredShelves.isEmpty() && feedError == null &&
+                (authState is DesktopAuthState.AwaitingLogin || authState is DesktopAuthState.SignedOut || authState is DesktopAuthState.Error)
+
+            if (awaitingHomeContent) {
                 item(key = "home-loading") {
                     DesktopHomeFeedSkeleton()
+                }
+            } else if (needsAccountSignIn) {
+                item(key = "home-signin") {
+                    DesktopEmptyState(
+                        title = strings.t("library.signin_title"),
+                        detail = strings.t("welcome.session_expired"),
+                        actionLabel = strings.t("library.connect_account"),
+                        onAction = onOpenWelcome,
+                        secondaryActionLabel = strings.t("library.open_local_files"),
+                        onSecondaryAction = { navigator.navigate(DesktopRoute.LocalFiles) },
+                        icon = Icons.Rounded.AccountCircle,
+                    )
                 }
             } else if (!isOfflineMode && feedError != null && filteredShelves.isEmpty()) {
                 item(key = "home-error") {

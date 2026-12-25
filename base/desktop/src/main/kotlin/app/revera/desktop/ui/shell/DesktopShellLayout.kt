@@ -43,7 +43,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAppServices
+import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopThemeMode
 import app.revera.desktop.ui.DesktopArtworkLoader
 import app.revera.desktop.ui.DesktopNavigator
@@ -61,6 +63,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -81,6 +84,12 @@ private const val RIGHT_PANEL_MIN_DP = 260f
 private const val RIGHT_PANEL_MAX_DP = 520f
 private const val RIGHT_PANEL_DEFAULT_DP = 356f
 
+private enum class ShellScreenStage {
+    WELCOME,
+    STARTUP_CONNECTING,
+    MAIN_SHELL,
+}
+
 @Composable
 fun DesktopAppShell(
     services: DesktopAppServices,
@@ -96,6 +105,9 @@ fun DesktopAppShell(
     val scope = rememberCoroutineScope()
     val baseDensity = LocalDensity.current
     val settings by services.settings.settings.collectAsState()
+    val authState by services.auth.state.collectAsState()
+    val accountMode by services.auth.accountMode.collectAsState()
+    val homeFeed by services.library.homeFeed.collectAsState()
     val currentTrack by remember(services.playback) {
         services.playback.playback.map { it.currentTrack }.distinctUntilChanged()
     }.collectAsState(initial = services.playback.playback.value.currentTrack)
@@ -103,6 +115,33 @@ fun DesktopAppShell(
     val rightPanel by navigator.rightPanel.collectAsState()
     val immersiveFullscreen by navigator.immersiveFullscreen.collectAsState()
     val statusBanner by navigator.statusBanner.collectAsState()
+
+    var startupSettled by remember {
+        mutableStateOf(
+            settings.accountMode == DesktopAccountMode.NONE ||
+                authState is DesktopAuthState.Connected ||
+                homeFeed.shelves.isNotEmpty(),
+        )
+    }
+    var autoOpenedLoginForSession by remember { mutableStateOf(false) }
+
+    LaunchedEffect(authState, accountMode, homeFeed.shelves.size) {
+        when {
+            accountMode == DesktopAccountMode.NONE -> startupSettled = true
+            authState is DesktopAuthState.Connected -> {
+                startupSettled = true
+                autoOpenedLoginForSession = false
+            }
+            authState is DesktopAuthState.AwaitingLogin || authState is DesktopAuthState.Error -> {
+                startupSettled = true
+                if (!showWelcome && !autoOpenedLoginForSession) {
+                    autoOpenedLoginForSession = true
+                    onOpenWelcome()
+                }
+            }
+            homeFeed.shelves.isNotEmpty() -> startupSettled = true
+        }
+    }
 
     var liveScale by remember { mutableFloatStateOf(settings.uiScale.coerceIn(UI_SCALE_MIN, UI_SCALE_MAX)) }
     var liveSidebarWidthDp by remember { mutableFloatStateOf(settings.sidebarWidthDp.coerceIn(210, 400).toFloat()) }
@@ -148,13 +187,46 @@ fun DesktopAppShell(
         val scaledDensity = remember(baseDensity, liveScale) { Density(baseDensity.density * liveScale, baseDensity.fontScale) }
         CompositionLocalProvider(LocalDensity provides scaledDensity) {
             val palette = LocalReveraPalette.current
+            val showStartupLoading = !showWelcome &&
+                !startupSettled &&
+                accountMode != DesktopAccountMode.NONE &&
+                (authState is DesktopAuthState.LaunchingBrowser || authState is DesktopAuthState.SignedOut)
+            val screenStage = when {
+                showWelcome -> ShellScreenStage.WELCOME
+                showStartupLoading -> ShellScreenStage.STARTUP_CONNECTING
+                else -> ShellScreenStage.MAIN_SHELL
+            }
             Crossfade(
-                targetState = showWelcome,
-                animationSpec = tween(durationMillis = if (palette.liteGpuMode) 0 else 280),
+                targetState = screenStage,
+                animationSpec = tween(durationMillis = if (palette.liteGpuMode) 0 else 320),
                 label = "welcomeToShellFade",
-            ) { showingWelcome ->
-                if (showingWelcome) {
+            ) { stage ->
+                if (stage == ShellScreenStage.WELCOME) {
                     DesktopWelcomeScreen(services, onDismissWelcome, settings.onboardingCompleted, onDismissWelcome, Modifier.fillMaxSize())
+                    return@Crossfade
+                }
+                if (stage == ShellScreenStage.STARTUP_CONNECTING) {
+                    DesktopStartupLoadingScreen(
+                        authState = authState,
+                        accountMode = accountMode,
+                        onOpenWelcome = {
+                            startupSettled = true
+                            onOpenWelcome()
+                        },
+                        onContinueOffline = {
+                            startupSettled = true
+                            scope.launch {
+                                try {
+                                    services.auth.useNoAccountMode()
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    services.logger.warn("DesktopShell", "Offline switch failed: ${e.message}", e)
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
                     return@Crossfade
                 }
 

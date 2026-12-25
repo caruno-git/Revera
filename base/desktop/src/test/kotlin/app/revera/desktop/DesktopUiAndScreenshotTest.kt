@@ -29,6 +29,8 @@ import app.revera.desktop.contracts.DesktopThemeMode
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.DesktopRoute
+import app.revera.desktop.ui.DesktopArtworkLoader
+import app.revera.desktop.ui.shell.CuratedWelcomeCoverUrls
 import app.revera.desktop.ui.shell.ReveraDesktopTheme
 import app.revera.desktop.ui.shell.buildDesktopPalette
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -351,8 +353,23 @@ class DesktopUiAndScreenshotTest {
             )
         }
 
-        // 13. Welcome screen with curated cover mosaic and default-browser sign-in (signed-out first run).
+        // 13. Welcome screen with real cover wall tiles and default-browser sign-in (signed-out first run).
         val baseWelcomeServices = createFakeDesktopServices(File(outDir, "sandbox-welcome"), DesktopThemeMode.DARK)
+        val seededCovers = listOf(
+            DesktopUiTestArtwork.COVER_NORTHERN,
+            DesktopUiTestArtwork.COVER_ANALOG,
+            DesktopUiTestArtwork.COVER_NIGHT_BUS,
+            DesktopUiTestArtwork.COVER_NIGHT_CODING,
+            DesktopUiTestArtwork.COVER_DAILY_1,
+            DesktopUiTestArtwork.COVER_RELEASE,
+            DesktopUiTestArtwork.COVER_DISCOVER,
+            DesktopUiTestArtwork.COVER_ON_REPEAT,
+            DesktopUiTestArtwork.COVER_HUSKY,
+        )
+        CuratedWelcomeCoverUrls.forEachIndexed { idx, url ->
+            val fallbackArt = DesktopArtworkLoader.peekCached(seededCovers[idx % seededCovers.size], null)
+            if (fallbackArt != null) DesktopArtworkLoader.seedArtworkCache(url, fallbackArt)
+        }
         val signedOutAuth = object : DesktopAuthSession by baseWelcomeServices.auth {
             override val state = MutableStateFlow<DesktopAuthState>(DesktopAuthState.SignedOut)
         }
@@ -366,6 +383,35 @@ class DesktopUiAndScreenshotTest {
                 services = welcomeServices,
                 navigator = nav,
                 showWelcome = true,
+                onDismissWelcome = {},
+                onOpenWelcome = {},
+            )
+        }
+
+        // 15. Cold-start animated loading / connecting screen (eliminates empty Home + "Signing in...").
+        val baseStartupServices = createFakeDesktopServices(File(outDir, "sandbox-startup"), DesktopThemeMode.IMMERSIVE)
+        val launchingAuth = object : DesktopAuthSession by baseStartupServices.auth {
+            override val state = MutableStateFlow<DesktopAuthState>(
+                DesktopAuthState.LaunchingBrowser(
+                    mode = app.revera.desktop.contracts.DesktopAccountMode.SPOTIFY,
+                    browserName = "Google Chrome",
+                    message = "Connecting to Spotify",
+                ),
+            )
+        }
+        val emptyLibrary = object : DesktopLibraryStore by baseStartupServices.library {
+            override val homeFeed = MutableStateFlow(app.revera.desktop.contracts.DesktopHomeFeedSnapshot(loading = true))
+        }
+        val startupServices = baseStartupServices.copy(auth = launchingAuth, library = emptyLibrary)
+        kotlinx.coroutines.runBlocking {
+            startupServices.settings.update { it.copy(language = "ru", onboardingCompleted = true) }
+        }
+        renderScreenPng(File(outDir, "15_startup_loading_screen.png")) {
+            val nav = DesktopNavigator(DesktopRoute.Home)
+            ReveraDesktopRoot(
+                services = startupServices,
+                navigator = nav,
+                showWelcome = false,
                 onDismissWelcome = {},
                 onOpenWelcome = {},
             )

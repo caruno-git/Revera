@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.shell
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
@@ -36,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -52,7 +56,6 @@ import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAuthState
-import app.revera.desktop.contracts.DesktopBrowserInfo
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraBrandLogo
@@ -81,10 +84,9 @@ fun DesktopWelcomeScreen(
     val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val authState by services.auth.state.collectAsState()
-    val detectedBrowsers by services.auth.detectedBrowsers.collectAsState()
 
-    var browserScanCompleted by remember { mutableStateOf(false) }
-    var pendingCompletion by remember { mutableStateOf(false) }
+    val initiallyConnected = remember { authState is DesktopAuthState.Connected }
+    var pendingCompletion by remember { mutableStateOf(!initiallyConnected) }
     var qrExpanded by remember { mutableStateOf(authState is DesktopAuthState.AwaitingPassQr) }
     var qrStarting by remember { mutableStateOf(false) }
     var qrInviteUri by remember { mutableStateOf<String?>(null) }
@@ -94,6 +96,28 @@ fun DesktopWelcomeScreen(
     var browserCookieInput by remember { mutableStateOf("") }
     var browserHelperUrl by remember { mutableStateOf<String?>(null) }
     var browserLoginError by remember { mutableStateOf<String?>(null) }
+    var browserImporting by remember { mutableStateOf(false) }
+
+    // Staggered entrance matching mobile WelcomeScreen.kt (logo -> headline -> actions).
+    val parts = remember(palette.liteGpuMode) { List(3) { Animatable(if (palette.liteGpuMode) 1f else 0f) } }
+    LaunchedEffect(palette.liteGpuMode) {
+        if (palette.liteGpuMode) {
+            parts.forEach { it.snapTo(1f) }
+        } else {
+            parts.forEachIndexed { idx, anim ->
+                launch {
+                    anim.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = 420,
+                            delayMillis = 60 + idx * 90,
+                            easing = FastOutSlowInEasing,
+                        ),
+                    )
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         try {
@@ -102,8 +126,6 @@ fun DesktopWelcomeScreen(
             throw e
         } catch (e: Exception) {
             services.logger.warn("DesktopWelcome", "Browser discovery failed: ${e.message}", e)
-        } finally {
-            browserScanCompleted = true
         }
     }
 
@@ -114,6 +136,9 @@ fun DesktopWelcomeScreen(
             qrInviteUri = currentAuth.inviteUri
             qrStarting = false
             qrError = null
+        }
+        if (currentAuth !is DesktopAuthState.Connected) {
+            pendingCompletion = true
         }
     }
 
@@ -140,13 +165,13 @@ fun DesktopWelcomeScreen(
 
     val startSpotifySignIn: () -> Unit = {
         pendingCompletion = true
+        browserLoginError = null
         scope.launch {
             try {
                 services.auth.signInSpotify(interactive = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                pendingCompletion = false
                 services.logger.warn("DesktopWelcome", "Spotify sign-in failed: ${e.message}", e)
             }
         }
@@ -154,13 +179,13 @@ fun DesktopWelcomeScreen(
 
     val startYouTubeSignIn: () -> Unit = {
         pendingCompletion = true
+        browserLoginError = null
         scope.launch {
             try {
                 services.auth.signInYouTubeMusic(interactive = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                pendingCompletion = false
                 services.logger.warn("DesktopWelcome", "YouTube Music sign-in failed: ${e.message}", e)
             }
         }
@@ -170,6 +195,7 @@ fun DesktopWelcomeScreen(
         pendingCompletion = false
         scope.launch {
             try {
+                services.auth.stopBrowserSessionHelper()
                 services.auth.useNoAccountMode()
                 services.settings.update { it.copy(onboardingCompleted = true) }
                 onComplete()
@@ -177,6 +203,26 @@ fun DesktopWelcomeScreen(
                 throw e
             } catch (e: Exception) {
                 services.logger.warn("DesktopWelcome", "Offline mode setup failed: ${e.message}", e)
+            }
+        }
+    }
+
+    val submitBrowserCookies: (String) -> Unit = { raw ->
+        browserLoginError = null
+        browserImporting = true
+        pendingCompletion = true
+        scope.launch {
+            try {
+                val result = services.auth.importSpotifySessionCookies(raw)
+                if (result is DesktopAuthState.Error) {
+                    browserLoginError = strings.t("welcome.browser_invalid")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                browserLoginError = e.message?.ifBlank { null } ?: strings.t("welcome.browser_invalid")
+            } finally {
+                browserImporting = false
             }
         }
     }
@@ -192,7 +238,6 @@ fun DesktopWelcomeScreen(
                 val uri = services.auth.startPassQrReceive(deviceName)
                 if (uri.isBlank()) {
                     qrError = "Pairing listener returned an empty invite URI."
-                    pendingCompletion = false
                 } else {
                     qrInviteUri = uri
                 }
@@ -200,7 +245,6 @@ fun DesktopWelcomeScreen(
                 throw e
             } catch (e: Exception) {
                 qrError = e.message?.ifBlank { null } ?: "Unable to start phone QR pairing."
-                pendingCompletion = false
                 services.logger.warn("DesktopWelcome", "Pass QR start failed: ${e.message}", e)
             } finally {
                 qrStarting = false
@@ -213,7 +257,6 @@ fun DesktopWelcomeScreen(
         qrStarting = false
         qrInviteUri = null
         qrError = null
-        pendingCompletion = false
         scope.launch {
             try {
                 services.auth.cancelPassQrReceive()
@@ -225,8 +268,11 @@ fun DesktopWelcomeScreen(
         }
     }
 
-    val authBusy = authState is DesktopAuthState.LaunchingBrowser ||
-        authState is DesktopAuthState.AwaitingLogin
+    fun Modifier.welcomeEntrance(idx: Int): Modifier = graphicsLayer {
+        val p = parts[idx].value
+        alpha = p
+        translationY = if (palette.liteGpuMode) 0f else (1f - p) * 18.dp.toPx()
+    }
 
     Row(
         modifier = modifier
@@ -269,38 +315,37 @@ fun DesktopWelcomeScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 44.dp, vertical = 36.dp),
+                    .padding(horizontal = 44.dp, vertical = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 460.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                        .widthIn(max = 468.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Row(
+                        modifier = Modifier.welcomeEntrance(0),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         DesktopReveraBrandLogo(
                             accent = palette.accent,
-                            modifier = Modifier.size(42.dp),
+                            modifier = Modifier.size(40.dp),
                         )
                         Text(
                             text = "Revera",
                             color = palette.textPrimary,
-                            fontSize = 30.sp,
+                            fontSize = 28.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.6).sp,
                         )
                     }
 
-                    Text(
-                        text = strings.t("welcome.subtitle"),
-                        color = palette.textSecondary,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
+                    WelcomeRotatingHeadline(
+                        liteGpuMode = palette.liteGpuMode,
+                        modifier = Modifier.welcomeEntrance(1),
                     )
 
                     AuthProgressBanner(
@@ -326,13 +371,16 @@ fun DesktopWelcomeScreen(
                         },
                     )
 
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        modifier = Modifier.welcomeEntrance(2),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         WelcomeBrowserSignInSection(
                             expanded = browserLoginExpanded,
                             cookieInput = browserCookieInput,
                             helperUrl = browserHelperUrl,
                             errorMessage = browserLoginError,
-                            busy = authBusy,
+                            connecting = browserImporting,
                             onToggleExpand = {
                                 browserLoginExpanded = !browserLoginExpanded
                                 browserLoginError = null
@@ -356,17 +404,16 @@ fun DesktopWelcomeScreen(
                                     if (url.isNotBlank()) browserHelperUrl = url
                                 }
                             },
-                            onConnectSession = {
-                                browserLoginError = null
-                                pendingCompletion = true
-                                scope.launch {
-                                    val result = services.auth.importSpotifySessionCookies(browserCookieInput)
-                                    if (result is DesktopAuthState.Error) {
-                                        pendingCompletion = false
-                                        browserLoginError = strings.t("welcome.browser_invalid")
-                                    }
+                            onPasteAndConnect = {
+                                val pasted = readDesktopClipboardText().trim()
+                                if (pasted.isEmpty()) {
+                                    browserLoginError = strings.t("welcome.browser_invalid")
+                                } else {
+                                    browserCookieInput = pasted
+                                    submitBrowserCookies(pasted)
                                 }
                             },
+                            onConnectSession = { submitBrowserCookies(browserCookieInput) },
                         )
                         ProviderActionButton(
                             title = strings.t("welcome.builtin_btn"),
@@ -374,7 +421,7 @@ fun DesktopWelcomeScreen(
                             icon = DesktopReveraIcons.Playlists,
                             emphasized = true,
                             outlined = false,
-                            enabled = !authBusy,
+                            enabled = true,
                             onClick = startSpotifySignIn,
                         )
                         ProviderActionButton(
@@ -383,7 +430,7 @@ fun DesktopWelcomeScreen(
                             icon = DesktopReveraIcons.Play,
                             emphasized = false,
                             outlined = false,
-                            enabled = !authBusy,
+                            enabled = true,
                             onClick = startYouTubeSignIn,
                         )
                         ProviderActionButton(
@@ -392,34 +439,28 @@ fun DesktopWelcomeScreen(
                             icon = DesktopReveraIcons.LocalFiles,
                             emphasized = false,
                             outlined = true,
-                            enabled = !authBusy,
+                            enabled = true,
                             onClick = continueWithoutAccount,
                         )
+                        PhoneQrSection(
+                            expanded = qrExpanded,
+                            starting = qrStarting,
+                            authState = authState,
+                            inviteUri = qrInviteUri,
+                            errorMessage = qrError,
+                            copied = uriCopied,
+                            onToggleExpand = {
+                                if (qrExpanded) cancelQrReceive() else startQrReceive()
+                            },
+                            onRetry = startQrReceive,
+                            onCancel = cancelQrReceive,
+                            onCopyUri = { uri ->
+                                if (copyTextToDesktopClipboard(uri)) {
+                                    uriCopied = true
+                                }
+                            },
+                        )
                     }
-
-                    DetectedBrowserNote(
-                        browsers = detectedBrowsers,
-                        scanCompleted = browserScanCompleted,
-                    )
-
-                    PhoneQrSection(
-                        expanded = qrExpanded,
-                        starting = qrStarting,
-                        authState = authState,
-                        inviteUri = qrInviteUri,
-                        errorMessage = qrError,
-                        copied = uriCopied,
-                        onToggleExpand = {
-                            if (qrExpanded) cancelQrReceive() else startQrReceive()
-                        },
-                        onRetry = startQrReceive,
-                        onCancel = cancelQrReceive,
-                        onCopyUri = { uri ->
-                            if (copyTextToDesktopClipboard(uri)) {
-                                uriCopied = true
-                            }
-                        },
-                    )
                 }
             }
         }
@@ -498,7 +539,7 @@ private fun ProviderActionButton(
             .onFocusChanged { focused = it.isFocused }
             .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
             .reveraPressable(pressedScale = 0.97f, enabled = enabled, liteGpuMode = palette.liteGpuMode, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -509,21 +550,6 @@ private fun ProviderActionButton(
             Text(text = subtitle, color = subtitleColor, fontSize = 12.sp, lineHeight = 16.sp)
         }
     }
-}
-
-@Composable
-private fun DetectedBrowserNote(browsers: List<DesktopBrowserInfo>, scanCompleted: Boolean) {
-    val palette = LocalReveraPalette.current
-    val text = when {
-        browsers.isNotEmpty() -> {
-            val primary = browsers.first().name
-            if (browsers.size > 1) "Detected browser: $primary (+${browsers.size - 1} more)" else "Detected browser: $primary"
-        }
-
-        scanCompleted -> "No Chromium browser found automatically. Set a custom path in Settings or pair from phone."
-        else -> "Checking installed Chromium browsers..."
-    }
-    Text(text = text, color = palette.textMuted, fontSize = 12.sp, lineHeight = 16.sp)
 }
 
 private fun resolveDesktopHostName(): String = try {
