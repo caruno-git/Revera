@@ -302,11 +302,13 @@ class DesktopBrowserLauncher(
                 withContext(NonCancellable + Dispatchers.IO) {
                     handle.terminate()
                 }
-                if (e.exitCode == CHROME_PROFILE_IN_USE_EXIT_CODE && attempt == 0) {
+                val retryableProfileRace = e.exitCode == CHROME_PROFILE_IN_USE_EXIT_CODE ||
+                    e.exitCode == CHROME_HANDOFF_EXIT_CODE
+                if (retryableProfileRace && attempt == 0) {
                     logger.warn(
                         TAG,
-                        "${config.browser.name} exited with code $CHROME_PROFILE_IN_USE_EXIT_CODE " +
-                            "(profile in use); cleaning orphaned processes and retrying",
+                        "${config.browser.name} exited with code ${e.exitCode} " +
+                            "(profile lock/handoff); cleaning orphaned processes and retrying",
                     )
                     withContext(Dispatchers.IO) {
                         orphanCleaner(config.profileDir)
@@ -375,6 +377,7 @@ class DesktopBrowserLauncher(
     companion object {
         private const val TAG = "BrowserLauncher"
         private const val LOOPBACK_HOST = "127.0.0.1"
+        private const val CHROME_HANDOFF_EXIT_CODE = 0
         private const val CHROME_PROFILE_IN_USE_EXIT_CODE = 21
         private const val DEFAULT_PROFILE_LOCK_RETRY_DELAY_MS = 450L
         private const val ORPHAN_CLEANUP_TIMEOUT_SECONDS = 5L

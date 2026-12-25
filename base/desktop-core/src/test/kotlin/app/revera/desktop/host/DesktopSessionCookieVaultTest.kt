@@ -9,6 +9,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -186,6 +188,89 @@ class DesktopSessionCookieVaultTest {
             } finally {
                 manager.close()
                 scope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `cancelling caller UI scope upon Connected does not tear down active Spotify browser`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val welcomeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val paths = createTestPaths(tempDir)
+        val logger = RecordingDesktopLogger()
+        val settings = InMemorySettingsStore()
+        val cookieVault = DesktopSessionCookieVault(paths, logger)
+        cookieVault.saveSpotifyCookies(listOf(PassCookie("sp_dc", "saved-sp-dc")))
+        val discovery = BrowserDiscovery(
+            FakeBrowserEnvironment(
+                osName = "Windows 11",
+                envVars = mapOf("PROGRAMFILES" to "C:\\Program Files"),
+                executablePaths = setOf("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"),
+            ),
+        )
+        val httpClient = createTestHttpClient()
+        val browserHandle = FakeBrowserProcessHandle(aliveInitially = true, pid = 5151L)
+        val lowPowerApplied = AtomicBoolean(false)
+        val baseSession = FakeSpotifyCdpSession(
+            scope = appScope,
+            connectedProfile = DesktopAuthState.Connected(
+                mode = DesktopAccountMode.SPOTIFY,
+                accountName = "Komarov",
+                accountHandle = "komarov",
+                isPremium = true,
+            ),
+        )
+        baseSession.completeInteractiveLogin(listOf(PassCookie("sp_dc", "saved-sp-dc")))
+        val slowLowPowerSession = object : SpotifyCdpSession by baseSession {
+            override suspend fun setLowPowerMode(enabled: Boolean) {
+                delay(150L)
+                lowPowerApplied.set(enabled)
+            }
+        }
+
+        ReadyCdpServer().use { cdpServer ->
+            val launcher = DesktopBrowserLauncher(
+                httpClient = httpClient,
+                logger = logger,
+                portAllocator = { cdpServer.port },
+                processStarter = { browserHandle },
+                orphanCleaner = {},
+                nativeWindowHidingSupported = { true },
+                windowVisibilityController = { _, _ -> true },
+            )
+            val manager = createTestSessionManager(
+                paths = paths,
+                settingsStore = settings,
+                logger = logger,
+                scope = appScope,
+                httpClient = httpClient,
+                browserDiscovery = discovery,
+                browserLauncher = launcher,
+                cdpConnector = FakeDesktopCdpConnector(spotifyFactory = { slowLowPowerSession }),
+                cookieVault = cookieVault,
+            )
+            try {
+                // Simulate DesktopWelcomeScreen cancelling its coroutine scope the moment Connected emits.
+                val signInJob = welcomeScope.launch { manager.signInSpotify(interactive = true) }
+                manager.state.first { it is DesktopAuthState.Connected }
+                welcomeScope.cancel()
+                signInJob.join()
+
+                val deadline = System.currentTimeMillis() + 3_000L
+                while (!lowPowerApplied.get() && System.currentTimeMillis() < deadline) {
+                    delay(20L)
+                }
+
+                assertTrue(lowPowerApplied.get(), "Expected low-power transition to finish on sessionScope")
+                assertTrue(browserHandle.isAlive, "Browser must stay alive after caller UI scope unmounts")
+                assertSame(baseSession.api, manager.spotifyApi.value)
+                assertTrue(manager.state.value is DesktopAuthState.Connected)
+            } finally {
+                welcomeScope.cancel()
+                manager.close()
+                appScope.cancel()
             }
         }
     }

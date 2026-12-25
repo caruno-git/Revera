@@ -16,9 +16,11 @@ import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.contracts.DesktopSettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -103,6 +105,7 @@ class DesktopAuthSessionManager internal constructor(
     private var pageLoadJob: Job? = null
     private var loginWatchJob: Job? = null
     private var handoffJob: Job? = null
+    private var activeSignInJob: Deferred<DesktopAuthState>? = null
     private var stateBeforePassQr: DesktopAuthState? = null
     private val storedSpotifyCookies = ArrayList<PassCookie>()
 
@@ -215,7 +218,7 @@ class DesktopAuthSessionManager internal constructor(
 
     override suspend fun useNoAccountMode(): DesktopAuthState {
         passReceiver.cancel()
-        cancelWatchers(cancelHandoff = true)
+        cancelWatchers(cancelHandoff = true, cancelSignIn = true)
         return sessionLock.withLock {
             teardownActiveSessionLocked("switching to no-account mode")
             settingsStore.update { it.copy(accountMode = DesktopAccountMode.NONE) }
@@ -252,7 +255,7 @@ class DesktopAuthSessionManager internal constructor(
 
     override suspend fun signOut() {
         passReceiver.cancel()
-        cancelWatchers(cancelHandoff = true)
+        cancelWatchers(cancelHandoff = true, cancelSignIn = true)
         sessionLock.withLock {
             synchronized(cookieLock) { storedSpotifyCookies.clear() }
             withContext(Dispatchers.IO) { cookieVault.clearSpotifyCookies() }
@@ -269,7 +272,7 @@ class DesktopAuthSessionManager internal constructor(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         passReceiver.close()
-        cancelWatchers(cancelHandoff = true)
+        cancelWatchers(cancelHandoff = true, cancelSignIn = true)
         listenSyncBridge.close()
         activeSpotify?.close()
         activeSpotify = null
@@ -312,38 +315,44 @@ class DesktopAuthSessionManager internal constructor(
         connect: suspend (DesktopBrowserInfo, LaunchedBrowser) -> DesktopAuthState,
     ): DesktopAuthState {
         passReceiver.cancel()
-        cancelWatchers(cancelHandoff = true)
-        return sessionLock.withLock {
-            teardownActiveSessionLocked("starting $providerLabel sign-in")
-            withContext(Dispatchers.IO) { paths.ensureDirectories() }
+        cancelWatchers(cancelHandoff = true, cancelSignIn = true)
+        // Run browser sign-in on sessionScope so unmounting a UI caller (e.g. DesktopWelcomeScreen
+        // dismissing upon Connected) never cancels post-connect hiding/low-power and tears down Chrome.
+        val signIn = sessionScope.async {
+            sessionLock.withLock {
+                teardownActiveSessionLocked("starting $providerLabel sign-in")
+                withContext(Dispatchers.IO) { paths.ensureDirectories() }
 
-            val browser = discoverBrowsers().firstOrNull() ?: return@withLock noBrowserAuthError(mode).also {
-                _state.value = it
-            }
-            _state.value = DesktopAuthState.LaunchingBrowser(
-                mode = mode,
-                browserName = browser.name,
-                message = "Launching ${browser.name} for $providerLabel...",
-            )
-
-            var launched: LaunchedBrowser? = null
-            try {
-                launched = browserLauncher.launch(
-                    BrowserLaunchConfig(browser, File(paths.browserProfileDir, profileSubdir), startUrl, !interactive),
+                val browser = discoverBrowsers().firstOrNull() ?: return@withLock noBrowserAuthError(mode).also {
+                    _state.value = it
+                }
+                _state.value = DesktopAuthState.LaunchingBrowser(
+                    mode = mode,
+                    browserName = browser.name,
+                    message = "Launching ${browser.name} for $providerLabel...",
                 )
-                activeBrowser = launched
-                connect(browser, launched)
-            } catch (e: CancellationException) {
-                if (activeBrowser !== launched) launched?.stop()
-                teardownActiveSessionLocked("$providerLabel sign-in cancelled")
-                throw e
-            } catch (e: Exception) {
-                logger.error(TAG, "$providerLabel sign-in failed: ${e.message}", e)
-                if (activeBrowser !== launched) launched?.stop()
-                teardownActiveSessionLocked("$providerLabel sign-in failed")
-                providerConnectError(mode, providerLabel, e).also { _state.value = it }
+
+                var launched: LaunchedBrowser? = null
+                try {
+                    launched = browserLauncher.launch(
+                        BrowserLaunchConfig(browser, File(paths.browserProfileDir, profileSubdir), startUrl, !interactive),
+                    )
+                    activeBrowser = launched
+                    connect(browser, launched)
+                } catch (e: CancellationException) {
+                    if (activeBrowser !== launched) launched?.stop()
+                    teardownActiveSessionLocked("$providerLabel sign-in cancelled")
+                    throw e
+                } catch (e: Exception) {
+                    logger.error(TAG, "$providerLabel sign-in failed: ${e.message}", e)
+                    if (activeBrowser !== launched) launched?.stop()
+                    teardownActiveSessionLocked("$providerLabel sign-in failed")
+                    providerConnectError(mode, providerLabel, e).also { _state.value = it }
+                }
             }
         }
+        activeSignInJob = signIn
+        return signIn.await()
     }
 
     private fun startSpotifyLoginWatch(session: SpotifyCdpSession, browser: LaunchedBrowser) {
@@ -559,7 +568,11 @@ class DesktopAuthSessionManager internal constructor(
         browser?.stop()
     }
 
-    private fun cancelWatchers(cancelHandoff: Boolean) {
+    private fun cancelWatchers(cancelHandoff: Boolean, cancelSignIn: Boolean = false) {
+        if (cancelSignIn) {
+            activeSignInJob?.cancel()
+            activeSignInJob = null
+        }
         loginWatchJob?.cancel()
         loginWatchJob = null
         pageLoadJob?.cancel()

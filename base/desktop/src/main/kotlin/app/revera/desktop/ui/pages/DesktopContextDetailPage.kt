@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import app.myspoti.api.MediaKind
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioTrack
+import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopContextPage
 import app.revera.desktop.contracts.DesktopDownloadItem
 import app.revera.desktop.contracts.DesktopMediaItem
@@ -59,6 +60,7 @@ fun DesktopContextDetailPage(
     val palette = LocalReveraPalette.current
     val scope = rememberCoroutineScope()
     val settings by services.settings.settings.collectAsState()
+    val authState by services.auth.state.collectAsState()
     val playlists by services.library.playlists.collectAsState()
     val playback by services.playback.playback.collectAsState()
     val likedTracks by services.library.likedTracks.collectAsState()
@@ -73,8 +75,9 @@ fun DesktopContextDetailPage(
     var sortState by remember(route.uri) { mutableStateOf(DesktopTrackSortState()) }
     var descriptionExpanded by remember(route.uri) { mutableStateOf(false) }
     var savedOverride by remember(route.uri) { mutableStateOf<Boolean?>(null) }
+    val authConnected = authState is DesktopAuthState.Connected
 
-    LaunchedEffect(route.uri, refreshNonce) {
+    LaunchedEffect(route.uri, refreshNonce, authConnected) {
         loading = true
         loadError = null
         try {

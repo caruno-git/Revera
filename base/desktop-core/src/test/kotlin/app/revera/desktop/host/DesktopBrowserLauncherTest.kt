@@ -316,6 +316,46 @@ class DesktopBrowserLauncherTest {
         }
     }
 
+    @Test
+    fun `cleans orphaned profile processes and retries once when browser exits early with code 0`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val httpClient = OkHttpClient.Builder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(2, TimeUnit.SECONDS)
+            .build()
+        val firstHandle = FakeBrowserProcessHandle(aliveInitially = false, exitCodeWhenDead = 0)
+        val secondHandle = FakeBrowserProcessHandle(aliveInitially = true)
+        val startCount = AtomicInteger(0)
+        val cleanupCount = AtomicInteger(0)
+
+        LoopbackCdpVersionServer(failFirstRequests = 0).use { server ->
+            val launcher = DesktopBrowserLauncher(
+                httpClient = httpClient,
+                logger = RecordingDesktopLogger(),
+                portAllocator = { server.port },
+                processStarter = { if (startCount.incrementAndGet() == 1) firstHandle else secondHandle },
+                orphanCleaner = { cleanupCount.incrementAndGet() },
+                profileLockRetryDelayMs = 15L,
+            )
+            val launched = launcher.launch(
+                BrowserLaunchConfig(
+                    browser = testBrowser,
+                    profileDir = File(tempDir, "spotify-handoff"),
+                    startUrl = "https://open.spotify.com/preferences",
+                    headless = true,
+                    readyTimeoutMs = 5_000L,
+                    pollIntervalMs = 20L,
+                ),
+            )
+
+            assertEquals(2, startCount.get())
+            assertEquals(2, cleanupCount.get())
+            assertTrue(launched.isAlive)
+            launched.stop()
+        }
+    }
+
     private class LoopbackCdpVersionServer(
         private val failFirstRequests: Int,
     ) : Closeable {
