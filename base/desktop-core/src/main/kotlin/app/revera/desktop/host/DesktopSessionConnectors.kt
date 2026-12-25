@@ -32,6 +32,8 @@ internal interface SpotifyCdpSession {
 
     suspend fun awaitLoad()
 
+    suspend fun setLowPowerMode(enabled: Boolean) {}
+
     suspend fun isSignedIn(): Boolean
 
     suspend fun fetchConnectedProfile(): DesktopAuthState.Connected
@@ -131,6 +133,10 @@ private class RealSpotifyCdpSession(
 
     override suspend fun awaitLoad() {
         cdpHost.awaitLoad()
+    }
+
+    override suspend fun setLowPowerMode(enabled: Boolean) {
+        cdpHost.setLowPowerMode(enabled)
     }
 
     override suspend fun isSignedIn(): Boolean = api.isSignedIn()

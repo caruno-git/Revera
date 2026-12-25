@@ -180,15 +180,35 @@ class DesktopBrowserLauncher(
     private val profileLockRetryDelayMs: Long = DEFAULT_PROFILE_LOCK_RETRY_DELAY_MS,
     private val nativeWindowHidingSupported: () -> Boolean = { NativeDesktopWindow.supportsNativeWindowHiding },
     private val windowVisibilityController: (Long, Boolean) -> Boolean = NativeDesktopWindow::setProcessWindowsVisible,
+    private val childLifecycleBinder: (Long) -> Boolean = NativeDesktopWindow::bindChildProcessToParent,
 ) {
     fun buildCommand(config: BrowserLaunchConfig, port: Int): List<String> {
         val nativeBackgroundWindow = nativeWindowHidingSupported()
-        val args = ArrayList<String>(16)
+        val args = ArrayList<String>(32)
         args += config.browser.executablePath
         args += "--user-data-dir=${config.profileDir.absolutePath}"
         args += "--remote-debugging-port=$port"
         args += "--no-first-run"
         args += "--no-default-browser-check"
+        args += "--disable-gpu"
+        args += "--disable-extensions"
+        args += "--disable-component-extensions-with-background-pages"
+        args += "--disable-default-apps"
+        args += "--disable-sync"
+        args += "--disable-background-networking"
+        args += "--disable-domain-reliability"
+        args += "--disable-client-side-phishing-detection"
+        args += "--disable-breakpad"
+        args += "--disable-crash-reporter"
+        args += "--no-pings"
+        args += "--disable-notifications"
+        args += "--disable-speech-api"
+        args += "--disable-plugins-discovery"
+        args += "--disable-features=$DISABLED_CHROME_FEATURES"
+        args += "--renderer-process-limit=$RENDERER_PROCESS_LIMIT"
+        args += "--disk-cache-size=$DISK_CACHE_SIZE_BYTES"
+        args += "--media-cache-size=$MEDIA_CACHE_SIZE_BYTES"
+        args += "--js-flags=--max-old-space-size=$V8_MAX_OLD_SPACE_MB"
         args += "--disable-background-timer-throttling"
         args += "--autoplay-policy=no-user-gesture-required"
         args += "--disable-backgrounding-occluded-windows"
@@ -198,14 +218,23 @@ class DesktopBrowserLauncher(
         // flag and mutes all audio output whenever the switch name is present.
         if (config.headless && !nativeBackgroundWindow) {
             args += "--headless=new"
+            if (config.startUrl.isNotBlank()) {
+                args += config.startUrl
+            }
         } else if (config.headless) {
+            // App mode removes Chrome's Top-Chrome WebUI omnibox/tabstrip renderer (~75 MB RAM)
+            // and a 360x260 offscreen surface keeps compositor/tile buffers minimal while keeping
+            // WebContents visible for Widevine MSE audio.
             args += "--window-position=-32000,-32000"
-            args += "--window-size=${config.windowWidth},${config.windowHeight}"
+            args += "--window-size=$BACKGROUND_WINDOW_WIDTH,$BACKGROUND_WINDOW_HEIGHT"
+            if (config.startUrl.isNotBlank()) {
+                args += "--app=${config.startUrl}"
+            }
         } else {
             args += "--window-size=${config.windowWidth},${config.windowHeight}"
-        }
-        if (config.startUrl.isNotBlank()) {
-            args += config.startUrl
+            if (config.startUrl.isNotBlank()) {
+                args += config.startUrl
+            }
         }
         return args
     }
@@ -232,7 +261,13 @@ class DesktopBrowserLauncher(
                     "profile=${config.profileDir.name}${if (attempt > 0) ", retry=$attempt" else ""})",
             )
             val handle = withContext(Dispatchers.IO) {
-                processStarter(command)
+                val started = processStarter(command)
+                started.pid?.let { childPid ->
+                    if (childLifecycleBinder(childPid)) {
+                        logger.debug(TAG, "Bound ${config.browser.name} (pid=$childPid) to parent lifecycle job")
+                    }
+                }
+                started
             }
 
             try {
@@ -344,6 +379,16 @@ class DesktopBrowserLauncher(
         private const val DEFAULT_PROFILE_LOCK_RETRY_DELAY_MS = 450L
         private const val ORPHAN_CLEANUP_TIMEOUT_SECONDS = 5L
         private const val WINDOWS_ORPHAN_ENV = "REVERA_ORPHAN_PROFILE_DIR"
+        private const val BACKGROUND_WINDOW_WIDTH = 360
+        private const val BACKGROUND_WINDOW_HEIGHT = 260
+        private const val RENDERER_PROCESS_LIMIT = 2
+        private const val DISK_CACHE_SIZE_BYTES = 16_777_216
+        private const val MEDIA_CACHE_SIZE_BYTES = 16_777_216
+        private const val V8_MAX_OLD_SPACE_MB = 192
+        private const val DISABLED_CHROME_FEATURES =
+            "SpareRendererForSitePerProcess,BackForwardCache,OptimizationGuideModelDownloading," +
+                "OptimizationHintsFetching,MediaRouter,DialMediaRouteProvider,Translate," +
+                "InterestFeedContentSuggestions,CalculateNativeWinOcclusion"
         private val STALE_LOCK_FILES = listOf(
             "SingletonLock",
             "SingletonSocket",

@@ -101,4 +101,17 @@ class CdpHostCookieTest {
         assertTrue(script.contains("waitingforkey"))
         assertTrue(script.contains("el.currentTime = 0"))
     }
+
+    @Test
+    fun `low-power script and blocked CDN list skip visual assets without blocking audio or auth`() {
+        val lowPower = CdpEmeAudioSync.LOW_POWER_SCRIPT
+        assertTrue(lowPower.contains("__reveraSetLowPower"))
+        assertTrue(lowPower.contains("requestAnimationFrame"))
+        assertTrue(lowPower.contains("animation:none!important"))
+
+        val blocked = CdpHost.LOW_POWER_BLOCKED_URLS
+        assertTrue(blocked.any { it.contains("i.scdn.co/image/") })
+        assertTrue(blocked.any { it.contains("canvas.scdn.co") })
+        assertTrue(blocked.none { it.contains("audio") || it.contains("license") || it.contains("accounts.spotify") })
+    }
 }

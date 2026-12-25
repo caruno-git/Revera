@@ -290,6 +290,7 @@ internal suspend fun deleteBrowserProfiles(rootDir: File, vararg subdirs: String
 }
 
 internal const val SPOTIFY_HOME_URL = "https://open.spotify.com/"
+internal const val SPOTIFY_BACKGROUND_URL = "https://open.spotify.com/preferences"
 internal const val SPOTIFY_LOGIN_URL = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
 internal const val SPOTIFY_PROFILE_DIR = "spotify"
 internal const val YTM_PROFILE_DIR = "ytmusic"
@@ -345,6 +346,36 @@ internal suspend fun persistExportedSpotifyCookies(
         withContext(Dispatchers.IO) { cookieVault.saveSpotifyCookies(exported) }
         logger.debug(WATCHER_TAG, "Saved ${exported.size} Spotify session cookie(s) to vault")
     }
+}
+
+internal suspend fun applySpotifyLowPowerSafely(
+    session: SpotifyCdpSession,
+    enabled: Boolean,
+    logger: DesktopLogger,
+) {
+    try {
+        session.setLowPowerMode(enabled)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logger.debug(WATCHER_TAG, "Low-power toggle ($enabled) ignored: ${e.message}")
+    }
+}
+
+internal suspend fun hideInteractiveBrowserOrNeedHandoff(
+    session: SpotifyCdpSession,
+    browser: LaunchedBrowser?,
+    logger: DesktopLogger,
+): Boolean {
+    if (browser == null || browser.headless) {
+        applySpotifyLowPowerSafely(session, enabled = true, logger = logger)
+        return false
+    }
+    if (browser.hideWindow()) {
+        applySpotifyLowPowerSafely(session, enabled = true, logger = logger)
+        return false
+    }
+    return true
 }
 
 internal fun resolvePassStatusTransition(

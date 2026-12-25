@@ -139,7 +139,11 @@ class DesktopAuthSessionManager internal constructor(
         val mergedCookies = withContext(Dispatchers.IO) {
             cookieVault.loadMergedSpotifyCookies(pendingSpotifyCookies())
         }
-        val startUrl = if (interactive && mergedCookies.isEmpty()) SPOTIFY_LOGIN_URL else SPOTIFY_HOME_URL
+        val startUrl = when {
+            interactive && mergedCookies.isEmpty() -> SPOTIFY_LOGIN_URL
+            !interactive -> SPOTIFY_BACKGROUND_URL
+            else -> SPOTIFY_HOME_URL
+        }
         val directLogin = interactive && mergedCookies.isEmpty()
         return runBrowserSignIn(
             mode = DesktopAccountMode.SPOTIFY,
@@ -160,8 +164,8 @@ class DesktopAuthSessionManager internal constructor(
             }
             if (signedIn) {
                 val connected = completeSpotifyConnectedLocked(session)
-                if (!launched.headless) {
-                    hideOrHandoffInteractiveSpotifyLocked(session, launched)
+                if (hideInteractiveBrowserOrNeedHandoff(session, launched, logger)) {
+                    scheduleSpotifyHeadlessHandoff(session, launched.browser)
                 }
                 connected
             } else if (!interactive) {
@@ -283,6 +287,7 @@ class DesktopAuthSessionManager internal constructor(
     ): SpotifyCdpSession {
         val session = cdpConnector.connectSpotify(launched.cdpUrl, httpClient, sessionScope)
         activeSpotify = session
+        if (launched.headless) applySpotifyLowPowerSafely(session, enabled = true, logger = logger)
         pageLoadJob?.cancel()
         pageLoadJob = launchSpotifyLoadWatcher(sessionScope, session, logger)
         if (!skipInitialBridgeWait) {
@@ -355,11 +360,7 @@ class DesktopAuthSessionManager internal constructor(
                         false
                     } else {
                         completeSpotifyConnectedLocked(session)
-                        if (browser.headless) {
-                            false
-                        } else {
-                            !browser.hideWindow()
-                        }
+                        hideInteractiveBrowserOrNeedHandoff(session, browser, logger)
                     }
                 }
                 if (shouldHandoff) scheduleSpotifyHeadlessHandoff(session, browser.browser)
@@ -373,14 +374,6 @@ class DesktopAuthSessionManager internal constructor(
                 }
             },
         )
-    }
-
-    private suspend fun hideOrHandoffInteractiveSpotifyLocked(
-        session: SpotifyCdpSession,
-        launched: LaunchedBrowser,
-    ) {
-        if (launched.hideWindow()) return
-        scheduleSpotifyHeadlessHandoff(session, launched.browser)
     }
 
     private fun scheduleSpotifyHeadlessHandoff(expectedSession: SpotifyCdpSession, browserInfo: DesktopBrowserInfo) {
@@ -403,7 +396,7 @@ class DesktopAuthSessionManager internal constructor(
             val config = BrowserLaunchConfig(
                 browser = browserInfo,
                 profileDir = File(paths.browserProfileDir, SPOTIFY_PROFILE_DIR),
-                startUrl = SPOTIFY_HOME_URL,
+                startUrl = SPOTIFY_BACKGROUND_URL,
                 headless = true,
             )
             headlessBrowser = browserLauncher.launch(config)
@@ -547,7 +540,7 @@ class DesktopAuthSessionManager internal constructor(
             if (!signedIn) return@withLock null
             completeSpotifyConnectedLocked(active)
             val browser = activeBrowser
-            if (browser != null && !browser.headless && !browser.hideWindow()) browser.browser else null
+            if (hideInteractiveBrowserOrNeedHandoff(active, browser, logger)) browser?.browser else null
         }
         if (handoffInfo != null) scheduleSpotifyHeadlessHandoff(active, handoffInfo)
     }

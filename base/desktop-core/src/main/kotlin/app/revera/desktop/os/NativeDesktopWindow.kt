@@ -20,6 +20,10 @@ object NativeDesktopWindow {
         visible: Boolean,
     ): Boolean
 
+    private external fun bindChildProcessToParentNative(
+        pid: Long,
+    ): Boolean
+
     val supportsNativeWindowHiding: Boolean
         get() = isWindows && NativeDesktopDecoder.isAvailable
 
@@ -57,6 +61,17 @@ object NativeDesktopWindow {
         }
         return try {
             setProcessWindowsVisibleNative(pid = pid, visible = visible)
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
+    }
+
+    fun bindChildProcessToParent(pid: Long): Boolean {
+        if (pid <= 0L || !isWindows || !NativeDesktopDecoder.isAvailable) {
+            return false
+        }
+        return try {
+            bindChildProcessToParentNative(pid = pid)
         } catch (_: UnsatisfiedLinkError) {
             false
         }

@@ -138,4 +138,66 @@ object CdpEmeAudioSync {
   };
 })();
 """
+
+    /**
+     * Reversible low-power mode for hidden background playback tabs: freezes CSS animations,
+     * hides visual-only images/SVGs (never touching audio/video media elements), and throttles
+     * requestAnimationFrame to 4 FPS so the invisible React UI stops burning CPU.
+     */
+    const val LOW_POWER_SCRIPT: String = """
+(() => {
+  if (window.__reveraLowPowerInstalled) return;
+  window.__reveraLowPowerInstalled = true;
+  window.__reveraLowPower = false;
+
+  const STYLE_ID = '__revera_low_power_style';
+  const origRaf = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : null;
+  const origCancelRaf = window.cancelAnimationFrame ? window.cancelAnimationFrame.bind(window) : null;
+  const timers = new Map();
+  let nextId = 100000;
+
+  if (origRaf && origCancelRaf) {
+    window.requestAnimationFrame = function (cb) {
+      if (!window.__reveraLowPower) return origRaf(cb);
+      const id = ++nextId;
+      const t = setTimeout(() => {
+        timers.delete(id);
+        try { cb(performance.now()); } catch (e) { void e; }
+      }, 250);
+      timers.set(id, t);
+      return id;
+    };
+    window.cancelAnimationFrame = function (id) {
+      const t = timers.get(id);
+      if (t !== undefined) {
+        clearTimeout(t);
+        timers.delete(id);
+        return;
+      }
+      return origCancelRaf(id);
+    };
+  }
+
+  const syncStyle = () => {
+    const existing = document.getElementById(STYLE_ID);
+    if (window.__reveraLowPower) {
+      if (!existing && document.head) {
+        const style = document.createElement('style');
+        style.id = STYLE_ID;
+        style.textContent = '*,*::before,*::after{animation:none!important;transition:none!important}img,picture,svg{display:none!important}';
+        document.head.appendChild(style);
+      }
+    } else if (existing) {
+      existing.remove();
+    }
+  };
+
+  window.__reveraSetLowPower = function (on) {
+    window.__reveraLowPower = Boolean(on);
+    syncStyle();
+  };
+
+  document.addEventListener('DOMContentLoaded', syncStyle);
+})();
+"""
 }

@@ -50,6 +50,9 @@ import javax.swing.text.JTextComponent
 fun main() {
     System.setProperty("apple.awt.application.appearance", "NSAppearanceNameDarkAqua")
     val runtime = DesktopAppRuntime.create()
+    Runtime.getRuntime().addShutdownHook(
+        Thread({ runCatching { runtime.close() } }, "revera-shutdown-hook"),
+    )
     val services = runtime.services
     val initialSettings = services.settings.current()
     val screen = readPrimaryScreenSize()

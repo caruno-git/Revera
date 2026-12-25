@@ -78,17 +78,21 @@ class DesktopBrowserLauncherTest {
         val config = BrowserLaunchConfig(
             browser = testBrowser,
             profileDir = profileDir,
-            startUrl = "https://open.spotify.com/",
+            startUrl = "https://open.spotify.com/preferences",
             headless = true,
         )
 
         val cmd = launcher.buildCommand(config, port = 43211)
 
         assertFalse("--headless=new" in cmd)
+        assertTrue("--disable-gpu" in cmd)
+        assertTrue("--disable-extensions" in cmd)
+        assertTrue("--renderer-process-limit=2" in cmd)
+        assertTrue("--js-flags=--max-old-space-size=192" in cmd)
         assertTrue("--window-position=-32000,-32000" in cmd)
-        assertTrue("--window-size=1100,760" in cmd)
+        assertTrue("--window-size=360,260" in cmd)
+        assertTrue("--app=https://open.spotify.com/preferences" in cmd)
         assertFalse(cmd.any { it.startsWith("--mute-audio") })
-        assertTrue("https://open.spotify.com/" in cmd)
     }
 
     @Test

@@ -10,8 +10,10 @@ pub fn rgb_to_bgr(rgb: u32) -> u32 {
 #[cfg(target_os = "windows")]
 mod imp {
     use core::ffi::c_void;
+    use std::sync::OnceLock;
 
     type HWND = *mut c_void;
+    type HANDLE = *mut c_void;
     type BOOL = i32;
     type DWORD = u32;
     type HRESULT = i32;
@@ -42,6 +44,14 @@ mod imp {
     const SWP_NOZORDER: UINT = 0x0004;
     const SWP_NOACTIVATE: UINT = 0x0010;
     const SWP_FRAMECHANGED: UINT = 0x0020;
+    const CLOAKED_WIDTH: i32 = 360;
+    const CLOAKED_HEIGHT: i32 = 260;
+    const VISIBLE_MIN_WIDTH: i32 = 1040;
+    const VISIBLE_MIN_HEIGHT: i32 = 740;
+    const PROCESS_SET_QUOTA: DWORD = 0x0100;
+    const PROCESS_TERMINATE: DWORD = 0x0001;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS: DWORD = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: DWORD = 0x0000_2000;
 
     #[repr(C)]
     struct RECT {
@@ -51,9 +61,84 @@ mod imp {
         bottom: i32,
     }
 
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: DWORD,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: DWORD,
+        affinity: usize,
+        priority_class: DWORD,
+        scheduling_class: DWORD,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub(super) struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentProcessId() -> DWORD;
+        fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> HANDLE;
+        fn SetInformationJobObject(
+            h_job: HANDLE,
+            job_object_information_class: DWORD,
+            lp_job_object_information: *const c_void,
+            cb_job_object_information_length: DWORD,
+        ) -> BOOL;
+        fn OpenProcess(
+            dw_desired_access: DWORD,
+            b_inherit_handle: BOOL,
+            dw_process_id: DWORD,
+        ) -> HANDLE;
+        fn AssignProcessToJobObject(h_job: HANDLE, h_process: HANDLE) -> BOOL;
+        fn CloseHandle(h_object: HANDLE) -> BOOL;
+    }
+
+    static CHILD_JOB_HANDLE: OnceLock<usize> = OnceLock::new();
+
+    fn get_or_create_child_job() -> HANDLE {
+        let raw = *CHILD_JOB_HANDLE.get_or_init(|| unsafe {
+            let job = CreateJobObjectW(core::ptr::null_mut(), core::ptr::null());
+            if job.is_null() {
+                return 0;
+            }
+            let mut info = JobObjectExtendedLimitInformation::default();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS,
+                (&info as *const JobObjectExtendedLimitInformation).cast::<c_void>(),
+                core::mem::size_of::<JobObjectExtendedLimitInformation>() as DWORD,
+            );
+            if ok == 0 {
+                CloseHandle(job);
+                return 0;
+            }
+            job as usize
+        });
+        raw as HANDLE
     }
 
     #[link(name = "user32")]
@@ -205,9 +290,9 @@ mod imp {
                 ShowWindow(hwnd, SW_HIDE);
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, updated_style);
             }
-            if rect.left < -10_000 || rect.top < -10_000 {
-                let target_w = if width > 320 { width } else { 1100 };
-                let target_h = if height > 240 { height } else { 760 };
+            if rect.left < -10_000 || rect.top < -10_000 || width < VISIBLE_MIN_WIDTH / 2 || height < VISIBLE_MIN_HEIGHT / 2 {
+                let target_w = width.max(VISIBLE_MIN_WIDTH);
+                let target_h = height.max(VISIBLE_MIN_HEIGHT);
                 SetWindowPos(
                     hwnd,
                     core::ptr::null_mut(),
@@ -233,8 +318,8 @@ mod imp {
             state.affected_any = true;
         } else {
             // Keep the Win32 window WS_VISIBLE while invisible (alpha=0, click-through, offscreen,
-            // toolwindow without taskbar button): leaving Chrome SW_HIDE causes Blink to mark the
-            // WebContents hidden and defer MediaSource `sourceopen`, stalling Widevine playback.
+            // toolwindow without taskbar button) and shrink to 360x260 to minimize Chromium tile/GPU
+            // backing memory without hiding WebContents (SW_HIDE stalls Widevine MediaSource).
             let was_visible = IsWindowVisible(hwnd) != 0;
             let cloak_flags =
                 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
@@ -246,15 +331,13 @@ mod imp {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, updated_style);
             }
             SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
-            let target_w = if width > 320 { width } else { 1100 };
-            let target_h = if height > 240 { height } else { 760 };
             SetWindowPos(
                 hwnd,
                 core::ptr::null_mut(),
                 -32_000,
                 -32_000,
-                target_w,
-                target_h,
+                CLOAKED_WIDTH,
+                CLOAKED_HEIGHT,
                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -299,6 +382,25 @@ mod imp {
         }
         state.affected_any
     }
+
+    pub fn bind_child_process_to_parent(child_pid: u32) -> bool {
+        if child_pid == 0 {
+            return false;
+        }
+        let job = get_or_create_child_job();
+        if job.is_null() {
+            return false;
+        }
+        unsafe {
+            let proc_handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, child_pid);
+            if proc_handle.is_null() {
+                return false;
+            }
+            let assigned = AssignProcessToJobObject(job, proc_handle) != 0;
+            CloseHandle(proc_handle);
+            assigned
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -328,6 +430,16 @@ pub fn set_process_windows_visible(target_pid: u32, visible: bool) -> bool {
 
 #[cfg(not(target_os = "windows"))]
 pub fn set_process_windows_visible(_target_pid: u32, _visible: bool) -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+pub fn bind_child_process_to_parent(child_pid: u32) -> bool {
+    imp::bind_child_process_to_parent(child_pid)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn bind_child_process_to_parent(_child_pid: u32) -> bool {
     false
 }
 
@@ -362,5 +474,15 @@ mod tests {
     fn set_process_windows_visible_rejects_zero_pid() {
         assert!(!set_process_windows_visible(0, false));
         assert!(!set_process_windows_visible(0, true));
+        assert!(!bind_child_process_to_parent(0));
+    }
+
+    #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+    #[test]
+    fn win32_job_object_extended_limit_info_matches_x64_abi_size() {
+        assert_eq!(
+            core::mem::size_of::<imp::JobObjectExtendedLimitInformation>(),
+            144
+        );
     }
 }

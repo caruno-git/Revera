@@ -128,6 +128,45 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         send("Page.reload", EMPTY_OBJECT)
     }
 
+    /**
+     * Toggles low-power resource mode on the attached hidden Chromium tab:
+     * blocks visual-only artwork/canvas/font CDNs natively inside Chromium's NetworkService,
+     * throttles invisible rAF/CSS animations, and runs V8 garbage collection when enabled.
+     * Never blocks audio streams, EME/Widevine licenses, API/GraphQL, scripts, or auth.
+     */
+    suspend fun setLowPowerMode(enabled: Boolean) {
+        val blocked = if (enabled) LOW_POWER_BLOCKED_URLS else emptyList()
+        try {
+            send("Network.enable", EMPTY_OBJECT)
+            send(
+                "Network.setBlockedURLs",
+                buildJsonObject {
+                    put("urls", buildJsonArray { blocked.forEach { add(JsonPrimitive(it)) } })
+                },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Older Chromium targets without Network.setBlockedURLs continue normally.
+        }
+        try {
+            evaluate("window.__reveraSetLowPower && window.__reveraSetLowPower(${if (enabled) "true" else "false"})")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Ignore transient navigation evaluation failures.
+        }
+        if (enabled) {
+            try {
+                send("HeapProfiler.collectGarbage", EMPTY_OBJECT)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Optional V8 GC hint.
+            }
+        }
+    }
+
     fun close() = socket.close(1000, null)
 
     private suspend fun send(method: String, params: JsonObject): JsonObject = listener.send(socket, method, params)
@@ -192,6 +231,23 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         private const val COOKIE_NAME_SEPARATORS = "()<>@,;:\\\"/[]?={}"
         private val json = Json { ignoreUnknownKeys = true }
         private val EMPTY_OBJECT = JsonObject(emptyMap())
+        internal val LOW_POWER_BLOCKED_URLS: List<String> = listOf(
+            "*://i.scdn.co/image/*",
+            "*://mosaic.scdn.co/*",
+            "*://image-cdn-ak.spotifycdn.com/*",
+            "*://image-cdn-fa.spotifycdn.com/*",
+            "*://seeded-session-images.scdn.co/*",
+            "*://lineup-images.scdn.co/*",
+            "*://charts-images.scdn.co/*",
+            "*://thisis-images.spotifycdn.com/*",
+            "*://wrapped-images.spotifycdn.com/*",
+            "*://pickasso.spotifycdn.com/*",
+            "*://canvas.scdn.co/*",
+            "*://canvaz.scdn.co/*",
+            "*://encore.scdn.co/fonts/*",
+            "*://*.woff2*",
+            "*://*.woff*",
+        )
 
         /**
          * Builds a Chromium CDP `Network.setCookie` payload, or returns `null` when [name]/[value]
@@ -287,14 +343,16 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                     async {
                         host.send(
                             "Page.addScriptToEvaluateOnNewDocument",
-                            buildJsonObject { put("source", CdpEmeAudioSync.DOCUMENT_START_SCRIPT) },
+                            buildJsonObject {
+                                put("source", CdpEmeAudioSync.DOCUMENT_START_SCRIPT + "\n" + CdpEmeAudioSync.LOW_POWER_SCRIPT)
+                            },
                         )
                     },
                     async {
                         host.send(
                             "Runtime.evaluate",
                             buildJsonObject {
-                                put("expression", CdpEmeAudioSync.DOCUMENT_START_SCRIPT)
+                                put("expression", CdpEmeAudioSync.DOCUMENT_START_SCRIPT + "\n" + CdpEmeAudioSync.LOW_POWER_SCRIPT)
                                 put("awaitPromise", false)
                             },
                         )
