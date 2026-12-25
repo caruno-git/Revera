@@ -7,11 +7,12 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,10 +42,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,14 +60,18 @@ import app.revera.desktop.ui.DesktopUiPalette
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopMeshGradient
 import app.revera.desktop.ui.look.DesktopWallpaperLayer
+import app.revera.desktop.ui.look.ReveraPageTransition
+import app.revera.desktop.ui.look.reveraLiquidGlass
+import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.delay
 
-private val PanelShape = RoundedCornerShape(10.dp)
-private val ImmersivePlayerBarShape = RoundedCornerShape(14.dp)
+private val ClassicPanelShape = RoundedCornerShape(10.dp)
+private val ImmersivePanelShape = RoundedCornerShape(18.dp)
+private val ImmersivePlayerBarShape = RoundedCornerShape(22.dp)
 private val RightPanelWidth = 360.dp
 private val PlayerBarHeight = 88.dp
-private val ToastShape = RoundedCornerShape(12.dp)
+private val ToastShape = RoundedCornerShape(14.dp)
 private const val STATUS_BANNER_TIMEOUT_MS = 4_000L
 
 @Composable
@@ -83,6 +88,7 @@ fun DesktopAppShell(
 ) {
     val settings by services.settings.settings.collectAsState()
     val playback by services.playback.playback.collectAsState()
+    val currentRoute by navigator.currentRoute.collectAsState()
     val rightPanel by navigator.rightPanel.collectAsState()
     val immersiveFullscreen by navigator.immersiveFullscreen.collectAsState()
     val statusBanner by navigator.statusBanner.collectAsState()
@@ -131,11 +137,18 @@ fun DesktopAppShell(
             return@ReveraDesktopTheme
         }
 
-        // Preserve last active panel so animated collapse keeps rendering content while exiting.
+        // Preserve last active panel and toast text so exit transitions keep rendering smoothly.
         var lastVisiblePanel by remember { mutableStateOf(DesktopRightPanel.QUEUE) }
         if (rightPanel != DesktopRightPanel.NONE) {
             lastVisiblePanel = rightPanel
         }
+        var lastBannerMessage by remember { mutableStateOf("") }
+        val currentBanner = statusBanner
+        if (currentBanner != null) {
+            lastBannerMessage = currentBanner
+        }
+
+        val panelGap = if (palette.isImmersive) 10.dp else 8.dp
 
         Box(
             modifier = Modifier
@@ -154,11 +167,11 @@ fun DesktopAppShell(
             } else if (palette.isImmersive) {
                 DesktopMeshGradient(
                     colors = ambientMeshColors,
-                    trackKey = currentTrack?.uri,
+                    trackKey = currentTrack?.id,
                     liteGpuMode = palette.liteGpuMode,
-                    continuous = false,
-                    blurRadius = 72.dp,
-                    scrimAlpha = 0.72f,
+                    continuous = !palette.liteGpuMode,
+                    blurRadius = 80.dp,
+                    scrimAlpha = 0.34f,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -168,15 +181,13 @@ fun DesktopAppShell(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(start = 8.dp, end = 8.dp, top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(start = panelGap, end = panelGap, top = panelGap),
+                    horizontalArrangement = Arrangement.spacedBy(panelGap),
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .clip(PanelShape)
-                            .background(sidebarCardFill(palette))
-                            .then(panelRimModifier(palette)),
+                            .then(shellPanelSurface(palette = palette, fill = sidebarCardFill(palette), elevated = false)),
                     ) {
                         DesktopSidebar(
                             services = services,
@@ -189,20 +200,20 @@ fun DesktopAppShell(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(PanelShape)
-                            .background(centerCardFill(palette))
-                            .then(panelRimModifier(palette)),
+                            .then(shellPanelSurface(palette = palette, fill = centerCardFill(palette), elevated = false)),
                     ) {
                         DesktopTopBar(
                             services = services,
                             navigator = navigator,
                             onOpenAccountSwitcher = onOpenWelcome,
                         )
-                        Box(
+                        ReveraPageTransition(
+                            targetState = currentRoute,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth(),
-                        ) {
+                            liteGpuMode = palette.liteGpuMode,
+                        ) { _ ->
                             centerContent()
                         }
                     }
@@ -226,14 +237,25 @@ fun DesktopAppShell(
                 navigator = navigator,
             )
 
-            val bannerText = statusBanner
-            if (bannerText != null) {
+            AnimatedVisibility(
+                visible = statusBanner != null && lastBannerMessage.isNotBlank(),
+                enter = if (palette.liteGpuMode) {
+                    fadeIn(tween(0))
+                } else {
+                    slideInVertically(tween(220)) { it } + fadeIn(tween(180))
+                },
+                exit = if (palette.liteGpuMode) {
+                    fadeOut(tween(0))
+                } else {
+                    slideOutVertically(tween(180)) { it } + fadeOut(tween(140))
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 20.dp, bottom = PlayerBarHeight + 20.dp),
+            ) {
                 StatusToastBanner(
-                    message = bannerText,
+                    message = lastBannerMessage,
                     onDismiss = { navigator.clearStatus() },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 20.dp, bottom = PlayerBarHeight + 16.dp),
                 )
             }
 
@@ -250,8 +272,8 @@ fun DesktopAppShell(
             } else {
                 AnimatedVisibility(
                     visible = immersiveFullscreen,
-                    enter = fadeIn(tween(180)),
-                    exit = fadeOut(tween(160)),
+                    enter = fadeIn(tween(200)),
+                    exit = fadeOut(tween(170)),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     Box(
@@ -267,15 +289,38 @@ fun DesktopAppShell(
     }
 }
 
+@Composable
+private fun shellPanelSurface(
+    palette: DesktopUiPalette,
+    fill: Color,
+    elevated: Boolean,
+): Modifier = if (palette.isImmersive) {
+    Modifier.reveraLiquidGlass(
+        shape = ImmersivePanelShape,
+        tint = fill,
+        elevated = elevated,
+        liteGpuMode = palette.liteGpuMode,
+    )
+} else {
+    Modifier
+        .clip(ClassicPanelShape)
+        .background(fill)
+}
+
 private fun sidebarCardFill(palette: DesktopUiPalette): Color = when {
-    palette.isImmersive -> palette.sidebar.copy(alpha = 0.84f)
+    palette.isImmersive -> palette.glassFill
     palette.hasWallpaper -> palette.sidebar.copy(alpha = 0.78f)
     else -> palette.sidebar
 }
 
 private fun centerCardFill(palette: DesktopUiPalette): Color = when {
+    palette.isImmersive -> if (palette.hasWallpaper) {
+        palette.page.copy(alpha = 0.44f)
+    } else {
+        palette.glassFill.copy(alpha = 0.46f)
+    }
+
     palette.hasWallpaper -> palette.pageFill
-    palette.isImmersive -> palette.page.copy(alpha = 0.74f)
     else -> palette.page
 }
 
@@ -283,12 +328,6 @@ private fun rightDrawerFill(palette: DesktopUiPalette): Color = when {
     palette.isImmersive -> palette.glassFill
     palette.hasWallpaper -> palette.sidebar.copy(alpha = 0.82f)
     else -> palette.sidebar
-}
-
-private fun panelRimModifier(palette: DesktopUiPalette): Modifier = when {
-    palette.isImmersive -> Modifier.border(1.dp, palette.glassEdge, PanelShape)
-    palette.isAmoled -> Modifier.border(1.dp, Color.White.copy(alpha = 0.06f), PanelShape)
-    else -> Modifier
 }
 
 @Composable
@@ -300,11 +339,14 @@ private fun PlayerBarShellHost(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 10.dp)
                 .height(PlayerBarHeight)
-                .clip(ImmersivePlayerBarShape)
-                .background(palette.glassFill)
-                .border(1.dp, palette.glassEdge, ImmersivePlayerBarShape),
+                .reveraLiquidGlass(
+                    shape = ImmersivePlayerBarShape,
+                    tint = palette.glassFill,
+                    elevated = true,
+                    liteGpuMode = palette.liteGpuMode,
+                ),
         ) {
             content()
         }
@@ -340,8 +382,8 @@ private fun RightPanelContainer(
 
     AnimatedVisibility(
         visible = visible,
-        enter = expandHorizontally(animationSpec = tween(180), expandFrom = Alignment.End) + fadeIn(tween(150)),
-        exit = shrinkHorizontally(animationSpec = tween(160), shrinkTowards = Alignment.End) + fadeOut(tween(120)),
+        enter = expandHorizontally(animationSpec = tween(200), expandFrom = Alignment.End) + fadeIn(tween(160)),
+        exit = shrinkHorizontally(animationSpec = tween(170), shrinkTowards = Alignment.End) + fadeOut(tween(130)),
     ) {
         RightPanelCard(
             panel = panel,
@@ -361,9 +403,7 @@ private fun RightPanelCard(
         modifier = Modifier
             .width(RightPanelWidth)
             .fillMaxHeight()
-            .clip(PanelShape)
-            .background(rightDrawerFill(palette))
-            .then(panelRimModifier(palette)),
+            .then(shellPanelSurface(palette = palette, fill = rightDrawerFill(palette), elevated = true)),
     ) {
         content(panel)
     }
@@ -376,12 +416,23 @@ private fun StatusToastBanner(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val surfaceModifier = if (palette.isImmersive) {
+        Modifier.reveraLiquidGlass(
+            shape = ToastShape,
+            tint = palette.glassFill.copy(alpha = 0.88f),
+            elevated = true,
+            liteGpuMode = palette.liteGpuMode,
+        )
+    } else {
+        Modifier
+            .clip(ToastShape)
+            .background(palette.surfaceRaised)
+            .border(1.dp, palette.glassEdge, ToastShape)
+    }
     Row(
         modifier = modifier
             .widthIn(min = 200.dp, max = 420.dp)
-            .clip(ToastShape)
-            .background(if (palette.isImmersive) palette.glassFill else palette.surfaceRaised)
-            .border(1.dp, palette.glassEdge, ToastShape)
+            .then(surfaceModifier)
             .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -416,7 +467,7 @@ private fun ShellCloseIconButton(
     val palette = LocalReveraPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    val focused by interactionSource.collectIsFocusedAsState()
+    var focused by remember { mutableStateOf(false) }
 
     Box(
         contentAlignment = Alignment.Center,
@@ -428,12 +479,13 @@ private fun ShellCloseIconButton(
                 if (focused) Modifier.border(1.5.dp, palette.accent, CircleShape)
                 else Modifier,
             )
+            .hoverable(interactionSource)
+            .onFocusChanged { focused = it.isFocused }
             .semantics { contentDescription = label }
             .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
+            .reveraPressable(
+                pressedScale = 0.92f,
+                liteGpuMode = palette.liteGpuMode,
                 onClick = onClick,
             ),
     ) {

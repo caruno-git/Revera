@@ -6,7 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -26,7 +25,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -70,6 +68,9 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.DesktopUiPalette
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.reveraLiquidGlass
+import app.revera.desktop.ui.look.reveraPressable
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.time.Instant
@@ -102,14 +103,12 @@ internal fun DesktopPrimaryButton(
     val content = if (enabled) palette.onAccent else palette.textMuted
 
     Surface(
-        onClick = onClick,
-        enabled = enabled,
-        interactionSource = interaction,
         shape = CircleShape,
         color = container,
         contentColor = content,
         modifier = modifier
             .height(38.dp)
+            .reveraPressable(pressedScale = 0.96f, enabled = enabled, liteGpuMode = palette.liteGpuMode, onClick = onClick)
             .hoverable(interaction)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default),
     ) {
@@ -155,30 +154,28 @@ internal fun DesktopSecondaryButton(
         animationSpec = tween(140),
         label = "secondaryBtnBg",
     )
+    val surfaceMod = if (palette.isImmersive && !destructive && enabled) {
+        Modifier.reveraLiquidGlass(shape = CircleShape, hovered = hovered, liteGpuMode = palette.liteGpuMode)
+    } else {
+        Modifier.clip(CircleShape).background(container)
+    }
 
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        interactionSource = interaction,
-        shape = CircleShape,
-        color = container,
-        contentColor = textColor,
+    Row(
         modifier = modifier
             .height(38.dp)
+            .reveraPressable(pressedScale = 0.96f, enabled = enabled, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+            .then(surfaceMod)
             .hoverable(interaction)
-            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default),
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            if (icon != null) {
-                Icon(icon, contentDescription = null, tint = textColor, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(7.dp))
-            }
-            Text(label, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (icon != null) {
+            Icon(icon, contentDescription = null, tint = textColor, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(7.dp))
         }
+        Text(label, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -205,13 +202,17 @@ internal fun DesktopFilterPill(
         label = "filterPillBg",
     )
     val textColor = if (selected) palette.onAccent else palette.textPrimary
+    val pillSurface = if (palette.isImmersive && !selected) {
+        Modifier.reveraLiquidGlass(shape = shape, hovered = hovered, liteGpuMode = palette.liteGpuMode)
+    } else {
+        Modifier.clip(shape).background(bg)
+    }
 
     Row(
         modifier = modifier
-            .clip(shape)
-            .background(bg)
+            .reveraPressable(pressedScale = 0.96f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+            .then(pillSurface)
             .hoverable(interaction)
-            .clickable(onClick = onClick)
             .pointerHoverIcon(PointerIcon.Hand)
             .padding(start = 15.dp, end = if (onRemove != null) 8.dp else 15.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -237,8 +238,8 @@ internal fun DesktopFilterPill(
             Box(
                 modifier = Modifier
                     .size(20.dp)
+                    .reveraPressable(pressedScale = 0.90f, liteGpuMode = palette.liteGpuMode, onClick = onRemove)
                     .clip(CircleShape)
-                    .clickable(onClick = onRemove)
                     .pointerHoverIcon(PointerIcon.Hand),
                 contentAlignment = Alignment.Center,
             ) {
@@ -282,18 +283,22 @@ internal fun DesktopSearchInput(
         label = "searchInputBg",
     )
     val baseModifier = if (focusRequester != null) modifier.focusRequester(focusRequester) else modifier
+    val inputSurface = if (palette.isImmersive) {
+        Modifier.reveraLiquidGlass(shape = CircleShape, hovered = focused, liteGpuMode = palette.liteGpuMode)
+    } else {
+        Modifier.clip(CircleShape).background(fillColor)
+    }
 
     Row(
         modifier = baseModifier
             .height(42.dp)
-            .clip(CircleShape)
-            .background(fillColor)
+            .then(inputSurface)
             .then(if (focused) Modifier.border(1.5.dp, palette.accent.copy(alpha = 0.85f), CircleShape) else Modifier)
             .padding(horizontal = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            imageVector = Icons.Rounded.Search,
+            imageVector = DesktopReveraIcons.Search,
             contentDescription = null,
             tint = if (focused) palette.textPrimary else palette.textSecondary,
             modifier = Modifier.size(19.dp),
@@ -400,10 +405,10 @@ internal fun DesktopIconButton(
     Box(
         modifier = modifier
             .size(size)
+            .reveraPressable(pressedScale = 0.92f, enabled = enabled, liteGpuMode = palette.liteGpuMode, onClick = onClick)
             .clip(CircleShape)
             .background(if (hovered && enabled) Color.White.copy(alpha = 0.10f) else Color.Transparent)
             .hoverable(interaction)
-            .clickable(enabled = enabled, onClick = onClick)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default),
         contentAlignment = Alignment.Center,
     ) {

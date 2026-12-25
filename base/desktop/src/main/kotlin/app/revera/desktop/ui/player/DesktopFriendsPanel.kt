@@ -1,12 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.player
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -29,17 +27,10 @@ import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Album
-import androidx.compose.material.icons.rounded.Group
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -52,10 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.PointerIcon
-import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +58,9 @@ import app.revera.desktop.contracts.DesktopTrackSource
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.reveraLiquidGlass
+import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -118,7 +109,7 @@ fun DesktopFriendsPanel(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(palette.surface),
+            .background(if (palette.isImmersive) Color.Transparent else palette.surface),
     ) {
         DesktopDrawerHeader(
             title = "Friend Activity",
@@ -232,147 +223,149 @@ private fun FriendActivityCard(
     val ctxInteraction = remember { MutableInteractionSource() }
     val ctxHovered by ctxInteraction.collectIsHoveredAsState()
 
-    Surface(
-        color = palette.surfaceRaised.copy(alpha = 0.72f),
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, palette.border.copy(alpha = 0.85f)),
-        modifier = Modifier.fillMaxWidth(),
+    val cardShape = RoundedCornerShape(12.dp)
+    val cardMod = if (palette.isImmersive) {
+        Modifier.fillMaxWidth().reveraLiquidGlass(shape = cardShape, liteGpuMode = palette.liteGpuMode)
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(palette.surfaceRaised.copy(alpha = 0.72f))
+            .border(1.dp, palette.border.copy(alpha = 0.85f), cardShape)
+    }
+
+    Column(
+        modifier = cardMod.padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(palette.surfaceHover)
+                    .border(1.dp, palette.border, CircleShape),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(palette.surfaceHover)
-                        .border(1.dp, palette.border, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (avatar != null) {
-                        Image(
-                            bitmap = avatar,
-                            contentDescription = activity.userName,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        Text(
-                            text = initial,
-                            color = palette.textPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
+                if (avatar != null) {
+                    Image(
+                        bitmap = avatar,
+                        contentDescription = activity.userName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
                     Text(
-                        text = activity.userName,
+                        text = initial,
                         color = palette.textPrimary,
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.Bold,
                     )
-                    if (relativeTime.isNotEmpty()) {
-                        Text(
-                            text = relativeTime,
-                            color = palette.textMuted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                        )
-                    }
                 }
             }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = activity.userName,
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (relativeTime.isNotEmpty()) {
+                    Text(
+                        text = relativeTime,
+                        color = palette.textMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
 
-            // Clickable track row to play what the friend is listening to.
+        // Clickable track row to play what the friend is listening to.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .reveraPressable(pressedScale = 0.98f, liteGpuMode = palette.liteGpuMode, onClick = onPlayTrack)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (trackHovered) palette.surfaceHover else Color.Transparent)
+                .hoverable(trackInteraction)
+                .padding(horizontal = 6.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            DesktopTrackArtwork(
+                coverUrl = activity.albumImageUrl,
+                localPath = null,
+                services = services,
+                size = 36.dp,
+                cornerRadius = 6.dp,
+                contentDescription = "Play ${activity.trackTitle}",
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = activity.trackTitle,
+                    color = if (trackHovered) palette.accent else palette.textPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = activity.artistName,
+                    color = palette.textSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = DesktopReveraIcons.Play,
+                contentDescription = "Play track",
+                tint = if (trackHovered) palette.accent else palette.textMuted,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+
+        val contextName = activity.contextName?.takeIf { it.isNotBlank() }
+        val contextUri = activity.contextUri?.takeIf { it.isNotBlank() }
+        if (contextName != null && contextUri != null) {
+            val contextIcon = when (MediaKind.of(contextUri)) {
+                MediaKind.ALBUM -> DesktopReveraIcons.Albums
+                MediaKind.ARTIST -> DesktopReveraIcons.Artists
+                else -> DesktopReveraIcons.Playlists
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (trackHovered) palette.surfaceHover else Color.Transparent)
-                    .hoverable(trackInteraction)
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .clickable(trackInteraction, indication = null, role = Role.Button, onClick = onPlayTrack)
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                    .reveraPressable(pressedScale = 0.98f, liteGpuMode = palette.liteGpuMode) {
+                        onOpenContext(contextUri, contextName)
+                    }
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (ctxHovered) palette.surfaceHover.copy(alpha = 0.7f) else Color.Transparent)
+                    .hoverable(ctxInteraction)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                DesktopTrackArtwork(
-                    coverUrl = activity.albumImageUrl,
-                    localPath = null,
-                    services = services,
-                    size = 36.dp,
-                    cornerRadius = 6.dp,
-                    contentDescription = "Play ${activity.trackTitle}",
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = activity.trackTitle,
-                        color = if (trackHovered) palette.accent else palette.textPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = activity.artistName,
-                        color = palette.textSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
                 Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "Play track",
-                    tint = if (trackHovered) palette.accent else palette.textMuted,
-                    modifier = Modifier.size(18.dp),
+                    imageVector = contextIcon,
+                    contentDescription = null,
+                    tint = if (ctxHovered) palette.textPrimary else palette.textMuted,
+                    modifier = Modifier.size(14.dp),
                 )
-            }
-
-            val contextName = activity.contextName?.takeIf { it.isNotBlank() }
-            val contextUri = activity.contextUri?.takeIf { it.isNotBlank() }
-            if (contextName != null && contextUri != null) {
-                val contextIcon = when (MediaKind.of(contextUri)) {
-                    MediaKind.ALBUM -> Icons.Rounded.Album
-                    MediaKind.ARTIST -> Icons.Rounded.Person
-                    else -> Icons.AutoMirrored.Rounded.QueueMusic
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (ctxHovered) palette.surfaceHover.copy(alpha = 0.7f) else Color.Transparent)
-                        .hoverable(ctxInteraction)
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .clickable(ctxInteraction, indication = null, role = Role.Button) {
-                            onOpenContext(contextUri, contextName)
-                        }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = contextIcon,
-                        contentDescription = null,
-                        tint = if (ctxHovered) palette.textPrimary else palette.textMuted,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = contextName,
-                        color = if (ctxHovered) palette.textPrimary else palette.textMuted,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    text = contextName,
+                    color = if (ctxHovered) palette.textPrimary else palette.textMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -392,7 +385,7 @@ private fun FriendsEmptyState(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
-            imageVector = Icons.Rounded.Group,
+            imageVector = DesktopReveraIcons.Friends,
             contentDescription = null,
             tint = palette.textMuted,
             modifier = Modifier.size(36.dp),
@@ -417,11 +410,19 @@ private fun FriendsEmptyState(
             lineHeight = 18.sp,
         )
         if (isSpotifyAccount) {
-            Spacer(Modifier.height(10.dp))
-            TextButton(
-                onClick = onRefresh,
-                enabled = !refreshing,
-                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .reveraPressable(
+                        pressedScale = 0.95f,
+                        enabled = !refreshing,
+                        liteGpuMode = palette.liteGpuMode,
+                        onClick = onRefresh,
+                    )
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.accent.copy(alpha = 0.14f))
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,

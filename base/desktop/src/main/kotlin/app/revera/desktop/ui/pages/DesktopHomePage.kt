@@ -4,12 +4,12 @@ package app.revera.desktop.ui.pages
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -42,8 +42,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -84,6 +82,10 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.formatDurationMs
+import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.ReveraNowPlayingBars
+import app.revera.desktop.ui.look.reveraLiquidGlass
+import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -129,13 +131,11 @@ fun DesktopHomePage(
 
     val currentTrack = playback.currentTrack
     val currentArtwork = rememberDesktopArtwork(currentTrack?.coverUrl, currentTrack?.localPath, services)
-    val playingTint = remember(currentTrack?.uri, currentArtwork) {
-        DesktopArtworkLoader.extractAccentColor(currentTrack?.uri, currentArtwork)
-    }
+    val playingTint = remember(currentTrack?.uri, currentArtwork) { DesktopArtworkLoader.extractAccentColor(currentTrack?.uri, currentArtwork) }
     var hoveredShortcutTint by remember { mutableStateOf<Color?>(null) }
     val animatedAmbient by animateColorAsState(
         targetValue = DesktopArtworkLoader.headerTint(hoveredShortcutTint ?: playingTint ?: palette.accent, darkenAmount = 0.28f),
-        animationSpec = tween(durationMillis = 420),
+        animationSpec = if (palette.liteGpuMode) snap() else tween(durationMillis = 800),
         label = "homeAmbientTint",
     )
 
@@ -229,11 +229,7 @@ fun DesktopHomePage(
                             modifier = Modifier.weight(1f),
                         )
                         if (isLoading || localLibrary.scanning) {
-                            CircularProgressIndicator(
-                                color = palette.accent,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.padding(end = 8.dp).size(18.dp),
-                            )
+                            CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.padding(end = 8.dp).size(18.dp))
                         }
                         DesktopIconButton(Icons.Rounded.Refresh, "Refresh home feed", refreshAction, enabled = !isLoading, size = 36.dp, iconSize = 20.dp)
                     }
@@ -281,10 +277,10 @@ fun DesktopHomePage(
 
             if (isOfflineMode) {
                 item(key = "home-offline-strip") {
+                    val stripShape = RoundedCornerShape(14.dp)
+                    val stripSurface = if (palette.isImmersive) Modifier.reveraLiquidGlass(stripShape, liteGpuMode = palette.liteGpuMode) else Modifier.clip(stripShape).background(palette.surface)
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                            .background(if (palette.isImmersive) palette.glassFill.copy(alpha = 0.55f) else palette.surface)
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        modifier = Modifier.fillMaxWidth().then(stripSurface).padding(horizontal = 18.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -369,28 +365,16 @@ private fun HomeFilterChipsRow(
         else chips.firstOrNull { chip -> chip.id == activeFacet || chip.subChips.any { it.id == activeFacet } }
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(scrollState),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(scrollState), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (isYtm || activeParent == null || activeParent.subChips.isEmpty()) {
             DesktopFilterPill("All", selected = activeFacet.isBlank(), onClick = { onSelectFacet("") })
             chips.forEach { chip ->
-                DesktopFilterPill(
-                    label = chip.label,
-                    selected = activeFacet == chip.id,
-                    onClick = { onSelectFacet(if (activeFacet == chip.id) "" else chip.id) },
-                )
+                DesktopFilterPill(chip.label, selected = activeFacet == chip.id, onClick = { onSelectFacet(if (activeFacet == chip.id) "" else chip.id) })
             }
         } else {
+            val resetMod = if (palette.isImmersive) Modifier.reveraLiquidGlass(CircleShape, liteGpuMode = palette.liteGpuMode) else Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.10f))
             Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.10f))
-                    .clickable { onSelectFacet("") }
-                    .pointerHoverIcon(PointerIcon.Hand),
+                modifier = Modifier.size(34.dp).reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode) { onSelectFacet("") }.then(resetMod).pointerHoverIcon(PointerIcon.Hand),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Rounded.Close, "Reset filter", tint = palette.textPrimary, modifier = Modifier.size(16.dp))
@@ -480,15 +464,15 @@ private fun OfflineQuickTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .reveraPressable(pressedScale = 0.99f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
             .clip(RoundedCornerShape(8.dp))
             .background(when { hovered -> palette.surfaceHover; isCurrent -> palette.accent.copy(alpha = 0.12f); else -> Color.Transparent })
             .hoverable(interaction)
-            .clickable(onClick = onPlay)
             .pointerHoverIcon(PointerIcon.Hand)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DesktopArtworkBox(item.coverUrl, item.outputPath, services, item.title, Modifier.size(42.dp), RoundedCornerShape(6.dp))
+        DesktopArtworkBox(item.coverUrl, item.outputPath, services, item.title, Modifier.size(42.dp), RoundedCornerShape(6.dp), MediaKind.TRACK)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(item.title, color = if (isCurrent) palette.accent else palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -504,7 +488,11 @@ private fun OfflineQuickTrackRow(
             Text(formatDurationMs(item.durationMs), color = palette.textSecondary, fontSize = 12.sp)
         }
         Spacer(Modifier.width(10.dp))
-        Icon(if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow, if (isPlaying) "Playing" else "Play", tint = if (isCurrent) palette.accent else palette.textSecondary, modifier = Modifier.size(18.dp))
+        if (isCurrent) {
+            ReveraNowPlayingBars(playing = isPlaying, color = palette.accent, modifier = Modifier.size(16.dp))
+        } else {
+            Icon(DesktopReveraIcons.Play, "Play", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+        }
         Spacer(Modifier.width(4.dp))
         DesktopIconButton(Icons.Rounded.FolderOpen, "Reveal offline file", onReveal, size = 28.dp, iconSize = 16.dp)
     }

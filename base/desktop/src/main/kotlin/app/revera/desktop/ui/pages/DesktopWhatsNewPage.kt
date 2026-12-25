@@ -7,7 +7,6 @@ import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -33,8 +32,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.NewReleases
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -68,6 +65,11 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.formatDurationMs
+import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.ReveraGlyphSwap
+import app.revera.desktop.ui.look.reveraHoverLift
+import app.revera.desktop.ui.look.reveraLiquidGlass
+import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -295,15 +297,17 @@ private fun WhatsNewRow(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val rowShape = RoundedCornerShape(10.dp)
     val bg by animateColorAsState(
-        targetValue = when {
-            hovered -> palette.surfaceHover
-            palette.isImmersive -> palette.glassFill.copy(alpha = 0.45f)
-            else -> palette.surface
-        },
+        targetValue = if (hovered) palette.surfaceHover else palette.surface,
         animationSpec = tween(150),
         label = "wnRowBg",
     )
+    val surfaceMod = if (palette.isImmersive) {
+        Modifier.reveraLiquidGlass(shape = rowShape, hovered = hovered, liteGpuMode = palette.liteGpuMode)
+    } else {
+        Modifier.clip(rowShape).background(bg)
+    }
     val dateLabel = remember(item.releaseLabel, item.releaseDateMs) {
         item.releaseLabel.ifBlank { formatWhatsNewDate(item.releaseDateMs) }
     }
@@ -319,16 +323,16 @@ private fun WhatsNewRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(bg)
+                .reveraHoverLift(hovered = hovered, hoverScale = 1.012f, liteGpuMode = palette.liteGpuMode)
+                .reveraPressable(pressedScale = 0.985f, liteGpuMode = palette.liteGpuMode, onClick = onOpen)
+                .then(surfaceMod)
                 .hoverable(interaction)
-                .clickable(onClick = onOpen)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(modifier = Modifier.size(64.dp)) {
-                DesktopArtworkBox(item.imageUrl, null, services, item.title, Modifier.fillMaxSize(), RoundedCornerShape(8.dp))
+                DesktopArtworkBox(item.imageUrl, null, services, item.title, Modifier.fillMaxSize(), RoundedCornerShape(8.dp), item.kind)
                 if (showUnseenDot || item.unseen) {
                     Box(
                         modifier = Modifier
@@ -372,18 +376,22 @@ private fun WhatsNewRow(
             }
             Spacer(Modifier.width(12.dp))
             Surface(
-                onClick = onPlay,
                 shape = CircleShape,
                 color = if (hovered || isPlaying) palette.accent else Color.White.copy(alpha = 0.12f),
-                contentColor = if (hovered || isPlaying) Color.Black else palette.textPrimary,
-                modifier = Modifier.size(40.dp).pointerHoverIcon(PointerIcon.Hand),
+                contentColor = if (hovered || isPlaying) palette.onAccent else palette.textPrimary,
+                modifier = Modifier
+                    .size(40.dp)
+                    .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
+                    .pointerHoverIcon(PointerIcon.Hand),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause ${item.title}" else "Play ${item.title}",
-                        modifier = Modifier.size(22.dp),
-                    )
+                    ReveraGlyphSwap(targetState = isPlaying, liteGpuMode = palette.liteGpuMode) { playing ->
+                        Icon(
+                            imageVector = if (playing) DesktopReveraIcons.Pause else DesktopReveraIcons.Play,
+                            contentDescription = if (playing) "Pause ${item.title}" else "Play ${item.title}",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         }

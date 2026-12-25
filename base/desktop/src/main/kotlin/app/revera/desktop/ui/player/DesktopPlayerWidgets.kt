@@ -11,7 +11,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -30,7 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -49,7 +47,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,7 +56,11 @@ import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.ui.DesktopUiPalette
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.DesktopThinSlider
+import app.revera.desktop.ui.look.ReveraGlyphSwap
+import app.revera.desktop.ui.look.reveraLiquidGlass
+import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
@@ -70,8 +71,7 @@ private val LiveBadgeRed = Color(0xFFFF4557)
 internal fun copyPlayerTextToClipboard(text: String): Boolean {
     if (text.isEmpty()) return false
     return try {
-        val clipboard = Toolkit.getDefaultToolkit().systemClipboard
-        clipboard.setContents(StringSelection(text), null)
+        Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
         true
     } catch (_: Exception) {
         false
@@ -106,33 +106,17 @@ internal fun DesktopTrackArtwork(
     val strokeColor = borderColor ?: if (palette.isImmersive) palette.glassEdge else palette.border.copy(alpha = 0.6f)
     val baseModifier = modifier
         .size(size)
+        .let { m -> if (onClick != null) m.reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = onClick).pointerHoverIcon(PointerIcon.Hand) else m }
         .let { m -> if (shadowElevation > 0.dp) m.shadow(shadowElevation, shape, clip = false) else m }
         .clip(shape)
         .background(palette.surfaceRaised)
         .border(1.dp, strokeColor, shape)
-        .let { m ->
-            if (onClick != null) {
-                m.pointerHoverIcon(PointerIcon.Hand).clickable(role = Role.Button, onClick = onClick)
-            } else {
-                m
-            }
-        }
 
     Box(modifier = baseModifier, contentAlignment = Alignment.Center) {
         if (bitmap != null) {
-            Image(
-                bitmap = bitmap,
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+            Image(bitmap = bitmap, contentDescription = contentDescription, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         } else {
-            Icon(
-                imageVector = Icons.Rounded.MusicNote,
-                contentDescription = contentDescription,
-                tint = palette.textMuted,
-                modifier = Modifier.size((size * 0.42f).coerceIn(18.dp, 64.dp)),
-            )
+            Icon(DesktopReveraIcons.ReveraLogo, contentDescription, tint = palette.textMuted, modifier = Modifier.size((size * 0.42f).coerceIn(18.dp, 64.dp)))
         }
     }
 }
@@ -152,7 +136,53 @@ internal fun DesktopIconButton(
     activeTint: Color? = null,
     glassSurface: Boolean = false,
 ) {
+    DesktopIconButtonFrame(onClick, modifier, active, showActiveDot, enabled, size, tint, activeTint, glassSurface) { resolvedTint ->
+        Icon(icon, contentDescription, tint = resolvedTint, modifier = Modifier.size(iconSize))
+    }
+}
+
+@Composable
+internal fun <T> DesktopSwapIconButton(
+    targetState: T,
+    iconFor: (T) -> ImageVector,
+    contentDescriptionFor: (T) -> String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    showActiveDot: Boolean = false,
+    enabled: Boolean = true,
+    size: Dp = 34.dp,
+    iconSize: Dp = 20.dp,
+    tint: Color? = null,
+    activeTint: Color? = null,
+    glassSurface: Boolean = false,
+    liteGpuMode: Boolean? = null,
+) {
     val palette = LocalReveraPalette.current
+    val effectiveLite = liteGpuMode ?: palette.liteGpuMode
+    DesktopIconButtonFrame(onClick, modifier, active, showActiveDot, enabled, size, tint, activeTint, glassSurface, effectiveLite) { resolvedTint ->
+        ReveraGlyphSwap(targetState = targetState, liteGpuMode = effectiveLite) { current ->
+            Icon(iconFor(current), contentDescriptionFor(current), tint = resolvedTint, modifier = Modifier.size(iconSize))
+        }
+    }
+}
+
+@Composable
+private fun DesktopIconButtonFrame(
+    onClick: () -> Unit,
+    modifier: Modifier,
+    active: Boolean,
+    showActiveDot: Boolean,
+    enabled: Boolean,
+    size: Dp,
+    tint: Color?,
+    activeTint: Color?,
+    glassSurface: Boolean,
+    liteGpuOverride: Boolean? = null,
+    glyph: @Composable (Color) -> Unit,
+) {
+    val palette = LocalReveraPalette.current
+    val effectiveLite = liteGpuOverride ?: palette.liteGpuMode
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     val resolvedActiveTint = activeTint ?: palette.accent
@@ -162,58 +192,36 @@ internal fun DesktopIconButton(
         hovered -> palette.textPrimary
         else -> tint ?: palette.textSecondary
     }
-    val bgColor = when {
-        !enabled -> if (glassSurface) Color.White.copy(alpha = 0.05f) else Color.Transparent
-        active && !showActiveDot -> if (glassSurface) {
-            resolvedActiveTint.copy(alpha = 0.22f)
-        } else {
-            resolvedActiveTint.copy(alpha = 0.14f)
-        }
-        hovered -> if (glassSurface) Color.White.copy(alpha = 0.16f) else palette.surfaceHover
-        glassSurface -> Color.White.copy(alpha = 0.09f)
-        else -> Color.Transparent
-    }
     val shape = if (glassSurface) CircleShape else RoundedCornerShape(8.dp)
+    val surfaceModifier = if (glassSurface) {
+        val glassTint = when {
+            !enabled -> Color.White.copy(alpha = 0.05f)
+            active -> resolvedActiveTint.copy(alpha = 0.24f)
+            else -> null
+        }
+        Modifier.reveraLiquidGlass(shape = shape, tint = glassTint, hovered = hovered && enabled, liteGpuMode = effectiveLite)
+    } else {
+        val bgColor = when {
+            !enabled -> Color.Transparent
+            active && !showActiveDot -> resolvedActiveTint.copy(alpha = 0.14f)
+            hovered -> palette.surfaceHover
+            else -> Color.Transparent
+        }
+        Modifier.clip(shape).background(bgColor)
+    }
 
     Box(
         modifier = modifier
             .size(size)
-            .clip(shape)
-            .background(bgColor)
-            .let { m ->
-                if (glassSurface) {
-                    val edge = if (active) resolvedActiveTint.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f)
-                    m.border(1.dp, edge, shape)
-                } else {
-                    m
-                }
-            }
+            .reveraPressable(pressedScale = 0.92f, enabled = enabled, liteGpuMode = effectiveLite, onClick = onClick)
+            .then(surfaceModifier)
             .hoverable(interactionSource = interactionSource, enabled = enabled)
-            .let { if (enabled) it.pointerHoverIcon(PointerIcon.Hand) else it }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onClick = onClick,
-            ),
+            .let { if (enabled) it.pointerHoverIcon(PointerIcon.Hand) else it },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = resolvedTint,
-            modifier = Modifier.size(iconSize),
-        )
+        glyph(resolvedTint)
         if (showActiveDot && active && enabled) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 2.dp)
-                    .size(4.dp)
-                    .clip(CircleShape)
-                    .background(resolvedActiveTint),
-            )
+            Box(modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp).size(4.dp).clip(CircleShape).background(resolvedActiveTint))
         }
     }
 }
@@ -230,81 +238,70 @@ internal fun DesktopQualityBadge(
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     val shape = RoundedCornerShape(6.dp)
-
+    val isLossless = !isLive && isLosslessQualityLabel(label)
     val liveDotAlpha = if (isLive && !palette.liteGpuMode) {
         val pulse = rememberInfiniteTransition(label = "liveDotPulse")
-        val animated by pulse.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 850),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "liveDotAlpha",
-        )
+        val animated by pulse.animateFloat(0.35f, 1f, infiniteRepeatable(tween(850), RepeatMode.Reverse), label = "liveDotAlpha")
         animated
     } else {
         1f
     }
-
-    val bg = when {
-        isLive -> LiveBadgeRed.copy(alpha = if (hovered) 0.24f else 0.16f)
-        active -> palette.accent.copy(alpha = 0.16f)
-        hovered -> if (palette.isImmersive) Color.White.copy(alpha = 0.14f) else palette.surfaceHover
-        palette.isImmersive -> Color.White.copy(alpha = 0.08f)
-        else -> palette.surfaceRaised
-    }
-    val borderColor = when {
-        isLive -> LiveBadgeRed.copy(alpha = 0.65f)
-        active -> palette.accent.copy(alpha = 0.7f)
-        palette.isImmersive -> palette.glassEdge
-        else -> palette.border
-    }
     val textColor = when {
         isLive -> LiveBadgeRed
         active -> palette.accent
+        isLossless -> palette.textPrimary
         else -> palette.textSecondary
     }
+    val surfaceMod = if (palette.isImmersive && !isLive) {
+        Modifier.reveraLiquidGlass(shape, tint = if (active) palette.accent.copy(alpha = 0.22f) else null, hovered = hovered, liteGpuMode = palette.liteGpuMode)
+    } else {
+        val bg = when {
+            isLive -> LiveBadgeRed.copy(alpha = if (hovered) 0.24f else 0.16f)
+            active -> palette.accent.copy(alpha = 0.16f)
+            hovered -> palette.surfaceHover
+            else -> palette.surfaceRaised
+        }
+        val borderColor = when {
+            isLive -> LiveBadgeRed.copy(alpha = 0.65f)
+            active -> palette.accent.copy(alpha = 0.7f)
+            else -> palette.border
+        }
+        Modifier.clip(shape).background(bg).border(1.dp, borderColor, shape)
+    }
 
-    Surface(
+    Row(
         modifier = modifier
-            .clip(shape)
+            .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+            .then(surfaceMod)
             .hoverable(interactionSource)
             .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            ),
-        color = bg,
-        shape = shape,
-        border = BorderStroke(1.dp, borderColor),
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            if (isLive) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(LiveBadgeRed.copy(alpha = liveDotAlpha)),
-                )
-            }
-            Text(
-                text = if (isLive) "LIVE" else label,
-                color = textColor,
-                fontSize = 11.sp,
-                fontWeight = if (isLive) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        if (isLive) {
+            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(LiveBadgeRed.copy(alpha = liveDotAlpha)))
+        } else if (isLossless) {
+            Icon(DesktopReveraIcons.Lossless, null, tint = if (active) palette.accent else palette.textPrimary, modifier = Modifier.size(width = 17.dp, height = 9.dp))
         }
+        Text(
+            text = if (isLive) "LIVE" else label,
+            color = textColor,
+            fontSize = 11.sp,
+            fontWeight = if (isLive || isLossless) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
+
+private fun isLosslessQualityLabel(label: String): Boolean =
+    label.contains("FLAC", ignoreCase = true) ||
+        label.contains("Lossless", ignoreCase = true) ||
+        label.contains("Hi-Res", ignoreCase = true) ||
+        label.contains("ALAC", ignoreCase = true) ||
+        label.contains("WAV", ignoreCase = true) ||
+        label.contains("24-bit", ignoreCase = true)
 
 @Composable
 internal fun DesktopCompactStatusPill(
@@ -323,43 +320,19 @@ internal fun DesktopCompactStatusPill(
         active -> palette.accent.copy(alpha = 0.16f)
         else -> palette.surfaceRaised
     }
-
     Surface(
         color = bg,
         shape = shape,
         border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
         modifier = modifier
+            .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
             .clip(shape)
             .hoverable(interactionSource)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            ),
+            .pointerHoverIcon(PointerIcon.Hand),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = palette.accent,
-                modifier = Modifier.size(13.dp),
-            )
-            Text(
-                text = label,
-                color = palette.accent,
-                style = TextStyle(
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
-            )
+        Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Icon(icon, contentDescription = null, tint = palette.accent, modifier = Modifier.size(13.dp))
+            Text(label, color = palette.accent, style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"), maxLines = 1)
         }
     }
 }
@@ -375,46 +348,22 @@ internal fun DesktopDrawerHeader(
     val palette = LocalReveraPalette.current
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    color = palette.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text(title, color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        color = palette.textMuted,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Text(subtitle, color = palette.textMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             actions()
             if (showCloseButton) {
-                DesktopIconButton(
-                    icon = Icons.Rounded.Close,
-                    contentDescription = "Close panel",
-                    onClick = onClose,
-                    size = 30.dp,
-                    iconSize = 18.dp,
-                )
+                DesktopIconButton(Icons.Rounded.Close, "Close panel", onClose, size = 30.dp, iconSize = 18.dp)
             }
         }
-        HorizontalDivider(
-            color = if (palette.isImmersive) palette.glassEdge else palette.border,
-            thickness = 1.dp,
-        )
+        HorizontalDivider(color = if (palette.isImmersive) palette.glassEdge else palette.border, thickness = 1.dp)
     }
 }
 
@@ -429,26 +378,15 @@ internal fun DesktopSectionToggleRow(
 ) {
     val palette = LocalReveraPalette.current
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
+        modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(
-                text = title,
-                color = if (enabled) palette.textPrimary else palette.textMuted,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-            )
+            Text(title, color = if (enabled) palette.textPrimary else palette.textMuted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             if (!subtitle.isNullOrBlank()) {
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    color = palette.textMuted,
-                    fontSize = 11.sp,
-                )
+                Text(subtitle, color = palette.textMuted, fontSize = 11.sp)
             }
         }
         Switch(
@@ -483,26 +421,9 @@ internal fun DesktopLabeledSlider(
     val fraction = ((clamped - valueRange.start) / span).coerceIn(0f, 1f)
 
     Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = label,
-                color = if (enabled) palette.textSecondary else palette.textMuted,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-            )
-            Text(
-                text = valueText,
-                color = if (enabled) palette.textPrimary else palette.textMuted,
-                style = TextStyle(
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFeatureSettings = "tnum",
-                ),
-            )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = if (enabled) palette.textSecondary else palette.textMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text(valueText, color = if (enabled) palette.textPrimary else palette.textMuted, style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"))
         }
         Spacer(Modifier.height(2.dp))
         DesktopThinSlider(
@@ -515,9 +436,7 @@ internal fun DesktopLabeledSlider(
                 } else {
                     clampedFraction
                 }
-                val mapped = (valueRange.start + snappedFraction * span)
-                    .coerceIn(valueRange.start, valueRange.endInclusive)
-                onValueChange(mapped)
+                onValueChange((valueRange.start + snappedFraction * span).coerceIn(valueRange.start, valueRange.endInclusive))
             },
             enabled = enabled,
             idleHeight = 4.dp,

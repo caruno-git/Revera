@@ -19,15 +19,19 @@ import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import app.revera.desktop.audio.NativeDesktopDecoder
+import app.revera.desktop.contracts.DesktopThemeMode
 import app.revera.desktop.contracts.DesktopWindowBounds
 import app.revera.desktop.os.MIN_DESKTOP_WINDOW_HEIGHT
 import app.revera.desktop.os.MIN_DESKTOP_WINDOW_WIDTH
+import app.revera.desktop.os.NativeDesktopWindow
 import app.revera.desktop.os.sanitizeWindowBounds
 import app.revera.desktop.runtime.DesktopAppRuntime
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.shell.handleDesktopKeyEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -37,12 +41,14 @@ import java.awt.Dimension
 import java.awt.GraphicsEnvironment
 import java.awt.RenderingHints
 import java.awt.Toolkit
+import java.awt.geom.Path2D
 import java.awt.image.BufferedImage
 import javax.swing.SwingUtilities
 import javax.swing.text.JTextComponent
 
 @OptIn(FlowPreview::class)
 fun main() {
+    System.setProperty("apple.awt.application.appearance", "NSAppearanceNameDarkAqua")
     val runtime = DesktopAppRuntime.create()
     val services = runtime.services
     val initialSettings = services.settings.current()
@@ -161,6 +167,33 @@ fun main() {
         ) {
             LaunchedEffect(window) {
                 window.minimumSize = Dimension(MIN_DESKTOP_WINDOW_WIDTH, MIN_DESKTOP_WINDOW_HEIGHT)
+                window.background = AwtColor(0, 0, 0)
+            }
+
+            LaunchedEffect(window, windowVisible, settings.themeMode, settings.accentArgb) {
+                if (!windowVisible) return@LaunchedEffect
+                window.background = AwtColor(0, 0, 0)
+                val (captionRgb, borderRgb) = titleBarColorsFor(settings.themeMode, settings.accentArgb)
+                var applied = false
+                val retryDelaysMs = longArrayOf(0L, 80L, 180L, 350L, 700L)
+                for (waitMs in retryDelaysMs) {
+                    if (waitMs > 0L) delay(waitMs)
+                    if (!window.isDisplayable) continue
+                    val ok = NativeDesktopWindow.applyDarkTitleBar(
+                        captionRgb = captionRgb,
+                        borderRgb = borderRgb,
+                        textRgb = 0xFFFFFF,
+                        darkMode = true,
+                    )
+                    if (ok && window.isShowing) {
+                        applied = true
+                        break
+                    }
+                }
+                services.logger.info(
+                    "WindowChrome",
+                    "Dark titlebar applied=$applied nativeLoaded=${NativeDesktopDecoder.isAvailable} mode=${settings.themeMode}",
+                )
             }
 
             ReveraDesktopRoot(
@@ -194,25 +227,54 @@ private fun readPrimaryScreenSize(): Pair<Int, Int> {
     }.getOrDefault(1920 to 1080)
 }
 
+private fun titleBarColorsFor(
+    themeMode: DesktopThemeMode,
+    accentArgb: Long,
+): Pair<Int, Int> {
+    return when (themeMode) {
+        DesktopThemeMode.DARK -> 0x000000 to 0x1F1F26
+        DesktopThemeMode.AMOLED -> 0x000000 to 0x18181E
+        DesktopThemeMode.IMMERSIVE -> {
+            val accentR = ((accentArgb ushr 16) and 0xFFL).toInt()
+            val accentG = ((accentArgb ushr 8) and 0xFFL).toInt()
+            val accentB = (accentArgb and 0xFFL).toInt()
+            val borderR = (0x1D * 88 + accentR * 12) / 100
+            val borderG = (0x1B * 88 + accentG * 12) / 100
+            val borderB = (0x24 * 88 + accentB * 12) / 100
+            val borderRgb = (borderR shl 16) or (borderG shl 8) or borderB
+            0x09070B to borderRgb
+        }
+    }
+}
+
 private fun rememberProgrammaticAppIcon(): BufferedImage {
-    val size = 64
+    val size = 128
     val image = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
     val g = image.createGraphics()
     try {
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-        g.color = AwtColor(18, 18, 22)
-        g.fillRoundRect(2, 2, size - 4, size - 4, 16, 16)
-        g.color = AwtColor(29, 185, 84)
-        g.stroke = BasicStroke(4.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
-        val bars = listOf(
-            Triple(18, 26, 38),
-            Triple(27, 17, 47),
-            Triple(36, 22, 42),
-            Triple(45, 29, 35),
-        )
-        for ((x, y1, y2) in bars) {
-            g.drawLine(x, y1, x, y2)
+        g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+        g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE)
+
+        g.color = AwtColor(0x10, 0x10, 0x14)
+        g.fillRoundRect(4, 4, size - 8, size - 8, 30, 30)
+        g.color = AwtColor(0x23, 0x24, 0x2C)
+        g.stroke = BasicStroke(2.0f)
+        g.drawRoundRect(5, 5, size - 10, size - 10, 28, 28)
+
+        val glyph = Path2D.Float().apply {
+            moveTo(49f, 100f)
+            lineTo(49f, 51f)
+            curveTo(49f, 34f, 62f, 28f, 74f, 29f)
+            curveTo(88f, 30f, 96f, 40f, 95f, 53f)
+            curveTo(94f, 67f, 80f, 77f, 58f, 79f)
+            curveTo(41f, 80f, 28f, 75f, 28f, 67f)
+            curveTo(28f, 59f, 39f, 54f, 53f, 55f)
+            curveTo(72f, 57f, 91f, 70f, 99f, 100f)
         }
+        g.color = AwtColor(0x1E, 0xD7, 0x60)
+        g.stroke = BasicStroke(9.2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+        g.draw(glyph)
     } finally {
         g.dispose()
     }

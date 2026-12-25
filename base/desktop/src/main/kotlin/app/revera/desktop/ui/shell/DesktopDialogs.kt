@@ -1,10 +1,17 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.shell
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -29,7 +36,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -60,7 +66,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -76,53 +81,72 @@ import app.revera.desktop.contracts.DesktopTrackCredits
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.reveraLiquidGlass
+import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val DialogCardShape = RoundedCornerShape(14.dp)
+private val DialogCardShape = RoundedCornerShape(16.dp)
 private val DialogInputShape = RoundedCornerShape(10.dp)
 private val DialogRowShape = RoundedCornerShape(8.dp)
 private val DialogThumbShape = RoundedCornerShape(6.dp)
 
+private sealed interface ActiveGlobalDialog {
+    data class CreatePlaylist(val pendingTrack: DesktopAudioTrack?) : ActiveGlobalDialog
+
+    data class AddToPlaylist(val track: DesktopAudioTrack) : ActiveGlobalDialog
+
+    data class TrackCredits(val uri: String, val title: String) : ActiveGlobalDialog
+}
+
 @Composable
 fun DesktopGlobalDialogs(services: DesktopAppServices, navigator: DesktopNavigator) {
+    val palette = LocalReveraPalette.current
     val createOpen by navigator.createPlaylistDialogOpen.collectAsState()
     val addTrack by navigator.addToPlaylistTrack.collectAsState()
     val creditsTarget by navigator.trackCreditsTarget.collectAsState()
     var pendingTrack by remember { mutableStateOf<DesktopAudioTrack?>(null) }
 
-    val currentAddTrack = addTrack
+    val currentAdd = addTrack
     val currentCredits = creditsTarget
-    when {
-        createOpen -> CreatePlaylistModal(
-            services = services,
-            navigator = navigator,
-            pendingTrack = pendingTrack,
-            onDismiss = {
-                pendingTrack = null
-                navigator.closeCreatePlaylistDialog()
-            },
-        )
+    val activeDialog: ActiveGlobalDialog? = when {
+        createOpen -> ActiveGlobalDialog.CreatePlaylist(pendingTrack)
+        currentAdd != null -> ActiveGlobalDialog.AddToPlaylist(currentAdd)
+        currentCredits != null -> ActiveGlobalDialog.TrackCredits(currentCredits.first, currentCredits.second)
+        else -> null
+    }
+    var lastDialog by remember { mutableStateOf<ActiveGlobalDialog?>(null) }
+    if (activeDialog != null) {
+        lastDialog = activeDialog
+    }
 
-        currentAddTrack != null -> AddToPlaylistModal(
-            track = currentAddTrack,
-            services = services,
-            navigator = navigator,
-            onCreateNew = {
-                pendingTrack = currentAddTrack
-                navigator.closeAddToPlaylist()
-                navigator.openCreatePlaylistDialog()
-            },
-            onDismiss = { navigator.closeAddToPlaylist() },
-        )
+    val scrimEnter = if (palette.liteGpuMode) fadeIn(tween(0)) else fadeIn(tween(180))
+    val scrimExit = if (palette.liteGpuMode) fadeOut(tween(0)) else fadeOut(tween(140))
+    val cardEnter = if (palette.liteGpuMode) fadeIn(tween(0)) else scaleIn(animationSpec = tween(210), initialScale = 0.93f) + fadeIn(tween(180))
+    val cardExit = if (palette.liteGpuMode) fadeOut(tween(0)) else scaleOut(animationSpec = tween(140), targetScale = 0.95f) + fadeOut(tween(120))
 
-        currentCredits != null -> TrackCreditsModal(
-            trackUri = currentCredits.first,
-            trackTitle = currentCredits.second,
-            services = services,
-            onDismiss = { navigator.closeTrackCredits() },
-        )
+    AnimatedVisibility(visible = activeDialog != null, enter = scrimEnter, exit = scrimExit, modifier = Modifier.fillMaxSize()) {
+        val current = lastDialog ?: return@AnimatedVisibility
+        val cardModifier = Modifier.animateEnterExit(enter = cardEnter, exit = cardExit)
+        when (current) {
+            is ActiveGlobalDialog.CreatePlaylist -> CreatePlaylistModal(
+                services, navigator, current.pendingTrack, cardModifier,
+                onDismiss = { pendingTrack = null; navigator.closeCreatePlaylistDialog() },
+            )
+
+            is ActiveGlobalDialog.AddToPlaylist -> AddToPlaylistModal(
+                current.track, services, navigator, cardModifier,
+                onCreateNew = { pendingTrack = current.track; navigator.closeAddToPlaylist(); navigator.openCreatePlaylistDialog() },
+                onDismiss = { navigator.closeAddToPlaylist() },
+            )
+
+            is ActiveGlobalDialog.TrackCredits -> TrackCreditsModal(
+                current.uri, current.title, services, cardModifier,
+                onDismiss = { navigator.closeTrackCredits() },
+            )
+        }
     }
 }
 
@@ -130,38 +154,37 @@ fun DesktopGlobalDialogs(services: DesktopAppServices, navigator: DesktopNavigat
 private fun DialogScrimFrame(
     title: String,
     subtitle: String? = null,
+    cardModifier: Modifier = Modifier,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
     val scrimInteraction = remember { MutableInteractionSource() }
     val cardInteraction = remember { MutableInteractionSource() }
-    val cardBg = if (palette.isImmersive) palette.glassFill else palette.surfaceRaised
+    val surfaceModifier = if (palette.isImmersive) {
+        Modifier.reveraLiquidGlass(DialogCardShape, palette.glassFill.copy(alpha = 0.88f), elevated = true, liteGpuMode = palette.liteGpuMode)
+    } else {
+        Modifier.clip(DialogCardShape).background(palette.surfaceRaised).border(1.dp, palette.glassEdge, DialogCardShape)
+    }
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.62f))
+            .background(Color.Black.copy(alpha = 0.60f))
             .clickable(interactionSource = scrimInteraction, indication = null, onClick = onDismiss)
             .padding(24.dp),
     ) {
         Column(
-            modifier = Modifier
+            modifier = cardModifier
                 .widthIn(min = 380.dp, max = 460.dp)
                 .fillMaxWidth()
-                .clip(DialogCardShape)
-                .background(cardBg)
-                .border(1.dp, palette.glassEdge, DialogCardShape)
+                .then(surfaceModifier)
                 .clickable(interactionSource = cardInteraction, indication = null, onClick = {})
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(title, color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (!subtitle.isNullOrBlank()) {
@@ -180,6 +203,7 @@ private fun CreatePlaylistModal(
     services: DesktopAppServices,
     navigator: DesktopNavigator,
     pendingTrack: DesktopAudioTrack?,
+    cardModifier: Modifier,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
@@ -227,11 +251,7 @@ private fun CreatePlaylistModal(
         }
     }
 
-    DialogScrimFrame(
-        title = "Create Playlist",
-        subtitle = pendingTrack?.let { "Will also add \"${it.title}\"" },
-        onDismiss = { if (!submitting) onDismiss() },
-    ) {
+    DialogScrimFrame("Create Playlist", pendingTrack?.let { "Will also add \"${it.title}\"" }, cardModifier, onDismiss = { if (!submitting) onDismiss() }) {
         Box(
             contentAlignment = Alignment.CenterStart,
             modifier = Modifier.fillMaxWidth().height(44.dp).clip(DialogInputShape).background(palette.surface).border(1.dp, palette.glassEdge, DialogInputShape).padding(horizontal = 14.dp),
@@ -272,6 +292,7 @@ private fun AddToPlaylistModal(
     track: DesktopAudioTrack,
     services: DesktopAppServices,
     navigator: DesktopNavigator,
+    cardModifier: Modifier,
     onCreateNew: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -282,21 +303,16 @@ private fun AddToPlaylistModal(
     val trackArt = rememberDesktopArtwork(track.coverUrl, track.localPath, services)
     var busyPlaylistUri by remember { mutableStateOf<String?>(null) }
 
-    DialogScrimFrame(
-        title = "Add to Playlist",
-        onDismiss = { if (busyPlaylistUri == null) onDismiss() },
-    ) {
+    DialogScrimFrame("Add to Playlist", cardModifier = cardModifier, onDismiss = { if (busyPlaylistUri == null) onDismiss() }) {
         Row(
             modifier = Modifier.fillMaxWidth().clip(DialogInputShape).background(palette.surface).padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            DialogArtworkThumb(bitmap = trackArt, fallbackIcon = Icons.Rounded.MusicNote, sizeDp = 40)
+            DialogArtworkThumb(trackArt, Icons.Rounded.MusicNote, sizeDp = 40)
             Column(modifier = Modifier.weight(1f)) {
                 Text(track.title, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (track.artist.isNotBlank()) {
-                    Text(track.artist, color = palette.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+                if (track.artist.isNotBlank()) Text(track.artist, color = palette.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
@@ -307,10 +323,7 @@ private fun AddToPlaylistModal(
             tintedBase = true,
             onClick = onCreateNew,
             leading = {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(34.dp).clip(DialogThumbShape).background(palette.accent.copy(alpha = 0.18f)),
-                ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(34.dp).clip(DialogThumbShape).background(palette.accent.copy(alpha = 0.18f))) {
                     Icon(Icons.Rounded.Add, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
                 }
             },
@@ -325,10 +338,7 @@ private fun AddToPlaylistModal(
                 modifier = Modifier.padding(vertical = 8.dp),
             )
         } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
+            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(editablePlaylists, key = { it.uri }) { playlist ->
                     val artwork = rememberDesktopArtwork(coverUrl = playlist.imageUrl, services = services)
                     val meta = if (playlist.trackCount > 0) "${playlist.trackCount} tracks" else playlist.owner.orEmpty()
@@ -355,7 +365,7 @@ private fun AddToPlaylistModal(
                                 }
                             }
                         },
-                        leading = { DialogArtworkThumb(bitmap = artwork, fallbackIcon = Icons.Rounded.LibraryMusic, sizeDp = 34) },
+                        leading = { DialogArtworkThumb(artwork, DesktopReveraIcons.Playlists, sizeDp = 34) },
                         trailing = if (isBusy) {
                             { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent) }
                         } else {
@@ -373,6 +383,7 @@ private fun TrackCreditsModal(
     trackUri: String,
     trackTitle: String,
     services: DesktopAppServices,
+    cardModifier: Modifier,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
@@ -399,16 +410,13 @@ private fun TrackCreditsModal(
     DialogScrimFrame(
         title = "Credits",
         subtitle = credits?.trackTitle?.takeIf { it.isNotBlank() } ?: trackTitle,
+        cardModifier = cardModifier,
         onDismiss = onDismiss,
     ) {
         val loaded = credits
         val err = errorMessage
         when {
-            loading -> Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            loading -> Row(Modifier.fillMaxWidth().padding(vertical = 20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
                 Text("Loading credits...", color = palette.textSecondary, fontSize = 13.sp)
             }
@@ -420,18 +428,10 @@ private fun TrackCreditsModal(
                 }
             }
 
-            loaded == null || loaded.roles.isEmpty() -> Text(
-                text = "Credits are not available for this track.",
-                color = palette.textSecondary,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(vertical = 10.dp),
-            )
+            loaded == null || loaded.roles.isEmpty() -> Text("Credits are not available for this track.", color = palette.textSecondary, fontSize = 13.sp, modifier = Modifier.padding(vertical = 10.dp))
 
             else -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(loaded.roles) { (roleLabel, contributors) ->
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(roleLabel, color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -478,9 +478,9 @@ private fun DialogSelectableRow(
         else -> Color.Transparent
     }
     Row(
-        modifier = Modifier.fillMaxWidth().clip(DialogRowShape).background(bg)
+        modifier = Modifier.fillMaxWidth().clip(DialogRowShape).background(bg).hoverable(interaction)
             .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            .reveraPressable(pressedScale = 0.98f, enabled = enabled, liteGpuMode = palette.liteGpuMode, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -503,9 +503,10 @@ private fun DialogCloseButton(onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
         modifier = Modifier.size(30.dp).clip(CircleShape)
             .background(if (hovered) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.06f))
+            .hoverable(interaction)
             .semantics { contentDescription = "Close dialog" }
             .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
+            .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onClick),
     ) {
         Icon(Icons.Rounded.Close, contentDescription = null, tint = if (hovered) palette.textPrimary else palette.textSecondary, modifier = Modifier.size(16.dp))
     }
@@ -530,9 +531,9 @@ private fun DialogPillButton(label: String, emphasized: Boolean, enabled: Boolea
     }
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier.height(34.dp).clip(CircleShape).background(background)
+        modifier = Modifier.height(34.dp).clip(CircleShape).background(background).hoverable(interaction)
             .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            .reveraPressable(pressedScale = 0.95f, enabled = enabled, liteGpuMode = palette.liteGpuMode, onClick = onClick)
             .padding(horizontal = 18.dp),
     ) {
         Text(text = label, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)

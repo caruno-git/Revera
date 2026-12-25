@@ -1,15 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.player
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,13 +21,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeMute
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -49,10 +38,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -62,7 +49,11 @@ import androidx.compose.ui.unit.sp
 import app.myspoti.api.Repeat
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.formatDurationMs
+import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.DesktopThinSlider
+import app.revera.desktop.ui.look.ReveraGlyphSwap
+import app.revera.desktop.ui.look.reveraHoverLift
+import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
@@ -96,26 +87,11 @@ internal fun DesktopPlaybackTransport(
     val palette = LocalReveraPalette.current
     val playInteraction = remember { MutableInteractionSource() }
     val playHovered by playInteraction.collectIsHoveredAsState()
-    val playPressed by playInteraction.collectIsPressedAsState()
-    val targetScale = when {
-        !hasTrack || palette.liteGpuMode -> 1f
-        playPressed -> 0.94f
-        playHovered -> 1.05f
-        else -> 1f
-    }
-    val playScale by animateFloatAsState(
-        targetValue = targetScale,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium,
-        ),
-        label = "playButtonScale",
-    )
 
     val skipButtonSize = if (primarySize >= 50.dp) 42.dp else 34.dp
-    val skipIconSize = if (primarySize >= 50.dp) 28.dp else 22.dp
+    val skipIconSize = if (primarySize >= 50.dp) 26.dp else 20.dp
     val auxButtonSize = if (primarySize >= 50.dp) 38.dp else 32.dp
-    val auxIconSize = if (primarySize >= 50.dp) 21.dp else 18.dp
+    val auxIconSize = if (primarySize >= 50.dp) 20.dp else 17.dp
     val buttonElevation = if (primarySize >= 50.dp) 10.dp else 4.dp
 
     Row(
@@ -124,7 +100,7 @@ internal fun DesktopPlaybackTransport(
         horizontalArrangement = Arrangement.spacedBy(spacing),
     ) {
         DesktopIconButton(
-            icon = Icons.Rounded.Shuffle,
+            icon = DesktopReveraIcons.Shuffle,
             contentDescription = if (shuffle) "Disable shuffle" else "Enable shuffle",
             onClick = onToggleShuffle,
             active = shuffle,
@@ -136,7 +112,7 @@ internal fun DesktopPlaybackTransport(
             activeTint = activeTint,
         )
         DesktopIconButton(
-            icon = Icons.Rounded.SkipPrevious,
+            icon = DesktopReveraIcons.Previous,
             contentDescription = "Previous track",
             onClick = onPrevious,
             enabled = hasTrack,
@@ -147,10 +123,8 @@ internal fun DesktopPlaybackTransport(
         Box(
             modifier = Modifier
                 .size(primarySize)
-                .graphicsLayer {
-                    scaleX = playScale
-                    scaleY = playScale
-                }
+                .reveraHoverLift(hovered = playHovered && hasTrack, hoverScale = 1.05f, liteGpuMode = palette.liteGpuMode)
+                .reveraPressable(pressedScale = 0.93f, enabled = hasTrack, liteGpuMode = palette.liteGpuMode, onClick = onTogglePlayPause)
                 .shadow(
                     elevation = if (hasTrack) buttonElevation else 0.dp,
                     shape = CircleShape,
@@ -165,14 +139,7 @@ internal fun DesktopPlaybackTransport(
                     },
                 )
                 .hoverable(interactionSource = playInteraction, enabled = hasTrack)
-                .let { if (hasTrack) it.pointerHoverIcon(PointerIcon.Hand) else it }
-                .clickable(
-                    interactionSource = playInteraction,
-                    indication = null,
-                    enabled = hasTrack,
-                    role = Role.Button,
-                    onClick = onTogglePlayPause,
-                ),
+                .let { if (hasTrack) it.pointerHoverIcon(PointerIcon.Hand) else it },
             contentAlignment = Alignment.Center,
         ) {
             if (isBuffering) {
@@ -184,15 +151,17 @@ internal fun DesktopPlaybackTransport(
                     gapSize = 0.dp,
                 )
             }
-            Icon(
-                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (isPlaying) "Pause" else "Play",
-                tint = if (hasTrack) PlayButtonDarkInk else palette.textMuted,
-                modifier = Modifier.size((primarySize * 0.56f).coerceIn(20.dp, 34.dp)),
-            )
+            ReveraGlyphSwap(targetState = isPlaying, liteGpuMode = palette.liteGpuMode) { playing ->
+                Icon(
+                    imageVector = if (playing) DesktopReveraIcons.Pause else DesktopReveraIcons.Play,
+                    contentDescription = if (playing) "Pause" else "Play",
+                    tint = if (hasTrack) PlayButtonDarkInk else palette.textMuted,
+                    modifier = Modifier.size((primarySize * 0.54f).coerceIn(19.dp, 32.dp)),
+                )
+            }
         }
         DesktopIconButton(
-            icon = Icons.Rounded.SkipNext,
+            icon = DesktopReveraIcons.Next,
             contentDescription = "Next track",
             onClick = onNext,
             enabled = hasTrack,
@@ -201,7 +170,7 @@ internal fun DesktopPlaybackTransport(
             tint = secondaryTint ?: palette.textPrimary,
         )
         DesktopIconButton(
-            icon = if (repeat == Repeat.TRACK) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+            icon = if (repeat == Repeat.TRACK) Icons.Rounded.RepeatOne else DesktopReveraIcons.Repeat,
             contentDescription = when (repeat) {
                 Repeat.OFF -> "Enable repeat all"
                 Repeat.CONTEXT -> "Enable repeat track"

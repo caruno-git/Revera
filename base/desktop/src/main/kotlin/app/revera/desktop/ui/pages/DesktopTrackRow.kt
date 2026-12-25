@@ -4,7 +4,6 @@ package app.revera.desktop.ui.pages
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -18,24 +17,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -61,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.myspoti.api.MediaKind
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopDownloadItem
@@ -69,6 +61,10 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.formatDurationMs
+import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.ReveraGlyphSwap
+import app.revera.desktop.ui.look.ReveraNowPlayingBars
+import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -192,26 +188,25 @@ fun DesktopTrackRow(
         Row(
             modifier = modifier
                 .fillMaxWidth()
+                .reveraPressable(pressedScale = 0.99f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
                 .clip(RoundedCornerShape(8.dp))
                 .background(rowBackground)
                 .hoverable(interaction)
-                .clickable(onClick = onPlay)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(modifier = Modifier.width(38.dp), contentAlignment = Alignment.CenterStart) {
                 when {
-                    hovered && isPlaying -> Icon(Icons.Rounded.Pause, "Pause", tint = palette.accent, modifier = Modifier.size(18.dp))
-                    hovered -> Icon(Icons.Rounded.PlayArrow, "Play", tint = palette.textPrimary, modifier = Modifier.size(18.dp))
-                    isPlaying -> Icon(Icons.Rounded.GraphicEq, "Currently playing", tint = palette.accent, modifier = Modifier.size(18.dp))
-                    isCurrentTrack -> Icon(Icons.Rounded.PlayArrow, "Paused current track", tint = palette.accent, modifier = Modifier.size(18.dp))
+                    hovered && isPlaying -> Icon(DesktopReveraIcons.Pause, "Pause", tint = palette.accent, modifier = Modifier.size(18.dp))
+                    hovered -> Icon(DesktopReveraIcons.Play, "Play", tint = palette.textPrimary, modifier = Modifier.size(18.dp))
+                    isCurrentTrack -> ReveraNowPlayingBars(playing = isPlaying, color = palette.accent, modifier = Modifier.size(16.dp))
                     else -> Text(index.toString(), color = palette.textSecondary, fontSize = 13.sp)
                 }
             }
             Spacer(Modifier.width(8.dp))
             Row(modifier = Modifier.weight(2.4f), verticalAlignment = Alignment.CenterVertically) {
-                DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(40.dp), RoundedCornerShape(6.dp))
+                DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(40.dp), RoundedCornerShape(6.dp), MediaKind.TRACK)
                 Spacer(Modifier.width(11.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -246,14 +241,7 @@ fun DesktopTrackRow(
             )
             Spacer(Modifier.width(10.dp))
             Row(modifier = Modifier.width(128.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                DesktopIconButton(
-                    icon = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = if (isLiked) "Remove from liked songs" else "Like track",
-                    tint = if (isLiked) palette.accent else null,
-                    onClick = onToggleLike,
-                    size = 30.dp,
-                    iconSize = 17.dp,
-                )
+                TrackHeartButton(isLiked = isLiked, onToggleLike = onToggleLike)
                 DesktopIconButton(Icons.AutoMirrored.Rounded.PlaylistAdd, "Add to playlist", { navigator.openAddToPlaylist(track) }, size = 30.dp, iconSize = 18.dp)
                 TrackDownloadButton(downloadItem = downloadItem, onDownload = downloadTrack)
                 Box {
@@ -300,6 +288,32 @@ fun DesktopTrackRow(
 }
 
 @Composable
+private fun TrackHeartButton(isLiked: Boolean, onToggleLike: () -> Unit) {
+    val palette = LocalReveraPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .reveraPressable(pressedScale = 0.90f, liteGpuMode = palette.liteGpuMode, onClick = onToggleLike)
+            .clip(CircleShape)
+            .background(if (hovered) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand),
+        contentAlignment = Alignment.Center,
+    ) {
+        ReveraGlyphSwap(targetState = isLiked, liteGpuMode = palette.liteGpuMode) { liked ->
+            Icon(
+                imageVector = if (liked) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite,
+                contentDescription = if (liked) "Remove from liked songs" else "Like track",
+                tint = if (liked) palette.accent else if (hovered) palette.textPrimary else palette.textSecondary,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun TrackDownloadButton(downloadItem: DesktopDownloadItem?, onDownload: () -> Unit) {
     val palette = LocalReveraPalette.current
     val state = downloadItem?.state
@@ -313,7 +327,7 @@ private fun TrackDownloadButton(downloadItem: DesktopDownloadItem?, onDownload: 
         }
     } else {
         DesktopIconButton(
-            icon = if (state == DesktopDownloadState.COMPLETED) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+            icon = if (state == DesktopDownloadState.COMPLETED) Icons.Rounded.DownloadDone else DesktopReveraIcons.Downloads,
             contentDescription = if (state == DesktopDownloadState.COMPLETED) "Downloaded" else "Download track",
             tint = if (state == DesktopDownloadState.COMPLETED) palette.accent else null,
             onClick = onDownload,
@@ -382,7 +396,7 @@ private fun TrackOverflowMenu(
         }
         DropdownMenuItem(
             text = { Text("Start Track Radio", fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Rounded.Radio, null, Modifier.size(17.dp)) },
+            leadingIcon = { Icon(DesktopReveraIcons.Radio, null, Modifier.size(17.dp)) },
             colors = itemColors,
             onClick = onStartRadio,
         )
@@ -407,15 +421,15 @@ private fun TrackOverflowMenu(
         HorizontalDivider(color = palette.separator)
         DropdownMenuItem(
             text = { Text("Download", fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Rounded.Download, null, Modifier.size(17.dp)) },
+            leadingIcon = { Icon(DesktopReveraIcons.Downloads, null, Modifier.size(17.dp)) },
             colors = itemColors,
             onClick = onDownload,
         )
         if (track.album.isNotBlank()) {
-            DropdownMenuItem(text = { Text("Open Album", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Rounded.Album, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onOpenAlbum)
+            DropdownMenuItem(text = { Text("Open Album", fontSize = 13.sp) }, leadingIcon = { Icon(DesktopReveraIcons.Albums, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onOpenAlbum)
         }
         if (track.artist.isNotBlank()) {
-            DropdownMenuItem(text = { Text("Open Artist", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Rounded.Person, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onOpenArtist)
+            DropdownMenuItem(text = { Text("Open Artist", fontSize = 13.sp) }, leadingIcon = { Icon(DesktopReveraIcons.Artists, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onOpenArtist)
         }
         if (revealPath != null) {
             DropdownMenuItem(text = { Text("Reveal in File Manager", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onReveal)

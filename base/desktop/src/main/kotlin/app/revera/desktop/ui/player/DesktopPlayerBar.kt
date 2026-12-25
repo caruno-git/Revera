@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -17,20 +18,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CloseFullscreen
-import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Equalizer
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Loop
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,8 +54,16 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.formatDurationMs
+import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.ReveraAnimatedArtwork
+import app.revera.desktop.ui.look.reveraLiquidGlass
+import app.revera.desktop.ui.look.reveraPressable
+import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+private val ImmersiveCapsuleShape = RoundedCornerShape(22.dp)
+private val PlayerCoverShape = RoundedCornerShape(8.dp)
 
 @Composable
 fun DesktopPlayerBar(
@@ -72,6 +82,8 @@ fun DesktopPlayerBar(
     val activePanel by navigator.rightPanel.collectAsState()
     val immersiveOpen by navigator.immersiveFullscreen.collectAsState()
     val track = state.currentTrack
+    val coverBitmap = rememberDesktopArtwork(coverUrl = track?.coverUrl, localPath = track?.localPath, services = services)
+    val coverKey = track?.id ?: track?.localPath ?: track?.coverUrl
 
     var isLiked by remember(track?.uri) {
         mutableStateOf(track != null && likedTracks.any { it.uri == track.uri })
@@ -95,21 +107,31 @@ fun DesktopPlayerBar(
     val leftHoverSource = remember { MutableInteractionSource() }
     val leftHovered by leftHoverSource.collectIsHoveredAsState()
 
-    val barBackground = if (palette.isImmersive) palette.glassFill else palette.playerBar
-    val topHairline = if (palette.isImmersive) palette.glassEdge else palette.separator
-
-    Column(
-        modifier = modifier
+    val barModifier = if (palette.isImmersive) {
+        modifier
             .fillMaxWidth()
             .height(88.dp)
-            .background(barBackground),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(topHairline),
-        )
+            .reveraLiquidGlass(
+                shape = ImmersiveCapsuleShape,
+                elevated = true,
+                liteGpuMode = palette.liteGpuMode,
+            )
+    } else {
+        modifier
+            .fillMaxWidth()
+            .height(88.dp)
+            .background(palette.playerBar)
+    }
+
+    Column(modifier = barModifier) {
+        if (!palette.isImmersive) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(palette.separator),
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -117,7 +139,7 @@ fun DesktopPlayerBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Left section: artwork, track metadata, quality/LIVE badge, heart, hover add-to-playlist.
+            // Left section: animated artwork, track metadata, quality/LIVE badge, heart, hover add-to-playlist.
             Row(
                 modifier = Modifier
                     .weight(0.29f)
@@ -125,19 +147,47 @@ fun DesktopPlayerBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(11.dp),
             ) {
-                DesktopTrackArtwork(
-                    coverUrl = track?.coverUrl,
-                    localPath = track?.localPath,
-                    services = services,
-                    size = 56.dp,
-                    cornerRadius = 8.dp,
-                    contentDescription = if (track != null) {
-                        "Open fullscreen player for ${track.title}"
-                    } else {
-                        "Open fullscreen player"
-                    },
-                    onClick = { navigator.toggleImmersiveFullscreen() },
-                )
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .reveraPressable(pressedScale = 0.94f, liteGpuMode = palette.liteGpuMode) {
+                            navigator.toggleImmersiveFullscreen()
+                        }
+                        .pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    ReveraAnimatedArtwork(
+                        bitmap = coverBitmap,
+                        artworkKey = coverKey,
+                        isPlaying = state.isPlaying,
+                        contentDescription = if (track != null) {
+                            "Open fullscreen player for ${track.title}"
+                        } else {
+                            "Open fullscreen player"
+                        },
+                        shape = PlayerCoverShape,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .border(
+                                width = 1.dp,
+                                color = if (palette.isImmersive) palette.glassEdge else palette.border.copy(alpha = 0.6f),
+                                shape = PlayerCoverShape,
+                            ),
+                        pauseShrink = false,
+                        liteGpuMode = palette.liteGpuMode,
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(palette.surfaceRaised),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = DesktopReveraIcons.ReveraLogo,
+                                contentDescription = null,
+                                tint = palette.textMuted,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                }
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -176,11 +226,12 @@ fun DesktopPlayerBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    DesktopIconButton(
-                        icon = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = if (isLiked) "Remove from liked songs" else "Save to liked songs",
+                    DesktopSwapIconButton(
+                        targetState = isLiked,
+                        iconFor = { liked -> if (liked) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite },
+                        contentDescriptionFor = { liked -> if (liked) "Remove from liked songs" else "Save to liked songs" },
                         onClick = {
-                            val active = track ?: return@DesktopIconButton
+                            val active = track ?: return@DesktopSwapIconButton
                             scope.launch {
                                 try {
                                     isLiked = services.library.toggleLike(active)
@@ -295,7 +346,7 @@ fun DesktopPlayerBar(
                 }
 
                 DesktopIconButton(
-                    icon = Icons.Rounded.Group,
+                    icon = DesktopReveraIcons.Friends,
                     contentDescription = "Toggle friend activity panel",
                     onClick = { navigator.toggleRightPanel(DesktopRightPanel.FRIENDS) },
                     active = activePanel == DesktopRightPanel.FRIENDS,
@@ -333,7 +384,7 @@ fun DesktopPlayerBar(
                 )
                 Spacer(Modifier.width(1.dp))
                 DesktopIconButton(
-                    icon = Icons.Rounded.Devices,
+                    icon = DesktopReveraIcons.Devices,
                     contentDescription = "Toggle devices and Jam panel",
                     onClick = { navigator.toggleRightPanel(DesktopRightPanel.DEVICES) },
                     active = activePanel == DesktopRightPanel.DEVICES,

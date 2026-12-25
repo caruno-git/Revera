@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.shell
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.DefaultContextMenuRepresentation
 import androidx.compose.foundation.LocalContextMenuRepresentation
 import androidx.compose.material3.ColorScheme
@@ -14,12 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
@@ -33,6 +27,7 @@ import app.revera.desktop.contracts.DesktopSettings
 import app.revera.desktop.contracts.DesktopThemeMode
 import app.revera.desktop.ui.DesktopUiPalette
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.look.DesktopReveraBrandLogo
 
 private val ReveraDefaultAccent = Color(0xFF1DB954)
 private val ReveraImmersiveDefaultAccent = Color(0xFFFF4F7B)
@@ -184,20 +179,21 @@ fun buildDesktopPalette(
             DesktopUiPalette(
                 outerFrame = Color.Black,
                 page = pageColor,
-                pageFill = if (hasWallpaper) Color.Transparent else pageColor,
+                // Keep pageFill transparent in Immersive mode so floating liquid-glass panels reveal the mesh backdrop.
+                pageFill = Color.Transparent,
                 sidebar = lerp(Color(0xFF0E0E13), effectiveAccent, tint * 0.45f),
                 surface = lerp(Color(0xFF16161C), effectiveAccent, tint * 0.70f),
                 surfaceRaised = lerp(Color(0xFF22222A), effectiveAccent, tint * 0.85f),
                 surfaceHover = lerp(Color(0xFF2B2B35), effectiveAccent, tint),
-                border = Color.White.copy(alpha = 0.11f),
-                separator = Color.White.copy(alpha = 0.10f),
-                glassFill = Color(0xD824242C),
-                glassEdge = Color.White.copy(alpha = 0.13f),
+                border = Color.White.copy(alpha = 0.16f),
+                separator = Color.White.copy(alpha = 0.11f),
+                glassFill = Color(0x88191926),
+                glassEdge = Color.White.copy(alpha = 0.24f),
                 accent = effectiveAccent,
                 onAccent = readableInkOn(effectiveAccent),
                 textPrimary = Color.White,
-                textSecondary = Color(0xFFC2C2CC),
-                textMuted = Color(0xFF9E9EA8),
+                textSecondary = Color(0xFFC8C8D4),
+                textMuted = Color(0xFFA2A2B0),
                 destructive = Color(0xFFFF453A),
                 warning = Color(0xFFF5A623),
                 playerBar = Color(0xFF08080B),
@@ -361,7 +357,7 @@ fun ReveraDesktopTheme(
     val typography = remember(fontFamily, palette) { buildDesktopTypography(fontFamily, palette) }
     val contextMenuRepresentation = remember(palette) {
         DefaultContextMenuRepresentation(
-            backgroundColor = if (palette.isImmersive) palette.glassFill else palette.surfaceRaised,
+            backgroundColor = if (palette.isImmersive) palette.glassFill.copy(alpha = 0.92f) else palette.surfaceRaised,
             textColor = palette.textPrimary,
             itemHoverColor = palette.surfaceHover,
             disabledTextColor = palette.textMuted,
@@ -393,44 +389,8 @@ internal fun ReveraBrandMark(
     accent: Color,
     modifier: Modifier = Modifier,
 ) {
-    val ink = readableInkOn(accent)
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val corner = minOf(w, h) * 0.26f
-        drawRoundRect(
-            color = accent,
-            topLeft = Offset.Zero,
-            size = Size(w, h),
-            cornerRadius = CornerRadius(corner, corner),
-        )
-        val stroke = minOf(w, h) * 0.115f
-        val leftX = w * 0.34f
-        val topY = h * 0.24f
-        val bottomY = h * 0.76f
-        val midY = h * 0.52f
-        drawLine(
-            color = ink,
-            start = Offset(leftX, topY),
-            end = Offset(leftX, bottomY),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawArc(
-            color = ink,
-            startAngle = -90f,
-            sweepAngle = 180f,
-            useCenter = false,
-            topLeft = Offset(leftX - w * 0.04f, topY),
-            size = Size(w * 0.36f, midY - topY),
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-        )
-        drawLine(
-            color = ink,
-            start = Offset(leftX + w * 0.14f, midY),
-            end = Offset(w * 0.68f, bottomY),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-    }
+    DesktopReveraBrandLogo(
+        accent = accent,
+        modifier = modifier,
+    )
 }

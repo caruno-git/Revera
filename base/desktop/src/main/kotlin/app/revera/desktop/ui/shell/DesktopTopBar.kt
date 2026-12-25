@@ -4,8 +4,8 @@ package app.revera.desktop.ui.shell
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,13 +25,10 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Equalizer
-import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,7 +55,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -74,6 +70,9 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.reveraLiquidGlass
+import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -191,7 +190,7 @@ fun DesktopTopBar(
         )
         TopBarActionIconButton(
             label = "Friend Activity panel",
-            icon = Icons.Rounded.Group,
+            icon = DesktopReveraIcons.Friends,
             active = activePanel == DesktopRightPanel.FRIENDS,
             onClick = { navigator.toggleRightPanel(DesktopRightPanel.FRIENDS) },
         )
@@ -215,7 +214,7 @@ fun DesktopTopBar(
         )
         TopBarActionIconButton(
             label = "Devices and Jam panel",
-            icon = Icons.Rounded.Devices,
+            icon = DesktopReveraIcons.Devices,
             active = activePanel == DesktopRightPanel.DEVICES,
             onClick = { navigator.toggleRightPanel(DesktopRightPanel.DEVICES) },
         )
@@ -234,29 +233,40 @@ private fun TopBarHistoryButton(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val focused by interaction.collectIsFocusedAsState()
+    var focused by remember { mutableStateOf(false) }
 
-    val background = when {
-        !enabled -> Color.Black.copy(alpha = 0.22f)
-        hovered -> Color.White.copy(alpha = 0.14f)
-        else -> Color.Black.copy(alpha = 0.42f)
-    }
     val tint = when {
         !enabled -> palette.textMuted.copy(alpha = 0.40f)
         hovered -> palette.textPrimary
         else -> palette.textSecondary
+    }
+    val surfaceModifier = if (palette.isImmersive) {
+        Modifier.reveraLiquidGlass(
+            shape = CircleShape,
+            tint = if (enabled) palette.glassFill else palette.glassFill.copy(alpha = 0.35f),
+            hovered = hovered && enabled,
+            liteGpuMode = palette.liteGpuMode,
+        )
+    } else {
+        val bg = when {
+            !enabled -> Color.Black.copy(alpha = 0.22f)
+            hovered -> Color.White.copy(alpha = 0.14f)
+            else -> Color.Black.copy(alpha = 0.42f)
+        }
+        Modifier.clip(CircleShape).background(bg)
     }
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(32.dp)
-            .clip(CircleShape)
-            .background(background)
+            .then(surfaceModifier)
             .then(if (focused && enabled) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.55f), CircleShape) else Modifier)
+            .hoverable(interaction)
+            .onFocusChanged { focused = it.isFocused }
             .semantics { contentDescription = label }
             .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
-            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
+            .reveraPressable(pressedScale = 0.92f, enabled = enabled, liteGpuMode = palette.liteGpuMode, onClick = onClick),
     ) {
         Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
     }
@@ -277,16 +287,22 @@ private fun TopBarSearchPill(
     val hovered by interaction.collectIsHoveredAsState()
     val focusRequester = remember { FocusRequester() }
 
-    val bgColor = when {
-        focused || hovered -> if (palette.isImmersive) palette.glassFill else palette.surfaceHover
-        else -> if (palette.isImmersive) Color.White.copy(alpha = 0.09f) else palette.surfaceRaised
+    val surfaceModifier = if (palette.isImmersive) {
+        Modifier.reveraLiquidGlass(
+            shape = CircleShape,
+            tint = if (focused) palette.glassFill else palette.glassFill.copy(alpha = 0.58f),
+            hovered = hovered || focused,
+            liteGpuMode = palette.liteGpuMode,
+        )
+    } else {
+        val bgColor = if (focused || hovered) palette.surfaceHover else palette.surfaceRaised
+        Modifier.clip(CircleShape).background(bgColor)
     }
 
     Row(
         modifier = modifier
             .height(36.dp)
-            .clip(CircleShape)
-            .background(bgColor)
+            .then(surfaceModifier)
             .then(if (focused) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.65f), CircleShape) else Modifier)
             .clickable(interactionSource = interaction, indication = null) {
                 runCatching { focusRequester.requestFocus() }
@@ -296,7 +312,7 @@ private fun TopBarSearchPill(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
-            imageVector = Icons.Rounded.Search,
+            imageVector = DesktopReveraIcons.Search,
             contentDescription = null,
             tint = if (focused || hovered || query.isNotEmpty()) palette.textPrimary else palette.textSecondary,
             modifier = Modifier.size(17.dp),
@@ -355,9 +371,14 @@ private fun TopBarSearchPill(
                     .size(22.dp)
                     .clip(CircleShape)
                     .background(if (clearHovered) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+                    .hoverable(clearInteraction)
                     .semantics { contentDescription = "Clear search" }
                     .pointerHoverIcon(PointerIcon.Hand)
-                    .clickable(interactionSource = clearInteraction, indication = null, role = Role.Button, onClick = onClear),
+                    .reveraPressable(
+                        pressedScale = 0.90f,
+                        liteGpuMode = palette.liteGpuMode,
+                        onClick = onClear,
+                    ),
             ) {
                 Icon(imageVector = Icons.Rounded.Close, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
             }
@@ -387,9 +408,14 @@ private fun LiteGpuIndicatorChip(onClick: () -> Unit) {
             .height(28.dp)
             .clip(CircleShape)
             .background(if (hovered) palette.warning.copy(alpha = 0.24f) else palette.warning.copy(alpha = 0.15f))
+            .hoverable(interaction)
             .semantics { contentDescription = "Lite GPU mode enabled. Open settings" }
             .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .reveraPressable(
+                pressedScale = 0.95f,
+                liteGpuMode = palette.liteGpuMode,
+                onClick = onClick,
+            )
             .padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -410,52 +436,46 @@ private fun TopBarActionIconButton(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val focused by interaction.collectIsFocusedAsState()
+    var focused by remember { mutableStateOf(false) }
 
-    val background = when {
-        active -> Color.White.copy(alpha = 0.13f)
-        hovered -> Color.White.copy(alpha = 0.09f)
-        else -> Color.Transparent
-    }
     val tint = when {
         active -> palette.accent
         hovered -> palette.textPrimary
         else -> palette.textSecondary
+    }
+    val surfaceModifier = if (palette.isImmersive) {
+        Modifier.reveraLiquidGlass(
+            shape = CircleShape,
+            tint = if (active) palette.accent.copy(alpha = 0.20f) else palette.glassFill.copy(alpha = 0.45f),
+            hovered = hovered || active,
+            liteGpuMode = palette.liteGpuMode,
+        )
+    } else {
+        val bg = when {
+            active -> Color.White.copy(alpha = 0.13f)
+            hovered -> Color.White.copy(alpha = 0.09f)
+            else -> Color.Transparent
+        }
+        Modifier.clip(CircleShape).background(bg)
     }
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(34.dp)
-            .clip(CircleShape)
-            .background(background)
+            .then(surfaceModifier)
             .then(if (focused) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.55f), CircleShape) else Modifier)
-            .semantics {
-                contentDescription = label
-                selected = active
-            }
+            .hoverable(interaction)
+            .onFocusChanged { focused = it.isFocused }
+            .semantics { contentDescription = label; selected = active }
             .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
+            .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onClick),
     ) {
         Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
         if (showUnreadDot) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 6.dp, end = 6.dp)
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(palette.accent),
-            )
+            Box(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 6.dp).size(7.dp).clip(CircleShape).background(palette.accent))
         } else if (active) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 3.dp)
-                    .size(4.dp)
-                    .clip(CircleShape)
-                    .background(palette.accent),
-            )
+            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp).size(4.dp).clip(CircleShape).background(palette.accent))
         }
     }
 }
@@ -469,24 +489,30 @@ private fun TopBarAccountTrigger(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val focused by interaction.collectIsFocusedAsState()
+    var focused by remember { mutableStateOf(false) }
 
     val connected = authState as? DesktopAuthState.Connected
     val avatarBitmap = rememberDesktopArtwork(coverUrl = connected?.avatarUrl, services = services)
     val initial = connected?.accountName?.trim()?.firstOrNull()?.uppercaseChar()?.toString()
     val accentBg = if (connected != null) palette.accent else palette.surfaceRaised
     val label = if (connected != null) "Account: ${connected.accountName}. Open account switcher" else "Open account switcher"
+    val surfaceModifier = if (palette.isImmersive) {
+        Modifier.reveraLiquidGlass(CircleShape, palette.glassFill.copy(alpha = 0.65f), hovered = hovered, liteGpuMode = palette.liteGpuMode)
+    } else {
+        Modifier.clip(CircleShape).background(if (hovered) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.35f))
+    }
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(34.dp)
-            .clip(CircleShape)
-            .background(if (hovered) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.35f))
+            .then(surfaceModifier)
             .then(if (focused) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.65f), CircleShape) else Modifier)
+            .hoverable(interaction)
+            .onFocusChanged { focused = it.isFocused }
             .semantics { contentDescription = label }
             .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
+            .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onClick),
     ) {
         AccountAvatarBadge(bitmap = avatarBitmap, initial = initial, accentColor = accentBg, sizeDp = 28)
     }

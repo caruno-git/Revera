@@ -1,9 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.pages
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,16 +34,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -58,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
@@ -72,6 +72,10 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.formatDurationMs
+import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.ReveraGlyphSwap
+import app.revera.desktop.ui.look.reveraLiquidGlass
+import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -100,23 +104,17 @@ internal fun DesktopContextHero(
 ) {
     val palette = LocalReveraPalette.current
     val isLikedCollection = page.uri == LIKED_SONGS_URI || page.kind == MediaKind.COLLECTION
-    val bitmap = if (isLikedCollection) {
-        null
-    } else {
-        rememberDesktopArtwork(
-            coverUrl = page.headerImageUrl ?: page.imageUrl,
-            localPath = page.tracks.firstOrNull()?.localPath,
-            services = services,
-        )
-    }
+    val bitmap = if (isLikedCollection) null else rememberDesktopArtwork(page.headerImageUrl ?: page.imageUrl, page.tracks.firstOrNull()?.localPath, services)
     val dominant = remember(page.uri, bitmap, isLikedCollection, palette.accent) {
-        if (isLikedCollection) LIKED_SONGS_ACCENT
-        else DesktopArtworkLoader.extractAccentColor(page.uri, bitmap) ?: palette.accent
+        if (isLikedCollection) LIKED_SONGS_ACCENT else DesktopArtworkLoader.extractAccentColor(page.uri, bitmap) ?: palette.accent
     }
-    val heroTint = remember(dominant) { DesktopArtworkLoader.headerTint(dominant, darkenAmount = 0.36f) }
+    val heroTint by animateColorAsState(
+        targetValue = DesktopArtworkLoader.headerTint(dominant, darkenAmount = 0.36f),
+        animationSpec = if (palette.liteGpuMode) snap() else tween(durationMillis = 800),
+        label = "contextHeroTint",
+    )
     val totalDurationMs = remember(page.tracks) { page.tracks.sumOf { it.durationMs.coerceAtLeast(0L) } }
     val artworkShape = if (page.kind == MediaKind.ARTIST) CircleShape else RoundedCornerShape(12.dp)
-
     var showRenameDialog by remember(page.uri) { mutableStateOf(false) }
     var showDeleteDialog by remember(page.uri) { mutableStateOf(false) }
 
@@ -133,32 +131,16 @@ internal fun DesktopContextHero(
             .padding(start = 26.dp, end = 32.dp, top = 26.dp, bottom = 20.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                 val artMod = Modifier.size(208.dp).shadow(18.dp, artworkShape)
                 if (isLikedCollection) {
                     DesktopLikedSongsCover(size = 208.dp, shape = artworkShape, modifier = artMod)
                 } else {
-                    DesktopArtworkBox(
-                        coverUrl = page.imageUrl ?: page.headerImageUrl,
-                        localPath = page.tracks.firstOrNull()?.localPath,
-                        services = services,
-                        fallbackLabel = page.title,
-                        shape = artworkShape,
-                        modifier = artMod,
-                    )
+                    DesktopArtworkBox(page.imageUrl ?: page.headerImageUrl, page.tracks.firstOrNull()?.localPath, services, page.title, artMod, artworkShape, page.kind)
                 }
                 Spacer(Modifier.width(24.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = mediaKindLabel(page.kind).uppercase(Locale.ROOT),
-                        color = palette.textPrimary.copy(alpha = 0.84f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.3.sp,
-                    )
+                    Text(mediaKindLabel(page.kind).uppercase(Locale.ROOT), color = palette.textPrimary.copy(alpha = 0.84f), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp)
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = page.title.ifBlank { "Untitled" },
@@ -173,96 +155,48 @@ internal fun DesktopContextHero(
                     val metaParts = buildList {
                         page.subtitle?.takeIf { it.isNotBlank() }?.let { add(it) }
                         page.monthlyListeners?.takeIf { it > 0L }?.let { ml ->
-                            if (page.subtitle?.contains("monthly", ignoreCase = true) != true) {
-                                add("${formatCompactCount(ml)} monthly listeners")
-                            }
+                            if (page.subtitle?.contains("monthly", ignoreCase = true) != true) add("${formatCompactCount(ml)} monthly listeners")
                         }
-                        page.followersCount?.takeIf { it > 0L }?.let { fl ->
-                            add("${formatCompactCount(fl)} followers")
-                        }
-                        if (page.tracks.isNotEmpty()) {
-                            add(if (page.tracks.size == 1) "1 track" else "${page.tracks.size} tracks")
-                        }
+                        page.followersCount?.takeIf { it > 0L }?.let { fl -> add("${formatCompactCount(fl)} followers") }
+                        if (page.tracks.isNotEmpty()) add(if (page.tracks.size == 1) "1 track" else "${page.tracks.size} tracks")
                         if (totalDurationMs > 0L) add(formatDurationMs(totalDurationMs))
                     }
                     if (metaParts.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = metaParts.joinToString(" · "),
-                            color = palette.textSecondary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Text(metaParts.joinToString(" · "), color = palette.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     val desc = page.description?.trim().orEmpty()
                     if (desc.isNotEmpty() && page.kind != MediaKind.ARTIST) {
                         Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = desc,
-                            color = palette.textSecondary,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            maxLines = if (descriptionExpanded) 10 else 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Text(desc, color = palette.textSecondary, fontSize = 13.sp, lineHeight = 18.sp, maxLines = if (descriptionExpanded) 10 else 2, overflow = TextOverflow.Ellipsis)
                         if (desc.length > 140) {
                             Text(
                                 text = if (descriptionExpanded) "Show less" else "Show more",
                                 color = palette.accent,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .padding(top = 3.dp)
-                                    .clickable(onClick = onToggleDescription)
-                                    .pointerHoverIcon(PointerIcon.Hand),
+                                modifier = Modifier.padding(top = 3.dp).clickable(onClick = onToggleDescription).pointerHoverIcon(PointerIcon.Hand),
                             )
                         }
                     }
                 }
             }
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 Surface(
-                    onClick = onPlay,
                     shape = CircleShape,
                     color = palette.accent,
-                    contentColor = Color.Black,
+                    contentColor = palette.onAccent,
                     shadowElevation = 8.dp,
-                    modifier = Modifier.size(52.dp).pointerHoverIcon(PointerIcon.Hand),
+                    modifier = Modifier.size(52.dp).reveraPressable(pressedScale = 0.93f, liteGpuMode = palette.liteGpuMode, onClick = onPlay).pointerHoverIcon(PointerIcon.Hand),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isPlayingContext) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlayingContext) "Pause" else "Play",
-                            tint = Color.Black,
-                            modifier = Modifier.size(28.dp),
-                        )
+                        ReveraGlyphSwap(targetState = isPlayingContext, liteGpuMode = palette.liteGpuMode) { playing ->
+                            Icon(if (playing) DesktopReveraIcons.Pause else DesktopReveraIcons.Play, if (playing) "Pause" else "Play", tint = palette.onAccent, modifier = Modifier.size(26.dp))
+                        }
                     }
                 }
-
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(if (shuffleActive) palette.accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.09f))
-                        .clickable(onClick = onToggleShuffle)
-                        .pointerHoverIcon(PointerIcon.Hand),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shuffle,
-                        contentDescription = "Toggle shuffle",
-                        tint = if (shuffleActive) palette.accent else palette.textPrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-
+                HeroCircleAction(DesktopReveraIcons.Shuffle, "Toggle shuffle", shuffleActive, onToggleShuffle)
                 if (!isLikedCollection) {
                     val followLabel = when {
                         page.kind == MediaKind.ARTIST && savedState -> "Following"
@@ -270,75 +204,97 @@ internal fun DesktopContextHero(
                         savedState -> "Saved"
                         else -> "Save"
                     }
-                    DesktopSecondaryButton(
-                        label = followLabel,
-                        icon = if (savedState) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        onClick = onToggleFollow,
-                    )
+                    HeroFollowButton(label = followLabel, saved = savedState, onClick = onToggleFollow)
                 }
-
-                if (page.tracks.isNotEmpty()) {
-                    DesktopSecondaryButton("Download All", icon = Icons.Rounded.Download, onClick = onDownloadAll)
-                }
-
+                if (page.tracks.isNotEmpty()) DesktopSecondaryButton("Download All", icon = DesktopReveraIcons.Downloads, onClick = onDownloadAll)
                 if (!isLikedCollection && (page.kind == MediaKind.ARTIST || page.kind == MediaKind.ALBUM || page.kind == MediaKind.PLAYLIST || page.kind == MediaKind.TRACK)) {
-                    DesktopSecondaryButton("Start Radio", icon = Icons.Rounded.Radio, onClick = onStartRadio)
+                    DesktopSecondaryButton("Start Radio", icon = DesktopReveraIcons.Radio, onClick = onStartRadio)
                 }
-
                 if (page.kind == MediaKind.PLAYLIST && !isLikedCollection) {
-                    DesktopSecondaryButton(
-                        label = if (isPinned) "Pinned" else "Pin",
-                        icon = Icons.Rounded.PushPin,
-                        onClick = onTogglePin,
-                    )
+                    DesktopSecondaryButton(if (isPinned) "Pinned" else "Pin", icon = Icons.Rounded.PushPin, onClick = onTogglePin)
                 }
-
                 if (page.editable) {
                     DesktopSecondaryButton("Rename", icon = Icons.Rounded.Edit, onClick = { showRenameDialog = true })
                     DesktopSecondaryButton("Delete", icon = Icons.Rounded.DeleteOutline, destructive = true, onClick = { showDeleteDialog = true })
                 }
-
-                DesktopIconButton(
-                    icon = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh",
-                    enabled = !refreshing,
-                    onClick = onRefresh,
-                    size = 38.dp,
-                    iconSize = 20.dp,
-                )
+                HeroCircleAction(Icons.Rounded.Refresh, "Refresh", active = false, onClick = onRefresh, enabled = !refreshing)
             }
         }
     }
 
     if (showRenameDialog) {
-        RenamePlaylistDialog(
-            initialName = page.title,
-            onDismiss = { showRenameDialog = false },
-            onConfirm = { nextName ->
-                showRenameDialog = false
-                onRenamePlaylist(nextName)
-            },
-        )
+        RenamePlaylistDialog(page.title, onDismiss = { showRenameDialog = false }, onConfirm = { next -> showRenameDialog = false; onRenamePlaylist(next) })
     }
-
     if (showDeleteDialog) {
-        DeletePlaylistDialog(
-            playlistName = page.title,
-            onDismiss = { showDeleteDialog = false },
-            onConfirm = {
-                showDeleteDialog = false
-                onDeletePlaylist()
-            },
-        )
+        DeletePlaylistDialog(page.title, onDismiss = { showDeleteDialog = false }, onConfirm = { showDeleteDialog = false; onDeletePlaylist() })
     }
 }
 
 @Composable
-private fun RenamePlaylistDialog(
-    initialName: String,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
+private fun HeroCircleAction(
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
 ) {
+    val palette = LocalReveraPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val surfaceMod = if (palette.isImmersive) {
+        Modifier.reveraLiquidGlass(CircleShape, tint = if (active) palette.accent.copy(alpha = 0.28f) else null, hovered = hovered, liteGpuMode = palette.liteGpuMode)
+    } else {
+        Modifier.clip(CircleShape).background(when { active -> palette.accent.copy(alpha = 0.22f); hovered && enabled -> Color.White.copy(alpha = 0.16f); else -> Color.White.copy(alpha = 0.09f) })
+    }
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .reveraPressable(pressedScale = 0.92f, enabled = enabled, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+            .then(surfaceMod)
+            .hoverable(interaction)
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription, tint = when { !enabled -> palette.textMuted; active -> palette.accent; else -> palette.textPrimary }, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun HeroFollowButton(label: String, saved: Boolean, onClick: () -> Unit) {
+    val palette = LocalReveraPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val surfaceMod = if (palette.isImmersive) {
+        Modifier.reveraLiquidGlass(CircleShape, tint = if (saved) palette.accent.copy(alpha = 0.22f) else null, hovered = hovered, liteGpuMode = palette.liteGpuMode)
+    } else {
+        Modifier.clip(CircleShape).background(if (hovered) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.09f))
+    }
+    Row(
+        modifier = Modifier
+            .height(38.dp)
+            .reveraPressable(pressedScale = 0.96f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+            .then(surfaceMod)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        ReveraGlyphSwap(targetState = saved, liteGpuMode = palette.liteGpuMode) { isSaved ->
+            Icon(
+                imageVector = if (isSaved) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite,
+                contentDescription = null,
+                tint = if (isSaved) palette.accent else palette.textPrimary,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Spacer(Modifier.width(7.dp))
+        Text(label, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun RenamePlaylistDialog(initialName: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     val palette = LocalReveraPalette.current
     var name by remember(initialName) { mutableStateOf(initialName) }
     AlertDialog(
@@ -361,40 +317,21 @@ private fun RenamePlaylistDialog(
                 modifier = Modifier.fillMaxWidth(),
             )
         },
-        confirmButton = {
-            DesktopPrimaryButton("Save", enabled = name.trim().isNotEmpty(), onClick = { onConfirm(name.trim()) })
-        },
-        dismissButton = {
-            DesktopSecondaryButton("Cancel", onClick = onDismiss)
-        },
+        confirmButton = { DesktopPrimaryButton("Save", enabled = name.trim().isNotEmpty(), onClick = { onConfirm(name.trim()) }) },
+        dismissButton = { DesktopSecondaryButton("Cancel", onClick = onDismiss) },
     )
 }
 
 @Composable
-private fun DeletePlaylistDialog(
-    playlistName: String,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-) {
+private fun DeletePlaylistDialog(playlistName: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     val palette = LocalReveraPalette.current
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.surfaceRaised,
         title = { Text("Delete Playlist", color = palette.textPrimary, fontWeight = FontWeight.Bold) },
-        text = {
-            Text(
-                text = "Are you sure you want to delete \"$playlistName\"? This action cannot be undone.",
-                color = palette.textSecondary,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-            )
-        },
-        confirmButton = {
-            DesktopSecondaryButton("Delete", destructive = true, onClick = onConfirm)
-        },
-        dismissButton = {
-            DesktopSecondaryButton("Cancel", onClick = onDismiss)
-        },
+        text = { Text("Are you sure you want to delete \"$playlistName\"? This action cannot be undone.", color = palette.textSecondary, fontSize = 13.sp, lineHeight = 19.sp) },
+        confirmButton = { DesktopSecondaryButton("Delete", destructive = true, onClick = onConfirm) },
+        dismissButton = { DesktopSecondaryButton("Cancel", onClick = onDismiss) },
     )
 }
 
@@ -431,7 +368,11 @@ fun DesktopCategoryPage(
     val currentPage = page
     val items = currentPage?.relatedItems.orEmpty()
     val gridState = rememberLazyGridState()
-    val heroTint = remember(palette.accent) { DesktopArtworkLoader.headerTint(palette.accent, 0.35f) }
+    val heroTint by animateColorAsState(
+        targetValue = DesktopArtworkLoader.headerTint(palette.accent, 0.35f),
+        animationSpec = if (palette.liteGpuMode) snap() else tween(durationMillis = 800),
+        label = "categoryHeroTint",
+    )
 
     Box(modifier = modifier.fillMaxSize().background(palette.pageFill)) {
         when {
@@ -447,20 +388,19 @@ fun DesktopCategoryPage(
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     item(key = "cat-hero", span = { GridItemSpan(maxLineSpan) }) {
+                        val bannerShape = RoundedCornerShape(16.dp)
+                        val bannerMod = if (palette.isImmersive) {
+                            Modifier.reveraLiquidGlass(bannerShape, tint = heroTint.copy(alpha = 0.50f), liteGpuMode = palette.liteGpuMode)
+                        } else {
+                            Modifier.clip(bannerShape).background(Brush.horizontalGradient(listOf(heroTint.copy(alpha = 0.72f), palette.surface)))
+                        }
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 24.dp, bottom = 10.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Brush.horizontalGradient(listOf(heroTint.copy(alpha = 0.72f), palette.surface)))
-                                .padding(horizontal = 28.dp, vertical = 28.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 10.dp).then(bannerMod).padding(horizontal = 28.dp, vertical = 28.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text("CATEGORY", color = palette.textPrimary.copy(alpha = 0.78f), fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                             Text(currentPage?.title?.ifBlank { route.title } ?: route.title, color = palette.textPrimary, fontSize = 36.sp, fontWeight = FontWeight.ExtraBold)
-                            if (items.isNotEmpty()) {
-                                Text("${items.size} curated collections", color = palette.textSecondary, fontSize = 13.sp)
-                            }
+                            if (items.isNotEmpty()) Text("${items.size} curated collections", color = palette.textSecondary, fontSize = 13.sp)
                         }
                     }
                     if (items.isEmpty()) {

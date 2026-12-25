@@ -1,9 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.player
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Refresh
@@ -29,7 +27,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -43,9 +40,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.PointerIcon
-import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,6 +49,9 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopLyricsState
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.reveraLiquidGlass
+import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -72,7 +69,7 @@ fun DesktopLyricsPanel(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(palette.surface),
+            .background(if (palette.isImmersive) Color.Transparent else palette.surface),
     ) {
         DesktopDrawerHeader(
             title = "Lyrics",
@@ -112,11 +109,11 @@ fun DesktopLyricsContent(
     }
     val activeProvider = loadedLyrics?.provider
 
-    var copiedRecently by remember(loadedLyrics?.trackKey) { mutableStateOf(false) }
-    LaunchedEffect(copiedRecently) {
-        if (copiedRecently) {
+    var sharedRecently by remember(loadedLyrics?.trackKey) { mutableStateOf(false) }
+    LaunchedEffect(sharedRecently) {
+        if (sharedRecently) {
             delay(1_600L)
-            copiedRecently = false
+            sharedRecently = false
         }
     }
 
@@ -161,8 +158,9 @@ fun DesktopLyricsContent(
                 loadedLyrics.synced -> "Synced"
                 else -> "Plain"
             },
-            canCopy = loadedLyrics != null && loadedLyrics.lines.isNotEmpty(),
-            copiedRecently = copiedRecently,
+            translationEnabled = settings.showLyricsTranslation,
+            canShare = loadedLyrics != null && loadedLyrics.lines.isNotEmpty(),
+            sharedRecently = sharedRecently,
             canRefresh = playbackState.currentTrack != null && lyricsState !is DesktopLyricsState.Loading,
             transparent = transparentHeader,
             onSelectProvider = { provider ->
@@ -170,13 +168,24 @@ fun DesktopLyricsContent(
                     services.playback.refreshLyrics(preferredProvider = provider, force = true)
                 }
             },
-            onCopy = {
-                val lyricsText = loadedLyrics?.lines
+            onToggleTranslation = {
+                scope.launch {
+                    services.settings.update { cur -> cur.copy(showLyricsTranslation = !cur.showLyricsTranslation) }
+                }
+            },
+            onShare = {
+                val track = playbackState.currentTrack
+                val body = loadedLyrics?.lines
                     ?.mapNotNull { it.text.takeIf(String::isNotBlank) }
                     ?.joinToString("\n")
                     .orEmpty()
-                if (copyPlayerTextToClipboard(lyricsText)) {
-                    copiedRecently = true
+                val header = listOfNotNull(
+                    track?.title?.takeIf(String::isNotBlank),
+                    track?.artist?.takeIf(String::isNotBlank),
+                ).joinToString(" - ")
+                val shareText = if (header.isNotEmpty()) "$header\n\n$body" else body
+                if (copyPlayerTextToClipboard(shareText)) {
+                    sharedRecently = true
                     navigator?.showStatus("Copied lyrics to clipboard")
                 } else {
                     navigator?.showStatus("Clipboard is unavailable on this display")
@@ -259,12 +268,14 @@ private fun LyricsControlHeader(
     activeProvider: String?,
     availableProviders: List<String>,
     syncBadge: String?,
-    canCopy: Boolean,
-    copiedRecently: Boolean,
+    translationEnabled: Boolean,
+    canShare: Boolean,
+    sharedRecently: Boolean,
     canRefresh: Boolean,
     transparent: Boolean,
     onSelectProvider: (String) -> Unit,
-    onCopy: () -> Unit,
+    onToggleTranslation: () -> Unit,
+    onShare: () -> Unit,
     onRefresh: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
@@ -274,28 +285,31 @@ private fun LyricsControlHeader(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Box {
-                val shape = RoundedCornerShape(8.dp)
-                Surface(
-                    color = if (transparent) Color.White.copy(alpha = 0.09f) else palette.surfaceRaised,
-                    shape = shape,
-                    border = BorderStroke(
-                        1.dp,
-                        if (transparent) Color.White.copy(alpha = 0.14f) else palette.border,
-                    ),
-                    modifier = Modifier
-                        .clip(shape)
-                        .let { if (availableProviders.isNotEmpty()) it.pointerHoverIcon(PointerIcon.Hand) else it }
-                        .clickable(enabled = availableProviders.isNotEmpty(), role = Role.DropdownList) {
-                            menuExpanded = true
-                        },
-                ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(modifier = Modifier.weight(1f, fill = false)) {
+                    val shape = RoundedCornerShape(8.dp)
+                    val pillSurface = if (transparent || palette.isImmersive) {
+                        Modifier.reveraLiquidGlass(shape = shape, liteGpuMode = palette.liteGpuMode)
+                    } else {
+                        Modifier.clip(shape).background(palette.surfaceRaised).border(1.dp, palette.border, shape)
+                    }
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        modifier = Modifier
+                            .reveraPressable(
+                                pressedScale = 0.96f,
+                                enabled = availableProviders.isNotEmpty(),
+                                liteGpuMode = palette.liteGpuMode,
+                            ) { menuExpanded = true }
+                            .then(pillSurface)
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -306,89 +320,103 @@ private fun LyricsControlHeader(
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         if (availableProviders.isNotEmpty()) {
                             Icon(
                                 imageVector = Icons.Rounded.ExpandMore,
                                 contentDescription = "Select lyrics provider",
                                 tint = palette.textSecondary,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = palette.surfaceRaised,
+                    ) {
+                        availableProviders.forEach { provider ->
+                            val selected = provider.equals(activeProvider, ignoreCase = true)
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = provider,
+                                        color = if (selected) palette.accent else palette.textPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                trailingIcon = if (selected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onSelectProvider(provider)
+                                },
                             )
                         }
                     }
                 }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    containerColor = palette.surfaceRaised,
-                ) {
-                    availableProviders.forEach { provider ->
-                        val selected = provider.equals(activeProvider, ignoreCase = true)
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = provider,
-                                    color = if (selected) palette.accent else palette.textPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                )
-                            },
-                            trailingIcon = if (selected) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = palette.accent,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onSelectProvider(provider)
-                            },
+
+                if (syncBadge != null) {
+                    Surface(
+                        color = Color.White.copy(alpha = 0.07f),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            text = syncBadge,
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                         )
                     }
                 }
             }
 
-            if (syncBadge != null) {
-                Surface(
-                    color = Color.White.copy(alpha = 0.07f),
-                    shape = RoundedCornerShape(999.dp),
-                ) {
-                    Text(
-                        text = syncBadge,
-                        color = palette.textSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                DesktopIconButton(
+                    icon = DesktopReveraIcons.TranslateLyrics,
+                    contentDescription = if (translationEnabled) "Hide lyrics translation" else "Show lyrics translation",
+                    onClick = onToggleTranslation,
+                    active = translationEnabled,
+                    size = 28.dp,
+                    iconSize = 16.dp,
+                )
+                DesktopSwapIconButton(
+                    targetState = sharedRecently,
+                    iconFor = { copied -> if (copied) Icons.Rounded.Check else DesktopReveraIcons.Share },
+                    contentDescriptionFor = { copied -> if (copied) "Lyrics copied" else "Share lyrics" },
+                    onClick = onShare,
+                    active = sharedRecently,
+                    enabled = canShare,
+                    size = 28.dp,
+                    iconSize = 15.dp,
+                )
+                DesktopIconButton(
+                    icon = Icons.Rounded.Refresh,
+                    contentDescription = "Reload lyrics",
+                    onClick = onRefresh,
+                    enabled = canRefresh,
+                    size = 28.dp,
+                    iconSize = 16.dp,
+                )
             }
-
-            Spacer(Modifier.weight(1f))
-
-            DesktopIconButton(
-                icon = if (copiedRecently) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                contentDescription = "Copy lyrics",
-                onClick = onCopy,
-                active = copiedRecently,
-                enabled = canCopy,
-                size = 30.dp,
-                iconSize = 16.dp,
-            )
-            DesktopIconButton(
-                icon = Icons.Rounded.Refresh,
-                contentDescription = "Reload lyrics",
-                onClick = onRefresh,
-                enabled = canRefresh,
-                size = 30.dp,
-                iconSize = 17.dp,
-            )
         }
         HorizontalDivider(
             color = if (transparent) Color.White.copy(alpha = 0.10f) else palette.border.copy(alpha = 0.7f),
@@ -443,10 +471,14 @@ private fun LyricsStatusPlaceholder(
             lineHeight = 18.sp,
         )
         if (onRetry != null) {
-            Spacer(Modifier.height(10.dp))
-            TextButton(
-                onClick = onRetry,
-                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = onRetry)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.accent.copy(alpha = 0.14f))
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,

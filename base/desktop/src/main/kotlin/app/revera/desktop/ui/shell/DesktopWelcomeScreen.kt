@@ -3,9 +3,8 @@ package app.revera.desktop.ui.shell
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,9 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -49,7 +47,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -60,6 +57,11 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopBrowserInfo
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.look.DesktopReveraBrandLogo
+import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.reveraHoverLift
+import app.revera.desktop.ui.look.reveraLiquidGlass
+import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -279,16 +281,16 @@ fun DesktopWelcomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        ReveraBrandMark(
+                        DesktopReveraBrandLogo(
                             accent = palette.accent,
-                            modifier = Modifier.size(38.dp),
+                            modifier = Modifier.size(42.dp),
                         )
                         Text(
                             text = "Revera",
                             color = palette.textPrimary,
-                            fontSize = 28.sp,
+                            fontSize = 30.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.5).sp,
+                            letterSpacing = (-0.6).sp,
                         )
                     }
 
@@ -335,7 +337,7 @@ fun DesktopWelcomeScreen(
                         ProviderActionButton(
                             title = "Sign in with YouTube Music",
                             subtitle = "Opens an isolated Chromium session for YouTube Music playback and mixes.",
-                            icon = Icons.Rounded.PlayArrow,
+                            icon = DesktopReveraIcons.Play,
                             emphasized = false,
                             outlined = false,
                             enabled = !authBusy,
@@ -344,7 +346,7 @@ fun DesktopWelcomeScreen(
                         ProviderActionButton(
                             title = "Continue without Account",
                             subtitle = "Play local audio folders and installed extensions with no cloud sign-in.",
-                            icon = Icons.Rounded.Folder,
+                            icon = DesktopReveraIcons.LocalFiles,
                             emphasized = false,
                             outlined = true,
                             enabled = !authBusy,
@@ -389,41 +391,24 @@ private fun WelcomeDismissButton(
     val palette = LocalReveraPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    val focused by interactionSource.collectIsFocusedAsState()
+    var focused by remember { mutableStateOf(false) }
 
     Row(
         modifier = modifier
             .clip(WelcomeButtonShape)
             .background(if (hovered) palette.surfaceHover else palette.surface)
-            .border(
-                width = if (focused) 1.5.dp else 1.dp,
-                color = if (focused) palette.accent else palette.border,
-                shape = WelcomeButtonShape,
-            )
+            .border(if (focused) 1.5.dp else 1.dp, if (focused) palette.accent else palette.border, WelcomeButtonShape)
+            .hoverable(interactionSource)
+            .onFocusChanged { focused = it.isFocused }
             .semantics { contentDescription = "Back to app" }
             .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
+            .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Icon(
-            imageVector = Icons.Rounded.Close,
-            contentDescription = null,
-            tint = palette.textSecondary,
-            modifier = Modifier.size(16.dp),
-        )
-        Text(
-            text = "Back to App",
-            color = palette.textPrimary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-        )
+        Icon(Icons.Rounded.Close, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+        Text("Back to App", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -440,7 +425,7 @@ private fun ProviderActionButton(
     val palette = LocalReveraPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    val focused by interactionSource.collectIsFocusedAsState()
+    var focused by remember { mutableStateOf(false) }
 
     val background = when {
         emphasized -> if (hovered && enabled) palette.accent.copy(alpha = 0.90f) else palette.accent
@@ -457,78 +442,54 @@ private fun ProviderActionButton(
 
     val titleColor = if (emphasized) palette.onAccent else palette.textPrimary
     val subtitleColor = if (emphasized) palette.onAccent.copy(alpha = 0.92f) else palette.textSecondary
+    val cardSurface = if (palette.isImmersive && !emphasized) {
+        Modifier.reveraLiquidGlass(
+            shape = WelcomeCardShape,
+            tint = if (outlined) palette.glassFill.copy(alpha = 0.35f) else palette.glassFill,
+            hovered = hovered && enabled,
+            liteGpuMode = palette.liteGpuMode,
+        )
+    } else {
+        Modifier.clip(WelcomeCardShape).background(background)
+            .border(if (focused && enabled) 2.dp else 1.dp, borderColor, WelcomeCardShape)
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(WelcomeCardShape)
-            .background(background)
-            .border(
-                width = if (focused && enabled) 2.dp else 1.dp,
-                color = borderColor,
-                shape = WelcomeCardShape,
-            )
+            .reveraHoverLift(hovered = hovered && enabled, hoverScale = 1.012f, liteGpuMode = palette.liteGpuMode)
+            .then(cardSurface)
+            .then(if (focused && enabled && palette.isImmersive && !emphasized) Modifier.border(2.dp, palette.accent, WelcomeCardShape) else Modifier)
+            .hoverable(interactionSource)
+            .onFocusChanged { focused = it.isFocused }
             .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onClick = onClick,
-            )
+            .reveraPressable(pressedScale = 0.97f, enabled = enabled, liteGpuMode = palette.liteGpuMode, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = titleColor,
-            modifier = Modifier.size(20.dp),
-        )
+        Icon(imageVector = icon, contentDescription = null, tint = titleColor, modifier = Modifier.size(20.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                color = titleColor,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-            )
+            Text(text = title, color = titleColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                color = subtitleColor,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-            )
+            Text(text = subtitle, color = subtitleColor, fontSize = 12.sp, lineHeight = 16.sp)
         }
     }
 }
 
 @Composable
-private fun DetectedBrowserNote(
-    browsers: List<DesktopBrowserInfo>,
-    scanCompleted: Boolean,
-) {
+private fun DetectedBrowserNote(browsers: List<DesktopBrowserInfo>, scanCompleted: Boolean) {
     val palette = LocalReveraPalette.current
     val text = when {
         browsers.isNotEmpty() -> {
             val primary = browsers.first().name
-            if (browsers.size > 1) {
-                "Detected browser: $primary (+${browsers.size - 1} more)"
-            } else {
-                "Detected browser: $primary"
-            }
+            if (browsers.size > 1) "Detected browser: $primary (+${browsers.size - 1} more)" else "Detected browser: $primary"
         }
 
         scanCompleted -> "No Chromium browser found automatically. Set a custom path in Settings or pair from phone."
         else -> "Checking installed Chromium browsers..."
     }
-    Text(
-        text = text,
-        color = palette.textMuted,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-    )
+    Text(text = text, color = palette.textMuted, fontSize = 12.sp, lineHeight = 16.sp)
 }
 
 private fun resolveDesktopHostName(): String = try {

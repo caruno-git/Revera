@@ -2,11 +2,13 @@
 package app.revera.desktop.ui.pages
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -33,10 +35,7 @@ import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.NewReleases
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -51,7 +50,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +66,12 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.formatDurationMs
+import app.revera.desktop.ui.look.DesktopLiveRadioCover
+import app.revera.desktop.ui.look.DesktopLocalFilesCover
+import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.reveraHoverLift
+import app.revera.desktop.ui.look.reveraLiquidGlass
+import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -128,27 +132,40 @@ internal fun SearchBrowseLanding(
                     QuickBrowseFeatureCard(
                         title = "Live Radio",
                         subtitle = "Stream worldwide stations",
-                        icon = Icons.Rounded.Radio,
                         startColor = Color(0xFF1E3A8A),
                         endColor = Color(0xFF2563EB),
+                        leadingCover = { DesktopLiveRadioCover(size = 52.dp, shape = RoundedCornerShape(10.dp)) },
                         modifier = Modifier.weight(1f),
-                    ) { navigator.navigate(DesktopRoute.LiveRadio) }
+                        onClick = { navigator.navigate(DesktopRoute.LiveRadio) },
+                    )
                     QuickBrowseFeatureCard(
                         title = "What's New",
                         subtitle = "Fresh drops from artists you follow",
-                        icon = Icons.Rounded.NewReleases,
                         startColor = Color(0xFF7C2D12),
                         endColor = Color(0xFFEA580C),
+                        leadingCover = {
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.White.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.NewReleases, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+                            }
+                        },
                         modifier = Modifier.weight(1f),
-                    ) { navigator.navigate(DesktopRoute.WhatsNew) }
+                        onClick = { navigator.navigate(DesktopRoute.WhatsNew) },
+                    )
                     QuickBrowseFeatureCard(
                         title = "Local Files",
                         subtitle = "Play lossless folders on disk",
-                        icon = Icons.Rounded.Folder,
                         startColor = Color(0xFF064E3B),
                         endColor = Color(0xFF059669),
+                        leadingCover = { DesktopLocalFilesCover(size = 52.dp, shape = RoundedCornerShape(10.dp)) },
                         modifier = Modifier.weight(1f),
-                    ) { navigator.navigate(DesktopRoute.LocalFiles) }
+                        onClick = { navigator.navigate(DesktopRoute.LocalFiles) },
+                    )
                 }
             }
 
@@ -193,32 +210,40 @@ internal fun SearchBrowseLanding(
 private fun QuickBrowseFeatureCard(
     title: String,
     subtitle: String,
-    icon: ImageVector,
     startColor: Color,
     endColor: Color,
+    leadingCover: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val scale by animateFloatAsState(if (hovered) 1.02f else 1f, tween(140), label = "quickNavScale")
+    val shape = RoundedCornerShape(14.dp)
+    val surfaceMod = if (palette.isImmersive) {
+        Modifier
+            .clip(shape)
+            .background(Brush.linearGradient(listOf(startColor.copy(alpha = 0.72f), endColor.copy(alpha = 0.62f))))
+            .reveraLiquidGlass(shape = shape, tint = startColor.copy(alpha = 0.18f), hovered = hovered, liteGpuMode = palette.liteGpuMode)
+    } else {
+        Modifier.clip(shape).background(Brush.linearGradient(listOf(startColor, endColor)))
+    }
     Row(
         modifier = modifier
             .height(84.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(RoundedCornerShape(12.dp))
-            .background(Brush.linearGradient(listOf(startColor, endColor)))
+            .reveraHoverLift(hovered = hovered, hoverScale = 1.022f, liteGpuMode = palette.liteGpuMode)
+            .reveraPressable(pressedScale = 0.97f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+            .then(surfaceMod)
             .hoverable(interaction)
-            .clickable(onClick = onClick)
             .pointerHoverIcon(PointerIcon.Hand)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+        leadingCover()
         Column(modifier = Modifier.weight(1f)) {
             Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, color = Color.White.copy(alpha = 0.82f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = Color.White.copy(alpha = 0.84f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -230,18 +255,18 @@ private fun BrowseCategoryTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalReveraPalette.current
     val bgColor = remember(category.colorHex, category.uri) { parseCategoryColor(category.colorHex, category.uri) }
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val scale by animateFloatAsState(if (hovered) 1.025f else 1f, tween(140), label = "catTileScale")
     Box(
         modifier = modifier
             .height(112.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(RoundedCornerShape(10.dp))
+            .reveraHoverLift(hovered = hovered, hoverScale = 1.025f, liteGpuMode = palette.liteGpuMode)
+            .reveraPressable(pressedScale = 0.97f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+            .clip(RoundedCornerShape(12.dp))
             .background(bgColor)
             .hoverable(interaction)
-            .clickable(onClick = onClick)
             .pointerHoverIcon(PointerIcon.Hand),
     ) {
         if (!category.imageUrl.isNullOrBlank()) {
@@ -289,8 +314,21 @@ internal fun TopResultHeroCard(
         animationSpec = tween(160),
         label = "topResultBg",
     )
-    val fabProgress by animateFloatAsState(if (hovered) 1f else 0f, tween(170), label = "topResultFab")
+    val fabProgress by animateFloatAsState(
+        targetValue = if (hovered) 1f else 0f,
+        animationSpec = if (palette.liteGpuMode) snap() else spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "topResultFab",
+    )
     val artShape = if (item.kind == MediaKind.ARTIST) CircleShape else RoundedCornerShape(8.dp)
+    val cardShape = RoundedCornerShape(if (palette.isImmersive) 16.dp else 12.dp)
+    val surfaceMod = if (palette.isImmersive) {
+        Modifier.reveraLiquidGlass(shape = cardShape, hovered = hovered, liteGpuMode = palette.liteGpuMode)
+    } else {
+        Modifier.clip(cardShape).background(bg)
+    }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         DesktopSectionHeader("Top Result")
@@ -298,15 +336,15 @@ internal fun TopResultHeroCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(228.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(bg)
+                .reveraHoverLift(hovered = hovered, hoverScale = 1.015f, liteGpuMode = palette.liteGpuMode)
+                .reveraPressable(pressedScale = 0.98f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+                .then(surfaceMod)
                 .hoverable(interaction)
-                .clickable(onClick = onClick)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .padding(20.dp),
         ) {
             Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
-                DesktopArtworkBox(item.imageUrl, null, services, item.title, Modifier.size(92.dp).shadow(8.dp, artShape), artShape)
+                DesktopArtworkBox(item.imageUrl, null, services, item.title, Modifier.size(92.dp).shadow(8.dp, artShape), artShape, item.kind)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(item.title, color = palette.textPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -319,18 +357,24 @@ internal fun TopResultHeroCard(
             }
             if (fabProgress > 0.02f) {
                 Surface(
-                    onClick = onPlay,
                     shape = CircleShape,
                     color = palette.accent,
                     shadowElevation = 8.dp,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .size(48.dp)
-                        .graphicsLayer { alpha = fabProgress; translationY = (1f - fabProgress) * 10f }
+                        .graphicsLayer {
+                            alpha = fabProgress.coerceIn(0f, 1f)
+                            translationY = (1f - fabProgress) * 14f
+                            val s = 0.84f + 0.16f * fabProgress
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
                         .pointerHoverIcon(PointerIcon.Hand),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.PlayArrow, "Play ${item.title}", tint = Color.Black, modifier = Modifier.size(26.dp))
+                        Icon(DesktopReveraIcons.Play, "Play ${item.title}", tint = palette.onAccent, modifier = Modifier.size(24.dp))
                     }
                 }
             }
@@ -351,19 +395,27 @@ internal fun CompactSearchSongRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .reveraPressable(pressedScale = 0.985f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
             .clip(RoundedCornerShape(8.dp))
             .background(if (hovered) Color.White.copy(alpha = 0.08f) else Color.Transparent)
             .hoverable(interaction)
-            .clickable(onClick = onPlay)
             .pointerHoverIcon(PointerIcon.Hand)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(40.dp), RoundedCornerShape(6.dp))
+        DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(40.dp), RoundedCornerShape(6.dp), MediaKind.TRACK)
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(track.title, color = if (isCurrent) palette.accent else palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(track.artist, color = palette.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (hovered) {
+            Icon(
+                imageVector = DesktopReveraIcons.Play,
+                contentDescription = "Play ${track.title}",
+                tint = if (isCurrent) palette.accent else palette.textPrimary,
+                modifier = Modifier.padding(end = 8.dp).size(16.dp),
+            )
         }
         if (track.durationMs > 0L) {
             Text(formatDurationMs(track.durationMs), color = palette.textSecondary, fontSize = 12.sp)
