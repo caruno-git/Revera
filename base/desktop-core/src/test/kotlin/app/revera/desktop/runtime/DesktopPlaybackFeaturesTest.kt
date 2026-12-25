@@ -3,12 +3,23 @@ package app.revera.desktop.runtime
 
 import app.myspoti.api.JamMember
 import app.myspoti.api.JamSession
+import app.myspoti.api.NowPlaying
+import app.myspoti.api.Player
+import app.myspoti.api.PlayerState
+import app.myspoti.api.Queue
+import app.myspoti.api.Repeat
+import app.myspoti.api.Uri
 import app.revera.desktop.contracts.DesktopAbLoopState
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.contracts.DesktopRadioStation
 import app.revera.desktop.contracts.DesktopTrackSource
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -263,6 +274,84 @@ class DesktopPlaybackFeaturesTest {
         assertEquals("", extractJamJoinToken("   "))
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun remoteVolumeSyncThrottlesLiveDragAndDeliversFinalTarget() = runTest {
+        val sent = ArrayList<Double>()
+        val sync = DesktopRemoteVolumeSync(
+            scope = this,
+            throttleMs = 60L,
+            clockMs = { testScheduler.currentTime },
+            sendVolume = { level -> sent += level },
+        )
+
+        // Rapid drag events: first dispatches immediately, intermediates coalesce, last is guaranteed.
+        sync.enqueueOutbound(0.20)
+        runCurrent()
+        assertEquals(listOf(0.20), sent)
+
+        advanceTimeBy(15L)
+        sync.enqueueOutbound(0.35)
+        advanceTimeBy(15L)
+        sync.enqueueOutbound(0.50)
+        advanceTimeBy(15L)
+        sync.enqueueOutbound(0.72)
+        runCurrent()
+        assertEquals(listOf(0.20), sent)
+
+        advanceTimeBy(20L)
+        runCurrent()
+        assertEquals(listOf(0.20, 0.72), sent)
+
+        // Wait until the drain coroutine exits, then confirm a subsequent write starts fresh.
+        advanceTimeBy(100L)
+        runCurrent()
+        sync.enqueueOutbound(0.40)
+        runCurrent()
+        assertEquals(listOf(0.20, 0.72, 0.40), sent)
+        sync.close()
+    }
+
+    @Test
+    fun remoteVolumeSyncPollsInboundRespectsGraceAndHandlesMuteStates() = runTest {
+        var nowMs = 5_000L
+        var remoteVol = 0.42
+        val fakePlayer = FakeVolumePlayer { remoteVol }
+        val sync = DesktopRemoteVolumeSync(
+            scope = this,
+            pollGraceMs = 1_000L,
+            clockMs = { nowMs },
+            sendVolume = {},
+        )
+
+        // Initial inbound sync before any local write picks up Spotify's saved volume.
+        assertEquals(0.42f to false, sync.pollInbound(fakePlayer, currentVolume = 0.85f, currentMuted = false))
+
+        // Within epsilon produces no change.
+        remoteVol = 0.43
+        assertNull(sync.pollInbound(fakePlayer, currentVolume = 0.42f, currentMuted = false))
+
+        // Local write activates grace window so stale polls are ignored.
+        sync.markLocalWrite()
+        remoteVol = 0.15
+        nowMs += 500L
+        assertNull(sync.pollInbound(fakePlayer, currentVolume = 0.75f, currentMuted = false))
+
+        // Once grace expires, external volume update is applied.
+        nowMs += 600L
+        assertEquals(0.15f to false, sync.pollInbound(fakePlayer, currentVolume = 0.75f, currentMuted = false))
+
+        // External mute (0.0) remembers non-zero volume and marks muted; repeated poll returns null.
+        remoteVol = 0.0
+        assertEquals(0.60f to true, sync.pollInbound(fakePlayer, currentVolume = 0.60f, currentMuted = false))
+        assertNull(sync.pollInbound(fakePlayer, currentVolume = 0.60f, currentMuted = true))
+
+        // External unmute restores volume and clears muted flag.
+        remoteVol = 0.65
+        assertEquals(0.65f to false, sync.pollInbound(fakePlayer, currentVolume = 0.60f, currentMuted = true))
+        sync.close()
+    }
+
     private fun sampleTrack(id: String, uri: String): DesktopAudioTrack = DesktopAudioTrack(
         id = id,
         uri = uri,
@@ -271,4 +360,29 @@ class DesktopPlaybackFeaturesTest {
         durationMs = 180_000L,
         source = DesktopTrackSource.LOCAL_FILE,
     )
+
+    private class FakeVolumePlayer(
+        private val readVolume: () -> Double,
+    ) : Player {
+        override val state: StateFlow<PlayerState?> = MutableStateFlow(null)
+        override val queue: StateFlow<Queue?> = MutableStateFlow(null)
+        override suspend fun play(contextUri: Uri, trackUri: Uri?, index: Int?, positionMs: Long?, order: List<Uri>?) = Unit
+        override suspend fun pause() = Unit
+        override suspend fun resume() = Unit
+        override suspend fun seek(positionMs: Long) = Unit
+        override suspend fun next() = Unit
+        override suspend fun previous() = Unit
+        override suspend fun setShuffle(on: Boolean) = Unit
+        override suspend fun setRepeat(mode: Repeat) = Unit
+        override suspend fun addToQueue(uris: List<Uri>) = Unit
+        override suspend fun removeFromQueue(items: List<NowPlaying>) = Unit
+        override suspend fun clearQueue() = Unit
+        override suspend fun skipTo(item: NowPlaying) = Unit
+        override suspend fun playNext(uris: List<Uri>) = Unit
+        override suspend fun insertInQueue(uris: List<Uri>, before: NowPlaying) = Unit
+        override suspend fun moveInQueue(item: NowPlaying, target: NowPlaying, after: Boolean) = Unit
+        override suspend fun volume(): Double = readVolume()
+        override suspend fun setVolume(level: Double) = Unit
+        override suspend fun setSpeed(speed: Double) = Unit
+    }
 }

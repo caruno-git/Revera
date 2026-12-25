@@ -442,9 +442,6 @@ fun DesktopPlayerBar(
                         },
                         onVolumeChange = { level ->
                             scope.launch {
-                                if (state.muted && level > 0f) {
-                                    services.playback.setMuted(false)
-                                }
                                 services.playback.setVolume(level)
                             }
                         },

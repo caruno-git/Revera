@@ -342,7 +342,31 @@ internal fun DesktopVolumeControl(
     val palette = LocalReveraPalette.current
     var dragging by remember { mutableStateOf(false) }
     var localVolume by remember { mutableFloatStateOf(volume.coerceIn(0f, 1f)) }
-    val effectiveVolume = if (dragging) localVolume else if (muted) 0f else volume.coerceIn(0f, 1f)
+    var pendingVolume by remember { mutableStateOf<Float?>(null) }
+
+    LaunchedEffect(volume, muted) {
+        if (!dragging) {
+            val target = volume.coerceIn(0f, 1f)
+            localVolume = target
+            val pending = pendingVolume
+            if (pending != null && (muted || abs(target - pending) <= 0.015f)) {
+                pendingVolume = null
+            }
+        }
+    }
+    LaunchedEffect(pendingVolume) {
+        if (pendingVolume != null) {
+            delay(300L)
+            pendingVolume = null
+        }
+    }
+
+    val effectiveVolume = when {
+        dragging -> localVolume
+        pendingVolume != null -> pendingVolume ?: 0f
+        muted -> 0f
+        else -> volume.coerceIn(0f, 1f)
+    }
 
     val volumeIcon = when {
         muted || effectiveVolume <= 0.001f -> Icons.AutoMirrored.Rounded.VolumeOff
@@ -380,6 +404,7 @@ internal fun DesktopVolumeControl(
                 val clamped = v.coerceIn(0f, 1f)
                 dragging = true
                 localVolume = clamped
+                pendingVolume = clamped
                 onVolumeChange(clamped)
             },
             onValueChangeFinished = {

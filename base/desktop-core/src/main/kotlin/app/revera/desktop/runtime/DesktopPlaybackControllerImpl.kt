@@ -77,6 +77,9 @@ class DesktopPlaybackControllerImpl(
     private val abLoopController = DesktopAbLoopController()
     private val jamCoordinator = DesktopJamCoordinator(auth = auth, logger = logger, scope = scope)
     private val localPlayTracker = DesktopLocalPlayTracker()
+    private val remoteVolumeSync = DesktopRemoteVolumeSync(scope = scope) { level ->
+        mirrorToRemote { it.setVolume(level) }
+    }
 
     override val sleepTimerRemainingMs: StateFlow<Long?> = sleepTimer.remainingMs
     override val sleepTimerEndOfTrack: StateFlow<Boolean> = sleepTimer.endOfTrack
@@ -86,7 +89,6 @@ class DesktopPlaybackControllerImpl(
     private val usingRemoteSpotify = AtomicBoolean(false)
     private val routingToExtension = AtomicBoolean(false)
     private var lyricsJob: Job? = null
-    private var remoteVolumeJob: Job? = null
     private var lastLyricsTrackKey: String? = null
 
     init {
@@ -163,28 +165,32 @@ class DesktopPlaybackControllerImpl(
 
     override suspend fun setVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
+        remoteVolumeSync.markLocalWrite()
         audioEngine.setVolume(clamped)
-        if (usingRemoteSpotify.get()) {
-            _playback.value = _playback.value.copy(volume = clamped)
-            scheduleRemoteVolume(clamped.toDouble())
+        if (clamped > 0f && (_playback.value.muted || audioEngine.state.value.muted)) {
+            audioEngine.setMuted(false)
+        }
+        if (shouldMirrorVolumeToSpotify()) {
+            val nextMuted = if (clamped > 0f) false else _playback.value.muted
+            _playback.value = _playback.value.copy(volume = clamped, muted = nextMuted)
+            remoteVolumeSync.enqueueOutbound(clamped.toDouble())
         }
     }
 
     override suspend fun setMuted(muted: Boolean) {
+        remoteVolumeSync.markLocalWrite()
         audioEngine.setMuted(muted)
-        if (usingRemoteSpotify.get()) {
+        if (shouldMirrorVolumeToSpotify()) {
             _playback.value = _playback.value.copy(muted = muted)
             val target = if (muted) 0.0 else _playback.value.volume.toDouble()
-            scheduleRemoteVolume(target)
+            remoteVolumeSync.enqueueOutbound(target)
         }
     }
 
-    private fun scheduleRemoteVolume(targetLevel: Double) {
-        remoteVolumeJob?.cancel()
-        remoteVolumeJob = scope.launch {
-            delay(REMOTE_VOLUME_DEBOUNCE_MS)
-            mirrorToRemote { it.setVolume(targetLevel) }
-        }
+    private fun shouldMirrorVolumeToSpotify(): Boolean {
+        if (usingRemoteSpotify.get()) return true
+        val sp = auth.spotifyApi.value ?: return false
+        return sp.ready.value && extensions.audioSourceIds().isEmpty() && audioEngine.state.value.currentTrack == null
     }
 
     override suspend fun setShuffle(enabled: Boolean) {
@@ -317,7 +323,7 @@ class DesktopPlaybackControllerImpl(
 
     override fun close() {
         lyricsJob?.cancel()
-        remoteVolumeJob?.cancel()
+        remoteVolumeSync.close()
         sleepTimer.close()
         jamCoordinator.close()
         (auth as? DesktopAuthSessionManager)?.listenSyncBridge?.detachHost()
@@ -396,6 +402,15 @@ class DesktopPlaybackControllerImpl(
                     return@collectLatest
                 }
                 launch { api.devices.devices.collect { _devices.value = it } }
+                launch {
+                    api.ready.collectLatest { isReady ->
+                        if (!isReady) return@collectLatest
+                        while (true) {
+                            syncRemoteSpotifyVolume(api.player)
+                            delay(DesktopRemoteVolumeSync.DEFAULT_POLL_INTERVAL_MS)
+                        }
+                    }
+                }
                 launch {
                     api.player.state.collect { remote ->
                         if (remote == null) return@collect
@@ -547,9 +562,17 @@ class DesktopPlaybackControllerImpl(
         }
     }
 
+    private suspend fun syncRemoteSpotifyVolume(player: Player) {
+        if (!shouldMirrorVolumeToSpotify()) return
+        val current = _playback.value
+        val (nextVol, remoteMuted) = remoteVolumeSync.pollInbound(player, current.volume, current.muted) ?: return
+        audioEngine.setVolume(nextVol)
+        audioEngine.setMuted(remoteMuted)
+        _playback.value = _playback.value.copy(volume = nextVol, muted = remoteMuted)
+    }
+
     companion object {
         private const val TAG = "DesktopPlayback"
         private const val HLS_MIME_TYPE = "application/vnd.apple.mpegurl"
-        private const val REMOTE_VOLUME_DEBOUNCE_MS = 120L
     }
 }

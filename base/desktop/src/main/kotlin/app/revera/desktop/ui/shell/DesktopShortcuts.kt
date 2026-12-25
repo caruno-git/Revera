@@ -60,9 +60,6 @@ fun handleDesktopKeyEvent(
                 launchShortcutAction(scope, services, "volumeUp") {
                     val current = services.playback.playback.value
                     val nextVolume = (current.volume + VOLUME_STEP).coerceIn(0f, 1f)
-                    if (current.muted && nextVolume > 0f) {
-                        services.playback.setMuted(false)
-                    }
                     services.playback.setVolume(nextVolume)
                 }
                 return true
