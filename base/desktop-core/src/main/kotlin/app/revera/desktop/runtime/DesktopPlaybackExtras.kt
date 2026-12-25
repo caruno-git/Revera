@@ -519,9 +519,10 @@ internal fun mapRemoteSpotifyPlaybackState(
             source = DesktopTrackSource.SPOTIFY_WEB,
         )
     }
+    val speed = remote.speed.takeIf { it.isFinite() && it > 0.0 }?.toFloat() ?: 1.0f
     val stats = DesktopAudioStats(
         sourceLabel = "Spotify Web Player", codec = "Web Audio", decoderBackend = "Chromium CDP",
-        outputDevice = "Browser Audio", dspBypassActive = true,
+        outputDevice = "Browser Audio", speedFactor = speed, dspBypassActive = true,
     )
     return DesktopPlaybackState(
         currentTrack = track, isPlaying = !remote.isPaused, isBuffering = remote.isBuffering,

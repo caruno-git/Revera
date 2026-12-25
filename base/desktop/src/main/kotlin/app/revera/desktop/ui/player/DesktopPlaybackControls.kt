@@ -197,7 +197,9 @@ internal fun DesktopSeekBar(
     isLive: Boolean,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    isPlaying: Boolean = false,
     isBuffering: Boolean = false,
+    speedFactor: Float = 1.0f,
     idleHeight: Dp = 4.dp,
     activeHeight: Dp = 8.dp,
     activeColor: Color? = null,
@@ -210,18 +212,49 @@ internal fun DesktopSeekBar(
     var isDragging by remember(trackKey) { mutableStateOf(false) }
     var dragMs by remember(trackKey) { mutableLongStateOf(positionMs) }
     var pendingSeekMs by remember(trackKey) { mutableStateOf<Long?>(null) }
+    var displayPosMs by remember(trackKey) { mutableLongStateOf(positionMs) }
 
     // Hold the released seek target briefly until playback state catches up.
     LaunchedEffect(positionMs) {
         val pending = pendingSeekMs
-        if (pending != null && abs(positionMs - pending) < 1_200L) {
+        if (pending != null && abs(positionMs - pending) < 1_500L) {
             pendingSeekMs = null
         }
     }
     LaunchedEffect(pendingSeekMs) {
         if (pendingSeekMs != null) {
-            delay(450L)
+            delay(1_200L)
             pendingSeekMs = null
+        }
+    }
+
+    // Smoothly interpolate playback position between controller ticks so the bar and timer stay fluid.
+    val safeSpeed = speedFactor.takeIf { it.isFinite() && it > 0.05f } ?: 1.0f
+    val tickStepMs = if (palette.liteGpuMode) 100L else 50L
+    LaunchedEffect(
+        trackKey,
+        positionMs,
+        safeDuration,
+        isPlaying,
+        isBuffering,
+        isLive,
+        isDragging,
+        pendingSeekMs,
+        safeSpeed,
+        tickStepMs,
+    ) {
+        displayPosMs = positionMs
+        if (!isPlaying || isBuffering || isLive || isDragging || pendingSeekMs != null || safeDuration <= 0L) {
+            return@LaunchedEffect
+        }
+        val anchorWallMs = System.nanoTime() / 1_000_000L
+        val anchorPosMs = positionMs
+        while (true) {
+            delay(tickStepMs)
+            val elapsedMs = ((System.nanoTime() / 1_000_000L) - anchorWallMs).coerceAtLeast(0L)
+            val estimated = anchorPosMs + (elapsedMs * safeSpeed).toLong()
+            displayPosMs = estimated.coerceIn(0L, safeDuration)
+            if (estimated >= safeDuration) break
         }
     }
 
@@ -229,7 +262,7 @@ internal fun DesktopSeekBar(
     val rawPos = when {
         isDragging -> dragMs
         activePendingSeek != null -> activePendingSeek
-        else -> positionMs
+        else -> displayPosMs
     }.coerceAtLeast(0L)
     val effectivePos = if (safeDuration > 0L) rawPos.coerceAtMost(safeDuration) else rawPos
 

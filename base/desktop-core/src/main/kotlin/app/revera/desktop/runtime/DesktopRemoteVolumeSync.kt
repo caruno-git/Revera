@@ -113,7 +113,7 @@ internal class DesktopRemoteVolumeSync(
 
     companion object {
         const val DEFAULT_THROTTLE_MS: Long = 60L
-        const val DEFAULT_POLL_INTERVAL_MS: Long = 2_500L
+        const val DEFAULT_POLL_INTERVAL_MS: Long = 5_000L
         const val DEFAULT_POLL_GRACE_MS: Long = 1_000L
         const val DEFAULT_EPSILON: Float = 0.015f
         private const val MUTE_THRESHOLD: Float = 0.001f

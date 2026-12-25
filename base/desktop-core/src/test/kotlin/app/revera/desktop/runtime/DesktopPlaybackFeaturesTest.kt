@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.runtime
 
+import app.myspoti.api.ItemKind
 import app.myspoti.api.JamMember
 import app.myspoti.api.JamSession
 import app.myspoti.api.NowPlaying
 import app.myspoti.api.Player
+import app.myspoti.api.PlayerRestrictions
 import app.myspoti.api.PlayerState
 import app.myspoti.api.Queue
 import app.myspoti.api.Repeat
@@ -18,6 +20,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -351,6 +354,132 @@ class DesktopPlaybackFeaturesTest {
         assertEquals(0.65f to false, sync.pollInbound(fakePlayer, currentVolume = 0.60f, currentMuted = true))
         sync.close()
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun remotePlaybackClockTicksLivePositionUpdatesOsPeriodicallyAndResyncs() = runTest {
+        val startMs = testScheduler.currentTime
+        val remoteState = sampleRemotePlayerState(
+            positionMs = 3_598L,
+            timestampMs = startMs,
+            durationMs = 83_000L,
+            isPaused = false,
+            isBuffering = false,
+        )
+        val ticks = ArrayList<Pair<Long, Boolean>>()
+        var refreshes = 0
+        val clock = DesktopRemotePlaybackClock(
+            tickIntervalMs = 200L,
+            osSyncIntervalMs = 1_000L,
+            resyncIntervalMs = 2_000L,
+            clockMs = { testScheduler.currentTime },
+        )
+
+        var stillRemote = true
+        val job = launch {
+            clock.runForState(
+                remote = remoteState,
+                stalled = false,
+                isStillRemote = { stillRemote },
+                onTick = { pos, syncOs -> ticks += pos to syncOs },
+                onRefreshState = { refreshes++ },
+            )
+        }
+
+        // Advance 2.1s with ZERO additional remote state emissions: position must tick continuously.
+        advanceTimeBy(2_100L)
+        runCurrent()
+        stillRemote = false
+        job.cancel()
+
+        assertTrue(ticks.size >= 10, "Expected at least 10 live position ticks in 2.1s, got ${ticks.size}")
+        assertEquals(3_798L, ticks.first().first)
+        assertTrue(ticks.last().first >= 5_598L, "Expected position to advance >= 2s, got ${ticks.last().first}")
+        assertTrue(ticks.count { it.second } in 1..3, "Expected throttled OS sync ticks, got ${ticks.count { it.second }}")
+        assertTrue(refreshes >= 1, "Expected periodic refreshState resync, got $refreshes")
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun remotePlaybackClockRespectsSeekHoldSkipsPausedAndRefreshesBuffering() = runTest {
+        val clock = DesktopRemotePlaybackClock(
+            tickIntervalMs = 200L,
+            bufferingInitialDelayMs = 300L,
+            bufferingRetryIntervalMs = 500L,
+            seekHoldMs = 1_000L,
+            clockMs = { testScheduler.currentTime },
+        )
+
+        // Paused and stalled states must not emit any ticks.
+        val pausedTicks = ArrayList<Long>()
+        clock.runForState(
+            remote = sampleRemotePlayerState(positionMs = 10_000L, timestampMs = testScheduler.currentTime, isPaused = true),
+            stalled = false,
+            isStillRemote = { true },
+            onTick = { pos, _ -> pausedTicks += pos },
+            onRefreshState = {},
+        )
+        clock.runForState(
+            remote = sampleRemotePlayerState(positionMs = 10_000L, timestampMs = testScheduler.currentTime, isPaused = false),
+            stalled = true,
+            isStillRemote = { true },
+            onTick = { pos, _ -> pausedTicks += pos },
+            onRefreshState = {},
+        )
+        assertTrue(pausedTicks.isEmpty())
+
+        // Buffering triggers quick refreshState polling so stuck buffering clears fast.
+        var bufferingRefreshes = 0
+        val bufJob = launch {
+            clock.runForState(
+                remote = sampleRemotePlayerState(positionMs = 0L, timestampMs = testScheduler.currentTime, isBuffering = true),
+                stalled = false,
+                isStillRemote = { true },
+                onTick = { _, _ -> },
+                onRefreshState = { bufferingRefreshes++ },
+            )
+        }
+        advanceTimeBy(900L)
+        runCurrent()
+        bufJob.cancel()
+        assertTrue(bufferingRefreshes >= 2, "Expected quick buffering refresh calls, got $bufferingRefreshes")
+
+        // Local seek holds position until the matching remote state lands.
+        clock.onLocalSeek(45_000L)
+        assertTrue(clock.isHoldingSeek())
+        clock.onRemoteState(sampleRemotePlayerState(positionMs = 12_000L, timestampMs = testScheduler.currentTime))
+        assertTrue(clock.isHoldingSeek())
+        clock.onRemoteState(sampleRemotePlayerState(positionMs = 45_200L, timestampMs = testScheduler.currentTime))
+        assertFalse(clock.isHoldingSeek())
+    }
+
+    private fun sampleRemotePlayerState(
+        positionMs: Long,
+        timestampMs: Long,
+        durationMs: Long = 120_000L,
+        isPaused: Boolean = false,
+        isBuffering: Boolean = false,
+    ): PlayerState = PlayerState(
+        item = NowPlaying(
+            kind = ItemKind.TRACK,
+            uri = "spotify:track:coffinrock",
+            uid = null,
+            name = "coffin rock",
+            artists = emptyList(),
+            album = null,
+            imageUrl = null,
+            durationMs = durationMs,
+        ),
+        contextUri = null,
+        isPaused = isPaused,
+        isBuffering = isBuffering,
+        positionMs = positionMs,
+        timestampMs = timestampMs,
+        speed = 1.0,
+        shuffle = false,
+        repeat = Repeat.OFF,
+        restrictions = PlayerRestrictions(),
+    )
 
     private fun sampleTrack(id: String, uri: String): DesktopAudioTrack = DesktopAudioTrack(
         id = id,
