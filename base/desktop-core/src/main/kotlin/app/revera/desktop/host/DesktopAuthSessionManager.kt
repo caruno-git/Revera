@@ -103,6 +103,7 @@ class DesktopAuthSessionManager internal constructor(
     @Volatile
     private var activeYtm: YtmCdpSession? = null
     private var pageLoadJob: Job? = null
+    private var idleTrimJob: Job? = null
     private var loginWatchJob: Job? = null
     private var handoffJob: Job? = null
     private var activeSignInJob: Deferred<DesktopAuthState>? = null
@@ -167,7 +168,7 @@ class DesktopAuthSessionManager internal constructor(
             }
             if (signedIn) {
                 val connected = completeSpotifyConnectedLocked(session)
-                if (hideInteractiveBrowserOrNeedHandoff(session, launched, logger)) {
+                if (hideOrNeedSpotifyHandoff(session, launched)) {
                     scheduleSpotifyHeadlessHandoff(session, launched.browser)
                 }
                 connected
@@ -231,11 +232,7 @@ class DesktopAuthSessionManager internal constructor(
         val listening = withContext(Dispatchers.IO) { passReceiver.start(deviceName) }
         val current = _state.value
         if (current !is DesktopAuthState.AwaitingPassQr) stateBeforePassQr = current
-        _state.value = DesktopAuthState.AwaitingPassQr(
-            inviteUri = listening.inviteUri,
-            deviceName = listening.deviceName,
-            hostAddress = listening.hostAddress,
-        )
+        _state.value = DesktopAuthState.AwaitingPassQr(listening.inviteUri, listening.deviceName, listening.hostAddress)
         return listening.inviteUri
     }
 
@@ -290,7 +287,10 @@ class DesktopAuthSessionManager internal constructor(
     ): SpotifyCdpSession {
         val session = cdpConnector.connectSpotify(launched.cdpUrl, httpClient, sessionScope)
         activeSpotify = session
-        if (launched.headless) applySpotifyLowPowerSafely(session, enabled = true, logger = logger)
+        if (launched.headless) {
+            applySpotifyLowPowerSafely(session, enabled = true, logger = logger)
+            startSpotifyIdleTrimmer(session)
+        }
         pageLoadJob?.cancel()
         pageLoadJob = launchSpotifyLoadWatcher(sessionScope, session, logger)
         if (!skipInitialBridgeWait) {
@@ -326,11 +326,7 @@ class DesktopAuthSessionManager internal constructor(
                 val browser = discoverBrowsers().firstOrNull() ?: return@withLock noBrowserAuthError(mode).also {
                     _state.value = it
                 }
-                _state.value = DesktopAuthState.LaunchingBrowser(
-                    mode = mode,
-                    browserName = browser.name,
-                    message = "Launching ${browser.name} for $providerLabel...",
-                )
+                _state.value = DesktopAuthState.LaunchingBrowser(mode, browser.name, "Launching ${browser.name} for $providerLabel...")
 
                 var launched: LaunchedBrowser? = null
                 try {
@@ -369,7 +365,7 @@ class DesktopAuthSessionManager internal constructor(
                         false
                     } else {
                         completeSpotifyConnectedLocked(session)
-                        hideInteractiveBrowserOrNeedHandoff(session, browser, logger)
+                        hideOrNeedSpotifyHandoff(session, browser)
                     }
                 }
                 if (shouldHandoff) scheduleSpotifyHeadlessHandoff(session, browser.browser)
@@ -402,13 +398,8 @@ class DesktopAuthSessionManager internal constructor(
 
         var headlessBrowser: LaunchedBrowser? = null
         try {
-            val config = BrowserLaunchConfig(
-                browser = browserInfo,
-                profileDir = File(paths.browserProfileDir, SPOTIFY_PROFILE_DIR),
-                startUrl = SPOTIFY_BACKGROUND_URL,
-                headless = true,
-            )
-            headlessBrowser = browserLauncher.launch(config)
+            val profileDir = File(paths.browserProfileDir, SPOTIFY_PROFILE_DIR)
+            headlessBrowser = browserLauncher.launch(BrowserLaunchConfig(browserInfo, profileDir, SPOTIFY_BACKGROUND_URL, true))
             activeBrowser = headlessBrowser
             val headlessSession = attachSpotifySessionLocked(headlessBrowser, savedCookies)
             if (awaitSpotifySignedIn(headlessSession, logger, signInCheckAttempts, signInCheckDelayMs)) {
@@ -549,9 +540,20 @@ class DesktopAuthSessionManager internal constructor(
             if (!signedIn) return@withLock null
             completeSpotifyConnectedLocked(active)
             val browser = activeBrowser
-            if (hideInteractiveBrowserOrNeedHandoff(active, browser, logger)) browser?.browser else null
+            if (hideOrNeedSpotifyHandoff(active, browser)) browser?.browser else null
         }
         if (handoffInfo != null) scheduleSpotifyHeadlessHandoff(active, handoffInfo)
+    }
+
+    private suspend fun hideOrNeedSpotifyHandoff(session: SpotifyCdpSession, browser: LaunchedBrowser?): Boolean {
+        val needHandoff = hideInteractiveBrowserOrNeedHandoff(session, browser, logger)
+        if (!needHandoff) startSpotifyIdleTrimmer(session)
+        return needHandoff
+    }
+
+    private fun startSpotifyIdleTrimmer(session: SpotifyCdpSession) {
+        idleTrimJob?.cancel()
+        idleTrimJob = launchSpotifyIdleMemoryTrimmer(sessionScope, session, logger)
     }
 
     private suspend fun teardownActiveSessionLocked(reason: String, cancelHandoff: Boolean = true) {
@@ -569,18 +571,11 @@ class DesktopAuthSessionManager internal constructor(
     }
 
     private fun cancelWatchers(cancelHandoff: Boolean, cancelSignIn: Boolean = false) {
-        if (cancelSignIn) {
-            activeSignInJob?.cancel()
-            activeSignInJob = null
-        }
-        loginWatchJob?.cancel()
-        loginWatchJob = null
-        pageLoadJob?.cancel()
-        pageLoadJob = null
-        if (cancelHandoff) {
-            handoffJob?.cancel()
-            handoffJob = null
-        }
+        if (cancelSignIn) { activeSignInJob?.cancel(); activeSignInJob = null }
+        loginWatchJob?.cancel(); loginWatchJob = null
+        pageLoadJob?.cancel(); pageLoadJob = null
+        idleTrimJob?.cancel(); idleTrimJob = null
+        if (cancelHandoff) { handoffJob?.cancel(); handoffJob = null }
     }
 
     companion object {

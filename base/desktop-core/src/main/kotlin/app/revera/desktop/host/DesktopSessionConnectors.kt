@@ -11,11 +11,18 @@ import app.myspoti.ytmusic.YtmAccount
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 internal interface SpotifyCdpSession {
@@ -33,6 +40,8 @@ internal interface SpotifyCdpSession {
     suspend fun awaitLoad()
 
     suspend fun setLowPowerMode(enabled: Boolean) {}
+
+    suspend fun trimIdleMemory() {}
 
     suspend fun isSignedIn(): Boolean
 
@@ -139,6 +148,10 @@ private class RealSpotifyCdpSession(
         cdpHost.setLowPowerMode(enabled)
     }
 
+    override suspend fun trimIdleMemory() {
+        cdpHost.trimIdleMemory()
+    }
+
     override suspend fun isSignedIn(): Boolean = api.isSignedIn()
 
     override suspend fun fetchConnectedProfile(): DesktopAuthState.Connected {
@@ -195,4 +208,42 @@ private class RealYtmCdpSession(
         pageHost.close()
         apiJob.cancel()
     }
+}
+
+internal const val SPOTIFY_IDLE_TRIM_THRESHOLD_MS: Long = 60_000L
+internal const val SPOTIFY_IDLE_TRIM_REPEAT_MS: Long = 180_000L
+private const val IDLE_TRIM_TAG = "SpotifyIdleTrimmer"
+
+/**
+ * Periodically trims V8 heap and PerformanceResourceTiming buffers on background/headless Spotify
+ * sessions once playback has remained paused or idle continuously for [idleThresholdMs], repeating
+ * every [repeatIntervalMs] while paused and resetting immediately on playback resume.
+ */
+internal fun launchSpotifyIdleMemoryTrimmer(
+    scope: CoroutineScope,
+    session: SpotifyCdpSession,
+    logger: DesktopLogger? = null,
+    idleThresholdMs: Long = SPOTIFY_IDLE_TRIM_THRESHOLD_MS,
+    repeatIntervalMs: Long = SPOTIFY_IDLE_TRIM_REPEAT_MS,
+): Job = scope.launch {
+    val firstDelayMs = idleThresholdMs.coerceAtLeast(1L)
+    val nextDelayMs = repeatIntervalMs.coerceAtLeast(1L)
+    session.api.player.state
+        .map { state -> state?.isPaused != false }
+        .distinctUntilChanged()
+        .collectLatest { isIdle ->
+            if (!isIdle) return@collectLatest
+            delay(firstDelayMs)
+            while (isActive) {
+                try {
+                    session.trimIdleMemory()
+                    logger?.debug(IDLE_TRIM_TAG, "Trimmed idle Chromium memory after background pause")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logger?.debug(IDLE_TRIM_TAG, "Idle Chromium memory trim skipped: ${e.message}")
+                }
+                delay(nextDelayMs)
+            }
+        }
 }

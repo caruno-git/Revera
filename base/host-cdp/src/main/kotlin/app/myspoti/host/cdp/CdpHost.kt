@@ -7,6 +7,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -51,6 +52,19 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
 
     override suspend fun evaluate(script: String) {
         send("Runtime.evaluate", buildJsonObject { put("expression", script); put("awaitPromise", false) })
+    }
+
+    override suspend fun evaluateValue(script: String): String? {
+        val response = send(
+            "Runtime.evaluate",
+            buildJsonObject {
+                put("expression", script)
+                put("awaitPromise", false)
+                put("returnByValue", true)
+            },
+        )
+        val remoteObject = response["result"] as? JsonObject ?: return null
+        return remoteObject["value"]?.toString()
     }
 
     /**
@@ -157,13 +171,44 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             // Ignore transient navigation evaluation failures.
         }
         if (enabled) {
-            try {
-                send("HeapProfiler.collectGarbage", EMPTY_OBJECT)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Optional V8 GC hint.
-            }
+            purgeJavaScriptMemory()
+        }
+    }
+
+    /**
+     * Reclaims transient V8 heap, Blink caches, and ResourceTiming buffer memory while background
+     * playback is idle. Never calls `Page.setWebLifecycleState("frozen")` so Spotify Connect dealer
+     * WebSockets and Widevine EME sessions stay alive.
+     */
+    suspend fun trimIdleMemory() {
+        try {
+            evaluate(
+                "if (window.__reveraTrimMemory) window.__reveraTrimMemory(); " +
+                    "else if (typeof performance !== 'undefined' && performance.clearResourceTimings) " +
+                    "performance.clearResourceTimings();",
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Ignore transient navigation evaluation failures.
+        }
+        purgeJavaScriptMemory()
+    }
+
+    private suspend fun purgeJavaScriptMemory() {
+        try {
+            send("Memory.forciblyPurgeJavaScriptMemory", EMPTY_OBJECT)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Optional Blink/V8 memory purge hint.
+        }
+        try {
+            send("HeapProfiler.collectGarbage", EMPTY_OBJECT)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Optional V8 GC hint.
         }
     }
 
@@ -172,11 +217,17 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
     private suspend fun send(method: String, params: JsonObject): JsonObject = listener.send(socket, method, params)
 
     internal class Listener : WebSocketListener() {
-        val messages = MutableSharedFlow<String>(extraBufferCapacity = 256)
+        val messages = MutableSharedFlow<String>(
+            extraBufferCapacity = 256,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
         private val ids = AtomicInteger(0)
         private val pending = ConcurrentHashMap<Int, CompletableDeferred<JsonObject>>()
         val opened = CompletableDeferred<Unit>()
-        private val loads = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+        private val loads = MutableSharedFlow<Unit>(
+            extraBufferCapacity = 4,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
         val pageLoads: SharedFlow<Unit> = loads
 
         suspend fun send(ws: WebSocket, method: String, params: JsonObject): JsonObject {
@@ -237,17 +288,57 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             "*://image-cdn-ak.spotifycdn.com/*",
             "*://image-cdn-fa.spotifycdn.com/*",
             "*://seeded-session-images.scdn.co/*",
+            "*://seed-mix-image.spotifycdn.com/*",
+            "*://daily-mix.scdn.co/*",
+            "*://newjams-images.scdn.co/*",
             "*://lineup-images.scdn.co/*",
             "*://charts-images.scdn.co/*",
             "*://thisis-images.spotifycdn.com/*",
             "*://wrapped-images.spotifycdn.com/*",
             "*://pickasso.spotifycdn.com/*",
+            "*://lexicon-assets.spotifycdn.com/*",
+            "*://misc.scdn.co/*",
             "*://canvas.scdn.co/*",
+            "*://*.canvas.scdn.co/*",
             "*://canvaz.scdn.co/*",
+            "*://*.canvaz.scdn.co/*",
+            "*://*.sentry.io/*",
+            "*://sentry.io/*",
+            "*://crashdump.spotify.com/*",
+            "*://pixel.spotify.com/*",
+            "*://pixel-static.spotify.com/*",
+            "*://adeventtracker.spotify.com/*",
+            "*://*/gabo-receiver-service/*",
             "*://encore.scdn.co/fonts/*",
             "*://*.woff2*",
             "*://*.woff*",
+            "*://*.ttf*",
+            "*://*.otf*",
         )
+
+        private val lowPowerBlockedRegexes: List<Regex> by lazy {
+            LOW_POWER_BLOCKED_URLS.map(::wildcardPatternToRegex)
+        }
+
+        internal fun matchesLowPowerBlockedUrl(url: String): Boolean =
+            lowPowerBlockedRegexes.any { regex -> regex.matches(url) }
+
+        internal fun wildcardPatternToRegex(pattern: String): Regex {
+            val sb = StringBuilder(pattern.length + 16)
+            sb.append('^')
+            for (ch in pattern) {
+                when (ch) {
+                    '*' -> sb.append(".*")
+                    '\\', '.', '+', '?', '^', '$', '(', ')', '[', ']', '{', '}', '|' -> {
+                        sb.append('\\')
+                        sb.append(ch)
+                    }
+                    else -> sb.append(ch)
+                }
+            }
+            sb.append('$')
+            return Regex(sb.toString(), RegexOption.IGNORE_CASE)
+        }
 
         /**
          * Builds a Chromium CDP `Network.setCookie` payload, or returns `null` when [name]/[value]

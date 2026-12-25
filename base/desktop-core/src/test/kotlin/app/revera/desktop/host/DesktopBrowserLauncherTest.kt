@@ -1,10 +1,16 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.host
 
+import app.revera.desktop.contracts.DesktopAccountMode
+import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopBrowserInfo
 import app.revera.desktop.contracts.DesktopBrowserKind
 import app.revera.desktop.contracts.DesktopLogLevel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -86,13 +92,27 @@ class DesktopBrowserLauncherTest {
 
         assertFalse("--headless=new" in cmd)
         assertTrue("--disable-gpu" in cmd)
+        assertTrue("--disable-gpu-shader-disk-cache" in cmd)
+        assertTrue("--aggressive-cache-discard" in cmd)
+        assertTrue("--wm-window-animations-disabled" in cmd)
+        assertTrue("--animation-duration-scale=0" in cmd)
         assertTrue("--disable-extensions" in cmd)
-        assertTrue("--renderer-process-limit=2" in cmd)
-        assertTrue("--js-flags=--max-old-space-size=192" in cmd)
+        assertTrue("--process-per-site" in cmd)
+        assertTrue("--renderer-process-limit=1" in cmd)
+        assertTrue("--disk-cache-size=8388608" in cmd)
+        assertTrue("--media-cache-size=8388608" in cmd)
+        assertTrue("--js-flags=--max-old-space-size=128 --optimize-for-size" in cmd)
         assertTrue("--window-position=-32000,-32000" in cmd)
         assertTrue("--window-size=360,260" in cmd)
         assertTrue("--app=https://open.spotify.com/preferences" in cmd)
         assertFalse(cmd.any { it.startsWith("--mute-audio") })
+        val disabledFeatures = cmd.first { it.startsWith("--disable-features=") }
+        assertTrue(disabledFeatures.contains("HeavyAdIntervention"))
+        assertTrue(disabledFeatures.contains("AutofillServerCommunication"))
+        assertTrue(disabledFeatures.contains("CertificateTransparencyComponentUpdater"))
+        assertTrue(disabledFeatures.contains("MediaEngagementBypassAutoplayPolicies"))
+        assertFalse(disabledFeatures.contains("AudioService"))
+        assertFalse(disabledFeatures.contains("Widevine"))
     }
 
     @Test
@@ -354,6 +374,86 @@ class DesktopBrowserLauncherTest {
             assertTrue(launched.isAlive)
             launched.stop()
         }
+    }
+
+    @Test
+    fun `prunes transient Chromium shader GPU code and crash caches while preserving cookies storage and WidevineCdm`(
+        @TempDir tempDir: File,
+    ) {
+        val profileDir = File(tempDir, "spotify-cache-prune")
+        val disposableFiles = listOf(
+            "Crashpad/reports/minidump.dmp",
+            "BrowserMetrics/BrowserMetrics-65A1.pma",
+            "GrShaderCache/GPUCache/data_0",
+            "ShaderCache/data_1",
+            "GPUCache/index",
+            "Default/GPUCache/data_2",
+            "Default/Code Cache/js/index",
+        )
+        val preservedFiles = listOf(
+            "Local State",
+            "WidevineCdm/4.10.2830.0/_platform_specific/win_x64/widevinecdm.dll",
+            "Default/Cookies",
+            "Default/Network/Cookies",
+            "Default/Local Storage/leveldb/000003.log",
+            "Default/IndexedDB/https_open.spotify.com_0.indexeddb.leveldb/CURRENT",
+            "Default/Session Storage/000001.db",
+        )
+
+        for (rel in disposableFiles + preservedFiles) {
+            val file = File(profileDir, rel)
+            file.parentFile.mkdirs()
+            file.writeText("payload:$rel")
+        }
+
+        DesktopBrowserLauncher.pruneTransientProfileCaches(profileDir)
+
+        for (dirRel in DesktopBrowserLauncher.TRANSIENT_PROFILE_CACHE_DIRS) {
+            assertFalse(File(profileDir, dirRel).exists(), "Expected transient cache dir '$dirRel' to be pruned")
+        }
+        for (rel in preservedFiles) {
+            val file = File(profileDir, rel)
+            assertTrue(file.isFile, "Expected critical session/DRM file '$rel' to be preserved")
+            assertEquals("payload:$rel", file.readText())
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `idle memory trimmer fires after 60s continuous pause and throttles repeats to 180s`() = runTest {
+        val trimCount = AtomicInteger(0)
+        val delegate = FakeSpotifyCdpSession(
+            scope = backgroundScope,
+            connectedProfile = DesktopAuthState.Connected(
+                mode = DesktopAccountMode.SPOTIFY,
+                accountName = "Test",
+                accountHandle = "test",
+                isPremium = true,
+            ),
+        )
+        val session = object : SpotifyCdpSession by delegate {
+            override suspend fun trimIdleMemory() {
+                trimCount.incrementAndGet()
+            }
+        }
+
+        val job = launchSpotifyIdleMemoryTrimmer(scope = this, session = session)
+        advanceTimeBy(59_999L)
+        runCurrent()
+        assertEquals(0, trimCount.get())
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(1, trimCount.get())
+
+        advanceTimeBy(179_999L)
+        runCurrent()
+        assertEquals(1, trimCount.get())
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(2, trimCount.get())
+        job.cancel()
     }
 
     private class LoopbackCdpVersionServer(

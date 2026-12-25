@@ -85,8 +85,14 @@ class DesktopPlaybackControllerImpl(
 
     private val usingRemoteSpotify = AtomicBoolean(false)
     private val routingToExtension = AtomicBoolean(false)
+    @Volatile
+    private var windowVisible: Boolean = true
     private var lyricsJob: Job? = null
     private var lastLyricsTrackKey: String? = null
+
+    fun setWindowVisible(visible: Boolean) {
+        windowVisible = visible
+    }
 
     init {
         attachListenSyncHost()
@@ -408,10 +414,10 @@ class DesktopPlaybackControllerImpl(
                 launch { api.devices.devices.collect { _devices.value = it } }
                 launch {
                     api.ready.collectLatest { isReady ->
-                        if (!isReady) return@collectLatest
+                        if (!isReady) { remoteVolumeSync.resetInboundSession(); return@collectLatest }
                         while (true) {
-                            syncRemoteSpotifyVolume(api.player)
-                            delay(DesktopRemoteVolumeSync.DEFAULT_POLL_INTERVAL_MS)
+                            if (remoteVolumeSync.shouldPollInbound(api.player.state.value)) syncRemoteSpotifyVolume(api.player)
+                            delay(remoteVolumeSync.nextPollIntervalMs(api.player.state.value))
                         }
                     }
                 }
@@ -459,6 +465,7 @@ class DesktopPlaybackControllerImpl(
                                     logger.debug(TAG, "Spotify state resync skipped: ${e.message}")
                                 }
                             },
+                            isWindowVisible = { windowVisible },
                         )
                     }
                 }

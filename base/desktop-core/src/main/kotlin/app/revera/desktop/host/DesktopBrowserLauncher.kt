@@ -177,6 +177,7 @@ class DesktopBrowserLauncher(
     private val processStarter: (List<String>) -> BrowserProcessHandle = ::startJvmProcess,
     private val clock: () -> Long = System::currentTimeMillis,
     private val orphanCleaner: (File) -> Unit = ::cleanupOrphanedProfileProcesses,
+    private val cachePruner: (File) -> Unit = ::pruneTransientProfileCaches,
     private val profileLockRetryDelayMs: Long = DEFAULT_PROFILE_LOCK_RETRY_DELAY_MS,
     private val nativeWindowHidingSupported: () -> Boolean = { NativeDesktopWindow.supportsNativeWindowHiding },
     private val windowVisibilityController: (Long, Boolean) -> Boolean = NativeDesktopWindow::setProcessWindowsVisible,
@@ -184,13 +185,17 @@ class DesktopBrowserLauncher(
 ) {
     fun buildCommand(config: BrowserLaunchConfig, port: Int): List<String> {
         val nativeBackgroundWindow = nativeWindowHidingSupported()
-        val args = ArrayList<String>(32)
+        val args = ArrayList<String>(40)
         args += config.browser.executablePath
         args += "--user-data-dir=${config.profileDir.absolutePath}"
         args += "--remote-debugging-port=$port"
         args += "--no-first-run"
         args += "--no-default-browser-check"
         args += "--disable-gpu"
+        args += "--disable-gpu-shader-disk-cache"
+        args += "--aggressive-cache-discard"
+        args += "--wm-window-animations-disabled"
+        args += "--animation-duration-scale=0"
         args += "--disable-extensions"
         args += "--disable-component-extensions-with-background-pages"
         args += "--disable-default-apps"
@@ -205,10 +210,11 @@ class DesktopBrowserLauncher(
         args += "--disable-speech-api"
         args += "--disable-plugins-discovery"
         args += "--disable-features=$DISABLED_CHROME_FEATURES"
+        args += "--process-per-site"
         args += "--renderer-process-limit=$RENDERER_PROCESS_LIMIT"
         args += "--disk-cache-size=$DISK_CACHE_SIZE_BYTES"
         args += "--media-cache-size=$MEDIA_CACHE_SIZE_BYTES"
-        args += "--js-flags=--max-old-space-size=$V8_MAX_OLD_SPACE_MB"
+        args += "--js-flags=--max-old-space-size=$V8_MAX_OLD_SPACE_MB --optimize-for-size"
         args += "--disable-background-timer-throttling"
         args += "--autoplay-policy=no-user-gesture-required"
         args += "--disable-backgrounding-occluded-windows"
@@ -242,6 +248,7 @@ class DesktopBrowserLauncher(
     suspend fun launch(config: BrowserLaunchConfig): LaunchedBrowser {
         withContext(Dispatchers.IO) {
             orphanCleaner(config.profileDir)
+            cachePruner(config.profileDir)
         }
         if (!config.profileDir.exists() && !config.profileDir.mkdirs()) {
             throw IOException("Failed to create browser profile directory: ${config.profileDir.absolutePath}")
@@ -312,6 +319,7 @@ class DesktopBrowserLauncher(
                     )
                     withContext(Dispatchers.IO) {
                         orphanCleaner(config.profileDir)
+                        cachePruner(config.profileDir)
                     }
                     if (profileLockRetryDelayMs > 0L) {
                         delay(profileLockRetryDelayMs)
@@ -384,14 +392,25 @@ class DesktopBrowserLauncher(
         private const val WINDOWS_ORPHAN_ENV = "REVERA_ORPHAN_PROFILE_DIR"
         private const val BACKGROUND_WINDOW_WIDTH = 360
         private const val BACKGROUND_WINDOW_HEIGHT = 260
-        private const val RENDERER_PROCESS_LIMIT = 2
-        private const val DISK_CACHE_SIZE_BYTES = 16_777_216
-        private const val MEDIA_CACHE_SIZE_BYTES = 16_777_216
-        private const val V8_MAX_OLD_SPACE_MB = 192
+        private const val RENDERER_PROCESS_LIMIT = 1
+        private const val DISK_CACHE_SIZE_BYTES = 8_388_608
+        private const val MEDIA_CACHE_SIZE_BYTES = 8_388_608
+        private const val V8_MAX_OLD_SPACE_MB = 128
         private const val DISABLED_CHROME_FEATURES =
             "SpareRendererForSitePerProcess,BackForwardCache,OptimizationGuideModelDownloading," +
                 "OptimizationHintsFetching,MediaRouter,DialMediaRouteProvider,Translate," +
-                "InterestFeedContentSuggestions,CalculateNativeWinOcclusion"
+                "InterestFeedContentSuggestions,CalculateNativeWinOcclusion," +
+                "HeavyAdIntervention,AutofillServerCommunication," +
+                "CertificateTransparencyComponentUpdater,MediaEngagementBypassAutoplayPolicies"
+        internal val TRANSIENT_PROFILE_CACHE_DIRS = listOf(
+            "Crashpad",
+            "BrowserMetrics",
+            "GrShaderCache",
+            "ShaderCache",
+            "GPUCache",
+            "Default/GPUCache",
+            "Default/Code Cache",
+        )
         private val STALE_LOCK_FILES = listOf(
             "SingletonLock",
             "SingletonSocket",
@@ -446,6 +465,24 @@ class DesktopBrowserLauncher(
             }
             for (lockName in STALE_LOCK_FILES) {
                 deleteStaleLockFile(File(profileDir, lockName))
+            }
+        }
+
+        /**
+         * Prunes disposable Chromium crash/shader/GPU/JS bytecode caches before launch so the
+         * isolated profile directory stays lean while preserving cookies, storage, Local State,
+         * and WidevineCdm components.
+         */
+        fun pruneTransientProfileCaches(profileDir: File) {
+            if (!profileDir.isDirectory) return
+            for (relativePath in TRANSIENT_PROFILE_CACHE_DIRS) {
+                val target = File(profileDir, relativePath)
+                if (!target.exists()) continue
+                try {
+                    target.deleteRecursively()
+                } catch (_: SecurityException) {
+                    // Best-effort cache cleanup; locked or protected files are skipped safely.
+                }
             }
         }
 

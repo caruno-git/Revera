@@ -7,6 +7,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -106,12 +107,57 @@ class CdpHostCookieTest {
     fun `low-power script and blocked CDN list skip visual assets without blocking audio or auth`() {
         val lowPower = CdpEmeAudioSync.LOW_POWER_SCRIPT
         assertTrue(lowPower.contains("__reveraSetLowPower"))
+        assertTrue(lowPower.contains("__reveraTrimMemory"))
+        assertTrue(lowPower.contains("clearResourceTimings"))
         assertTrue(lowPower.contains("requestAnimationFrame"))
         assertTrue(lowPower.contains("animation:none!important"))
+        assertTrue(lowPower.contains("img,picture,svg,canvas{display:none!important}"))
+        assertFalse(lowPower.contains("audio{display:none"))
+        assertFalse(lowPower.contains("video{display:none"))
 
-        val blocked = CdpHost.LOW_POWER_BLOCKED_URLS
-        assertTrue(blocked.any { it.contains("i.scdn.co/image/") })
-        assertTrue(blocked.any { it.contains("canvas.scdn.co") })
-        assertTrue(blocked.none { it.contains("audio") || it.contains("license") || it.contains("accounts.spotify") })
+        val shouldBlock = listOf(
+            "https://i.scdn.co/image/ab67616d0000b273123456",
+            "https://mosaic.scdn.co/640/ab67616d00001e02",
+            "https://seed-mix-image.spotifycdn.com/v6/img/artist/123/en/default",
+            "https://daily-mix.scdn.co/v2/img/ab6761610000e5eb/1/en/default",
+            "https://newjams-images.scdn.co/image/ab676477000033ad/dt/v3/discover-weekly",
+            "https://lexicon-assets.spotifycdn.com/made-for-you.png",
+            "https://misc.scdn.co/liked-songs/liked-songs-300.png",
+            "https://canvaz.scdn.co/upload/artist/123/video/abc.cnvs.mp4",
+            "https://gew1-canvaz.canvas.scdn.co/upload/artist/123/video/abc.cnvs.mp4",
+            "https://o12345.ingest.sentry.io/api/54321/envelope/",
+            "https://sentry.io/api/12345/store/",
+            "https://crashdump.spotify.com/api/123/minidump/",
+            "https://pixel.spotify.com/v1/track",
+            "https://pixel-static.spotify.com/sync.html",
+            "https://adeventtracker.spotify.com/tracker/event",
+            "https://gue1-spclient.spotify.com/gabo-receiver-service/v3/events",
+            "https://encore.scdn.co/fonts/CircularSp-Book.woff2",
+            "https://open.spotifycdn.com/cdn/fonts/SpotifyMixUI-Regular.ttf?v=2",
+            "https://open.spotifycdn.com/cdn/fonts/SpotifyMixUI-Bold.otf",
+        )
+        for (url in shouldBlock) {
+            assertTrue(CdpHost.matchesLowPowerBlockedUrl(url), "Expected low-power URL block for $url")
+        }
+
+        val mustNeverBlock = listOf(
+            "https://gue1-spclient.spotify.com/widevine-license/v1/audio/license",
+            "https://spclient.wg.spotify.com/melody/v1/license_url?keysystem=com.widevine.alpha",
+            "https://audio-ak-spotify-com.akamaized.net/audio/0123456789abcdef?__token__=exp=1900000000",
+            "https://audio4-fa.scdn.co/audio/abcdef0123456789",
+            "https://heads-fa.scdn.co/head/abcdef0123456789",
+            "https://episode-fa.scdn.co/audio/podcast_episode_123",
+            "https://api-partner.spotify.com/pathfinder/v1/query",
+            "https://api.spotify.com/v1/me/player/devices",
+            "https://gue1-spclient.spotify.com/connect-state/v1/devices/hobs_device123",
+            "https://gue1-spclient.spotify.com/track-playback/v1/devices",
+            "wss://gew1-dealer.spotify.com/?access_token=BQToken123",
+            "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F",
+            "https://login5.spotify.com/v3/login",
+            "https://open.spotifycdn.com/cdn/build/web-player/web-player.abc12345.js",
+        )
+        for (url in mustNeverBlock) {
+            assertFalse(CdpHost.matchesLowPowerBlockedUrl(url), "Critical DRM/audio/API/auth URL must never be blocked: $url")
+        }
     }
 }

@@ -22,6 +22,8 @@ internal class DesktopRemotePlaybackClock(
     private val bufferingRetryIntervalMs: Long = DEFAULT_BUFFERING_RETRY_INTERVAL_MS,
     private val seekHoldMs: Long = DEFAULT_SEEK_HOLD_MS,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val hiddenTickIntervalMs: Long = DEFAULT_HIDDEN_TICK_INTERVAL_MS,
+    private val hiddenOsSyncIntervalMs: Long = DEFAULT_HIDDEN_OS_SYNC_INTERVAL_MS,
 ) {
     private val seekHoldUntilMs = AtomicLong(0L)
     private val seekTargetMs = AtomicLong(-1L)
@@ -53,6 +55,7 @@ internal class DesktopRemotePlaybackClock(
         isStillRemote: () -> Boolean,
         onTick: suspend (positionMs: Long, syncOs: Boolean) -> Unit,
         onRefreshState: suspend () -> Unit,
+        isWindowVisible: () -> Boolean = { true },
     ) {
         val item = remote.item ?: return
         if (remote.isPaused || stalled) return
@@ -72,17 +75,29 @@ internal class DesktopRemotePlaybackClock(
         var lastOsSyncMs = clockMs()
         var lastResyncMs = lastOsSyncMs
         var lastPublishedPos = remote.positionAt(lastOsSyncMs)
+        var lastSyncedOsPos = lastPublishedPos
 
         while (isStillRemote()) {
-            delay(tickIntervalMs)
-            if (!isStillRemote()) break
+            val visibleBeforeSleep = isWindowVisible()
+            val sleepMs = if (visibleBeforeSleep) tickIntervalMs else maxOf(tickIntervalMs, hiddenTickIntervalMs)
+            delay(sleepMs)
+            if (!isStillRemote() || remote.isPaused || stalled) break
             val now = clockMs()
+            val visibleNow = isWindowVisible()
             val livePos = remote.positionAt(now)
             if (!isHoldingSeek() && livePos != lastPublishedPos) {
-                val syncOs = (now - lastOsSyncMs) >= osSyncIntervalMs
+                val effectiveOsSyncMs = if (visibleNow) {
+                    osSyncIntervalMs
+                } else {
+                    maxOf(osSyncIntervalMs, hiddenOsSyncIntervalMs)
+                }
+                val syncOs = livePos != lastSyncedOsPos && (now - lastOsSyncMs) >= effectiveOsSyncMs
                 lastPublishedPos = livePos
                 onTick(livePos, syncOs)
-                if (syncOs) lastOsSyncMs = now
+                if (syncOs) {
+                    lastOsSyncMs = now
+                    lastSyncedOsPos = livePos
+                }
             }
 
             val rate = remote.speed.takeIf { it.isFinite() && it >= 0.0 } ?: 1.0
@@ -98,7 +113,9 @@ internal class DesktopRemotePlaybackClock(
 
     companion object {
         const val DEFAULT_TICK_INTERVAL_MS: Long = 200L
+        const val DEFAULT_HIDDEN_TICK_INTERVAL_MS: Long = 1_000L
         const val DEFAULT_OS_SYNC_INTERVAL_MS: Long = 5_000L
+        const val DEFAULT_HIDDEN_OS_SYNC_INTERVAL_MS: Long = 15_000L
         const val DEFAULT_RESYNC_INTERVAL_MS: Long = 15_000L
         const val DEFAULT_BUFFERING_INITIAL_DELAY_MS: Long = 500L
         const val DEFAULT_BUFFERING_RETRY_INTERVAL_MS: Long = 1_000L

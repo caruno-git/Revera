@@ -141,8 +141,9 @@ object CdpEmeAudioSync {
 
     /**
      * Reversible low-power mode for hidden background playback tabs: freezes CSS animations,
-     * hides visual-only images/SVGs (never touching audio/video media elements), and throttles
-     * requestAnimationFrame to 4 FPS so the invisible React UI stops burning CPU.
+     * hides visual-only images/SVGs/canvases (never touching audio/video media elements), clears
+     * PerformanceResourceTiming buffers, and throttles requestAnimationFrame to 4 FPS so the
+     * invisible React UI stops burning CPU and retaining timing entries.
      */
     const val LOW_POWER_SCRIPT: String = """
 (() => {
@@ -178,13 +179,27 @@ object CdpEmeAudioSync {
     };
   }
 
+  const trimTransientBuffers = () => {
+    try {
+      if (typeof performance !== 'undefined') {
+        if (typeof performance.clearResourceTimings === 'function') performance.clearResourceTimings();
+        if (typeof performance.clearMarks === 'function') performance.clearMarks();
+        if (typeof performance.clearMeasures === 'function') performance.clearMeasures();
+      }
+    } catch (e) { void e; }
+  };
+
+  if (typeof performance !== 'undefined' && typeof performance.addEventListener === 'function') {
+    performance.addEventListener('resourcetimingbufferfull', trimTransientBuffers);
+  }
+
   const syncStyle = () => {
     const existing = document.getElementById(STYLE_ID);
     if (window.__reveraLowPower) {
       if (!existing && document.head) {
         const style = document.createElement('style');
         style.id = STYLE_ID;
-        style.textContent = '*,*::before,*::after{animation:none!important;transition:none!important}img,picture,svg{display:none!important}';
+        style.textContent = '*,*::before,*::after{animation:none!important;transition:none!important}img,picture,svg,canvas{display:none!important}';
         document.head.appendChild(style);
       }
     } else if (existing) {
@@ -192,9 +207,17 @@ object CdpEmeAudioSync {
     }
   };
 
+  window.__reveraTrimMemory = trimTransientBuffers;
+
   window.__reveraSetLowPower = function (on) {
     window.__reveraLowPower = Boolean(on);
     syncStyle();
+    try {
+      if (typeof performance !== 'undefined' && typeof performance.setResourceTimingBufferSize === 'function') {
+        performance.setResourceTimingBufferSize(window.__reveraLowPower ? 0 : 150);
+      }
+    } catch (e) { void e; }
+    if (window.__reveraLowPower) trimTransientBuffers();
   };
 
   document.addEventListener('DOMContentLoaded', syncStyle);

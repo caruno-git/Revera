@@ -357,6 +357,52 @@ class DesktopPlaybackFeaturesTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
+    fun remoteVolumeSyncAdaptsPollIntervalsSkipsIdleAfterInitialSyncAndBacksOffOnErrors() = runTest {
+        val attempts = ArrayList<Double>()
+        var failNext = true
+        val sync = DesktopRemoteVolumeSync(
+            scope = this,
+            throttleMs = 50L,
+            errorBackoffMs = 300L,
+            clockMs = { testScheduler.currentTime },
+            sendVolume = { level ->
+                attempts += level
+                if (failNext) {
+                    failNext = false
+                    throw IllegalStateException("volume.set timed out")
+                }
+            },
+        )
+        val activeState = sampleRemotePlayerState(positionMs = 2_000L, timestampMs = 0L, isPaused = false)
+        val pausedState = sampleRemotePlayerState(positionMs = 2_000L, timestampMs = 0L, isPaused = true)
+        val emptyState = activeState.copy(item = null)
+        assertEquals(DesktopRemoteVolumeSync.ACTIVE_POLL_INTERVAL_MS, sync.nextPollIntervalMs(activeState))
+        assertEquals(DesktopRemoteVolumeSync.PAUSED_POLL_INTERVAL_MS, sync.nextPollIntervalMs(pausedState))
+        assertEquals(DesktopRemoteVolumeSync.IDLE_POLL_INTERVAL_MS, sync.nextPollIntervalMs(null))
+        assertEquals(DesktopRemoteVolumeSync.IDLE_POLL_INTERVAL_MS, sync.nextPollIntervalMs(emptyState))
+        assertTrue(sync.shouldPollInbound(null))
+        assertEquals(0.50f to false, sync.pollInbound(FakeVolumePlayer { 0.50 }, currentVolume = 0.80f, currentMuted = false))
+        assertFalse(sync.shouldPollInbound(null))
+        assertFalse(sync.shouldPollInbound(emptyState))
+        assertTrue(sync.shouldPollInbound(activeState))
+        assertTrue(sync.shouldPollInbound(pausedState))
+
+        sync.enqueueOutbound(0.25)
+        runCurrent()
+        advanceTimeBy(40L)
+        sync.enqueueOutbound(0.40)
+        advanceTimeBy(40L)
+        sync.enqueueOutbound(0.65)
+        runCurrent()
+        assertEquals(listOf(0.25), attempts)
+        advanceTimeBy(250L)
+        runCurrent()
+        assertEquals(listOf(0.25, 0.65), attempts)
+        sync.close()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
     fun remotePlaybackClockTicksLivePositionUpdatesOsPeriodicallyAndResyncs() = runTest {
         val startMs = testScheduler.currentTime
         val remoteState = sampleRemotePlayerState(
@@ -453,6 +499,42 @@ class DesktopPlaybackFeaturesTest {
         assertFalse(clock.isHoldingSeek())
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun remotePlaybackClockThrottlesToOneSecondInTrayAndWidensOsSync() = runTest {
+        var visible = false
+        val ticks = ArrayList<Pair<Long, Boolean>>()
+        val clock = DesktopRemotePlaybackClock(
+            tickIntervalMs = 200L,
+            osSyncIntervalMs = 5_000L,
+            resyncIntervalMs = 60_000L,
+            clockMs = { testScheduler.currentTime },
+        )
+        var stillRemote = true
+        val job = launch {
+            clock.runForState(
+                remote = sampleRemotePlayerState(positionMs = 1_000L, timestampMs = testScheduler.currentTime),
+                stalled = false,
+                isStillRemote = { stillRemote },
+                onTick = { pos, syncOs -> ticks += pos to syncOs },
+                onRefreshState = {},
+                isWindowVisible = { visible },
+            )
+        }
+
+        advanceTimeBy(15_100L)
+        runCurrent()
+        assertEquals(15, ticks.size)
+        assertEquals(1, ticks.count { it.second })
+
+        visible = true
+        advanceTimeBy(1_800L)
+        runCurrent()
+        stillRemote = false
+        job.cancel()
+        assertTrue(ticks.size >= 19, "Expected 200ms ticks to resume when window becomes visible, got ${ticks.size}")
+    }
+
     private fun sampleRemotePlayerState(
         positionMs: Long,
         timestampMs: Long,
@@ -460,16 +542,7 @@ class DesktopPlaybackFeaturesTest {
         isPaused: Boolean = false,
         isBuffering: Boolean = false,
     ): PlayerState = PlayerState(
-        item = NowPlaying(
-            kind = ItemKind.TRACK,
-            uri = "spotify:track:coffinrock",
-            uid = null,
-            name = "coffin rock",
-            artists = emptyList(),
-            album = null,
-            imageUrl = null,
-            durationMs = durationMs,
-        ),
+        item = NowPlaying(ItemKind.TRACK, "spotify:track:coffinrock", null, "coffin rock", emptyList(), null, null, durationMs),
         contextUri = null,
         isPaused = isPaused,
         isBuffering = isBuffering,
@@ -481,14 +554,8 @@ class DesktopPlaybackFeaturesTest {
         restrictions = PlayerRestrictions(),
     )
 
-    private fun sampleTrack(id: String, uri: String): DesktopAudioTrack = DesktopAudioTrack(
-        id = id,
-        uri = uri,
-        title = "Track $id",
-        artist = "Artist $id",
-        durationMs = 180_000L,
-        source = DesktopTrackSource.LOCAL_FILE,
-    )
+    private fun sampleTrack(id: String, uri: String): DesktopAudioTrack =
+        DesktopAudioTrack(id = id, uri = uri, title = "Track $id", artist = "Artist $id", durationMs = 180_000L, source = DesktopTrackSource.LOCAL_FILE)
 
     private class FakeVolumePlayer(
         private val readVolume: () -> Double,
