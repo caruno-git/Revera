@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,11 +36,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -61,6 +63,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -128,7 +131,7 @@ private fun matchSettingsQuery(rawQuery: String): SettingsSearchMatches {
         downloads = has("download", "offline", "bitrate", "320", "compact", "folder", "storage"),
         localFolders = has("local", "folder", "directory", "scan", "music", "library", "files"),
         extensions = has("extension", "extensions", "plugin", "provider", "source", "audio source", "zip"),
-        integration = has("tray", "close", "minimize", "media", "smtc", "mpris", "keys", "os", "system", "desktop"),
+        integration = has("tray", "close", "minimize", "media", "smtc", "mpris", "keys", "os", "system", "desktop", "update", "updates", "version", "release"),
         diagnostics = has("diagnostic", "log", "export", "report", "debug", "bug", "advanced"),
     )
 }
@@ -147,6 +150,9 @@ fun DesktopSettingsPage(
     var searchQuery by remember { mutableStateOf("") }
     val scrollState = rememberScrollState()
     val overlayInsets = LocalDesktopOverlayInsets.current
+    val layoutDir = LocalLayoutDirection.current
+    val startInset = overlayInsets.calculateStartPadding(layoutDir)
+    val endInset = overlayInsets.calculateEndPadding(layoutDir)
 
     LaunchedEffect(activeTab, searchQuery) { scrollState.scrollTo(0) }
 
@@ -156,7 +162,10 @@ fun DesktopSettingsPage(
     val bottomPadding = 24.dp + overlayInsets.calculateBottomPadding()
 
     Box(modifier = modifier.fillMaxSize().background(palette.pageFill)) {
-        Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(start = startInset, end = endInset),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Column(
                 modifier = Modifier
                     .padding(start = 28.dp, end = 28.dp, top = topPadding)
@@ -403,7 +412,11 @@ private fun SettingsSearchPill(
                 value = query,
                 onValueChange = onQueryChange,
                 singleLine = true,
-                textStyle = TextStyle(color = palette.textPrimary, fontSize = 13.sp),
+                textStyle = TextStyle(
+                    fontFamily = LocalTextStyle.current.fontFamily,
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                ),
                 cursorBrush = SolidColor(palette.accent),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -433,7 +446,7 @@ private fun SettingsSearchPill(
                     .pointerHoverIcon(PointerIcon.Hand)
                     .reveraPressable(pressedScale = 0.90f, onClick = onClear),
             ) {
-                Icon(Icons.Rounded.Close, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+                Icon(DesktopReveraIcons.Close, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
             }
         }
     }

@@ -14,8 +14,30 @@ kotlin {
 
 val appFontsDir = rootProject.layout.projectDirectory.dir("app/src/main/res/font")
 val nativeResourcesDir = layout.projectDirectory.dir("resources")
+val rawVersion = (rootProject.extra["reveraVersionName"] as String)
+val desktopPackageVersion = rawVersion.substringBefore('-').ifBlank { "1.1.0" }
+val generatedVersionDir = layout.buildDirectory.dir("generated/revera-version")
+
+val generateDesktopVersionFile = tasks.register("generateDesktopVersionFile") {
+    val outDir = generatedVersionDir
+    val versionStr = rawVersion
+    val pkgVersionStr = desktopPackageVersion
+    inputs.property("version", versionStr)
+    inputs.property("packageVersion", pkgVersionStr)
+    outputs.dir(outDir)
+    doLast {
+        val dir = outDir.get().asFile
+        dir.mkdirs()
+        dir.resolve("revera-version.properties").writeText(
+            "version=$versionStr\npackageVersion=$pkgVersionStr\n",
+            Charsets.UTF_8,
+        )
+    }
+}
 
 tasks.processResources {
+    dependsOn(generateDesktopVersionFile)
+    from(generatedVersionDir)
     from(appFontsDir) {
         include("*.ttf")
         into("fonts")
@@ -38,9 +60,6 @@ dependencies {
     testImplementation(libs.coroutines.test)
     testRuntimeOnly(libs.junit.launcher)
 }
-
-val rawVersion = (rootProject.extra["reveraVersionName"] as String)
-val desktopPackageVersion = rawVersion.substringBefore('-').ifBlank { "1.1.0" }
 
 compose.desktop {
     application {
@@ -94,19 +113,31 @@ compose.desktop {
                 dirChooser = true
                 perUserInstall = true
                 upgradeUuid = "78F89C3C-4E12-4F55-97E4-6620C6AC2E91"
+                val winIcon = project.file("packaging/icons/revera.ico")
+                if (winIcon.isFile) {
+                    iconFile.set(winIcon)
+                }
             }
             linux {
                 packageName = "revera-desktop"
                 debMaintainer = "Revera Contributors"
                 menuGroup = "AudioVideo;Audio;Player;"
                 appCategory = "AudioVideo"
+                val linuxIcon = project.file("packaging/icons/revera.png")
+                if (linuxIcon.isFile) {
+                    iconFile.set(linuxIcon)
+                }
             }
         }
     }
 }
 
+val screenshotDirProp = providers.systemProperty("revera.screenshot.dir")
 tasks.test {
     useJUnitPlatform()
+    screenshotDirProp.orNull?.takeIf { it.isNotBlank() }?.let { dir ->
+        systemProperty("revera.screenshot.dir", dir)
+    }
     testLogging {
         events("passed", "failed", "skipped")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

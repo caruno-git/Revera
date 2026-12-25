@@ -36,8 +36,13 @@ import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopLogLevel
 import app.revera.desktop.contracts.DesktopSettings
+import app.revera.desktop.host.DesktopBrowserSessionHelper
+import app.revera.desktop.os.DesktopUpdateCheckResult
+import app.revera.desktop.os.DesktopUpdateChecker
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.look.DesktopReveraIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -54,10 +59,14 @@ internal fun AppSystemSettingsSection(
     forceExpandAdvanced: Boolean = false,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val logEntries by services.logger.entries.collectAsState()
     var lastExportedFile by remember { mutableStateOf<File?>(null) }
     var exporting by remember { mutableStateOf(false) }
+    val installedVersion = remember { DesktopUpdateChecker.installedVersion() }
+    var checkingUpdates by remember { mutableStateOf(false) }
+    var updateResult by remember { mutableStateOf<DesktopUpdateCheckResult?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         if (showIntegration) {
@@ -119,6 +128,60 @@ internal fun AppSystemSettingsSection(
                         scope.launch { services.settings.update { it.copy(enableMediaKeys = enabled) } }
                     },
                 )
+            }
+
+            SettingsGroup(
+                title = strings.t("settings.updates_group"),
+                footer = strings.tf("settings.updates_version", installedVersion),
+            ) {
+                val updateStatusText = when (val res = updateResult) {
+                    null -> strings.tf("settings.updates_version", installedVersion)
+                    is DesktopUpdateCheckResult.UpToDate -> strings.tf("settings.updates_up_to_date", res.currentVersion)
+                    is DesktopUpdateCheckResult.UpdateAvailable -> strings.tf("settings.updates_available", res.latestVersion)
+                    is DesktopUpdateCheckResult.Offline -> strings.t("settings.updates_offline")
+                }
+                SettingsActionRow(
+                    title = strings.t("settings.updates_title"),
+                    description = updateStatusText,
+                    icon = DesktopReveraIcons.Update,
+                    iconTint = if (updateResult is DesktopUpdateCheckResult.UpdateAvailable) palette.accent else Color(0xFF38BDF8),
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DesktopSecondaryButton(
+                            label = if (checkingUpdates) strings.t("settings.updates_checking") else strings.t("settings.updates_check"),
+                            icon = DesktopReveraIcons.Refresh,
+                            enabled = !checkingUpdates,
+                            onClick = {
+                                scope.launch {
+                                    checkingUpdates = true
+                                    try {
+                                        val result = withContext(Dispatchers.IO) {
+                                            DesktopUpdateChecker.checkForUpdates(currentVersion = installedVersion)
+                                        }
+                                        updateResult = result
+                                    } finally {
+                                        checkingUpdates = false
+                                    }
+                                }
+                            },
+                        )
+                        val available = updateResult as? DesktopUpdateCheckResult.UpdateAvailable
+                        if (available != null) {
+                            DesktopPrimaryButton(
+                                label = strings.t("settings.updates_open_release"),
+                                icon = DesktopReveraIcons.External,
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        DesktopBrowserSessionHelper.openSystemBrowser(available.releaseUrl, services.logger)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
 

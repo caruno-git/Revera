@@ -28,6 +28,8 @@ import app.revera.desktop.audio.NativeDesktopDecoder
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopThemeMode
 import app.revera.desktop.contracts.DesktopWindowBounds
+import app.revera.desktop.os.DesktopPlatformPaths
+import app.revera.desktop.os.DesktopSingleInstanceLock
 import app.revera.desktop.os.MIN_DESKTOP_WINDOW_HEIGHT
 import app.revera.desktop.os.MIN_DESKTOP_WINDOW_WIDTH
 import app.revera.desktop.os.NativeDesktopWindow
@@ -54,13 +56,18 @@ import java.awt.Toolkit
 import java.awt.geom.Path2D
 import java.awt.image.BufferedImage
 import java.io.Closeable
+import java.util.concurrent.atomic.AtomicReference
+import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
 import javax.swing.text.JTextComponent
 
 @OptIn(FlowPreview::class, ExperimentalComposeUiApi::class)
 fun main() {
     System.setProperty("apple.awt.application.appearance", "NSAppearanceNameDarkAqua")
-    val runtime = DesktopAppRuntime.create()
+    val platform = DesktopPlatformPaths.detectPlatform()
+    val paths = DesktopPlatformPaths.resolveForPlatform(platform).also { it.ensureDirectories() }
+    val instanceLock = DesktopSingleInstanceLock.acquireOrNotifyExisting(paths.dataDir) ?: return
+    val runtime = DesktopAppRuntime.create(pathsOverride = paths)
     val services = runtime.services
     Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
         services.logger.error("Uncaught", "Unhandled exception on thread ${thread.name}: ${throwable.message}", throwable)
@@ -69,6 +76,7 @@ fun main() {
         Thread(
             {
                 runCatching { runtime.close() }
+                runCatching { instanceLock.close() }
                 runCatching { (services.logger as? Closeable)?.close() }
             },
             "revera-shutdown-hook",
@@ -81,7 +89,8 @@ fun main() {
         screenWidth = screen.first,
         screenHeight = screen.second,
     )
-    val appIcon = rememberProgrammaticAppIcon()
+    val appIcon = loadBundledAppIcon() ?: rememberProgrammaticAppIcon()
+    val activeWindowRef = AtomicReference<java.awt.Window?>(null)
 
     application {
         val navigator = remember { DesktopNavigator() }
@@ -113,20 +122,28 @@ fun main() {
             size = DpSize(restoredBounds.width.dp, restoredBounds.height.dp),
         )
 
+        fun raiseMainWindow() {
+            SwingUtilities.invokeLater {
+                windowVisible = true
+                windowState.isMinimized = false
+                activeWindowRef.get()?.let { awtWindow ->
+                    awtWindow.toFront()
+                    awtWindow.requestFocus()
+                }
+            }
+        }
+
         fun shutdownAndExit() {
             runtime.close()
+            runCatching { instanceLock.close() }
             runCatching { (services.logger as? Closeable)?.close() }
             exitApplication()
         }
 
         LaunchedEffect(runtime) {
+            instanceLock.setOnRaise { raiseMainWindow() }
             runtime.start(
-                onShowWindow = {
-                    SwingUtilities.invokeLater {
-                        windowVisible = true
-                        windowState.isMinimized = false
-                    }
-                },
+                onShowWindow = { raiseMainWindow() },
                 onQuit = {
                     SwingUtilities.invokeLater {
                         shutdownAndExit()
@@ -221,6 +238,7 @@ fun main() {
                 },
             ) {
                 LaunchedEffect(window) {
+                    activeWindowRef.set(window)
                     window.minimumSize = Dimension(MIN_DESKTOP_WINDOW_WIDTH, MIN_DESKTOP_WINDOW_HEIGHT)
                     window.background = AwtColor(0, 0, 0)
                 }
@@ -315,6 +333,12 @@ private fun titleBarColorsFor(
         }
     }
 }
+
+private fun loadBundledAppIcon(): BufferedImage? = runCatching {
+    DesktopPlatformPaths::class.java.classLoader
+        .getResourceAsStream("icons/revera_app_128.png")
+        ?.use { ImageIO.read(it) }
+}.getOrNull()
 
 private fun rememberProgrammaticAppIcon(): BufferedImage {
     val size = 128
