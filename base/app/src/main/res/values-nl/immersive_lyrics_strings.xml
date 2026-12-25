@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="immersive_lyrics_collapse">Songtekst op volledig scherm sluiten</string>
+    <string name="immersive_lyrics_instrumental">Instrumentaal</string>
+    <string name="immersive_lyrics_none">Geen songtekst voor dit nummer</string>
+    <string name="immersive_queue_title">Wachtrij</string>
+    <string name="immersive_queue_now_playing">Wordt nu afgespeeld</string>
+    <string name="immersive_queue_empty">De wachtrij is leeg</string>
+    <string name="immersive_queue_remove">Verwijderen uit wachtrij</string>
+    <string name="immersive_queue_reorder">Verplaatsen in wachtrij</string>
+    <string name="immersive_queue_shuffle">Shuffle</string>
+    <string name="immersive_queue_repeat">Herhalen</string>
+</resources>

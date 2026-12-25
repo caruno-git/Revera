@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="stats_tab_spotify">Op Spotify</string>
+    <string name="stats_tab_phone">Op deze telefoon</string>
+    <string name="stats_range_short">Afgelopen 4 weken</string>
+    <string name="stats_range_medium">Afgelopen 6 maanden</string>
+    <string name="stats_range_long">Afgelopen jaar</string>
+    <string name="stats_artists_ranked">%1$d artiesten in je luistergedrag</string>
+    <string name="stats_empty">Spotify heeft nog geen topartiesten of -nummers voor deze periode. Blijf luisteren en kom later terug.</string>
+    <string name="stats_failed">Spotify heeft je statistieken niet gestuurd.</string>
+    <string name="stats_spotify_note">Gerangschikt door Spotify op basis van alles wat dit account heeft afgespeeld, op elk apparaat. Spotify deelt geen aantallen of geluisterde minuten: de minuten onder ‘Op deze telefoon’ telt Revera zelf.</string>
+    <string name="stats_weekly_minutes">Minuten per week</string>
+    <string name="stats_this_week">Deze week: %1$d min</string>
+    <string name="stats_listening_stats">Luisterstatistieken</string>
+    <string name="artist_top_short">Je nummer %1$d-artiest van de afgelopen 4 weken</string>
+    <string name="artist_top_medium">Je nummer %1$d-artiest van de afgelopen 6 maanden</string>
+    <string name="artist_top_long">Je nummer %1$d-artiest van het afgelopen jaar</string>
+</resources>

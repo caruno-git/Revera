@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ytm_pinned">Vastgezet</string>
+    <string name="ytm_pin_speed_dial">Vastzetten in snelkeuze</string>
+    <string name="ytm_unpin_speed_dial">Losmaken uit snelkeuze</string>
+    <string name="ytm_save_library">Opslaan in bibliotheek</string>
+    <string name="ytm_remove_library">Verwijderen uit bibliotheek</string>
+    <string name="ytm_unlike">Verwijderen uit gelikete muziek</string>
+    <string name="ytm_open">Openen</string>
+    <string name="ytm_not_interested">Niet geïnteresseerd</string>
+    <string name="ytm_load_more_error">Kon niet meer aanbevelingen laden</string>
+    <string name="ytm_browse_error">Kon deze selectie niet laden</string>
+    <string name="ytm_playback_failed">YouTube Music kon het afspelen niet starten.</string>
+    <string name="ytm_stream_rejected">YouTube heeft de audiostream geweigerd (SABR).</string>
+    <string name="ytm_start_timeout">YouTube Music reageerde niet op tijd bij het afspelen.</string>
+    <string name="ytm_stream_failed">Afspelen via YouTube Music mislukt (%1$s).</string>
+    <string name="ytm_like">Liken</string>
+    <string name="ytm_dislike">Disliken</string>
+    <string name="ytm_undislike">Dislike verwijderen</string>
+    <string name="ytm_rename_playlist">Naam van playlist wijzigen</string>
+    <string name="ytm_delete_playlist">Playlist verwijderen</string>
+    <string name="ytm_save">Opslaan</string>
+    <string name="ytm_queue_filters_loading">YTM-aanbevelingen laden…</string>
+    <string name="ytm_queue_filters_error">Kon YTM-aanbevelingen niet laden</string>
+    <string name="ytm_queue_filters_empty">YTM heeft geen wachtrijfilters voor dit nummer</string>
+    <string name="ytm_queue_filter_applied">Aanbevelingen: %1$s</string>
+    <string name="ytm_radio_queue_loading">Radioaanbevelingen laden…</string>
+    <string name="ytm_continue_after_playlist_title">Doorgaan na playlist</string>
+    <string name="ytm_continue_after_playlist_detail">Speel na het laatste nummer van de playlist vergelijkbare nummers af op YouTube Music. Vereist Automatisch afspelen en een internetverbinding.</string>
+</resources>

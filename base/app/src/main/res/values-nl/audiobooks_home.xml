@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_hide_audiobooks_title">Luisterboeken verbergen op Home</string>
+    <string name="settings_hide_audiobooks_detail">Verwijdert luisterboeken en hoofdstukken van Home; podcasts blijven staan</string>
+</resources>

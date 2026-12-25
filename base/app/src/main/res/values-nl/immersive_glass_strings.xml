@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_liquid_glass_title">Liquid Glass</string>
+    <string name="settings_liquid_glass_detail">Balken buigen en weerspiegelen de pagina erachter, zoals glas</string>
+    <string name="settings_liquid_glass_unsupported">Vereist Android 12 of nieuwer</string>
+    <string name="settings_liquid_glass_reduced">Matglas zolang de telefoon vervaging of animaties beperkt</string>
+    <string name="settings_liquid_glass_lite">Gepauzeerd zolang Lite Glass actief is</string>
+    <string name="settings_lite_glass_title">Lite Glass (minder GPU-effecten)</string>
+    <string name="settings_lite_glass_detail">Gebruik lichte, doorschijnende panelen zonder live vervaging of glas-shaders</string>
+    <string name="settings_lite_glass_low_ram">Automatisch actief op apparaten met weinig geheugen; schakel uit om de volledige effecten te proberen</string>
+    <string name="settings_lite_glass_render_fallback">Automatisch actief na herhaalde GPU-shaderfouten; schakel uit om het opnieuw te proberen</string>
+    <string name="immersive_expand_tab_bar">Alle tabbladen tonen</string>
+</resources>

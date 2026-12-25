@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ytm_audio_source_title">Audiobron YouTube Music</string>
+    <string name="ytm_audio_source_detail">Speel overeenkomende nummers af via je YouTube Music-sessie zonder je hoofdaccount voor muziek te wijzigen. Log hier in en zet deze bron boven Spotify om die te gebruiken.</string>
+    <string name="spotify_audio_source_title">Audiobron Spotify</string>
+    <string name="spotify_audio_source_detail">Gebruik je Spotify-sessie voor audio, ook voor overeenkomende nummers uit YouTube Music. Dit wijzigt je bibliotheekaccount niet.</string>
+    <string name="spotify_audio_source_sign_in">Inloggen bij Spotify</string>
+    <string name="source_pick_ytm_disabled">Uitgeschakeld · tik om in te schakelen</string>
+</resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_automix_session">DJ-sessie</string>
+    <string name="settings_automix_session_detail">Laat overgangen beginnen bij een muzikaal gedeelte vóór het einde. Schakel dit uit om meer van elk nummer te horen.</string>
+    <string name="settings_automix_segue">Geplande overgangen</string>
+    <string name="settings_automix_segue_detail">Een nieuwe manier om overgangen te kiezen en af te spelen, met strengere grenzen: sommige nummers worden niet gemixt. Schakel dit uit om terug te gaan naar de vorige manier.</string>
+</resources>

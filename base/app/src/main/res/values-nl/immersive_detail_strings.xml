@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="immersive_detail_pause">Pauzeren</string>
+    <string name="immersive_detail_save">Opslaan in bibliotheek</string>
+    <string name="immersive_detail_unsave">Verwijderen uit bibliotheek</string>
+    <string name="immersive_detail_find">Zoeken in lijst</string>
+    <string name="immersive_detail_smart_shuffle_on">Smart Shuffle aan: aanbevelingen worden aan de geshuffelde lijst toegevoegd.</string>
+    <string name="immersive_detail_more">Meer</string>
+    <string name="immersive_detail_less">Minder</string>
+    <string name="immersive_detail_featured_on">Te vinden op</string>
+    <string name="immersive_detail_remove_local">Verwijderen uit deze playlist</string>
+    <string name="immersive_detail_follow">Volgen</string>
+    <string name="immersive_detail_unfollow">Ontvolgen</string>
+</resources>

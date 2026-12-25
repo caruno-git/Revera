@@ -144,4 +144,5 @@
     <string name="find_in_context_edit_text_liked_songs_hint" formatted="false">Zoeken in gelikete nummers</string>
     <string name="find_in_context_edit_text_playlist_hint" formatted="false">Zoeken in playlist</string>
     <string name="assisted_curation_search_empty_view_no_result_title" formatted="false">Kan \'%1$s\' niet vinden</string>
+    <string name="lyrics_badge_content_description">Heeft songtekst</string>
 </resources>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="themes_detail">Kleurthema\'s, zoals Spicetify: installeer er een en kies het kleurenschema</string>
+    <string name="themes_default">Standaard van de app</string>
+    <string name="themes_default_detail">De eigen kleuren van de app (en je accentkleur)</string>
+    <string name="themes_match">Aanpassen aan de achtergrond</string>
+    <string name="themes_match_detail">De kleuren van accent, pagina, kaarten en tekst volgen je achtergrond, elke keer dat die verandert. Ze gaan over het gekozen thema heen; het uiterlijk van een extensie gaat er nog overheen.</string>
+    <string name="themes_match_none">Stel een achtergrond in (Instellingen, Achtergrond) en de kleuren volgen die.</string>
+    <string name="themes_section_pick">Thema</string>
+    <string name="themes_section_scheme">Kleurenschema</string>
+    <string name="themes_schemes_count">%1$d kleurenschema\'s</string>
+    <string name="themes_file">Vanuit een bestand</string>
+    <string name="themes_file_detail">Een theme.json van je telefoon</string>
+    <string name="themes_link">Via een link</string>
+    <string name="themes_link_detail">Een https-adres van een themabestand</string>
+    <string name="themes_link_add">Installeren via deze link</string>
+    <string name="themes_install_failed">Thema niet geïnstalleerd: %1$s</string>
+    <string name="themes_remove">Dit thema verwijderen</string>
+    <string name="themes_note">Een thema bepaalt de kleuren van accent, pagina, kaarten en tekst, en kan de tekstgrootte instellen en delen van de app verbergen. Het uiterlijk van een extensie gaat eroverheen. Pagina\'s blijven donker; de instelling voor een zwarte achtergrond gaat altijd voor en een achtergrond blijft zichtbaar. Geïnstalleerde thema\'s zijn gewone bestanden: er wordt niets uit uitgevoerd.</string>
+</resources>

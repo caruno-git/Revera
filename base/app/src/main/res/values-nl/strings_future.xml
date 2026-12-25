@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_native_audio_title">Eigen speler (experimenteel)</string>
+    <string name="settings_native_audio_detail">De nummers van het account worden afgespeeld door de speler van de app zelf in plaats van de verborgen webpagina. Nog in proef: gesorteerde lijsten spelen in hun eigen volgorde en sommige knoppen kunnen vertraagd reageren.</string>
+    <string name="welcome_rotate_sources">van de bronnen die jij kiest.</string>
+    <string name="welcome_rotate_mix">gemixt als een dj-set.</string>
+    <string name="album_label">Label: %1$s</string>
+    <string name="settings_automix_options">Opties</string>
+    <string name="settings_automix_analysis">Analyse</string>
+    <string name="settings_automix_display">Weergave</string>
+    <string name="settings_automix_duration_auto">Automatisch</string>
+    <string name="settings_automix_duration_none">Onbeperkt</string>
+    <string name="settings_automix_seconds">%1$d s</string>
+    <string name="settings_local_files_shown">Lokale bestanden tonen</string>
+    <string name="settings_local_files_shown_detail">De rij Lokale bestanden in je bibliotheek. Uit: verborgen; er wordt geen bestand aangeraakt.</string>
+    <string name="pass_section">Andere apparaten</string>
+    <string name="pass_send">Naar een ander apparaat sturen</string>
+    <string name="pass_send_detail">Scan de code op je tv, computer of andere telefoon: het apparaat krijgt je instellingen, extensies en inloggegevens.</string>
+    <string name="pass_receive">Van een ander apparaat ontvangen</string>
+    <string name="pass_receive_detail">Toon een code die je met je telefoon kunt scannen.</string>
+    <string name="pass_receive_title">Scan deze code met je telefoon</string>
+    <string name="pass_receive_hint">Richt de camera van je telefoon erop, of ga op de telefoon naar: Instellingen › Andere apparaten › Naar een ander apparaat sturen. Beide moeten op hetzelfde wifi-netwerk zitten.</string>
+    <string name="pass_no_network">Geen wifi-netwerk: verbind dit apparaat met hetzelfde wifi-netwerk als je telefoon.</string>
+    <string name="pass_received">Ontvangen van %1$s. De app start opnieuw.</string>
+    <string name="pass_confirm_title">Naar %1$s sturen?</string>
+    <string name="pass_confirm_text">Je instellingen, extensies en Spotify-login worden rechtstreeks via je wifi en versleuteld naar dit apparaat gekopieerd. Stuur ze alleen naar je eigen apparaten.</string>
+    <string name="pass_send_action">Versturen</string>
+    <string name="pass_sent">Verstuurd naar %1$s</string>
+    <string name="pass_failed">Niet verstuurd: %1$s</string>
+    <string name="pass_not_invite">Dit is geen code van deze app.</string>
+    <string name="pass_scan_unavailable">Geen codescanner op deze telefoon (Google Play-services).</string>
+    <string name="pass_sign_in_with_device">Inloggen met je telefoon</string>
+    <string name="pass_link_warning">Geopend via een link. Verstuur alleen als je deze code zojuist hebt gescand op het scherm van je eigen apparaat.</string>
+    <string name="pass_need_sign_in">Log eerst in op deze telefoon en scan de code daarna opnieuw.</string>
+    <string name="settings_genius_title">Genius</string>
+    <string name="settings_genius_detail">Wat nummers betekenen en de annotaties bij hun regels, en songteksten van Genius als geen andere bron ze heeft. Uit: er wordt niets aan Genius gevraagd.</string>
+    <string name="welcome_start">Aan de slag</string>
+    <string name="setup_account_spotify_next">Hierna log je in op de eigen pagina van Spotify. Revera ziet je wachtwoord nooit.</string>
+</resources>

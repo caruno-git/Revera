@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="download_quality_mode">Kwaliteitskeuze</string>
+    <string name="download_quality_mode_detail">Geldt voor bestanden van alle downloadbronnen. Bestaande downloads blijven zoals ze zijn.</string>
+    <string name="download_quality_require">Gekozen kwaliteit vereisen</string>
+    <string name="download_quality_require_detail">FLAC CD: minimaal 16-bits / 44,1 kHz. Hi-Res: minimaal 24-bits / 44,1 kHz. De download mislukt als dit niet beschikbaar is.</string>
+    <string name="download_quality_prefer">Voorkeur voor gekozen kwaliteit</string>
+    <string name="download_quality_prefer_detail">Sta een bestand van lagere kwaliteit toe als de voorkeurskwaliteit niet beschikbaar is. In de lijst Downloads zie je het werkelijke formaat en of de kwaliteit lager is.</string>
+    <string name="download_quality_unavailable">Geen enkele bron leverde %1$s. Wijzig de kwaliteit of de kwaliteitskeuze om het opnieuw te proberen.</string>
+    <string name="download_quality_fallback">Lager dan de gekozen kwaliteit: %1$s</string>
+    <string name="download_quality_fallback_count">Lager dan de gekozen kwaliteit: %1$d</string>
+</resources>
