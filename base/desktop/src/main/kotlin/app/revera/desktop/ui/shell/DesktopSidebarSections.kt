@@ -25,7 +25,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Settings
@@ -40,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -73,8 +71,10 @@ import kotlinx.coroutines.CoroutineScope
 
 private val PlaylistCoverShape = RoundedCornerShape(7.dp)
 private val FooterPillShape = RoundedCornerShape(12.dp)
-private val LikedSongsGradient = Brush.linearGradient(listOf(Color(0xFF450AF5), Color(0xFF8E8EE5), Color(0xFFC4EFD9)))
-private val ExtensionsGradient = Brush.linearGradient(listOf(Color(0xFF33296E), Color(0xFF5340B8), Color(0xFF2FA8B8)))
+private val ObsidianTileColor = Color(0xFF1D1D24)
+private val PlaceholderTileColor = Color(0xFF24242E)
+private val NeutralTileBorderColor = Color.White.copy(alpha = 0.14f)
+private val PlaceholderTextColor = Color(0xFFF4F4F8)
 
 private data class AccountSummaryUi(
     val title: String,
@@ -100,6 +100,7 @@ internal fun SidebarPlaylistsSection(
     onCreatePlaylist: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalReveraPalette.current
     val likedSelected = currentRoute is DesktopRoute.Library && currentRoute.tab == DesktopLibraryTab.LIKED
     val likedSubtitle = if (likedCount == 1) "1 song" else "$likedCount songs"
     val localSubtitle = when (localTracksCount) {
@@ -126,7 +127,7 @@ internal fun SidebarPlaylistsSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                SidebarSectionLabel(text = "Your Library")
+                SidebarSectionLabel(text = "Playlists")
                 SidebarCreatePlaylistButton(onClick = onCreatePlaylist)
             }
         }
@@ -142,8 +143,15 @@ internal fun SidebarPlaylistsSection(
                     accessibilityLabel = "Liked Songs, $likedSubtitle",
                     onClick = { navigator.navigate(DesktopRoute.Library(DesktopLibraryTab.LIKED)) },
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().background(LikedSongsGradient)) {
-                        Icon(DesktopReveraIcons.FavoriteFilled, null, tint = Color.White, modifier = Modifier.size(if (collapsed) 18.dp else 16.dp))
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(PlaylistCoverShape)
+                            .background(ObsidianTileColor)
+                            .border(width = 1.dp, color = palette.accent.copy(alpha = 0.35f), shape = PlaylistCoverShape),
+                    ) {
+                        Icon(DesktopReveraIcons.FavoriteFilled, null, tint = palette.accent, modifier = Modifier.size(if (collapsed) 18.dp else 16.dp))
                     }
                 }
             }
@@ -161,17 +169,6 @@ internal fun SidebarPlaylistsSection(
                     badge = downloadBadge,
                     onClick = { navigator.navigate(DesktopRoute.Downloads) },
                 ) { DesktopDownloadsCover(size = coverSize, shape = PlaylistCoverShape) }
-            }
-            item(key = "pinned-extensions") {
-                SidebarMediaRow(
-                    "Extensions", "Sources & providers", pinned = false, selected = currentRoute is DesktopRoute.Extensions, collapsed = collapsed,
-                    accessibilityLabel = "Extensions",
-                    onClick = { navigator.navigate(DesktopRoute.Extensions) },
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().background(ExtensionsGradient)) {
-                        Icon(Icons.Rounded.Extension, null, tint = Color.White, modifier = Modifier.size(if (collapsed) 18.dp else 16.dp))
-                    }
-                }
             }
 
             items(playlists, key = { it.uri }) { playlist ->
@@ -318,7 +315,7 @@ private fun SidebarMediaRow(
             if (pinned || subtitle.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (pinned) {
-                        Icon(Icons.Rounded.PushPin, null, tint = palette.accent, modifier = Modifier.size(10.dp))
+                        Icon(Icons.Rounded.PushPin, null, tint = palette.textMuted, modifier = Modifier.size(10.dp))
                     }
                     if (subtitle.isNotEmpty()) {
                         Text(subtitle, color = palette.textMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -339,15 +336,23 @@ private fun SidebarMediaRow(
 
 @Composable
 private fun PlaylistCoverThumbnail(name: String, artwork: ImageBitmap?) {
-    val palette = LocalReveraPalette.current
     if (artwork != null) {
         Image(bitmap = artwork, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
     } else {
         val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString()
-        if (initial != null) {
-            Text(text = initial, color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        } else {
-            Icon(DesktopReveraIcons.Playlists, null, tint = palette.textMuted, modifier = Modifier.size(16.dp))
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(PlaylistCoverShape)
+                .background(PlaceholderTileColor)
+                .border(width = 1.dp, color = NeutralTileBorderColor, shape = PlaylistCoverShape),
+        ) {
+            if (initial != null) {
+                Text(text = initial, color = PlaceholderTextColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            } else {
+                Icon(DesktopReveraIcons.Playlists, null, tint = PlaceholderTextColor, modifier = Modifier.size(16.dp))
+            }
         }
     }
 }
@@ -485,14 +490,26 @@ private fun SidebarSettingsGearButton(selected: Boolean, onClick: () -> Unit) {
 @Composable
 internal fun AccountAvatarBadge(bitmap: ImageBitmap?, initial: String?, accentColor: Color, sizeDp: Int) {
     val palette = LocalReveraPalette.current
+    val useNeutralFallback = accentColor == palette.accent || accentColor == palette.surfaceHover || accentColor == palette.surfaceRaised
+    val bgColor = if (bitmap != null || useNeutralFallback) palette.surfaceRaised else accentColor
+    val contentColor = if (useNeutralFallback) palette.textPrimary else readableInkOn(accentColor)
+    val borderModifier = if (bitmap == null && useNeutralFallback) {
+        Modifier.border(width = 1.dp, color = NeutralTileBorderColor, shape = CircleShape)
+    } else {
+        Modifier
+    }
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier.size(sizeDp.dp).clip(CircleShape).background(if (bitmap != null) palette.surfaceRaised else accentColor),
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(CircleShape)
+            .background(bgColor)
+            .then(borderModifier),
     ) {
         when {
             bitmap != null -> Image(bitmap, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            !initial.isNullOrBlank() -> Text(initial, color = readableInkOn(accentColor), fontSize = (sizeDp * 0.44f).sp, fontWeight = FontWeight.Bold)
-            else -> Icon(Icons.Rounded.Person, null, tint = readableInkOn(accentColor), modifier = Modifier.size((sizeDp * 0.6f).dp))
+            !initial.isNullOrBlank() -> Text(initial, color = contentColor, fontSize = (sizeDp * 0.44f).sp, fontWeight = FontWeight.Bold)
+            else -> Icon(Icons.Rounded.Person, null, tint = contentColor, modifier = Modifier.size((sizeDp * 0.6f).dp))
         }
     }
 }
@@ -506,7 +523,7 @@ private fun resolveAccountSummary(
     is DesktopAuthState.Connected -> {
         val provider = providerLabel(authState.mode)
         val title = authState.accountName.ifBlank { provider }
-        AccountSummaryUi(title, provider, authState.avatarUrl, title.trim().firstOrNull()?.uppercaseChar()?.toString(), palette.accent)
+        AccountSummaryUi(title, provider, authState.avatarUrl, title.trim().firstOrNull()?.uppercaseChar()?.toString(), palette.surfaceRaised)
     }
 
     is DesktopAuthState.LaunchingBrowser -> AccountSummaryUi("Signing in...", authState.browserName.ifBlank { providerLabel(authState.mode) }, null, null, palette.warning)
@@ -514,9 +531,9 @@ private fun resolveAccountSummary(
     is DesktopAuthState.AwaitingPassQr -> AccountSummaryUi("Phone pairing", "Scan QR to connect", null, "Q", palette.warning)
     is DesktopAuthState.Error -> AccountSummaryUi("Sign-in issue", "Switch account", null, "!", palette.destructive)
     DesktopAuthState.SignedOut -> if (accountMode == DesktopAccountMode.NONE && onboardingCompleted) {
-        AccountSummaryUi("Local & Extensions", "Switch account", null, "L", palette.surfaceHover)
+        AccountSummaryUi("Local & Extensions", "Switch account", null, "L", palette.surfaceRaised)
     } else {
-        AccountSummaryUi("Sign in", "Spotify, YTM, or Local", null, null, palette.surfaceHover)
+        AccountSummaryUi("Sign in", "Spotify, YTM, or Local", null, null, palette.surfaceRaised)
     }
 }
 

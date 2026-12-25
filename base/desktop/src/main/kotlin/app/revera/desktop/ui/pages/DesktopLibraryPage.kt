@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -29,7 +30,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -71,6 +71,7 @@ import app.revera.desktop.ui.DesktopLibraryTab
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.look.DesktopReveraIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -152,7 +153,7 @@ fun DesktopLibraryPage(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Your Library", color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                Text("Library", color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
                 Spacer(Modifier.height(2.dp))
                 Text(accountModeLabel(accountMode), color = palette.textSecondary, fontSize = 13.sp)
             }
@@ -165,7 +166,7 @@ fun DesktopLibraryPage(
                 DesktopSearchInput(
                     value = filterQuery,
                     onValueChange = { filterQuery = it },
-                    placeholder = "Filter ${activeTab.label.lowercase()}...",
+                    placeholder = "Filter ${activeTab.label.lowercase()}…",
                     modifier = Modifier.width(230.dp),
                 )
                 DesktopIconButton(
@@ -234,7 +235,7 @@ fun DesktopLibraryPage(
                 )
 
                 libraryLoading && rawEmpty -> DesktopLoadingState(
-                    label = "Loading ${activeTab.label.lowercase()}...",
+                    label = "Loading ${activeTab.label.lowercase()}…",
                     detail = "Syncing library from ${accountModeLabel(accountMode)}",
                 )
 
@@ -367,12 +368,17 @@ private fun LikedSongsHeroCard(
             if (tr.artist.isNotBlank()) "${tr.artist} - ${tr.title}" else tr.title
         }
     }
+    val cardShape = RoundedCornerShape(12.dp)
+    val heroGradient = remember {
+        Brush.linearGradient(listOf(Color(0xFF21161C), Color(0xFF151218), Color(0xFF101015)))
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(238.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF450AF5), Color(0xFF6B5CE7), Color(0xFF3E84F6))))
+            .clip(cardShape)
+            .background(heroGradient)
+            .border(width = 1.dp, color = palette.accent.copy(alpha = 0.28f), shape = cardShape)
             .hoverable(interaction)
             .clickable(onClick = onOpen)
             .pointerHoverIcon(PointerIcon.Hand)
@@ -388,8 +394,30 @@ private fun LikedSongsHeroCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(0.88f),
             )
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Liked Songs", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+            Column(
+                modifier = Modifier.padding(end = 56.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = 0.28f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = DesktopReveraIcons.FavoriteFilled,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    Text("Liked Songs", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+                }
                 Text(
                     text = if (likedTracks.size == 1) "1 liked song" else "${likedTracks.size} liked songs",
                     color = Color.White.copy(alpha = 0.85f),
@@ -401,8 +429,9 @@ private fun LikedSongsHeroCard(
         if (fabProgress > 0.02f) {
             Surface(
                 onClick = onPlay,
-                shape = CircleShape,
+                shape = RoundedCornerShape(12.dp),
                 color = palette.accent,
+                contentColor = palette.onAccent,
                 shadowElevation = 8.dp,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -411,7 +440,12 @@ private fun LikedSongsHeroCard(
                     .pointerHoverIcon(PointerIcon.Hand),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.PlayArrow, "Play Liked Songs", tint = Color.Black, modifier = Modifier.size(26.dp))
+                    Icon(
+                        imageVector = DesktopReveraIcons.Play,
+                        contentDescription = "Play Liked Songs",
+                        tint = palette.onAccent,
+                        modifier = Modifier.size(24.dp),
+                    )
                 }
             }
         }

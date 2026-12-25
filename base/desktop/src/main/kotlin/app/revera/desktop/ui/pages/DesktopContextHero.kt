@@ -4,8 +4,13 @@ package app.revera.desktop.ui.pages
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.TooltipArea
+import androidx.compose.foundation.TooltipPlacement
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -35,10 +40,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -60,8 +70,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.myspoti.api.MediaKind
@@ -79,6 +92,10 @@ import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.Locale
+
+private val HeroPrimaryShape = RoundedCornerShape(12.dp)
+private val HeroControlShape = RoundedCornerShape(10.dp)
+private val HeroTooltipShape = RoundedCornerShape(6.dp)
 
 @Composable
 internal fun DesktopContextHero(
@@ -103,9 +120,9 @@ internal fun DesktopContextHero(
 ) {
     val palette = LocalReveraPalette.current
     val isLikedCollection = page.uri == LIKED_SONGS_URI || page.kind == MediaKind.COLLECTION
-    val bitmap = if (isLikedCollection) null else rememberDesktopArtwork(page.headerImageUrl ?: page.imageUrl, page.tracks.firstOrNull()?.localPath, services)
-    val dominant = remember(page.uri, bitmap, isLikedCollection, palette.accent) {
-        if (isLikedCollection) LIKED_SONGS_ACCENT else DesktopArtworkLoader.extractAccentColor(page.uri, bitmap) ?: palette.accent
+    val bitmap = if (isLikedCollection) null else rememberDesktopArtwork(page.imageUrl ?: page.headerImageUrl, page.tracks.firstOrNull()?.localPath, services)
+    val dominant = remember(page.uri, bitmap, isLikedCollection, palette.surfaceRaised) {
+        if (isLikedCollection) LIKED_SONGS_ACCENT else DesktopArtworkLoader.extractAccentColor(page.uri, bitmap) ?: palette.surfaceRaised
     }
     val heroTint by animateColorAsState(
         targetValue = DesktopArtworkLoader.headerTint(dominant, darkenAmount = 0.36f),
@@ -116,6 +133,7 @@ internal fun DesktopContextHero(
     val artworkShape = if (page.kind == MediaKind.ARTIST) CircleShape else RoundedCornerShape(12.dp)
     var showRenameDialog by remember(page.uri) { mutableStateOf(false) }
     var showDeleteDialog by remember(page.uri) { mutableStateOf(false) }
+    var overflowExpanded by remember(page.uri) { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -182,20 +200,16 @@ internal fun DesktopContextHero(
             }
 
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    shape = CircleShape,
-                    color = palette.accent,
-                    contentColor = palette.onAccent,
-                    shadowElevation = 8.dp,
-                    modifier = Modifier.size(52.dp).reveraPressable(pressedScale = 0.93f, liteGpuMode = palette.liteGpuMode, onClick = onPlay).pointerHoverIcon(PointerIcon.Hand),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        ReveraGlyphSwap(targetState = isPlayingContext, liteGpuMode = palette.liteGpuMode) { playing ->
-                            Icon(if (playing) DesktopReveraIcons.Pause else DesktopReveraIcons.Play, if (playing) "Pause" else "Play", tint = palette.onAccent, modifier = Modifier.size(26.dp))
-                        }
-                    }
+                HeroPlayButton(isPlaying = isPlayingContext, onClick = onPlay)
+                HeroTooltip(text = "Toggle shuffle") {
+                    HeroActionIconButton(
+                        icon = DesktopReveraIcons.Shuffle,
+                        contentDescription = "Toggle shuffle",
+                        active = shuffleActive,
+                        isToggle = true,
+                        onClick = onToggleShuffle,
+                    )
                 }
-                HeroCircleAction(DesktopReveraIcons.Shuffle, "Toggle shuffle", shuffleActive, onToggleShuffle)
                 if (!isLikedCollection) {
                     val followLabel = when {
                         page.kind == MediaKind.ARTIST && savedState -> "Following"
@@ -205,18 +219,81 @@ internal fun DesktopContextHero(
                     }
                     HeroFollowButton(label = followLabel, saved = savedState, onClick = onToggleFollow)
                 }
-                if (page.tracks.isNotEmpty()) DesktopSecondaryButton("Download All", icon = DesktopReveraIcons.Downloads, onClick = onDownloadAll)
-                if (!isLikedCollection && (page.kind == MediaKind.ARTIST || page.kind == MediaKind.ALBUM || page.kind == MediaKind.PLAYLIST || page.kind == MediaKind.TRACK)) {
-                    DesktopSecondaryButton("Start Radio", icon = DesktopReveraIcons.Radio, onClick = onStartRadio)
+                Box {
+                    HeroTooltip(text = "More options") {
+                        HeroActionIconButton(
+                            icon = Icons.Rounded.MoreHoriz,
+                            contentDescription = "More options",
+                            active = overflowExpanded,
+                            accentWhenActive = false,
+                            onClick = { overflowExpanded = true },
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = overflowExpanded,
+                        onDismissRequest = { overflowExpanded = false },
+                        containerColor = palette.surfaceRaised,
+                        shape = HeroControlShape,
+                        border = BorderStroke(1.dp, palette.border),
+                    ) {
+                        val itemColors = MenuDefaults.itemColors(
+                            textColor = palette.textPrimary,
+                            leadingIconColor = palette.textSecondary,
+                        )
+                        val canStartRadio = !isLikedCollection && (
+                            page.kind == MediaKind.ARTIST ||
+                                page.kind == MediaKind.ALBUM ||
+                                page.kind == MediaKind.PLAYLIST ||
+                                page.kind == MediaKind.TRACK
+                            )
+                        if (canStartRadio) {
+                            DropdownMenuItem(
+                                text = { Text("Start Radio", fontSize = 13.sp) },
+                                leadingIcon = { Icon(DesktopReveraIcons.Radio, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                                colors = itemColors,
+                                onClick = { overflowExpanded = false; onStartRadio() },
+                            )
+                        }
+                        if (page.tracks.isNotEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("Download All", fontSize = 13.sp) },
+                                leadingIcon = { Icon(DesktopReveraIcons.Downloads, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                                colors = itemColors,
+                                onClick = { overflowExpanded = false; onDownloadAll() },
+                            )
+                        }
+                        if (page.kind == MediaKind.PLAYLIST && !isLikedCollection) {
+                            DropdownMenuItem(
+                                text = { Text(if (isPinned) "Unpin Playlist" else "Pin Playlist", fontSize = 13.sp) },
+                                leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                                colors = itemColors,
+                                onClick = { overflowExpanded = false; onTogglePin() },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Refresh metadata", fontSize = 13.sp) },
+                            leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                            enabled = !refreshing,
+                            colors = itemColors,
+                            onClick = { overflowExpanded = false; onRefresh() },
+                        )
+                        if (page.editable) {
+                            HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 4.dp))
+                            DropdownMenuItem(
+                                text = { Text("Rename Playlist", fontSize = 13.sp) },
+                                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                                colors = itemColors,
+                                onClick = { overflowExpanded = false; showRenameDialog = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete Playlist", fontSize = 13.sp) },
+                                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                                colors = MenuDefaults.itemColors(textColor = palette.destructive, leadingIconColor = palette.destructive),
+                                onClick = { overflowExpanded = false; showDeleteDialog = true },
+                            )
+                        }
+                    }
                 }
-                if (page.kind == MediaKind.PLAYLIST && !isLikedCollection) {
-                    DesktopSecondaryButton(if (isPinned) "Pinned" else "Pin", icon = Icons.Rounded.PushPin, onClick = onTogglePin)
-                }
-                if (page.editable) {
-                    DesktopSecondaryButton("Rename", icon = Icons.Rounded.Edit, onClick = { showRenameDialog = true })
-                    DesktopSecondaryButton("Delete", icon = Icons.Rounded.DeleteOutline, destructive = true, onClick = { showDeleteDialog = true })
-                }
-                HeroCircleAction(Icons.Rounded.Refresh, "Refresh", active = false, onClick = onRefresh, enabled = !refreshing)
             }
         }
     }
@@ -230,27 +307,109 @@ internal fun DesktopContextHero(
 }
 
 @Composable
-private fun HeroCircleAction(
+private fun HeroPlayButton(isPlaying: Boolean, onClick: () -> Unit) {
+    val palette = LocalReveraPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val container by animateColorAsState(
+        targetValue = if (hovered) palette.accent.copy(alpha = 0.90f) else palette.accent,
+        animationSpec = if (palette.liteGpuMode) snap() else tween(durationMillis = 140),
+        label = "heroPlayBg",
+    )
+    Surface(
+        shape = HeroPrimaryShape,
+        color = container,
+        contentColor = palette.onAccent,
+        shadowElevation = if (palette.liteGpuMode) 0.dp else 6.dp,
+        modifier = Modifier
+            .height(44.dp)
+            .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 22.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            ReveraGlyphSwap(targetState = isPlaying, liteGpuMode = palette.liteGpuMode) { playing ->
+                Icon(
+                    imageVector = if (playing) DesktopReveraIcons.Pause else DesktopReveraIcons.Play,
+                    contentDescription = null,
+                    tint = palette.onAccent,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(if (isPlaying) "Pause" else "Play", color = palette.onAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HeroTooltip(text: String, content: @Composable () -> Unit) {
+    val palette = LocalReveraPalette.current
+    TooltipArea(
+        tooltip = {
+            Surface(
+                color = palette.surfaceRaised,
+                shape = HeroTooltipShape,
+                border = BorderStroke(1.dp, palette.border),
+                shadowElevation = 4.dp,
+            ) {
+                Text(text, color = palette.textPrimary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+            }
+        },
+        delayMillis = 450,
+        tooltipPlacement = TooltipPlacement.CursorPoint(offset = DpOffset(0.dp, 16.dp)),
+        content = content,
+    )
+}
+
+@Composable
+private fun HeroActionIconButton(
     icon: ImageVector,
     contentDescription: String,
     active: Boolean,
     onClick: () -> Unit,
     enabled: Boolean = true,
+    isToggle: Boolean = false,
+    accentWhenActive: Boolean = true,
 ) {
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val surfaceMod = Modifier.clip(CircleShape).background(when { active -> palette.accent.copy(alpha = 0.22f); hovered && enabled -> Color.White.copy(alpha = 0.16f); else -> Color.White.copy(alpha = 0.09f) })
+    val useAccent = active && accentWhenActive
+    val fillColor by animateColorAsState(
+        targetValue = when {
+            useAccent && hovered && enabled -> palette.accent.copy(alpha = 0.24f)
+            useAccent -> palette.accent.copy(alpha = 0.16f)
+            (active || hovered) && enabled -> Color.White.copy(alpha = 0.15f)
+            else -> Color.White.copy(alpha = 0.08f)
+        },
+        animationSpec = if (palette.liteGpuMode) snap() else tween(durationMillis = 140),
+        label = "heroIconBtnBg",
+    )
+    val borderColor = if (useAccent) palette.accent.copy(alpha = 0.45f) else palette.border
+    val tint = when {
+        !enabled -> palette.textMuted
+        useAccent -> palette.accent
+        else -> palette.textPrimary
+    }
     Box(
         modifier = Modifier
             .size(40.dp)
-            .reveraPressable(pressedScale = 0.92f, enabled = enabled, liteGpuMode = palette.liteGpuMode, onClick = onClick)
-            .then(surfaceMod)
+            .reveraPressable(pressedScale = 0.93f, enabled = enabled, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+            .clip(HeroControlShape)
+            .background(fillColor)
+            .border(1.dp, borderColor, HeroControlShape)
             .hoverable(interaction)
-            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default),
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .semantics { if (isToggle) stateDescription = if (active) "On" else "Off" },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription, tint = when { !enabled -> palette.textMuted; active -> palette.accent; else -> palette.textPrimary }, modifier = Modifier.size(20.dp))
+        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(19.dp))
     }
 }
 
@@ -259,12 +418,18 @@ private fun HeroFollowButton(label: String, saved: Boolean, onClick: () -> Unit)
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val surfaceMod = Modifier.clip(CircleShape).background(if (saved) palette.accent.copy(alpha = 0.22f) else if (hovered) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.09f))
+    val bgColor by animateColorAsState(
+        targetValue = if (hovered) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.08f),
+        animationSpec = if (palette.liteGpuMode) snap() else tween(durationMillis = 140),
+        label = "heroFollowBg",
+    )
     Row(
         modifier = Modifier
-            .height(38.dp)
+            .height(40.dp)
             .reveraPressable(pressedScale = 0.96f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
-            .then(surfaceMod)
+            .clip(HeroControlShape)
+            .background(bgColor)
+            .border(1.dp, palette.border, HeroControlShape)
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
             .padding(horizontal = 16.dp),
@@ -367,7 +532,7 @@ fun DesktopCategoryPage(
 
     Box(modifier = modifier.fillMaxSize().background(palette.pageFill)) {
         when {
-            loading && currentPage == null -> DesktopLoadingState("Loading ${route.title}...", detail = "Fetching curated playlists")
+            loading && currentPage == null -> DesktopLoadingState("Loading ${route.title}…", detail = "Fetching curated playlists")
             loadError != null && items.isEmpty() -> DesktopErrorState("Could not load ${route.title}", loadError.orEmpty(), onRetry = { refreshNonce += 1 })
             else -> {
                 LazyVerticalGrid(

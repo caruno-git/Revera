@@ -100,6 +100,24 @@ fun sortDesktopTracks(
     return tracks.sortedWith(if (sort.ascending) comparator else comparator.reversed())
 }
 
+internal fun hasMeaningfulAlbumColumn(tracks: List<DesktopAudioTrack>): Boolean =
+    tracks.any { it.album.isNotBlank() }
+
+internal fun hasMeaningfulQualityColumn(tracks: List<DesktopAudioTrack>): Boolean {
+    if (tracks.isEmpty()) return false
+    val hasQualityMetadata = tracks.any { track ->
+        !track.codec.isNullOrBlank() ||
+            (track.bitrateKbps ?: 0) > 0 ||
+            (track.sampleRateHz ?: 0) > 0 ||
+            (track.bitDepth ?: 0) > 0 ||
+            track.isLive ||
+            !track.localPath.isNullOrBlank()
+    }
+    if (hasQualityMetadata) return true
+    val firstBadge = tracks.first().qualityBadge()
+    return tracks.any { it.qualityBadge() != firstBadge }
+}
+
 @Composable
 fun DesktopTrackTable(
     tracks: List<DesktopAudioTrack>,
@@ -122,6 +140,8 @@ fun DesktopTrackTable(
 
     var sortState by remember { mutableStateOf(DesktopTrackSortState()) }
     val sortedTracks = remember(tracks, sortState) { sortDesktopTracks(tracks, sortState) }
+    val effectiveShowAlbum = remember(showAlbum, tracks) { showAlbum && hasMeaningfulAlbumColumn(tracks) }
+    val effectiveShowSource = remember(showSource, tracks) { showSource && hasMeaningfulQualityColumn(tracks) }
     val likedBase = remember(likedTracks) { likedTracks.mapTo(HashSet()) { it.uri } }
     val likedOverrides = remember { mutableStateMapOf<String, Boolean>() }
     val downloadsByKey = remember(downloadItems) {
@@ -142,8 +162,8 @@ fun DesktopTrackTable(
 
     Column(modifier = modifier.fillMaxSize()) {
         DesktopTrackTableHeader(
-            showAlbum = showAlbum,
-            showSource = showSource,
+            showAlbum = effectiveShowAlbum,
+            showSource = effectiveShowSource,
             sortState = if (sortable) sortState else null,
             onSortColumn = { col -> if (sortable) sortState = sortState.toggle(col) },
         )
@@ -174,8 +194,8 @@ fun DesktopTrackTable(
                         isLiked = isLiked,
                         downloadItem = dlItem,
                         audioSources = audioSources,
-                        showAlbum = showAlbum,
-                        showSource = showSource,
+                        showAlbum = effectiveShowAlbum,
+                        showSource = effectiveShowSource,
                         onPlay = {
                             if (isCurrent) {
                                 scope.launch { services.playback.togglePlayPause() }
@@ -257,17 +277,21 @@ fun DesktopTrackTableHeader(
                 column = DesktopTrackSortColumn.QUALITY,
                 sortState = sortState,
                 onSort = onSortColumn,
-                modifier = Modifier.width(142.dp),
+                modifier = Modifier.width(132.dp),
             )
+            // Header borrows 10.dp from Source/Quality and 4.dp from the spacer so "Duration" + sort arrow fits while keeping row column edges aligned (132+6+76 == 142+10+62).
+            Spacer(Modifier.width(6.dp))
+        } else {
+            // Reuses 8.dp of the row's 10.dp gap so "Duration" + sort arrow fits without shifting row columns (2+70 == 10+62).
+            Spacer(Modifier.width(2.dp))
         }
-        Spacer(Modifier.width(10.dp))
         SortHeaderCell(
-            label = "Time",
+            label = "Duration",
             column = DesktopTrackSortColumn.DURATION,
             sortState = sortState,
             onSort = onSortColumn,
             alignEnd = true,
-            modifier = Modifier.width(62.dp),
+            modifier = Modifier.width(if (showSource) 76.dp else 70.dp),
         )
         Spacer(Modifier.width(10.dp))
         Text(
@@ -313,6 +337,7 @@ private fun SortHeaderCell(
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
         if (sortState != null && sortState.column == column) {
             Spacer(Modifier.width(2.dp))

@@ -69,14 +69,14 @@ internal data class AccentPreset(
 )
 
 internal val DESKTOP_ACCENT_PRESETS: List<AccentPreset> = listOf(
-    AccentPreset("Spotify Green", 0xFF1DB954L),
     AccentPreset("Revera Rose", 0xFFFF4F7BL),
+    AccentPreset("Coral", 0xFFFB7185L),
     AccentPreset("Ocean Blue", 0xFF3B82F6L),
-    AccentPreset("Violet", 0xFF8B5CF6L),
     AccentPreset("Amber", 0xFFF59E0BL),
     AccentPreset("Teal", 0xFF14B8A6L),
-    AccentPreset("Coral", 0xFFFB7185L),
+    AccentPreset("Emerald", 0xFF1DB954L),
     AccentPreset("Mint", 0xFF34D399L),
+    AccentPreset("Violet", 0xFF8B5CF6L),
 )
 
 private val GroupShape = RoundedCornerShape(14.dp)

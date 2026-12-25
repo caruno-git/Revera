@@ -39,6 +39,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Palette
@@ -98,6 +99,7 @@ private enum class SettingsTab(val label: String) {
     ACCOUNT("Account"),
     AUDIO_LYRICS("Audio & Lyrics"),
     LIBRARY_STORAGE("Library & Storage"),
+    EXTENSIONS("Extensions"),
     APP("App"),
 }
 
@@ -116,12 +118,13 @@ private data class SettingsSearchMatches(
     val audioAdvanced: Boolean,
     val downloads: Boolean,
     val localFolders: Boolean,
+    val extensions: Boolean,
     val integration: Boolean,
     val diagnostics: Boolean,
 ) {
     val anyMatch: Boolean
         get() = look || style || feed || account || accountAdvanced || audio || lyrics ||
-            audioAdvanced || downloads || localFolders || integration || diagnostics
+            audioAdvanced || downloads || localFolders || extensions || integration || diagnostics
 }
 
 private fun matchSettingsQuery(rawQuery: String): SettingsSearchMatches {
@@ -138,6 +141,7 @@ private fun matchSettingsQuery(rawQuery: String): SettingsSearchMatches {
         audioAdvanced = has("bit-perfect", "bitperfect", "bypass", "data saver", "prefetch", "queue", "advanced"),
         downloads = has("download", "offline", "bitrate", "320", "compact", "folder", "storage"),
         localFolders = has("local", "folder", "directory", "scan", "music", "library", "files"),
+        extensions = has("extension", "extensions", "plugin", "provider", "source", "audio source", "zip"),
         integration = has("tray", "close", "minimize", "media", "smtc", "mpris", "keys", "os", "system", "desktop"),
         diagnostics = has("diagnostic", "log", "export", "report", "debug", "bug", "advanced"),
     )
@@ -159,20 +163,20 @@ fun DesktopSettingsPage(
 
     LaunchedEffect(activeTab, searchQuery) { scrollState.scrollTo(0) }
 
+    val trimmedQuery = searchQuery.trim()
+    val showEmbeddedExtensions = trimmedQuery.isEmpty() && activeTab == SettingsTab.EXTENSIONS
+    val topPadding = 20.dp + overlayInsets.calculateTopPadding()
+    val bottomPadding = 24.dp + overlayInsets.calculateBottomPadding()
+
     Box(modifier = modifier.fillMaxSize().background(palette.pageFill)) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(scrollState)
-                .padding(
-                    start = 28.dp,
-                    end = 28.dp,
-                    top = 20.dp + overlayInsets.calculateTopPadding(),
-                    bottom = 24.dp + overlayInsets.calculateBottomPadding(),
-                ),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Column(modifier = Modifier.fillMaxWidth().widthIn(max = 860.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                modifier = Modifier
+                    .padding(start = 28.dp, end = 28.dp, top = topPadding)
+                    .widthIn(max = 860.dp)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -181,7 +185,7 @@ fun DesktopSettingsPage(
                     Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                         Text("Settings", color = palette.textPrimary, fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
                         Text(
-                            text = "Personalize look, audio, library, and desktop behavior.",
+                            text = "Personalize look, audio, library, extensions, and desktop behavior.",
                             color = palette.textSecondary,
                             fontSize = 13.sp,
                             maxLines = 1,
@@ -196,7 +200,6 @@ fun DesktopSettingsPage(
                     )
                 }
 
-                val trimmedQuery = searchQuery.trim()
                 if (trimmedQuery.isEmpty()) {
                     DesktopGlassTabRow(
                         items = SettingsTab.entries,
@@ -205,43 +208,83 @@ fun DesktopSettingsPage(
                         onSelect = { activeTab = it },
                         liteGpuMode = palette.liteGpuMode,
                     )
+                }
+            }
 
-                    AnimatedContent(
-                        targetState = activeTab,
-                        transitionSpec = {
-                            val dur = if (palette.liteGpuMode) 0 else 160
-                            fadeIn(tween(dur)) togetherWith fadeOut(tween(dur))
-                        },
-                        label = "settingsTab",
-                    ) { tab ->
-                        when (tab) {
-                            SettingsTab.APPEARANCE -> AppearanceSettingsSection(settings, services, navigator)
-                            SettingsTab.ACCOUNT -> AccountSettingsSection(settings, services, navigator, onOpenWelcome)
-                            SettingsTab.AUDIO_LYRICS -> AudioAndLyricsSettingsSection(settings, services, navigator)
-                            SettingsTab.LIBRARY_STORAGE -> LibraryStorageSettingsSection(settings, services, navigator)
-                            SettingsTab.APP -> AppSystemSettingsSection(settings, services, navigator)
-                        }
-                    }
-                } else {
-                    SettingsSearchResults(
-                        query = trimmedQuery,
-                        settings = settings,
+            Spacer(Modifier.height(20.dp))
+
+            if (showEmbeddedExtensions) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 28.dp, end = 28.dp, bottom = bottomPadding)
+                        .widthIn(max = 860.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp)),
+                ) {
+                    DesktopExtensionsPage(
                         services = services,
                         navigator = navigator,
-                        onOpenWelcome = onOpenWelcome,
-                        onClear = { searchQuery = "" },
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
+            } else {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(scrollState)
+                            .padding(start = 28.dp, end = 28.dp, bottom = bottomPadding),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().widthIn(max = 860.dp),
+                            verticalArrangement = Arrangement.spacedBy(20.dp),
+                        ) {
+                            if (trimmedQuery.isEmpty()) {
+                                AnimatedContent(
+                                    targetState = activeTab,
+                                    transitionSpec = {
+                                        val dur = if (palette.liteGpuMode) 0 else 160
+                                        fadeIn(tween(dur)) togetherWith fadeOut(tween(dur))
+                                    },
+                                    label = "settingsTab",
+                                ) { tab ->
+                                    when (tab) {
+                                        SettingsTab.APPEARANCE -> AppearanceSettingsSection(settings, services, navigator)
+                                        SettingsTab.ACCOUNT -> AccountSettingsSection(settings, services, navigator, onOpenWelcome)
+                                        SettingsTab.AUDIO_LYRICS -> AudioAndLyricsSettingsSection(settings, services, navigator)
+                                        SettingsTab.LIBRARY_STORAGE -> LibraryStorageSettingsSection(settings, services, navigator)
+                                        SettingsTab.EXTENSIONS -> Unit
+                                        SettingsTab.APP -> AppSystemSettingsSection(settings, services, navigator)
+                                    }
+                                }
+                            } else {
+                                SettingsSearchResults(
+                                    query = trimmedQuery,
+                                    settings = settings,
+                                    services = services,
+                                    navigator = navigator,
+                                    onOpenWelcome = onOpenWelcome,
+                                    onOpenExtensions = {
+                                        searchQuery = ""
+                                        activeTab = SettingsTab.EXTENSIONS
+                                    },
+                                    onClear = { searchQuery = "" },
+                                )
+                            }
+                            Spacer(Modifier.height(24.dp))
+                        }
+                    }
 
-                Spacer(Modifier.height(24.dp))
+                    VerticalScrollbar(
+                        adapter = rememberScrollbarAdapter(scrollState),
+                        style = desktopScrollbarStyle(palette),
+                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 3.dp),
+                    )
+                }
             }
         }
-
-        VerticalScrollbar(
-            adapter = rememberScrollbarAdapter(scrollState),
-            style = desktopScrollbarStyle(palette),
-            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 3.dp),
-        )
     }
 }
 
@@ -252,6 +295,7 @@ private fun SettingsSearchResults(
     services: DesktopAppServices,
     navigator: DesktopNavigator,
     onOpenWelcome: () -> Unit,
+    onOpenExtensions: () -> Unit,
     onClear: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
@@ -264,7 +308,7 @@ private fun SettingsSearchResults(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("No settings match \"$query\"", color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text("Try searching for theme, glass, wallpaper, crossfade, lyrics, tray, or downloads.", color = palette.textSecondary, fontSize = 12.sp)
+                Text("Try searching for theme, glass, wallpaper, crossfade, lyrics, extensions, tray, or downloads.", color = palette.textSecondary, fontSize = 12.sp)
                 DesktopSecondaryButton(label = "Clear Search", onClick = onClear)
             }
         }
@@ -290,8 +334,37 @@ private fun SettingsSearchResults(
         if (matches.downloads || matches.localFolders) {
             LibraryStorageSettingsSection(settings, services, navigator, matches.downloads, matches.localFolders)
         }
+        if (matches.extensions) {
+            ExtensionsSettingsSummarySection(services, onOpenExtensions)
+        }
         if (matches.integration || matches.diagnostics) {
             AppSystemSettingsSection(settings, services, navigator, matches.integration, matches.diagnostics, forceExpandAdvanced = matches.diagnostics)
+        }
+    }
+}
+
+@Composable
+private fun ExtensionsSettingsSummarySection(
+    services: DesktopAppServices,
+    onOpenExtensions: () -> Unit,
+) {
+    val palette = LocalReveraPalette.current
+    val extensions by services.extensions.extensions.collectAsState()
+    val ready by services.extensions.ready.collectAsState()
+    val enabledCount = remember(extensions) { extensions.count { it.enabled } }
+    val description = when {
+        !ready && extensions.isEmpty() -> "Initializing extension host…"
+        extensions.isEmpty() -> "No extensions installed. Install .zip packages and manage source priority."
+        else -> "$enabledCount of ${extensions.size} enabled. Manage .zip packages, source order, and logs."
+    }
+    SettingsGroup(title = "Extensions & Providers") {
+        SettingsActionRow(
+            title = "Extensions",
+            description = description,
+            icon = Icons.Rounded.Extension,
+            iconTint = palette.accent,
+        ) {
+            DesktopSecondaryButton(label = "Open Extensions", icon = Icons.Rounded.Extension, onClick = onOpenExtensions)
         }
     }
 }
@@ -305,20 +378,27 @@ private fun SettingsSearchPill(
 ) {
     val palette = LocalReveraPalette.current
     var focused by remember { mutableStateOf(false) }
-    val surfaceModifier = Modifier.clip(CircleShape).background(if (focused) palette.surfaceHover else palette.surfaceRaised)
+    val searchShape = RoundedCornerShape(10.dp)
+    val surfaceModifier = Modifier
+        .clip(searchShape)
+        .background(if (focused) palette.surfaceHover else palette.surfaceRaised)
+        .border(
+            width = if (focused) 1.5.dp else 1.dp,
+            color = if (focused) Color.White.copy(alpha = 0.65f) else palette.border,
+            shape = searchShape,
+        )
 
     Row(
         modifier = modifier
             .height(38.dp)
             .then(surfaceModifier)
-            .then(if (focused) Modifier.border(1.5.dp, palette.accent.copy(alpha = 0.8f), CircleShape) else Modifier)
             .padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(DesktopReveraIcons.Search, null, tint = if (focused || query.isNotEmpty()) palette.textPrimary else palette.textSecondary, modifier = Modifier.size(16.dp))
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (query.isEmpty()) Text("Search settings...", color = palette.textMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (query.isEmpty()) Text("Search settings…", color = palette.textMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicTextField(
                 value = query,
                 onValueChange = onQueryChange,
@@ -327,6 +407,7 @@ private fun SettingsSearchPill(
                 cursorBrush = SolidColor(palette.accent),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .semantics { contentDescription = "Search settings" }
                     .onFocusChanged { focused = it.isFocused }
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown && event.key == Key.Escape && query.isNotEmpty()) {

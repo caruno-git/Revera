@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -50,6 +51,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -79,6 +82,10 @@ import java.util.Locale
 
 internal const val LIKED_SONGS_URI = "spotify:collection:tracks"
 
+private val ButtonShape = RoundedCornerShape(10.dp)
+private val InputShape = RoundedCornerShape(10.dp)
+private val FilterChipShape = RoundedCornerShape(8.dp)
+
 @Composable
 internal fun DesktopPrimaryButton(
     label: String,
@@ -102,7 +109,7 @@ internal fun DesktopPrimaryButton(
     val content = if (enabled) palette.onAccent else palette.textMuted
 
     Surface(
-        shape = CircleShape,
+        shape = ButtonShape,
         color = container,
         contentColor = content,
         modifier = modifier
@@ -153,7 +160,10 @@ internal fun DesktopSecondaryButton(
         animationSpec = tween(140),
         label = "secondaryBtnBg",
     )
-    val surfaceMod = Modifier.clip(CircleShape).background(container)
+    val surfaceMod = Modifier
+        .clip(ButtonShape)
+        .background(container)
+        .border(1.dp, palette.border, ButtonShape)
 
     Row(
         modifier = modifier
@@ -181,22 +191,24 @@ internal fun DesktopFilterPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     count: Int? = null,
-    shape: Shape = CircleShape,
+    shape: Shape = FilterChipShape,
     onRemove: (() -> Unit)? = null,
 ) {
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val selectedInk = Color(0xFF0A0A0D)
     val bg by animateColorAsState(
         targetValue = when {
-            selected -> palette.accent
+            selected && hovered -> Color(0xFFEBEBF0)
+            selected -> Color.White
             hovered -> Color.White.copy(alpha = 0.16f)
             else -> Color.White.copy(alpha = 0.09f)
         },
         animationSpec = tween(140),
         label = "filterPillBg",
     )
-    val textColor = if (selected) palette.onAccent else palette.textPrimary
+    val textColor = if (selected) selectedInk else palette.textPrimary
     val pillSurface = Modifier.clip(shape).background(bg)
 
     Row(
@@ -220,7 +232,7 @@ internal fun DesktopFilterPill(
         if (count != null) {
             Text(
                 text = count.toString(),
-                color = if (selected) palette.onAccent.copy(alpha = 0.78f) else palette.textSecondary,
+                color = if (selected) selectedInk.copy(alpha = 0.78f) else palette.textSecondary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -237,7 +249,7 @@ internal fun DesktopFilterPill(
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Remove $label",
-                    tint = if (selected) palette.onAccent else palette.textSecondary,
+                    tint = if (selected) selectedInk else palette.textSecondary,
                     modifier = Modifier.size(13.dp),
                 )
             }
@@ -260,7 +272,7 @@ internal fun DesktopFilterChip(
 internal fun DesktopSearchInput(
     value: String,
     onValueChange: (String) -> Unit,
-    placeholder: String,
+    placeholder: String = "Find in list…",
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
     onSubmit: () -> Unit = {},
@@ -268,19 +280,21 @@ internal fun DesktopSearchInput(
 ) {
     val palette = LocalReveraPalette.current
     var focused by remember { mutableStateOf(false) }
+    val displayPlaceholder = placeholder.replace("...", "…")
+    val accessibleLabel = displayPlaceholder.trimEnd('…', '.', ' ').ifBlank { "Filter list" }
     val fillColor by animateColorAsState(
         targetValue = if (focused) palette.surfaceHover else Color.White.copy(alpha = 0.09f),
         animationSpec = tween(140),
         label = "searchInputBg",
     )
     val baseModifier = if (focusRequester != null) modifier.focusRequester(focusRequester) else modifier
-    val inputSurface = Modifier.clip(CircleShape).background(fillColor)
+    val inputSurface = Modifier.clip(InputShape).background(fillColor)
 
     Row(
         modifier = baseModifier
             .height(42.dp)
             .then(inputSurface)
-            .then(if (focused) Modifier.border(1.5.dp, palette.accent.copy(alpha = 0.85f), CircleShape) else Modifier)
+            .then(if (focused) Modifier.border(1.5.dp, palette.accent.copy(alpha = 0.85f), InputShape) else Modifier)
             .padding(horizontal = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -293,7 +307,7 @@ internal fun DesktopSearchInput(
         Spacer(Modifier.width(10.dp))
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (value.isEmpty()) {
-                Text(placeholder, color = palette.textSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(displayPlaceholder, color = palette.textSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             BasicTextField(
                 value = value,
@@ -305,6 +319,7 @@ internal fun DesktopSearchInput(
                 keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .semantics { contentDescription = accessibleLabel }
                     .onFocusChanged { focused = it.isFocused }
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown) {

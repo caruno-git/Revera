@@ -84,7 +84,7 @@ data class DesktopDspSettings(
 data class DesktopSettings(
     val accountMode: DesktopAccountMode = DesktopAccountMode.NONE,
     val themeMode: DesktopThemeMode = DesktopThemeMode.DARK,
-    val accentArgb: Long = 0xFF1DB954L,
+    val accentArgb: Long = 0xFFFF4F7BL,
     val liteGpuMode: Boolean = false,
     val closeToTray: Boolean = true,
     val minimizeToTray: Boolean = false,

@@ -26,30 +26,15 @@ private val BrandBadgeShape = RoundedCornerShape(percent = 24)
 private val BrandDarkBase = Color(0xFF141418)
 private val BrandDarkDeep = Color(0xFF0C0C10)
 
-private val DownloadsCoverColors = listOf(
-    Color(0xFF288E5C),
-    Color(0xFF1D6B45),
-    Color(0xFF12462D),
+private val ObsidianTileBrush = Brush.linearGradient(
+    colors = listOf(
+        Color(0xFF1D1D24),
+        Color(0xFF14141A),
+    ),
 )
 
-private val LocalFilesCoverColors = listOf(
-    Color(0xFF3CA065),
-    Color(0xFF2E7D4F),
-    Color(0xFF1B5233),
-)
-
-private val LiveRadioCoverColors = listOf(
-    Color(0xFF2991A0),
-    Color(0xFF1C6E7A),
-    Color(0xFF114852),
-)
-
-private val CoverSheenBrush = Brush.verticalGradient(
-    0f to Color.White.copy(alpha = 0.14f),
-    0.55f to Color.Transparent,
-)
-
-private val CoverBorderColor = Color.White.copy(alpha = 0.16f)
+private val CoverBorderColor = Color.White.copy(alpha = 0.14f)
+private val CoverIconTint = Color(0xFFF2F2F7)
 
 @Composable
 fun DesktopReveraBrandLogo(
@@ -101,7 +86,6 @@ fun DesktopDownloadsCover(
     DesktopPinnedCover(
         size = size,
         shape = shape,
-        gradientColors = DownloadsCoverColors,
         icon = DesktopReveraIcons.Downloads,
         modifier = modifier,
     )
@@ -116,7 +100,6 @@ fun DesktopLocalFilesCover(
     DesktopPinnedCover(
         size = size,
         shape = shape,
-        gradientColors = LocalFilesCoverColors,
         icon = DesktopReveraIcons.LocalFiles,
         modifier = modifier,
     )
@@ -131,7 +114,6 @@ fun DesktopLiveRadioCover(
     DesktopPinnedCover(
         size = size,
         shape = shape,
-        gradientColors = LiveRadioCoverColors,
         icon = DesktopReveraIcons.Radio,
         modifier = modifier,
     )
@@ -141,7 +123,6 @@ fun DesktopLiveRadioCover(
 private fun DesktopPinnedCover(
     size: Dp,
     shape: Shape,
-    gradientColors: List<Color>,
     icon: ImageVector,
     modifier: Modifier,
 ) {
@@ -150,19 +131,14 @@ private fun DesktopPinnedCover(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(Brush.linearGradient(colors = gradientColors))
+            .background(ObsidianTileBrush)
             .border(width = 1.dp, color = CoverBorderColor, shape = shape),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(CoverSheenBrush),
-        )
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Color.White,
+            tint = CoverIconTint,
             modifier = Modifier.size(iconSize),
         )
     }

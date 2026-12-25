@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -49,13 +48,6 @@ import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-
-private val CONTEXT_SORT_OPTIONS = listOf(
-    DesktopTrackSortColumn.INDEX to "Default",
-    DesktopTrackSortColumn.TITLE to "Title",
-    DesktopTrackSortColumn.ARTIST to "Artist",
-    DesktopTrackSortColumn.DURATION to "Duration",
-)
 
 @Composable
 fun DesktopContextDetailPage(
@@ -131,6 +123,12 @@ fun DesktopContextDetailPage(
         }
         sortDesktopTracks(filtered, sortState)
     }
+    val showAlbumCol = remember(displayedTracks, currentPage?.kind) {
+        currentPage?.kind != MediaKind.ALBUM && hasMeaningfulAlbumColumn(displayedTracks)
+    }
+    val showSourceCol = remember(displayedTracks) {
+        hasMeaningfulQualityColumn(displayedTracks)
+    }
     val isPlayingThisContext = remember(playback.currentTrack, playback.isPlaying, rawTracks) {
         val cur = playback.currentTrack ?: return@remember false
         playback.isPlaying && rawTracks.any { it.uri == cur.uri || (it.id.isNotBlank() && it.id == cur.id) }
@@ -140,7 +138,7 @@ fun DesktopContextDetailPage(
     Box(modifier = modifier.fillMaxSize().background(palette.pageFill)) {
         when {
             loading && currentPage == null -> DesktopLoadingState(
-                label = "Loading ${route.titleHint.ifBlank { mediaKindLabel(route.kind) }}...",
+                label = "Loading ${route.titleHint.ifBlank { mediaKindLabel(route.kind) }}…",
                 detail = "Fetching track list and details",
             )
 
@@ -255,6 +253,8 @@ fun DesktopContextDetailPage(
 
                     if (rawTracks.isNotEmpty()) {
                         item(key = "ctx-controls") {
+                            val totalLabel = if (rawTracks.size == 1) "1 track" else "${rawTracks.size} tracks"
+                            val trackCountLabel = if (trimmedFilter.isNotBlank()) "${displayedTracks.size} of $totalLabel" else totalLabel
                             Column(modifier = Modifier.padding(start = 26.dp, end = 32.dp, top = 4.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 if (isArtist) {
                                     DesktopSectionHeader("Popular")
@@ -264,31 +264,35 @@ fun DesktopContextDetailPage(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    DesktopSearchInput(
-                                        value = filterQuery,
-                                        onValueChange = { filterQuery = it },
-                                        placeholder = "Find in list...",
-                                        modifier = Modifier.width(260.dp),
-                                    )
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        CONTEXT_SORT_OPTIONS.forEach { (col, label) ->
-                                            val active = sortState.column == col
-                                            val suffix = if (active && col != DesktopTrackSortColumn.INDEX) {
-                                                if (sortState.ascending) " ▲" else " ▼"
-                                            } else {
-                                                ""
-                                            }
-                                            DesktopFilterPill(
-                                                label = "$label$suffix",
-                                                selected = active,
-                                                onClick = { sortState = sortState.toggle(col) },
-                                            )
-                                        }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text(
+                                            text = "Filter",
+                                            color = palette.textSecondary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        DesktopSearchInput(
+                                            value = filterQuery,
+                                            onValueChange = { filterQuery = it },
+                                            placeholder = "Find in list…",
+                                            modifier = Modifier.width(260.dp),
+                                        )
                                     }
+                                    Text(
+                                        text = trackCountLabel,
+                                        color = palette.textSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
                                 }
                                 if (displayedTracks.isNotEmpty()) {
                                     DesktopTrackTableHeader(
-                                        showAlbum = currentPage.kind != MediaKind.ALBUM,
+                                        showAlbum = showAlbumCol,
+                                        showSource = showSourceCol,
                                         sortState = sortState,
                                         onSortColumn = { col -> sortState = sortState.toggle(col) },
                                     )
@@ -306,7 +310,8 @@ fun DesktopContextDetailPage(
                                     index = idx + 1,
                                     track = track,
                                     allTracks = displayedTracks,
-                                    showAlbum = currentPage.kind != MediaKind.ALBUM,
+                                    showAlbum = showAlbumCol,
+                                    showSource = showSourceCol,
                                     editablePlaylistUri = if (currentPage.editable) currentPage.uri else null,
                                     trackUid = uidByTrackUri[track.uri],
                                     playbackCurrent = playback.currentTrack,
@@ -392,6 +397,7 @@ private fun ContextDetailTrackItem(
     track: DesktopAudioTrack,
     allTracks: List<DesktopAudioTrack>,
     showAlbum: Boolean,
+    showSource: Boolean,
     editablePlaylistUri: String?,
     trackUid: String?,
     playbackCurrent: DesktopAudioTrack?,
@@ -431,6 +437,7 @@ private fun ContextDetailTrackItem(
             downloadItem = downloadItem,
             audioSources = audioSources,
             showAlbum = showAlbum,
+            showSource = showSource,
             onPlay = { scope.launch { if (isCurrent) services.playback.togglePlayPause() else services.playback.play(track, allTracks) } },
             onToggleLike = { scope.launch { runTrackAction(navigator, "Failed to update like") { services.library.toggleLike(track) }?.let(onLikeChanged) } },
             onRemoveFromPlaylist = removeAction,

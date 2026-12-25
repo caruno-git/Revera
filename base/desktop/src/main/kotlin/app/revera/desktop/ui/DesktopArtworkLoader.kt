@@ -14,6 +14,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.PixelMap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
@@ -40,6 +41,16 @@ import kotlin.math.min
 object DesktopArtworkLoader {
     private const val MAX_MEMORY_ENTRIES = 180
     private const val MAX_IMAGE_BYTES = 10 * 1024 * 1024
+    private const val HUE_BIN_COUNT = 18
+    private const val HUE_BIN_DEGREES = 360f / HUE_BIN_COUNT
+    private const val ACCENT_GRID_SIZE = 24
+    private const val MESH_GRID_SIZE = 16
+    private const val MIN_OPAQUE_ALPHA = 0.7f
+    private const val MIN_CHROMATIC_CHROMA = 0.12f
+    private const val MIN_CHROMATIC_LUMA = 0.08f
+    private const val MAX_CHROMATIC_LUMA = 0.92f
+    private const val MIN_CHROMATIC_RATIO = 0.06f
+    private const val MIN_WINNING_BIN_RATIO = 0.03f
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -116,16 +127,27 @@ object DesktopArtworkLoader {
     fun extractAccentColor(key: String?, bitmap: ImageBitmap?): Color? {
         if (bitmap == null) return null
         if (!key.isNullOrBlank()) {
-            accentCache[key]?.let { return it }
+            accentCache[key]?.let { cached ->
+                return cached.takeUnless { it == Color.Unspecified }
+            }
         }
-        val mesh = extractMeshColors(key, bitmap)
-        val best = mesh
-            .filter { max(it.red, max(it.green, it.blue)) - min(it.red, min(it.green, it.blue)) >= 0.06f }
-            .maxByOrNull { max(it.red, max(it.green, it.blue)) - min(it.red, min(it.green, it.blue)) }
-            ?: return null
-        val tuned = boostAccentReadability(best)
+        val pixels = runCatching { bitmap.toPixelMap() }.getOrNull() ?: return null
+        val w = pixels.width
+        val h = pixels.height
+        if (w <= 0 || h <= 0) return null
+        // Sample the full bitmap so sparse edge or JPEG artifacts cannot hijack the header tint.
+        val dominant = sampleRegionDominantColor(
+            pixels = pixels,
+            x0 = 0,
+            x1 = w,
+            y0 = 0,
+            y1 = h,
+            maxGridSize = ACCENT_GRID_SIZE,
+            fallbackToAverage = false,
+        )
+        val tuned = dominant?.let(::boostAccentReadability)
         if (!key.isNullOrBlank()) {
-            accentCache[key] = tuned
+            accentCache[key] = tuned ?: Color.Unspecified
         }
         return tuned
     }
@@ -166,50 +188,116 @@ object DesktopArtworkLoader {
         lerp(color, Color.Black, darkenAmount.coerceIn(0f, 1f))
 
     private fun sampleRegionVibrant(
-        pixels: androidx.compose.ui.graphics.PixelMap,
+        pixels: PixelMap,
         x0: Int,
         x1: Int,
         y0: Int,
         y1: Int,
+    ): Color? = sampleRegionDominantColor(
+        pixels = pixels,
+        x0 = x0,
+        x1 = x1,
+        y0 = y0,
+        y1 = y1,
+        maxGridSize = MESH_GRID_SIZE,
+        fallbackToAverage = true,
+    )
+
+    private fun sampleRegionDominantColor(
+        pixels: PixelMap,
+        x0: Int,
+        x1: Int,
+        y0: Int,
+        y1: Int,
+        maxGridSize: Int,
+        fallbackToAverage: Boolean,
     ): Color? {
-        val width = (x1 - x0).coerceAtLeast(1)
-        val height = (y1 - y0).coerceAtLeast(1)
-        val stepX = max(1, width / 14)
-        val stepY = max(1, height / 14)
-        var best: Color? = null
-        var bestScore = -1f
+        val width = x1 - x0
+        val height = y1 - y0
+        if (width <= 0 || height <= 0) return null
+        val sampleW = min(width, maxGridSize.coerceAtLeast(1))
+        val sampleH = min(height, maxGridSize.coerceAtLeast(1))
+        val binWeight = FloatArray(HUE_BIN_COUNT)
+        val binRed = FloatArray(HUE_BIN_COUNT)
+        val binGreen = FloatArray(HUE_BIN_COUNT)
+        val binBlue = FloatArray(HUE_BIN_COUNT)
+        val binCount = IntArray(HUE_BIN_COUNT)
         var avgR = 0f
         var avgG = 0f
         var avgB = 0f
-        var count = 0
+        var opaqueCount = 0
+        var chromaticCount = 0
 
-        var y = y0
-        while (y < y1) {
-            var x = x0
-            while (x < x1) {
+        for (sy in 0 until sampleH) {
+            val y = (y0 + ((sy + 0.5f) * height / sampleH).toInt()).coerceIn(y0, y1 - 1)
+            for (sx in 0 until sampleW) {
+                val x = (x0 + ((sx + 0.5f) * width / sampleW).toInt()).coerceIn(x0, x1 - 1)
                 val c = pixels[x, y]
-                if (c.alpha >= 0.7f) {
-                    avgR += c.red
-                    avgG += c.green
-                    avgB += c.blue
-                    count++
-                    val mx = max(c.red, max(c.green, c.blue))
-                    val mn = min(c.red, min(c.green, c.blue))
-                    val chroma = mx - mn
-                    val luma = 0.5f * (mx + mn)
-                    if (chroma >= 0.08f && luma in 0.12f..0.88f) {
-                        val score = chroma * (1f - abs(luma - 0.50f))
-                        if (score > bestScore) {
-                            bestScore = score
-                            best = c
-                        }
-                    }
+                if (c.alpha < MIN_OPAQUE_ALPHA) continue
+                avgR += c.red
+                avgG += c.green
+                avgB += c.blue
+                opaqueCount++
+
+                val mx = max(c.red, max(c.green, c.blue))
+                val mn = min(c.red, min(c.green, c.blue))
+                val chroma = mx - mn
+                val luma = 0.5f * (mx + mn)
+                if (chroma < MIN_CHROMATIC_CHROMA || luma < MIN_CHROMATIC_LUMA || luma > MAX_CHROMATIC_LUMA) {
+                    continue
                 }
-                x += stepX
+                val hue = rgbToHue(c.red, c.green, c.blue, mx, chroma)
+                val bin = (hue / HUE_BIN_DEGREES).toInt().coerceIn(0, HUE_BIN_COUNT - 1)
+                val weight = chroma * (1f - abs(luma - 0.5f))
+                binWeight[bin] += weight
+                binRed[bin] += c.red * weight
+                binGreen[bin] += c.green * weight
+                binBlue[bin] += c.blue * weight
+                binCount[bin]++
+                chromaticCount++
             }
-            y += stepY
         }
-        return best ?: if (count > 0) Color(avgR / count, avgG / count, avgB / count, 1f) else null
+
+        if (opaqueCount == 0) return null
+        if (chromaticCount.toFloat() / opaqueCount >= MIN_CHROMATIC_RATIO) {
+            var bestBin = -1
+            var bestWeight = 0f
+            for (bin in 0 until HUE_BIN_COUNT) {
+                val countRatio = binCount[bin].toFloat() / opaqueCount
+                if (countRatio >= MIN_WINNING_BIN_RATIO && binWeight[bin] > bestWeight) {
+                    bestWeight = binWeight[bin]
+                    bestBin = bin
+                }
+            }
+            if (bestBin >= 0 && bestWeight > 0f) {
+                return Color(
+                    red = (binRed[bestBin] / bestWeight).coerceIn(0f, 1f),
+                    green = (binGreen[bestBin] / bestWeight).coerceIn(0f, 1f),
+                    blue = (binBlue[bestBin] / bestWeight).coerceIn(0f, 1f),
+                    alpha = 1f,
+                )
+            }
+        }
+        return if (fallbackToAverage) {
+            Color(
+                red = (avgR / opaqueCount).coerceIn(0f, 1f),
+                green = (avgG / opaqueCount).coerceIn(0f, 1f),
+                blue = (avgB / opaqueCount).coerceIn(0f, 1f),
+                alpha = 1f,
+            )
+        } else {
+            null
+        }
+    }
+
+    private fun rgbToHue(r: Float, g: Float, b: Float, mx: Float, delta: Float): Float {
+        if (delta <= 0f) return 0f
+        val raw = when (mx) {
+            r -> 60f * (((g - b) / delta) % 6f)
+            g -> 60f * (((b - r) / delta) + 2f)
+            else -> 60f * (((r - g) / delta) + 4f)
+        }
+        return ((raw % 360f) + 360f) % 360f
     }
 
     private fun boostAccentReadability(color: Color): Color {
@@ -219,17 +307,13 @@ object DesktopArtworkLoader {
         val mx = max(r, max(g, b))
         val mn = min(r, min(g, b))
         val delta = mx - mn
-        val l = (mx + mn) / 2f
-        val s = if (delta == 0f) 0f else delta / (1f - abs(2f * l - 1f))
-        val h = when {
-            delta == 0f -> 0f
-            mx == r -> 60f * (((g - b) / delta) % 6f)
-            mx == g -> 60f * (((b - r) / delta) + 2f)
-            else -> 60f * (((r - g) / delta) + 4f)
-        }.let { if (it < 0f) it + 360f else it }
+        if (delta <= 0f) return color
+        val l = (mx + mn) * 0.5f
+        val s = delta / (1f - abs(2f * l - 1f)).coerceAtLeast(1e-4f)
+        val h = rgbToHue(r, g, b, mx, delta)
 
-        val targetS = (s * 1.40f).coerceIn(0.62f, 0.92f)
-        val targetL = l.coerceIn(0.58f, 0.70f)
+        val targetS = (s * 1.15f).coerceIn(0.32f, 0.85f)
+        val targetL = l.coerceIn(0.54f, 0.66f)
         return hslToColor(h, targetS, targetL)
     }
 

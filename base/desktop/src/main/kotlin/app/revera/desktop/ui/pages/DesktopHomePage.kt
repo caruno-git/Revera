@@ -94,8 +94,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalTime
 
-private val JoinedChipStart = RoundedCornerShape(topStartPercent = 50, bottomStartPercent = 50, topEndPercent = 16, bottomEndPercent = 16)
-private val JoinedChipEnd = RoundedCornerShape(topStartPercent = 16, bottomStartPercent = 16, topEndPercent = 50, bottomEndPercent = 50)
+private val JoinedChipStart = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 4.dp, bottomEnd = 4.dp)
+private val JoinedChipEnd = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 8.dp, bottomEnd = 8.dp)
 
 @Composable
 fun DesktopHomePage(
@@ -248,7 +248,7 @@ fun DesktopHomePage(
 
             if (!isOfflineMode && isLoading && filteredShelves.isEmpty()) {
                 item(key = "home-loading") {
-                    DesktopLoadingState("Loading your home feed...", detail = "Fetching recommendations from ${accountModeLabel(accountMode)}")
+                    DesktopLoadingState("Loading your home feed…", detail = "Fetching recommendations from ${accountModeLabel(accountMode)}")
                 }
             } else if (!isOfflineMode && feedError != null && filteredShelves.isEmpty()) {
                 item(key = "home-error") {

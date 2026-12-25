@@ -46,6 +46,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -142,7 +145,7 @@ fun DesktopPlayerBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp),
             ) {
-                // Left section: animated artwork, track metadata, quality/LIVE badge, heart, hover add-to-playlist.
+                // Left section: animated artwork, track title with inline heart, artist with inline quality metadata or LIVE badge.
                 Row(
                     modifier = Modifier
                         .weight(leftWeight)
@@ -193,19 +196,69 @@ fun DesktopPlayerBar(
                     }
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
                     ) {
-                        Text(
-                            text = track?.title ?: "Nothing playing",
-                            color = if (track != null) palette.textPrimary else palette.textMuted,
-                            fontSize = if (isCompact) 13.sp else 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Text(
+                                text = track?.title ?: "Nothing playing",
+                                color = if (track != null) palette.textPrimary else palette.textMuted,
+                                fontSize = if (isCompact) 13.sp else 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            DesktopSwapIconButton(
+                                targetState = isLiked,
+                                iconFor = { liked -> if (liked) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite },
+                                contentDescriptionFor = { liked -> if (liked) "Remove from liked songs" else "Save to liked songs" },
+                                onClick = {
+                                    val active = track ?: return@DesktopSwapIconButton
+                                    scope.launch {
+                                        try {
+                                            isLiked = services.library.toggleLike(active)
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            navigator.showStatus(
+                                                "Could not update liked status: ${e.message ?: "unknown error"}",
+                                            )
+                                        }
+                                    }
+                                },
+                                active = isLiked,
+                                enabled = track != null,
+                                size = if (isCompact) 26.dp else 28.dp,
+                                iconSize = 16.dp,
+                            )
+                            if (!isCompact) {
+                                AnimatedVisibility(
+                                    visible = track != null && leftHovered,
+                                    enter = fadeIn(),
+                                    exit = fadeOut(),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Spacer(Modifier.width(2.dp))
+                                        DesktopIconButton(
+                                            icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                            contentDescription = "Add to playlist",
+                                            onClick = {
+                                                val active = track ?: return@DesktopIconButton
+                                                navigator.openAddToPlaylist(active)
+                                            },
+                                            size = 28.dp,
+                                            iconSize = 17.dp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = if (track?.isLive == true) Arrangement.spacedBy(7.dp) else Arrangement.Start,
                         ) {
                             Text(
                                 text = track?.artist?.ifBlank { track.album } ?: "Choose a track to start listening",
@@ -216,58 +269,42 @@ fun DesktopPlayerBar(
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                             if (track != null && !isCompact) {
-                                DesktopQualityBadge(
-                                    label = track.qualityBadge(),
-                                    active = activePanel == DesktopRightPanel.STATS,
-                                    isLive = track.isLive,
-                                    onClick = { navigator.toggleRightPanel(DesktopRightPanel.STATS) },
-                                )
-                            }
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        DesktopSwapIconButton(
-                            targetState = isLiked,
-                            iconFor = { liked -> if (liked) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite },
-                            contentDescriptionFor = { liked -> if (liked) "Remove from liked songs" else "Save to liked songs" },
-                            onClick = {
-                                val active = track ?: return@DesktopSwapIconButton
-                                scope.launch {
-                                    try {
-                                        isLiked = services.library.toggleLike(active)
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        navigator.showStatus(
-                                            "Could not update liked status: ${e.message ?: "unknown error"}",
-                                        )
+                                val qualityLabel = track.qualityBadge()
+                                val statsActive = activePanel == DesktopRightPanel.STATS
+                                if (track.isLive) {
+                                    DesktopQualityBadge(
+                                        label = qualityLabel,
+                                        active = statsActive,
+                                        isLive = true,
+                                        onClick = { navigator.toggleRightPanel(DesktopRightPanel.STATS) },
+                                    )
+                                } else if (qualityLabel.isNotBlank()) {
+                                    val qualityHoverSource = remember { MutableInteractionSource() }
+                                    val qualityHovered by qualityHoverSource.collectIsHoveredAsState()
+                                    val qualityColor = when {
+                                        statsActive -> palette.accent
+                                        qualityHovered -> palette.textSecondary
+                                        else -> palette.textMuted
                                     }
+                                    Text(
+                                        text = " · $qualityLabel",
+                                        color = qualityColor,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (statsActive) FontWeight.Medium else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .hoverable(qualityHoverSource)
+                                            .reveraPressable(pressedScale = 0.96f, liteGpuMode = palette.liteGpuMode) {
+                                                navigator.toggleRightPanel(DesktopRightPanel.STATS)
+                                            }
+                                            .pointerHoverIcon(PointerIcon.Hand)
+                                            .semantics {
+                                                contentDescription = "Audio quality and playback stats: $qualityLabel"
+                                                selected = statsActive
+                                            },
+                                    )
                                 }
-                            },
-                            active = isLiked,
-                            enabled = track != null,
-                            size = 30.dp,
-                            iconSize = 17.dp,
-                        )
-                        if (!isCompact) {
-                            AnimatedVisibility(
-                                visible = track != null && leftHovered,
-                                enter = fadeIn(),
-                                exit = fadeOut(),
-                            ) {
-                                DesktopIconButton(
-                                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                                    contentDescription = "Add to playlist",
-                                    onClick = {
-                                        val active = track ?: return@DesktopIconButton
-                                        navigator.openAddToPlaylist(active)
-                                    },
-                                    size = 30.dp,
-                                    iconSize = 18.dp,
-                                )
                             }
                         }
                     }
@@ -350,15 +387,6 @@ fun DesktopPlayerBar(
                             )
                             Spacer(Modifier.width(4.dp))
                         }
-                        DesktopIconButton(
-                            icon = DesktopReveraIcons.Friends,
-                            contentDescription = "Toggle friend activity panel",
-                            onClick = { navigator.toggleRightPanel(DesktopRightPanel.FRIENDS) },
-                            active = activePanel == DesktopRightPanel.FRIENDS,
-                            size = 30.dp,
-                            iconSize = 18.dp,
-                        )
-                        Spacer(Modifier.width(1.dp))
                     }
 
                     if (!isCompact) {

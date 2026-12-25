@@ -418,7 +418,9 @@ internal object DesktopLibraryMappers {
         val appearsOn = (page.appearsOn + extraAppearsOn).distinctBy { it.uri }.map { it.toMediaItem(source) }
         return DesktopContextPage(
             uri = uri, kind = MediaKind.ARTIST, title = page.artist.name,
-            subtitle = page.artist.monthlyListeners?.let { "$it monthly listeners" },
+            subtitle = page.artist.monthlyListeners
+                ?.takeIf { it > 0L }
+                ?.let { "${formatCompactListenerCount(it)} monthly listeners" },
             description = page.biography,
             imageUrl = page.artist.images.best(480)?.url ?: page.headerImages.best(640)?.url,
             headerImageUrl = page.headerImages.best(960)?.url ?: page.artist.images.best(640)?.url,
@@ -482,7 +484,9 @@ internal object DesktopLibraryMappers {
         val profile = profileD.await()
         DesktopContextPage(
             uri = uri, kind = MediaKind.USER, title = profile.name,
-            subtitle = profile.followers?.let { "$it followers" },
+            subtitle = profile.followers
+                ?.takeIf { it >= 0 }
+                ?.let { "${formatCompactListenerCount(it.toLong())} followers" },
             imageUrl = profile.images.best(480)?.url, headerImageUrl = profile.images.best(640)?.url,
             relatedItems = profile.publicPlaylists.map { it.toMediaItem(DesktopTrackSource.SPOTIFY_WEB) },
             followersCount = profile.followers?.toLong(), saved = followingD.await(),
@@ -497,3 +501,24 @@ internal object DesktopLibraryMappers {
         fallback
     }
 }
+
+internal fun formatCompactListenerCount(count: Long): String {
+    val safe = count.coerceAtLeast(0L)
+    return when {
+        safe >= 1_000_000_000L -> formatScaledCount(safe / 1_000_000_000.0, "%.2f", "B")
+        safe >= 1_000_000L -> {
+            val formatted = formatScaledCount(safe / 1_000_000.0, "%.2f", "M")
+            if (formatted == "1000M") "1B" else formatted
+        }
+        safe >= 1_000L -> {
+            val formatted = formatScaledCount(safe / 1_000.0, "%.1f", "K")
+            if (formatted == "1000K") "1M" else formatted
+        }
+        else -> safe.toString()
+    }
+}
+
+private fun formatScaledCount(value: Double, pattern: String, suffix: String): String =
+    String.format(Locale.ROOT, pattern, value)
+        .trimEnd('0')
+        .trimEnd('.') + suffix

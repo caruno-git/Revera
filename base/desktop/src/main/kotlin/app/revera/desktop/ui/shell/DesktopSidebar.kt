@@ -113,8 +113,12 @@ fun DesktopSidebar(
         }
         val failedCount = downloads.count { it.state == DesktopDownloadState.FAILED }
         when {
-            activeCount > 0 -> SidebarBadge(activeCount.toString(), palette.accent, palette.onAccent)
-            failedCount > 0 -> SidebarBadge(failedCount.toString(), palette.destructive, Color.White)
+            activeCount > 0 -> SidebarBadge(activeCount.toString(), palette.surfaceHover, palette.textPrimary)
+            failedCount > 0 -> SidebarBadge(
+                failedCount.toString(),
+                palette.destructive,
+                readableInkOn(palette.destructive),
+            )
             else -> null
         }
     }
@@ -169,16 +173,7 @@ fun DesktopSidebar(
                 onClick = { navigator.navigate(DesktopRoute.Home) },
             )
             SidebarNavItem(
-                label = "Search",
-                icon = DesktopReveraIcons.Search,
-                selected = currentRoute is DesktopRoute.Search,
-                collapsed = collapsed,
-                primary = true,
-                shortcutHint = "Ctrl+K",
-                onClick = { navigator.requestSearchFocus() },
-            )
-            SidebarNavItem(
-                label = "Your Library",
+                label = "Library",
                 icon = DesktopReveraIcons.Library,
                 selected = isLibrarySelected,
                 collapsed = collapsed,
@@ -371,7 +366,7 @@ internal fun SidebarSectionLabel(
     val palette = LocalReveraPalette.current
     Text(
         text = text,
-        color = palette.textMuted,
+        color = palette.textSecondary,
         fontSize = 11.sp,
         fontWeight = FontWeight.SemiBold,
         maxLines = 1,
@@ -387,7 +382,6 @@ private fun SidebarNavItem(
     collapsed: Boolean,
     primary: Boolean,
     onClick: () -> Unit,
-    shortcutHint: String? = null,
     showUnreadDot: Boolean = false,
 ) {
     val palette = LocalReveraPalette.current
@@ -397,7 +391,7 @@ private fun SidebarNavItem(
 
     val bgColor by animateColorAsState(
         targetValue = when {
-            selected -> Color.White.copy(alpha = if (palette.isImmersive) 0.14f else 0.11f)
+            selected -> Color.White.copy(alpha = 0.12f)
             hovered -> Color.White.copy(alpha = 0.06f)
             else -> Color.Transparent
         },
@@ -405,8 +399,7 @@ private fun SidebarNavItem(
         label = "sidebarNavBg",
     )
     val iconTint = when {
-        selected -> palette.accent
-        hovered -> palette.textPrimary
+        selected || hovered -> palette.textPrimary
         primary -> palette.textPrimary.copy(alpha = 0.85f)
         else -> palette.textSecondary
     }
@@ -460,7 +453,7 @@ private fun SidebarNavItem(
                             .padding(top = 6.dp, end = 12.dp)
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(palette.accent),
+                            .background(palette.textPrimary),
                     )
                 }
             }
@@ -492,18 +485,7 @@ private fun SidebarNavItem(
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(palette.accent),
-                    )
-                } else if (shortcutHint != null) {
-                    Text(
-                        text = shortcutHint,
-                        color = palette.textMuted,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                            .background(palette.textPrimary),
                     )
                 }
             }

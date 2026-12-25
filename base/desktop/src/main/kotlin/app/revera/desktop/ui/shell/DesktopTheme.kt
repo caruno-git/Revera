@@ -28,7 +28,7 @@ import app.revera.desktop.ui.DesktopUiPalette
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraBrandLogo
 
-private val ReveraDefaultAccent = Color(0xFF1DB954)
+private val ReveraDefaultAccent = Color(0xFFFF4F7B)
 private val ReveraImmersiveDefaultAccent = Color(0xFFFF4F7B)
 private const val BUNDLED_MANROPE_RESOURCE = "fonts/app_sans.ttf"
 private const val BUNDLED_INTER_RESOURCE = "fonts/inter.ttf"
@@ -92,9 +92,9 @@ private fun resolveDesktopFontFamily(settings: DesktopSettings): FontFamily =
         }
     }
 
-// Luminance 0.179 is the WCAG crossover keeping >= 4.5:1 text contrast on any accent.
+// Luminance 0.1791 is the WCAG crossover keeping >= 4.5:1 ink contrast on any opaque accent.
 internal fun readableInkOn(background: Color): Color =
-    if (background.luminance() >= 0.179f) Color(0xFF08080A) else Color.White
+    if (background.luminance() >= 0.1791f) Color.Black else Color.White
 
 private fun resolveUserAccent(accentArgb: Long): Color {
     val alpha = (accentArgb ushr 24) and 0xFFL
@@ -128,8 +128,8 @@ fun buildDesktopPalette(
                 accent = userAccent,
                 onAccent = readableInkOn(userAccent),
                 textPrimary = Color.White,
-                textSecondary = Color(0xFFC0C0CA),
-                textMuted = Color(0xFF9898A4),
+                textSecondary = Color(0xFFD2D2DE),
+                textMuted = Color(0xFFB4B4C2),
                 destructive = Color(0xFFF15E6C),
                 warning = Color(0xFFF5A623),
                 playerBar = Color(0xFF0B0B0E),
@@ -155,8 +155,8 @@ fun buildDesktopPalette(
             accent = userAccent,
             onAccent = readableInkOn(userAccent),
             textPrimary = Color.White,
-            textSecondary = Color(0xFFBEBEC7),
-            textMuted = Color(0xFF9A9AA5),
+            textSecondary = Color(0xFFD2D2DE),
+            textMuted = Color(0xFFB4B4C2),
             destructive = Color(0xFFFF5C6C),
             warning = Color(0xFFF5A623),
             playerBar = Color.Black,
@@ -188,8 +188,8 @@ fun buildDesktopPalette(
                 accent = effectiveAccent,
                 onAccent = readableInkOn(effectiveAccent),
                 textPrimary = Color.White,
-                textSecondary = Color(0xFFC6C6D2),
-                textMuted = Color(0xFF9C9CA8),
+                textSecondary = Color(0xFFD2D2DE),
+                textMuted = Color(0xFFB4B4C2),
                 destructive = Color(0xFFFF453A),
                 warning = Color(0xFFF5A623),
                 playerBar = Color(0xFF0B0B0F),

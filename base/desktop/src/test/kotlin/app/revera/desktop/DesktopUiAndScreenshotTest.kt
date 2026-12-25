@@ -6,6 +6,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Density
+import app.myspoti.api.MediaKind
+import app.myspoti.api.Uri
+import app.revera.desktop.contracts.DesktopContextPage
+import app.revera.desktop.contracts.DesktopLibraryStore
 import app.revera.desktop.contracts.DesktopSettings
 import app.revera.desktop.contracts.DesktopThemeMode
 import app.revera.desktop.ui.DesktopNavigator
@@ -63,17 +67,31 @@ class DesktopUiAndScreenshotTest {
                 settings = DesktopSettings(themeMode = mode, accentArgb = 0xFF1DB954L),
                 adaptiveAccent = if (mode == DesktopThemeMode.IMMERSIVE) Color(0xFFFF4F7B) else null,
             )
-            assertTrue(
-                contrastRatio(palette.textPrimary, palette.page) >= 7.0,
-                "$mode primary text contrast too low on page",
+            val surfaces = listOf(
+                "page" to palette.page,
+                "sidebar" to palette.sidebar,
+                "surface" to palette.surface,
+                "surfaceRaised" to palette.surfaceRaised,
+                "surfaceHover" to palette.surfaceHover,
             )
+            for ((surfaceName, surfaceColor) in surfaces) {
+                val primaryMin = if (surfaceName == "page") 7.0 else 4.5
+                assertTrue(
+                    contrastRatio(palette.textPrimary, surfaceColor) >= primaryMin,
+                    "$mode primary text contrast too low on $surfaceName",
+                )
+                assertTrue(
+                    contrastRatio(palette.textSecondary, surfaceColor) >= 4.5,
+                    "$mode secondary text contrast too low on $surfaceName",
+                )
+                assertTrue(
+                    contrastRatio(palette.textMuted, surfaceColor) >= 4.5,
+                    "$mode muted text contrast too low on $surfaceName",
+                )
+            }
             assertTrue(
-                contrastRatio(palette.textSecondary, palette.surface) >= 4.5,
-                "$mode secondary text contrast too low on surface",
-            )
-            assertTrue(
-                contrastRatio(palette.textMuted, palette.page) >= 4.5,
-                "$mode muted text contrast too low on page",
+                contrastRatio(palette.onAccent, palette.accent) >= 4.5,
+                "$mode onAccent contrast too low on accent",
             )
             if (mode == DesktopThemeMode.IMMERSIVE) {
                 val worstCaseGlassBg = palette.glassFill.compositeOver(Color.White)
@@ -171,6 +189,39 @@ class DesktopUiAndScreenshotTest {
             val nav = DesktopNavigator(DesktopRoute.Home)
             ReveraDesktopRoot(
                 services = immersiveServices,
+                navigator = nav,
+                showWelcome = false,
+                onDismissWelcome = {},
+                onOpenWelcome = {},
+            )
+        }
+
+        val baseLibrary = immersiveServices.library
+        val artistImmersiveServices = immersiveServices.copy(
+            library = object : DesktopLibraryStore by baseLibrary {
+                override suspend fun loadContext(uri: Uri): DesktopContextPage =
+                    if (uri == "spotify:artist:1") {
+                        DesktopContextPage(
+                            uri = uri,
+                            kind = MediaKind.ARTIST,
+                            title = "Kino Synth",
+                            subtitle = "Artist",
+                            description = "Synthwave and ambient studio recordings.",
+                            imageUrl = DesktopUiTestArtwork.COVER_HUSKY,
+                            headerImageUrl = DesktopUiTestArtwork.COVER_NORTHERN,
+                            tracks = baseLibrary.likedTracks.value,
+                            releases = baseLibrary.savedAlbums.value,
+                            relatedArtists = baseLibrary.savedArtists.value,
+                        )
+                    } else {
+                        baseLibrary.loadContext(uri)
+                    }
+            },
+        )
+        renderScreenPng(File(outDir, "08_artist_detail.png")) {
+            val nav = DesktopNavigator(DesktopRoute.ContextDetail("spotify:artist:1", MediaKind.ARTIST, "Kino Synth"))
+            ReveraDesktopRoot(
+                services = artistImmersiveServices,
                 navigator = nav,
                 showWelcome = false,
                 onDismissWelcome = {},

@@ -151,6 +151,19 @@ fun DesktopSearchPage(
         DesktopSearchFilter.LOCAL -> localAudioTracks.isNotEmpty()
     }
     val topResult = remember(searchState) { selectTopResult(searchState) }
+    val showAll = activeFilter == DesktopSearchFilter.ALL
+    val visibleEpisodes = remember(searchState.episodes, showAll) {
+        if (showAll) searchState.episodes.take(6) else searchState.episodes
+    }
+    val visibleLocalTracks = remember(localAudioTracks, showAll) {
+        if (showAll) localAudioTracks.take(10) else localAudioTracks
+    }
+    val showTrackAlbum = remember(searchState.tracks) { hasMeaningfulAlbumColumn(searchState.tracks) }
+    val showTrackSource = remember(searchState.tracks) { hasMeaningfulQualityColumn(searchState.tracks) }
+    val showEpisodeAlbum = remember(visibleEpisodes) { hasMeaningfulAlbumColumn(visibleEpisodes) }
+    val showEpisodeSource = remember(visibleEpisodes) { hasMeaningfulQualityColumn(visibleEpisodes) }
+    val showLocalAlbum = remember(visibleLocalTracks) { hasMeaningfulAlbumColumn(visibleLocalTracks) }
+    val showLocalSource = remember(visibleLocalTracks) { hasMeaningfulQualityColumn(visibleLocalTracks) }
     val listState = rememberLazyListState()
 
     val triggerQuery: (String) -> Unit = { term ->
@@ -235,7 +248,7 @@ fun DesktopSearchPage(
                 )
 
                 searchState.loading && !hasVisibleResults -> DesktopLoadingState(
-                    label = "Searching for \"${query.trim()}\"...",
+                    label = "Searching for \"${query.trim()}\"…",
                     detail = if (accountMode == DesktopAccountMode.NONE) "Checking local music library" else "Checking ${accountModeLabel(accountMode)} and local files",
                 )
 
@@ -299,7 +312,7 @@ fun DesktopSearchPage(
                                 Column {
                                     DesktopSectionHeader("Tracks", subtitle = "${searchState.tracks.size} matches")
                                     Spacer(Modifier.height(6.dp))
-                                    DesktopTrackTableHeader()
+                                    DesktopTrackTableHeader(showAlbum = showTrackAlbum, showSource = showTrackSource)
                                     HorizontalDivider(color = palette.separator)
                                 }
                             }
@@ -315,13 +328,14 @@ fun DesktopSearchPage(
                                     isLiked = likedOverrides[track.uri] ?: (track.uri in likedBase),
                                     downloadItem = downloadsByKey[track.id] ?: downloadsByKey[track.uri],
                                     audioSources = audioSources,
+                                    showAlbum = showTrackAlbum,
+                                    showSource = showTrackSource,
                                     onPlay = { scope.launch { if (isCur) services.playback.togglePlayPause() else services.playback.play(track, searchState.tracks) } },
                                     onToggleLike = { scope.launch { runTrackAction(navigator, "Failed to update like") { services.library.toggleLike(track) }?.let { likedOverrides[track.uri] = it } } },
                                 )
                             }
                         }
 
-                        val showAll = activeFilter == DesktopSearchFilter.ALL
                         if ((showAll || activeFilter == DesktopSearchFilter.ARTISTS) && searchState.artists.isNotEmpty()) {
                             item(key = "sr-artists") { SearchMediaCarousel("Artists", searchState.artists, services, navigator) }
                         }
@@ -337,7 +351,7 @@ fun DesktopSearchPage(
                         if ((showAll || activeFilter == DesktopSearchFilter.EPISODES) && searchState.episodes.isNotEmpty()) {
                             item(key = "sr-ep-hdr") { DesktopSectionHeader("Episodes", subtitle = "${searchState.episodes.size} matches") }
                             itemsIndexed(
-                                items = if (showAll) searchState.episodes.take(6) else searchState.episodes,
+                                items = visibleEpisodes,
                                 key = { idx, ep -> "sr-ep:${ep.uri}:$idx" },
                             ) { idx, ep ->
                                 val isCur = playback.currentTrack?.uri == ep.uri
@@ -351,6 +365,8 @@ fun DesktopSearchPage(
                                     isLiked = likedOverrides[ep.uri] ?: (ep.uri in likedBase),
                                     downloadItem = downloadsByKey[ep.id] ?: downloadsByKey[ep.uri],
                                     audioSources = audioSources,
+                                    showAlbum = showEpisodeAlbum,
+                                    showSource = showEpisodeSource,
                                     onPlay = { scope.launch { if (isCur) services.playback.togglePlayPause() else services.playback.play(ep, searchState.episodes) } },
                                     onToggleLike = { scope.launch { runTrackAction(navigator, "Failed to update like") { services.library.toggleLike(ep) }?.let { likedOverrides[ep.uri] = it } } },
                                 )
@@ -361,12 +377,12 @@ fun DesktopSearchPage(
                                 Column {
                                     DesktopSectionHeader("Local Matches", subtitle = "${localAudioTracks.size} on disk")
                                     Spacer(Modifier.height(6.dp))
-                                    DesktopTrackTableHeader()
+                                    DesktopTrackTableHeader(showAlbum = showLocalAlbum, showSource = showLocalSource)
                                     HorizontalDivider(color = palette.separator)
                                 }
                             }
                             itemsIndexed(
-                                items = if (showAll) localAudioTracks.take(10) else localAudioTracks,
+                                items = visibleLocalTracks,
                                 key = { idx, tr -> "sr-loc:${tr.id}:$idx" },
                             ) { idx, track ->
                                 val isCur = playback.currentTrack?.let { it.id == track.id || it.uri == track.uri } == true
@@ -380,6 +396,8 @@ fun DesktopSearchPage(
                                     isLiked = likedOverrides[track.uri] ?: (track.uri in likedBase),
                                     downloadItem = downloadsByKey[track.id] ?: downloadsByKey[track.uri],
                                     audioSources = audioSources,
+                                    showAlbum = showLocalAlbum,
+                                    showSource = showLocalSource,
                                     onPlay = { scope.launch { if (isCur) services.playback.togglePlayPause() else services.playback.play(track, localAudioTracks) } },
                                     onToggleLike = { scope.launch { runTrackAction(navigator, "Failed to update like") { services.library.toggleLike(track) }?.let { likedOverrides[track.uri] = it } } },
                                 )

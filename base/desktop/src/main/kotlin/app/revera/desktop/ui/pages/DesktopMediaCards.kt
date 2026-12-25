@@ -14,6 +14,7 @@ import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -84,7 +85,7 @@ import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-internal val LIKED_SONGS_ACCENT = Color(0xFF5D3AF2)
+internal val LIKED_SONGS_ACCENT = Color(0xFFFF4F7B)
 
 @Composable
 fun DesktopLikedSongsCover(
@@ -92,12 +93,21 @@ fun DesktopLikedSongsCover(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(8.dp),
 ) {
-    val gradient = remember { Brush.linearGradient(listOf(Color(0xFF450AF5), Color(0xFF7B61FF), Color(0xFF9EE6CF))) }
-    Box(modifier = modifier.size(size).clip(shape).background(gradient), contentAlignment = Alignment.Center) {
+    // Deep obsidian editorial tile with subtle rose edge gives Liked Songs a distinct Revera mark.
+    val gradient = remember { Brush.linearGradient(listOf(Color(0xFF1C161B), Color(0xFF110E12))) }
+    val borderColor = remember { LIKED_SONGS_ACCENT.copy(alpha = 0.28f) }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .background(gradient)
+            .border(width = 1.dp, color = borderColor, shape = shape),
+        contentAlignment = Alignment.Center,
+    ) {
         Icon(
             imageVector = DesktopReveraIcons.FavoriteFilled,
             contentDescription = "Liked Songs",
-            tint = Color.White,
+            tint = LIKED_SONGS_ACCENT,
             modifier = Modifier.size((size * 0.44f).coerceIn(18.dp, 88.dp)),
         )
     }
@@ -203,8 +213,8 @@ fun DesktopMediaCard(
                     if (onTogglePin != null && (hovered || isPinned)) {
                         Surface(
                             shape = CircleShape,
-                            color = if (isPinned) palette.accent else palette.page.copy(alpha = 0.84f),
-                            contentColor = if (isPinned) palette.onAccent else palette.textPrimary,
+                            color = if (isPinned) Color.White else palette.page.copy(alpha = 0.84f),
+                            contentColor = if (isPinned) Color(0xFF0A0A0D) else palette.textPrimary,
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(6.dp)
@@ -219,7 +229,7 @@ fun DesktopMediaCard(
                     }
                     if (fabProgress > 0.02f) {
                         Surface(
-                            shape = CircleShape,
+                            shape = RoundedCornerShape(12.dp),
                             color = palette.accent,
                             contentColor = palette.onAccent,
                             shadowElevation = 8.dp,

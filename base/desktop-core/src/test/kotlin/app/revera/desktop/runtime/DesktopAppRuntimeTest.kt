@@ -287,6 +287,16 @@ class DesktopAppRuntimeTest {
         assertFalse(snapshot.earlierItems.first().unseen)
     }
 
+    @Test
+    fun formatsCompactListenerCountsConsistently() {
+        assertEquals("2.67M", formatCompactListenerCount(2_671_546L))
+        assertEquals("12.4M", formatCompactListenerCount(12_400_000L))
+        assertEquals("410.6K", formatCompactListenerCount(410_600L))
+        assertEquals("1M", formatCompactListenerCount(1_000_000L))
+        assertEquals("1.5B", formatCompactListenerCount(1_500_000_000L))
+        assertEquals("950", formatCompactListenerCount(950L))
+    }
+
     private fun buildPcmWav(sampleRate: Int, durationSeconds: Int): ByteArray {
         val channels = 2
         val bitsPerSample = 16

@@ -4,6 +4,7 @@ package app.revera.desktop.ui.pages
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -44,9 +45,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +74,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+private val TrackRowShape = RoundedCornerShape(8.dp)
 
 @Composable
 fun DesktopTrackRow(
@@ -95,8 +101,13 @@ fun DesktopTrackRow(
     val scope = rememberCoroutineScope()
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var rowFocused by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var showSourcePicker by remember { mutableStateOf(false) }
+    val revealActions = hovered || menuExpanded || rowFocused
+    val downloadState = downloadItem?.state
+    val isDownloadActive = downloadState.isActiveDownload()
+    val showDownloadAction = isDownloadActive || downloadState == DesktopDownloadState.COMPLETED || revealActions
 
     val revealPath = track.localPath?.takeIf { it.isNotBlank() } ?: downloadItem?.outputPath?.takeIf { it.isNotBlank() }
     val enqueueTrack: (Boolean) -> Unit = { playNext ->
@@ -153,7 +164,7 @@ fun DesktopTrackRow(
             add(ContextMenuItem(if (isPlaying) "Pause" else "Play") { onPlay() })
             add(ContextMenuItem("Play Next") { enqueueTrack(true) })
             add(ContextMenuItem("Add to Queue") { enqueueTrack(false) })
-            add(ContextMenuItem("Add to Playlist...") { navigator.openAddToPlaylist(track) })
+            add(ContextMenuItem("Add to Playlist…") { navigator.openAddToPlaylist(track) })
             if (onRemoveFromPlaylist != null) {
                 add(ContextMenuItem("Remove from Playlist") { onRemoveFromPlaylist() })
             }
@@ -179,7 +190,7 @@ fun DesktopTrackRow(
     }
 
     val rowBackground = when {
-        hovered -> Color.White.copy(alpha = 0.08f)
+        revealActions -> Color.White.copy(alpha = 0.08f)
         isCurrentTrack -> palette.accent.copy(alpha = 0.10f)
         else -> Color.Transparent
     }
@@ -188,8 +199,13 @@ fun DesktopTrackRow(
         Row(
             modifier = modifier
                 .fillMaxWidth()
+                .onFocusChanged { rowFocused = it.hasFocus }
                 .reveraPressable(pressedScale = 0.99f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(TrackRowShape)
+                .then(
+                    if (rowFocused) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.45f), TrackRowShape)
+                    else Modifier,
+                )
                 .background(rowBackground)
                 .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon.Hand)
@@ -241,17 +257,31 @@ fun DesktopTrackRow(
             )
             Spacer(Modifier.width(10.dp))
             Row(modifier = Modifier.width(128.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                TrackHeartButton(isLiked = isLiked, onToggleLike = onToggleLike)
-                DesktopIconButton(Icons.AutoMirrored.Rounded.PlaylistAdd, "Add to playlist", { navigator.openAddToPlaylist(track) }, size = 30.dp, iconSize = 18.dp)
-                TrackDownloadButton(downloadItem = downloadItem, onDownload = downloadTrack)
-                Box {
-                    DesktopIconButton(
-                        icon = Icons.Rounded.MoreHoriz,
-                        contentDescription = "More track actions",
-                        onClick = { showSourcePicker = false; menuExpanded = true },
-                        size = 30.dp,
-                        iconSize = 18.dp,
-                    )
+                if (isLiked || revealActions) {
+                    TrackHeartButton(isLiked = isLiked, onToggleLike = onToggleLike)
+                } else {
+                    Spacer(Modifier.size(30.dp))
+                }
+                if (revealActions) {
+                    DesktopIconButton(Icons.AutoMirrored.Rounded.PlaylistAdd, "Add to playlist", { navigator.openAddToPlaylist(track) }, size = 30.dp, iconSize = 18.dp)
+                } else {
+                    Spacer(Modifier.size(30.dp))
+                }
+                if (showDownloadAction) {
+                    TrackDownloadButton(downloadState = downloadState, isActive = isDownloadActive, onDownload = downloadTrack)
+                } else {
+                    Spacer(Modifier.size(30.dp))
+                }
+                Box(modifier = Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                    if (revealActions) {
+                        DesktopIconButton(
+                            icon = Icons.Rounded.MoreHoriz,
+                            contentDescription = "More track actions",
+                            onClick = { showSourcePicker = false; menuExpanded = true },
+                            size = 30.dp,
+                            iconSize = 18.dp,
+                        )
+                    }
                     TrackOverflowMenu(
                         expanded = menuExpanded,
                         showSourcePicker = showSourcePicker,
@@ -313,23 +343,29 @@ private fun TrackHeartButton(isLiked: Boolean, onToggleLike: () -> Unit) {
     }
 }
 
+private fun DesktopDownloadState?.isActiveDownload(): Boolean =
+    this == DesktopDownloadState.QUEUED ||
+        this == DesktopDownloadState.RESOLVING ||
+        this == DesktopDownloadState.DOWNLOADING ||
+        this == DesktopDownloadState.TAGGING
+
 @Composable
-private fun TrackDownloadButton(downloadItem: DesktopDownloadItem?, onDownload: () -> Unit) {
+private fun TrackDownloadButton(downloadState: DesktopDownloadState?, isActive: Boolean, onDownload: () -> Unit) {
     val palette = LocalReveraPalette.current
-    val state = downloadItem?.state
-    val isActive = state == DesktopDownloadState.QUEUED ||
-        state == DesktopDownloadState.RESOLVING ||
-        state == DesktopDownloadState.DOWNLOADING ||
-        state == DesktopDownloadState.TAGGING
     if (isActive) {
-        Box(modifier = Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .semantics { contentDescription = "Downloading track" },
+            contentAlignment = Alignment.Center,
+        ) {
             CircularProgressIndicator(color = palette.accent, trackColor = palette.surfaceRaised, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
         }
     } else {
         DesktopIconButton(
-            icon = if (state == DesktopDownloadState.COMPLETED) Icons.Rounded.DownloadDone else DesktopReveraIcons.Downloads,
-            contentDescription = if (state == DesktopDownloadState.COMPLETED) "Downloaded" else "Download track",
-            tint = if (state == DesktopDownloadState.COMPLETED) palette.accent else null,
+            icon = if (downloadState == DesktopDownloadState.COMPLETED) Icons.Rounded.DownloadDone else DesktopReveraIcons.Downloads,
+            contentDescription = if (downloadState == DesktopDownloadState.COMPLETED) "Downloaded" else "Download track",
+            tint = if (downloadState == DesktopDownloadState.COMPLETED) palette.accent else null,
             onClick = onDownload,
             size = 30.dp,
             iconSize = 17.dp,
@@ -381,7 +417,7 @@ private fun TrackOverflowMenu(
             onClick = onAddToQueue,
         )
         DropdownMenuItem(
-            text = { Text("Add to Playlist...", fontSize = 13.sp) },
+            text = { Text("Add to Playlist…", fontSize = 13.sp) },
             leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(17.dp)) },
             colors = itemColors,
             onClick = onAddToPlaylist,
@@ -407,7 +443,7 @@ private fun TrackOverflowMenu(
             onClick = onViewCredits,
         )
         DropdownMenuItem(
-            text = { Text(if (showSourcePicker) "Hide Audio Sources" else "Play with Audio Source...", fontSize = 13.sp) },
+            text = { Text(if (showSourcePicker) "Hide Audio Sources" else "Play with Audio Source…", fontSize = 13.sp) },
             leadingIcon = { Icon(Icons.Rounded.Tune, null, Modifier.size(17.dp)) },
             colors = itemColors,
             onClick = onToggleSourcePicker,
