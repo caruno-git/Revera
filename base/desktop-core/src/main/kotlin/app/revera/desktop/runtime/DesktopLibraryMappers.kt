@@ -49,8 +49,9 @@ internal object DesktopLibraryMappers {
     fun Track.toAudioTrack(source: DesktopTrackSource): DesktopAudioTrack = DesktopAudioTrack(
         id = uri.substringAfterLast(':'), uri = uri, title = name,
         artist = artists.joinToString(", ") { it.name }, artists = artists.map { it.name },
-        album = album?.name.orEmpty(), durationMs = durationMs,
-        coverUrl = album?.images?.best(300)?.url, source = source,
+        primaryArtistUri = artists.firstOrNull()?.uri?.takeIf { it.isNotBlank() },
+        album = album?.name.orEmpty(), albumUri = album?.uri?.takeIf { it.isNotBlank() },
+        durationMs = durationMs, coverUrl = album?.images?.best(640)?.url, source = source,
     )
 
     fun Episode.toAudioTrack(
@@ -62,39 +63,39 @@ internal object DesktopLibraryMappers {
         id = uri.substringAfterLast(':'), uri = uri, title = name,
         artist = fallbackPublisher.ifBlank { show?.name.orEmpty().ifBlank { "Podcast" } },
         album = fallbackShowName.ifBlank { show?.name.orEmpty() }, durationMs = durationMs,
-        coverUrl = images.best(300)?.url ?: show?.images?.best(300)?.url ?: fallbackCoverUrl,
+        coverUrl = images.best(640)?.url ?: show?.images?.best(640)?.url ?: fallbackCoverUrl,
         source = source, isSpeech = true,
     )
 
     fun Album.toMediaItem(source: DesktopTrackSource): DesktopMediaItem = DesktopMediaItem(
         uri = uri, kind = MediaKind.ALBUM, title = name,
-        subtitle = artists.joinToString(", ") { it.name }, imageUrl = images.best(300)?.url, source = source,
+        subtitle = artists.joinToString(", ") { it.name }, imageUrl = images.best(640)?.url, source = source,
     )
 
     fun Artist.toMediaItem(source: DesktopTrackSource): DesktopMediaItem = DesktopMediaItem(
         uri = uri, kind = MediaKind.ARTIST, title = name,
-        subtitle = "Artist", imageUrl = images.best(300)?.url, source = source,
+        subtitle = "Artist", imageUrl = images.best(640)?.url, source = source,
     )
 
     fun Playlist.toMediaItem(source: DesktopTrackSource): DesktopMediaItem = DesktopMediaItem(
         uri = uri, kind = MediaKind.PLAYLIST, title = name,
-        subtitle = owner, imageUrl = images.best(300)?.url, source = source,
+        subtitle = owner, imageUrl = images.best(640)?.url, source = source,
     )
 
     fun Playlist.toSummary(pinned: Boolean): DesktopPlaylistSummary = DesktopPlaylistSummary(
         uri = uri, name = name, description = description, owner = owner,
-        imageUrl = images.best(300)?.url, trackCount = trackCount, editable = editable, pinned = pinned,
+        imageUrl = images.best(640)?.url, trackCount = trackCount, editable = editable, pinned = pinned,
     )
 
     fun MediaCard.toMediaItem(source: DesktopTrackSource): DesktopMediaItem = DesktopMediaItem(
-        uri = uri, kind = kind, title = title, subtitle = subtitle, imageUrl = images.best(300)?.url, source = source,
+        uri = uri, kind = kind, title = title, subtitle = subtitle, imageUrl = images.best(640)?.url, source = source,
     )
 
     fun HomeChip.toDesktopHomeChip(): DesktopHomeChip =
         DesktopHomeChip(id = id, label = label, subChips = subChips.map { it.toDesktopHomeChip() })
 
     fun Category.toDesktopCategoryItem(): DesktopCategoryItem =
-        DesktopCategoryItem(uri = uri, title = title, imageUrl = images.best(300)?.url, colorHex = color)
+        DesktopCategoryItem(uri = uri, title = title, imageUrl = images.best(640)?.url, colorHex = color)
 
     fun YtmParse.Item.toYtmMediaItem(artworkFallback: Map<String, List<Image>> = emptyMap()): DesktopMediaItem =
         when (this) {
@@ -269,7 +270,11 @@ internal object DesktopLibraryMappers {
                 ?: return DesktopContextPage(uri, MediaKind.ALBUM, "Album", error = "Local album not found")
             return DesktopContextPage(
                 uri = uri, kind = MediaKind.ALBUM, title = album.name, subtitle = album.artist,
-                imageUrl = album.coverTrackPath, tracks = album.tracks.map { it.toAudioTrack() },
+                imageUrl = album.coverTrackPath,
+                primaryArtistUri = album.artist.takeIf { it.isNotBlank() }?.let { "local:artist:$it" },
+                primaryArtistName = album.artist.takeIf { it.isNotBlank() },
+                releaseDate = album.year?.toString(),
+                tracks = album.tracks.map { it.toAudioTrack() },
             )
         }
         if (uri.startsWith("local:artist:")) {
@@ -315,7 +320,19 @@ internal object DesktopLibraryMappers {
                 val albumD = async { spotify.catalog.album(resolvedUri) }
                 val tracksD = async { spotify.catalog.albumTracks(resolvedUri, 0, 100).items }
                 val savedD = async { isSpotifySaved(spotify, resolvedUri) }
-                albumContextPage(resolvedUri, albumD.await(), tracksD.await(), DesktopTrackSource.SPOTIFY_WEB, savedD.await())
+                val album = albumD.await()
+                val primaryArtistUri = album.artists.firstOrNull()?.uri?.takeIf { it.startsWith("spotify:artist:") }
+                val artistAvatarUrl = primaryArtistUri?.let { artistUri ->
+                    safeCall(null) { spotify.catalog.artist(artistUri).images.best(640)?.url }
+                }
+                albumContextPage(
+                    uri = resolvedUri,
+                    album = album,
+                    tracks = tracksD.await(),
+                    source = DesktopTrackSource.SPOTIFY_WEB,
+                    saved = savedD.await(),
+                    primaryArtistAvatarUrl = artistAvatarUrl,
+                )
             }
             MediaKind.PLAYLIST -> loadSpotifyPlaylist(spotify, resolvedUri)
             MediaKind.ARTIST -> coroutineScope {
@@ -334,10 +351,17 @@ internal object DesktopLibraryMappers {
                 val trackD = async { spotify.catalog.track(resolvedUri) }
                 val savedD = async { isSpotifySaved(spotify, resolvedUri) }
                 val track = trackD.await()
+                val primaryArtist = track.artists.firstOrNull()
+                val artistAvatarUrl = primaryArtist?.uri?.takeIf { it.startsWith("spotify:artist:") }?.let { artistUri ->
+                    safeCall(null) { spotify.catalog.artist(artistUri).images.best(640)?.url }
+                }
                 DesktopContextPage(
                     uri = resolvedUri, kind = MediaKind.TRACK, title = track.name,
                     subtitle = track.artists.joinToString(", ") { it.name }, description = track.album?.name,
-                    imageUrl = track.album?.images?.best(480)?.url, headerImageUrl = track.album?.images?.best(640)?.url,
+                    imageUrl = track.album?.images?.best(640)?.url, headerImageUrl = track.album?.images?.best(640)?.url,
+                    primaryArtistUri = primaryArtist?.uri?.takeIf { it.isNotBlank() },
+                    primaryArtistName = primaryArtist?.name?.takeIf { it.isNotBlank() },
+                    primaryArtistAvatarUrl = artistAvatarUrl,
                     tracks = listOf(track.toAudioTrack(DesktopTrackSource.SPOTIFY_WEB)),
                     trackUids = listOf(track.uid), saved = savedD.await(),
                 )
@@ -397,13 +421,30 @@ internal object DesktopLibraryMappers {
         tracks: List<Track>,
         source: DesktopTrackSource,
         saved: Boolean = false,
-    ): DesktopContextPage = DesktopContextPage(
-        uri = uri, kind = MediaKind.ALBUM, title = album.name,
-        subtitle = album.artists.joinToString(", ") { it.name },
-        description = listOfNotNull(album.releaseDate, album.label).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { null },
-        imageUrl = album.images.best(480)?.url, headerImageUrl = album.images.best(640)?.url,
-        tracks = tracks.map { it.toAudioTrack(source) }, trackUids = tracks.map { it.uid }, saved = saved,
-    )
+        primaryArtistAvatarUrl: String? = null,
+    ): DesktopContextPage {
+        val primaryArtist = album.artists.firstOrNull()
+        val cleanDate = sanitizeReleaseDate(album.releaseDate)
+        val cleanLabel = album.label?.trim()?.takeIf { it.isNotEmpty() }
+        return DesktopContextPage(
+            uri = uri, kind = MediaKind.ALBUM, title = album.name,
+            subtitle = album.artists.joinToString(", ") { it.name },
+            description = listOfNotNull(cleanDate, cleanLabel).joinToString(" · ").ifBlank { null },
+            imageUrl = album.images.best(640)?.url, headerImageUrl = album.images.best(640)?.url,
+            primaryArtistUri = primaryArtist?.uri?.takeIf { it.isNotBlank() },
+            primaryArtistName = primaryArtist?.name?.takeIf { it.isNotBlank() },
+            primaryArtistAvatarUrl = primaryArtistAvatarUrl,
+            releaseDate = cleanDate,
+            label = cleanLabel,
+            tracks = tracks.map { it.toAudioTrack(source) }, trackUids = tracks.map { it.uid }, saved = saved,
+        )
+    }
+
+    internal fun sanitizeReleaseDate(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val tIndex = trimmed.indexOf('T')
+        return if (tIndex >= 4) trimmed.substring(0, tIndex) else trimmed
+    }
 
     private fun artistContextPage(
         uri: Uri,
@@ -422,7 +463,7 @@ internal object DesktopLibraryMappers {
                 ?.takeIf { it > 0L }
                 ?.let { "${formatCompactListenerCount(it)} monthly listeners" },
             description = page.biography,
-            imageUrl = page.artist.images.best(480)?.url ?: page.headerImages.best(640)?.url,
+            imageUrl = page.artist.images.best(640)?.url ?: page.headerImages.best(640)?.url,
             headerImageUrl = page.headerImages.best(960)?.url ?: page.artist.images.best(640)?.url,
             tracks = page.topTracks.map { it.track.toAudioTrack(source) },
             trackUids = page.topTracks.map { it.track.uid },
@@ -440,7 +481,10 @@ internal object DesktopLibraryMappers {
         val tracks = tracksD.await()
         DesktopContextPage(
             uri = uri, kind = MediaKind.PLAYLIST, title = pl.name, subtitle = pl.owner,
-            description = pl.description, imageUrl = pl.images.best(480)?.url, headerImageUrl = pl.images.best(640)?.url,
+            description = pl.description, imageUrl = pl.images.best(640)?.url, headerImageUrl = pl.images.best(640)?.url,
+            primaryArtistUri = pl.ownerUri?.takeIf { it.isNotBlank() },
+            primaryArtistName = pl.owner?.takeIf { it.isNotBlank() },
+            primaryArtistAvatarUrl = pl.ownerImages.best(300)?.url,
             tracks = tracks.map { it.toAudioTrack(DesktopTrackSource.SPOTIFY_WEB) },
             trackUids = tracks.map { it.uid }, followersCount = pl.followers,
             saved = savedD.await(), editable = pl.editable,

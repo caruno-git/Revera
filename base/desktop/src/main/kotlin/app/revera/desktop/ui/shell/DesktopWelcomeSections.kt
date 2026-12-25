@@ -49,6 +49,7 @@ import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.ui.DesktopQrCode
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 
 private val QrFrameShape = RoundedCornerShape(12.dp)
 
@@ -60,6 +61,7 @@ internal fun AuthProgressBanner(
     onSignOut: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     when (authState) {
         DesktopAuthState.SignedOut,
         is DesktopAuthState.AwaitingPassQr,
@@ -154,7 +156,7 @@ internal fun AuthProgressBanner(
                     }
                     if (authState.recoverable) {
                         CompactActionChip(
-                            label = "Retry",
+                            label = strings.t("common.retry"),
                             icon = Icons.Rounded.Refresh,
                             onClick = { onRetry(authState.mode) },
                         )
@@ -230,6 +232,7 @@ internal fun PhoneQrSection(
     onCopyUri: (String) -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val headerInteraction = remember { MutableInteractionSource() }
     val headerHovered by headerInteraction.collectIsHoveredAsState()
     val headerFocused by headerInteraction.collectIsFocusedAsState()
@@ -253,11 +256,7 @@ internal fun PhoneQrSection(
                     else Modifier,
                 )
                 .semantics {
-                    contentDescription = if (expanded) {
-                        "Collapse Sign in from Phone QR section"
-                    } else {
-                        "Expand Sign in from Phone QR section"
-                    }
+                    contentDescription = strings.t("welcome.qr_btn")
                 }
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(
@@ -278,7 +277,7 @@ internal fun PhoneQrSection(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Sign in from Phone (QR)",
+                    text = strings.t("welcome.qr_btn"),
                     color = palette.textPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -330,8 +329,8 @@ internal fun PhoneQrSection(
                             fontSize = 12.sp,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CompactActionChip(label = "Retry", icon = Icons.Rounded.Refresh, onClick = onRetry)
-                            CompactActionChip(label = "Cancel", onClick = onCancel)
+                            CompactActionChip(label = strings.t("common.retry"), icon = Icons.Rounded.Refresh, onClick = onRetry)
+                            CompactActionChip(label = strings.t("common.cancel"), onClick = onCancel)
                         }
                     }
 
@@ -401,7 +400,7 @@ internal fun PhoneQrSection(
                                         onClick = { onCopyUri(activeUri) },
                                     )
                                     CompactActionChip(
-                                        label = "Cancel",
+                                        label = strings.t("common.cancel"),
                                         onClick = onCancel,
                                     )
                                 }

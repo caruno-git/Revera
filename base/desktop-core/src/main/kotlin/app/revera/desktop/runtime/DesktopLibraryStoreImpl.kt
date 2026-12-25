@@ -177,7 +177,26 @@ class DesktopLibraryStoreImpl(
 
     private suspend fun refreshSpotifyLibrary(spotify: SpotifyApi, force: Boolean, pinned: Set<String>) {
         val mine = guarded("Load Spotify playlists", emptyList()) { spotify.playlists.mine(force) }
-        _playlists.value = mine.map { it.toSummary(it.uri in pinned) }
+        val libraryPlaylistCovers = guarded("Load playlist covers", emptyMap()) {
+            spotify.library.items(filter = LibraryFilter.PLAYLISTS, limit = 80).items
+                .mapNotNull { item ->
+                    val url = item.images.best(640)?.url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                    url?.let { app.myspoti.api.canonicalUri(item.uri) to it }
+                }
+                .toMap()
+        }
+        _playlists.value = mine.map { pl ->
+            val summary = pl.toSummary(pl.uri in pinned)
+            val canonical = app.myspoti.api.canonicalUri(pl.uri)
+            val libraryCover = libraryPlaylistCovers[canonical]
+            val currentUrl = summary.imageUrl
+            val hasHttpUrl = !currentUrl.isNullOrBlank() && (currentUrl.startsWith("http://") || currentUrl.startsWith("https://"))
+            if (!libraryCover.isNullOrBlank() && !hasHttpUrl) {
+                summary.copy(imageUrl = libraryCover)
+            } else {
+                summary
+            }
+        }
         val liked = guarded("Load liked tracks", emptyList()) { spotify.library.likedTracks(0, 100).items }
         _likedTracks.value = liked.map { it.track.toAudioTrack(DesktopTrackSource.SPOTIFY_WEB) }
         _savedAlbums.value = loadSpotifyItems(spotify, LibraryFilter.ALBUMS, MediaKind.ALBUM)
@@ -190,7 +209,7 @@ class DesktopLibraryStoreImpl(
             spotify.library.items(filter = filter, limit = 60).items.map { item ->
                 DesktopMediaItem(
                     uri = item.uri, kind = kind, title = item.name, subtitle = item.subtitle,
-                    imageUrl = item.images.best(300)?.url, source = DesktopTrackSource.SPOTIFY_WEB,
+                    imageUrl = item.images.best(640)?.url, source = DesktopTrackSource.SPOTIFY_WEB,
                 )
             }
         }

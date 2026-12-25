@@ -24,8 +24,10 @@ import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopFontChoice
 import app.revera.desktop.contracts.DesktopSettings
 import app.revera.desktop.contracts.DesktopThemeMode
+import app.revera.desktop.ui.DesktopStringsLoader
 import app.revera.desktop.ui.DesktopUiPalette
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraBrandLogo
 
 private val ReveraDefaultAccent = Color(0xFFFF4F7B)
@@ -112,30 +114,30 @@ fun buildDesktopPalette(
     val hasWallpaper = !settings.wallpaperPath.isNullOrBlank() && settings.themeMode != DesktopThemeMode.AMOLED
     return when (settings.themeMode) {
         DesktopThemeMode.DARK -> {
-            val pageColor = Color(0xFF111114)
+            val pageColor = Color(0xFF14141A)
             DesktopUiPalette(
-                outerFrame = Color(0xFF0A0A0D),
+                outerFrame = Color(0xFF0E0E13),
                 page = pageColor,
                 pageFill = if (hasWallpaper) Color.Transparent else pageColor,
-                sidebar = Color(0xFF0A0A0D),
-                surface = Color(0xFF18181D),
-                surfaceRaised = Color(0xFF222229),
-                surfaceHover = Color(0xFF2B2B34),
-                border = Color.White.copy(alpha = 0.09f),
-                separator = Color.White.copy(alpha = 0.08f),
-                glassFill = Color(0xE014141A),
-                glassEdge = Color.White.copy(alpha = 0.12f),
+                sidebar = Color(0xFF0E0E14),
+                surface = Color(0xFF1C1C24),
+                surfaceRaised = Color(0xFF252530),
+                surfaceHover = Color(0xFF2F2F3D),
+                border = Color.White.copy(alpha = 0.10f),
+                separator = Color.White.copy(alpha = 0.09f),
+                glassFill = Color(0xE0181822),
+                glassEdge = Color.White.copy(alpha = 0.14f),
                 accent = userAccent,
                 onAccent = readableInkOn(userAccent),
                 textPrimary = Color.White,
-                textSecondary = Color(0xFFD2D2DE),
-                textMuted = Color(0xFFB4B4C2),
+                textSecondary = Color(0xFFD5D5E2),
+                textMuted = Color(0xFFB8B8C8),
                 destructive = Color(0xFFF15E6C),
                 warning = Color(0xFFF5A623),
-                playerBar = Color(0xFF0B0B0E),
+                playerBar = Color(0xFF101016),
                 isAmoled = false,
                 isImmersive = false,
-                liteGpuMode = settings.liteGpuMode,
+                liteGpuMode = false,
                 hasWallpaper = hasWallpaper,
             )
         }
@@ -162,7 +164,7 @@ fun buildDesktopPalette(
             playerBar = Color.Black,
             isAmoled = true,
             isImmersive = false,
-            liteGpuMode = settings.liteGpuMode,
+            liteGpuMode = false,
             hasWallpaper = false,
         )
 
@@ -195,7 +197,7 @@ fun buildDesktopPalette(
                 playerBar = Color(0xFF0B0B0F),
                 isAmoled = false,
                 isImmersive = true,
-                liteGpuMode = settings.liteGpuMode,
+                liteGpuMode = false,
                 hasWallpaper = hasWallpaper,
             )
         }
@@ -349,6 +351,9 @@ fun ReveraDesktopTheme(
     val fontFamily = remember(settings.fontChoice, settings.themeMode) {
         resolveDesktopFontFamily(settings)
     }
+    val strings = remember(settings.language) {
+        DesktopStringsLoader.resolve(settings.language)
+    }
     val colorScheme = remember(palette) { buildMaterialColorScheme(palette) }
     val typography = remember(fontFamily, palette) { buildDesktopTypography(fontFamily, palette) }
     val contextMenuRepresentation = remember(palette) {
@@ -362,6 +367,7 @@ fun ReveraDesktopTheme(
 
     CompositionLocalProvider(
         LocalReveraPalette provides palette,
+        LocalReveraStrings provides strings,
         LocalContextMenuRepresentation provides contextMenuRepresentation,
     ) {
         MaterialTheme(

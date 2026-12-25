@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.Icon
@@ -52,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -63,6 +65,7 @@ fun DesktopQueuePanel(
     showCloseButton: Boolean = true,
 ) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val state by services.playback.playback.collectAsState()
     val listState = rememberLazyListState()
@@ -103,9 +106,9 @@ fun DesktopQueuePanel(
     }
 
     val subtitle = when (queue.size) {
-        0 -> "Empty"
-        1 -> "1 track"
-        else -> "${queue.size} tracks"
+        0 -> s.t("panel.queue_empty")
+        1 -> s.t("hero.track_one")
+        else -> s.tf("hero.track_many", queue.size)
     }
 
     Column(
@@ -114,10 +117,9 @@ fun DesktopQueuePanel(
             .background(palette.surface),
     ) {
         DesktopDrawerHeader(
-            title = "Queue",
+            title = s.t("panel.queue_title"),
             subtitle = subtitle,
-            showCloseButton = showCloseButton,
-            onClose = { navigator.closeRightPanel() },
+            showCloseButton = false,
             actions = {
                 TextButton(
                     onClick = { scope.launch { services.playback.clearQueue() } },
@@ -125,10 +127,19 @@ fun DesktopQueuePanel(
                     modifier = if (queue.isNotEmpty()) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier,
                 ) {
                     Text(
-                        text = "Clear",
+                        text = s.t("panel.queue_clear"),
                         color = if (queue.isNotEmpty()) palette.textSecondary else palette.textMuted.copy(alpha = 0.5f),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
+                    )
+                }
+                if (showCloseButton) {
+                    DesktopIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = s.t("panel.close"),
+                        onClick = { navigator.closeRightPanel() },
+                        size = 30.dp,
+                        iconSize = 18.dp,
                     )
                 }
             },
@@ -154,7 +165,7 @@ fun DesktopQueuePanel(
                 ) {
                     if (currentTrack != null) {
                         item(key = "header-now-playing") {
-                            QueueSectionLabel(label = "Now Playing")
+                            QueueSectionLabel(label = s.t("panel.queue_now_playing"))
                         }
                         item(key = "now-playing-${currentTrack.id}") {
                             NowPlayingQueueCard(track = currentTrack, services = services)
@@ -163,8 +174,9 @@ fun DesktopQueuePanel(
 
                     item(key = "header-up-next") {
                         Spacer(Modifier.height(10.dp))
+                        val nextLabel = s.t("panel.queue_next_up")
                         QueueSectionLabel(
-                            label = if (upNext.isEmpty()) "Up Next" else "Up Next (${upNext.size})",
+                            label = if (upNext.isEmpty()) nextLabel else "$nextLabel (${upNext.size})",
                         )
                     }
 
@@ -318,6 +330,7 @@ private fun QueueSectionLabel(label: String) {
 @Composable
 private fun QueueEmptyState(modifier: Modifier = Modifier) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     Column(
         modifier = modifier.padding(24.dp),
         verticalArrangement = Arrangement.Center,
@@ -331,7 +344,7 @@ private fun QueueEmptyState(modifier: Modifier = Modifier) {
         )
         Spacer(Modifier.height(12.dp))
         Text(
-            text = "Queue is empty",
+            text = s.t("panel.queue_empty"),
             color = palette.textPrimary,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,

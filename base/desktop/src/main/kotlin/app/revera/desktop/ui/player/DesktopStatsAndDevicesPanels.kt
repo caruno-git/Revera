@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,6 +50,7 @@ import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopTrackCredits
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -63,6 +65,7 @@ fun DesktopStatsPanel(
     showCloseButton: Boolean = true,
 ) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     val playback by services.playback.playback.collectAsState()
     val dsp by services.playback.dsp.collectAsState()
     val stats = playback.stats
@@ -77,10 +80,20 @@ fun DesktopStatsPanel(
 
     Column(modifier = modifier.fillMaxSize().background(if (showCloseButton) palette.surface else Color.Transparent)) {
         DesktopDrawerHeader(
-            title = "Stats for Nerds",
+            title = s.t("panel.stats_title"),
             subtitle = stats.sourceLabel.ifBlank { "Idle" },
-            showCloseButton = showCloseButton,
-            onClose = { navigator.closeRightPanel() },
+            showCloseButton = false,
+            actions = {
+                if (showCloseButton) {
+                    DesktopIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = s.t("panel.close"),
+                        onClick = { navigator.closeRightPanel() },
+                        size = 30.dp,
+                        iconSize = 18.dp,
+                    )
+                }
+            },
         )
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -109,7 +122,7 @@ fun DesktopStatsPanel(
 
                 if (track != null) {
                     DesktopDspActionButton(
-                        label = "View Track Credits",
+                        label = s.t("now_playing.show_credits"),
                         onClick = { navigator.openTrackCredits(track.uri, track.title) },
                     )
                 }
@@ -178,6 +191,7 @@ fun DesktopDevicesPanel(
     showCloseButton: Boolean = true,
 ) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val devices by services.playback.devices.collectAsState()
     val playback by services.playback.playback.collectAsState()
@@ -232,10 +246,9 @@ fun DesktopDevicesPanel(
 
     Column(modifier = modifier.fillMaxSize().background(palette.surface)) {
         DesktopDrawerHeader(
-            title = "Devices & Jam",
+            title = s.t("panel.devices_title"),
             subtitle = currentTrack?.source?.badgeLabel ?: "Local desktop output",
-            showCloseButton = showCloseButton,
-            onClose = { navigator.closeRightPanel() },
+            showCloseButton = false,
             actions = {
                 if (refreshing) {
                     CircularProgressIndicator(
@@ -248,10 +261,19 @@ fun DesktopDevicesPanel(
                 } else {
                     DesktopIconButton(
                         icon = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh Connect devices and Jam",
+                        contentDescription = s.t("common.refresh"),
                         onClick = refreshAll,
                         size = 30.dp,
                         iconSize = 17.dp,
+                    )
+                }
+                if (showCloseButton) {
+                    DesktopIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = s.t("panel.close"),
+                        onClick = { navigator.closeRightPanel() },
+                        size = 30.dp,
+                        iconSize = 18.dp,
                     )
                 }
             },
@@ -413,6 +435,7 @@ internal fun DesktopTrackCreditsContent(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     var loading by remember(track?.uri) { mutableStateOf(false) }
     var credits by remember(track?.uri) { mutableStateOf<DesktopTrackCredits?>(null) }
     var error by remember(track?.uri) { mutableStateOf<String?>(null) }
@@ -439,7 +462,7 @@ internal fun DesktopTrackCreditsContent(
 
     val scrollState = rememberScrollState()
     Column(modifier = modifier.fillMaxSize()) {
-        DesktopDrawerHeader(title = "Track Credits", subtitle = track?.title, showCloseButton = false)
+        DesktopDrawerHeader(title = s.t("now_playing.credits"), subtitle = track?.title, showCloseButton = false)
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val resolved = credits
             when {

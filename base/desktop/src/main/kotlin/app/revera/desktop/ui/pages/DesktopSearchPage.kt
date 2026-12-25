@@ -45,19 +45,32 @@ import app.revera.desktop.contracts.DesktopDownloadItem
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.ReveraStrings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class DesktopSearchFilter(val label: String) {
-    ALL("All"),
-    TRACKS("Tracks"),
-    ARTISTS("Artists"),
-    ALBUMS("Albums"),
-    PLAYLISTS("Playlists"),
-    SHOWS("Podcasts"),
-    EPISODES("Episodes"),
-    LOCAL("Local"),
+private enum class DesktopSearchFilter {
+    ALL,
+    TRACKS,
+    ARTISTS,
+    ALBUMS,
+    PLAYLISTS,
+    SHOWS,
+    EPISODES,
+    LOCAL,
+}
+
+private fun searchFilterLabel(filter: DesktopSearchFilter, strings: ReveraStrings): String = when (filter) {
+    DesktopSearchFilter.ALL -> "All"
+    DesktopSearchFilter.TRACKS -> strings.t("search.tracks")
+    DesktopSearchFilter.ARTISTS -> strings.t("search.artists")
+    DesktopSearchFilter.ALBUMS -> strings.t("search.albums")
+    DesktopSearchFilter.PLAYLISTS -> strings.t("search.playlists")
+    DesktopSearchFilter.SHOWS -> strings.t("library.tab_podcasts")
+    DesktopSearchFilter.EPISODES -> strings.t("kind.episode")
+    DesktopSearchFilter.LOCAL -> strings.t("search.local")
 }
 
 private val OFFLINE_BROWSE_TAGS = listOf("Rock", "Jazz", "Electronic", "Lo-Fi", "Acoustic", "Classical", "Ambient", "Instrumental", "FLAC", "MP3")
@@ -70,6 +83,7 @@ fun DesktopSearchPage(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val searchState by services.library.searchState.collectAsState()
     val categories by services.library.categories.collectAsState()
@@ -178,7 +192,7 @@ fun DesktopSearchPage(
             .background(palette.pageFill)
             .padding(start = 26.dp, end = 20.dp, top = 22.dp),
     ) {
-        Text("Search", color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+        Text(strings.t("search.title"), color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
         Spacer(Modifier.height(14.dp))
         Row(
             modifier = Modifier.fillMaxWidth().padding(end = 12.dp),
@@ -188,13 +202,13 @@ fun DesktopSearchPage(
             DesktopSearchInput(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = if (accountMode == DesktopAccountMode.NONE) "Search local files and indexed music" else "What do you want to listen to?",
+                placeholder = if (accountMode == DesktopAccountMode.NONE) strings.t("topbar.search_placeholder") else strings.t("search.placeholder"),
                 focusRequester = focusRequester,
                 onSubmit = { if (query.isNotBlank()) triggerQuery(query) },
                 onClear = { query = "" },
                 modifier = Modifier.weight(1f),
             )
-            DesktopPrimaryButton("Search", enabled = query.isNotBlank(), onClick = { if (query.isNotBlank()) triggerQuery(query) })
+            DesktopPrimaryButton(strings.t("search.title"), enabled = query.isNotBlank(), onClick = { if (query.isNotBlank()) triggerQuery(query) })
         }
         Spacer(Modifier.height(14.dp))
 
@@ -216,7 +230,7 @@ fun DesktopSearchPage(
                         DesktopSearchFilter.LOCAL -> localAudioTracks.size
                     }
                     DesktopFilterPill(
-                        label = filter.label,
+                        label = searchFilterLabel(filter, strings),
                         count = if (searchState.query.equals(query.trim(), ignoreCase = true) && count > 0) count else null,
                         selected = activeFilter == filter,
                         onClick = { activeFilter = filter },
@@ -259,13 +273,13 @@ fun DesktopSearchPage(
                 )
 
                 !searchState.loading && !hasVisibleResults -> DesktopEmptyState(
-                    title = "No results for \"${query.trim()}\"",
+                    title = strings.tf("settings.no_matches", query.trim()),
                     detail = if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) {
-                        "No matches in ${activeFilter.label}. Switch to All to view $totalCount matches."
+                        "No matches in ${searchFilterLabel(activeFilter, strings)}. Switch to All to view $totalCount matches."
                     } else {
                         "Check spelling or try a shorter artist, album, or track name."
                     },
-                    actionLabel = if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) "Show All" else "Clear Search",
+                    actionLabel = if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) "Show All" else strings.t("settings.clear_search"),
                     onAction = { if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) activeFilter = DesktopSearchFilter.ALL else query = "" },
                     icon = Icons.Rounded.Search,
                 )
@@ -291,7 +305,7 @@ fun DesktopSearchPage(
                                     }
                                     if (searchState.tracks.isNotEmpty()) {
                                         Column(modifier = Modifier.weight(0.60f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            DesktopSectionHeader("Songs")
+                                            DesktopSectionHeader(strings.t("search.tracks"))
                                             searchState.tracks.take(5).forEach { track ->
                                                 val isCur = playback.currentTrack?.let { it.uri == track.uri || (it.id.isNotBlank() && it.id == track.id) } == true
                                                 CompactSearchSongRow(track, services, isCur) {
@@ -310,7 +324,7 @@ fun DesktopSearchPage(
                         if (activeFilter == DesktopSearchFilter.TRACKS && searchState.tracks.isNotEmpty()) {
                             item(key = "sr-tracks-hdr") {
                                 Column {
-                                    DesktopSectionHeader("Tracks", subtitle = "${searchState.tracks.size} matches")
+                                    DesktopSectionHeader(strings.t("search.tracks"), subtitle = "${searchState.tracks.size}")
                                     Spacer(Modifier.height(6.dp))
                                     DesktopTrackTableHeader(showAlbum = showTrackAlbum, showSource = showTrackSource)
                                     HorizontalDivider(color = palette.separator)
@@ -337,19 +351,19 @@ fun DesktopSearchPage(
                         }
 
                         if ((showAll || activeFilter == DesktopSearchFilter.ARTISTS) && searchState.artists.isNotEmpty()) {
-                            item(key = "sr-artists") { SearchMediaCarousel("Artists", searchState.artists, services, navigator) }
+                            item(key = "sr-artists") { SearchMediaCarousel(strings.t("search.artists"), searchState.artists, services, navigator) }
                         }
                         if ((showAll || activeFilter == DesktopSearchFilter.ALBUMS) && searchState.albums.isNotEmpty()) {
-                            item(key = "sr-albums") { SearchMediaCarousel("Albums", searchState.albums, services, navigator) }
+                            item(key = "sr-albums") { SearchMediaCarousel(strings.t("search.albums"), searchState.albums, services, navigator) }
                         }
                         if ((showAll || activeFilter == DesktopSearchFilter.PLAYLISTS) && searchState.playlists.isNotEmpty()) {
-                            item(key = "sr-playlists") { SearchMediaCarousel("Playlists", searchState.playlists, services, navigator) }
+                            item(key = "sr-playlists") { SearchMediaCarousel(strings.t("search.playlists"), searchState.playlists, services, navigator) }
                         }
                         if ((showAll || activeFilter == DesktopSearchFilter.SHOWS) && searchState.shows.isNotEmpty()) {
-                            item(key = "sr-shows") { SearchMediaCarousel("Podcasts & Shows", searchState.shows, services, navigator) }
+                            item(key = "sr-shows") { SearchMediaCarousel(strings.t("library.tab_podcasts"), searchState.shows, services, navigator) }
                         }
                         if ((showAll || activeFilter == DesktopSearchFilter.EPISODES) && searchState.episodes.isNotEmpty()) {
-                            item(key = "sr-ep-hdr") { DesktopSectionHeader("Episodes", subtitle = "${searchState.episodes.size} matches") }
+                            item(key = "sr-ep-hdr") { DesktopSectionHeader(strings.t("kind.episode"), subtitle = "${searchState.episodes.size}") }
                             itemsIndexed(
                                 items = visibleEpisodes,
                                 key = { idx, ep -> "sr-ep:${ep.uri}:$idx" },
@@ -375,7 +389,7 @@ fun DesktopSearchPage(
                         if ((showAll || activeFilter == DesktopSearchFilter.LOCAL) && localAudioTracks.isNotEmpty()) {
                             item(key = "sr-local-hdr") {
                                 Column {
-                                    DesktopSectionHeader("Local Matches", subtitle = "${localAudioTracks.size} on disk")
+                                    DesktopSectionHeader(strings.t("search.local"), subtitle = "${localAudioTracks.size}")
                                     Spacer(Modifier.height(6.dp))
                                     DesktopTrackTableHeader(showAlbum = showLocalAlbum, showSource = showLocalSource)
                                     HorizontalDivider(color = palette.separator)

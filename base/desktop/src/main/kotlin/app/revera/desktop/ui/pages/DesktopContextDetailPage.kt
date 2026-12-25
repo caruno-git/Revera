@@ -47,6 +47,7 @@ import app.revera.desktop.contracts.DesktopMediaItem
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -58,6 +59,7 @@ fun DesktopContextDetailPage(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val settings by services.settings.settings.collectAsState()
     val authState by services.auth.state.collectAsState()
@@ -88,7 +90,7 @@ fun DesktopContextDetailPage(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            loadError = e.message ?: "Failed to load ${mediaKindLabel(route.kind).lowercase()}."
+            loadError = e.message ?: "Failed to load ${strings.kindLabel(route.kind).lowercase(strings.locale)}."
         } finally {
             loading = false
         }
@@ -141,15 +143,15 @@ fun DesktopContextDetailPage(
     Box(modifier = modifier.fillMaxSize().background(palette.pageFill)) {
         when {
             loading && currentPage == null -> DesktopLoadingState(
-                label = "Loading ${route.titleHint.ifBlank { mediaKindLabel(route.kind) }}…",
-                detail = "Fetching track list and details",
+                label = "${route.titleHint.ifBlank { strings.kindLabel(route.kind) }}…",
             )
 
             loadError != null && (currentPage == null || (currentPage.tracks.isEmpty() && currentPage.relatedItems.isEmpty() && currentPage.releases.isEmpty())) ->
                 DesktopErrorState(
-                    title = "Could not load ${route.titleHint.ifBlank { mediaKindLabel(route.kind) }}",
+                    title = route.titleHint.ifBlank { strings.kindLabel(route.kind) },
                     message = loadError.orEmpty(),
                     onRetry = { refreshNonce += 1 },
+                    retryLabel = strings.t("common.retry"),
                 )
 
             currentPage != null -> {
@@ -251,39 +253,36 @@ fun DesktopContextDetailPage(
                                 }
                             },
                             onRefresh = { refreshNonce += 1 },
+                            onOpenArtist = { uri, name ->
+                                if (!uri.isNullOrBlank()) {
+                                    val kind = if (uri.startsWith("spotify:user:")) MediaKind.USER else MediaKind.ARTIST
+                                    navigator.navigate(DesktopRoute.ContextDetail(uri, kind, name))
+                                } else if (name.isNotBlank()) {
+                                    navigator.navigate(DesktopRoute.Search(initialQuery = name))
+                                }
+                            },
                         )
                     }
 
                     if (rawTracks.isNotEmpty()) {
                         item(key = "ctx-controls") {
-                            val totalLabel = if (rawTracks.size == 1) "1 track" else "${rawTracks.size} tracks"
-                            val trackCountLabel = if (trimmedFilter.isNotBlank()) "${displayedTracks.size} of $totalLabel" else totalLabel
+                            val totalLabel = if (rawTracks.size == 1) strings.t("hero.track_one") else strings.tf("hero.track_many", rawTracks.size)
+                            val trackCountLabel = if (trimmedFilter.isNotBlank()) strings.tf("hero.tracks_filtered", displayedTracks.size, totalLabel) else totalLabel
                             Column(modifier = Modifier.padding(start = 26.dp, end = 32.dp, top = 4.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 if (isArtist) {
-                                    DesktopSectionHeader("Popular")
+                                    DesktopSectionHeader(strings.t("hero.popular"))
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Text(
-                                            text = "Filter",
-                                            color = palette.textSecondary,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                        DesktopSearchInput(
-                                            value = filterQuery,
-                                            onValueChange = { filterQuery = it },
-                                            placeholder = "Find in list…",
-                                            modifier = Modifier.width(260.dp),
-                                        )
-                                    }
+                                    DesktopSearchInput(
+                                        value = filterQuery,
+                                        onValueChange = { filterQuery = it },
+                                        placeholder = strings.t("hero.find_in_list"),
+                                        modifier = Modifier.width(260.dp),
+                                    )
                                     Text(
                                         text = trackCountLabel,
                                         color = palette.textSecondary,
@@ -331,9 +330,9 @@ fun DesktopContextDetailPage(
                         } else if (trimmedFilter.isNotBlank()) {
                             item(key = "ctx-filter-empty") {
                                 DesktopEmptyState(
-                                    title = "No tracks match \"$trimmedFilter\"",
-                                    detail = "Clear the filter to view all ${rawTracks.size} tracks.",
-                                    actionLabel = "Clear Filter",
+                                    title = "\"$trimmedFilter\"",
+                                    detail = if (rawTracks.size == 1) strings.t("hero.track_one") else strings.tf("hero.track_many", rawTracks.size),
+                                    actionLabel = strings.t("common.clear_filter"),
                                     onAction = { filterQuery = "" },
                                 )
                             }
@@ -341,9 +340,9 @@ fun DesktopContextDetailPage(
                     } else if (hasNoContent) {
                         item(key = "ctx-empty") {
                             DesktopEmptyState(
-                                title = "No tracks listed",
-                                detail = "This ${mediaKindLabel(currentPage.kind).lowercase()} currently contains no playable items.",
-                                actionLabel = "Refresh",
+                                title = strings.kindLabel(currentPage.kind),
+                                detail = currentPage.title.ifBlank { strings.t("hero.untitled") },
+                                actionLabel = strings.t("common.refresh"),
                                 onAction = { refreshNonce += 1 },
                             )
                         }
@@ -351,17 +350,17 @@ fun DesktopContextDetailPage(
 
                     if (isArtist && currentPage.releases.isNotEmpty()) {
                         item(key = "ctx-releases") {
-                            ContextCarouselBlock("Discography & Releases", currentPage.releases, services, navigator)
+                            ContextCarouselBlock(strings.t("hero.discography"), currentPage.releases, services, navigator)
                         }
                     }
                     if (isArtist && currentPage.relatedArtists.isNotEmpty()) {
                         item(key = "ctx-fans-like") {
-                            ContextCarouselBlock("Fans Also Like", currentPage.relatedArtists, services, navigator)
+                            ContextCarouselBlock(strings.t("hero.fans_also_like"), currentPage.relatedArtists, services, navigator)
                         }
                     }
                     if (isArtist && currentPage.appearsOn.isNotEmpty()) {
                         item(key = "ctx-appears-on") {
-                            ContextCarouselBlock("Appears On", currentPage.appearsOn, services, navigator)
+                            ContextCarouselBlock(strings.t("hero.appears_on"), currentPage.appearsOn, services, navigator)
                         }
                     }
                     if (isArtist && !currentPage.description.isNullOrBlank()) {
@@ -375,7 +374,7 @@ fun DesktopContextDetailPage(
                     if (showFallbackRelated) {
                         item(key = "ctx-related") {
                             ContextCarouselBlock(
-                                title = if (isArtist) "Discography & Related" else "Related",
+                                title = if (isArtist) strings.t("hero.discography") else strings.t("hero.related"),
                                 items = currentPage.relatedItems,
                                 services = services,
                                 navigator = navigator,
@@ -475,6 +474,7 @@ private fun ContextCarouselBlock(
 @Composable
 private fun ArtistAboutCard(page: DesktopContextPage) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -484,18 +484,26 @@ private fun ArtistAboutCard(page: DesktopContextPage) {
             .padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        DesktopSectionHeader("About")
+        DesktopSectionHeader(strings.t("hero.about"))
         Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             page.monthlyListeners?.takeIf { it > 0L }?.let { ml ->
                 Column {
-                    Text(formatCompactCount(ml), color = palette.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                    Text("Monthly Listeners", color = palette.textSecondary, fontSize = 12.sp)
+                    Text(strings.formatGroupedNumber(ml), color = palette.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = strings.tf("now_playing.monthly_listeners", "").trim().replaceFirstChar { it.titlecase(strings.locale) },
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                    )
                 }
             }
             page.followersCount?.takeIf { it > 0L }?.let { fl ->
                 Column {
-                    Text(formatCompactCount(fl), color = palette.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                    Text("Followers", color = palette.textSecondary, fontSize = 12.sp)
+                    Text(strings.formatGroupedNumber(fl), color = palette.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = strings.tf("now_playing.followers", "").trim().replaceFirstChar { it.titlecase(strings.locale) },
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                    )
                 }
             }
         }

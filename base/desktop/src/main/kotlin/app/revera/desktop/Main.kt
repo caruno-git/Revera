@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -10,11 +11,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.LocalWindowExceptionHandlerFactory
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowExceptionHandler
+import androidx.compose.ui.window.WindowExceptionHandlerFactory
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
@@ -46,14 +51,17 @@ import java.awt.image.BufferedImage
 import javax.swing.SwingUtilities
 import javax.swing.text.JTextComponent
 
-@OptIn(FlowPreview::class)
+@OptIn(FlowPreview::class, ExperimentalComposeUiApi::class)
 fun main() {
     System.setProperty("apple.awt.application.appearance", "NSAppearanceNameDarkAqua")
     val runtime = DesktopAppRuntime.create()
+    val services = runtime.services
+    Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+        services.logger.error("Uncaught", "Unhandled exception on thread ${thread.name}: ${throwable.message}", throwable)
+    }
     Runtime.getRuntime().addShutdownHook(
         Thread({ runCatching { runtime.close() } }, "revera-shutdown-hook"),
     )
-    val services = runtime.services
     val initialSettings = services.settings.current()
     val screen = readPrimaryScreenSize()
     val restoredBounds = sanitizeWindowBounds(
@@ -146,6 +154,17 @@ fun main() {
             "Revera"
         }
 
+        val windowExceptionFactory = remember(services, navigator) {
+            WindowExceptionHandlerFactory { _ ->
+                WindowExceptionHandler { throwable ->
+                    services.logger.error("WindowException", "Recoverable UI error: ${throwable.message}", throwable)
+                    val summary = throwable.message?.takeIf { it.isNotBlank() } ?: throwable.javaClass.simpleName
+                    navigator.showStatus(summary)
+                }
+            }
+        }
+
+        CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides windowExceptionFactory) {
         Window(
             onCloseRequest = {
                 if (settings.closeToTray && services.os.traySupported) {
@@ -214,6 +233,7 @@ fun main() {
                 onOpenWelcome = { showWelcome = true },
             )
         }
+        }
     }
 }
 
@@ -235,7 +255,7 @@ private fun titleBarColorsFor(
     accentArgb: Long,
 ): Pair<Int, Int> {
     return when (themeMode) {
-        DesktopThemeMode.DARK -> 0x000000 to 0x1F1F26
+        DesktopThemeMode.DARK -> 0x0E0E13 to 0x262632
         DesktopThemeMode.AMOLED -> 0x000000 to 0x18181E
         DesktopThemeMode.IMMERSIVE -> {
             val accentR = ((accentArgb ushr 16) and 0xFFL).toInt()

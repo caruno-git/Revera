@@ -16,8 +16,13 @@ import app.revera.desktop.ui.DesktopRightPanel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private const val VOLUME_STEP = 0.05f
+private const val UI_SCALE_STEP = 0.05f
+private const val UI_SCALE_MIN = 0.75f
+private const val UI_SCALE_MAX = 1.50f
+private const val UI_SCALE_DEFAULT = 1.0f
 
 fun handleDesktopKeyEvent(
     event: KeyEvent,
@@ -70,6 +75,25 @@ fun handleDesktopKeyEvent(
                     val current = services.playback.playback.value
                     val nextVolume = (current.volume - VOLUME_STEP).coerceIn(0f, 1f)
                     services.playback.setVolume(nextVolume)
+                }
+                return true
+            }
+
+            Key.Equals, Key.Plus, Key.NumPadAdd -> {
+                adjustUiScale(scope, services, UI_SCALE_STEP)
+                return true
+            }
+
+            Key.Minus, Key.NumPadSubtract -> {
+                adjustUiScale(scope, services, -UI_SCALE_STEP)
+                return true
+            }
+
+            Key.Zero, Key.NumPad0 -> {
+                launchShortcutAction(scope, services, "resetUiScale") {
+                    services.settings.update { current ->
+                        if (current.uiScale == UI_SCALE_DEFAULT) current else current.copy(uiScale = UI_SCALE_DEFAULT)
+                    }
                 }
                 return true
             }
@@ -162,10 +186,29 @@ fun handleDesktopKeyEvent(
                 navigator.toggleRightPanel(DesktopRightPanel.DSP)
                 return true
             }
+
+            Key.N -> {
+                navigator.toggleRightPanel(DesktopRightPanel.NOW_PLAYING)
+                return true
+            }
         }
     }
 
     return false
+}
+
+private fun adjustUiScale(
+    scope: CoroutineScope,
+    services: DesktopAppServices,
+    delta: Float,
+) {
+    launchShortcutAction(scope, services, "uiScale") {
+        services.settings.update { current ->
+            val next = (((current.uiScale + delta) * 20f).roundToInt() / 20f)
+                .coerceIn(UI_SCALE_MIN, UI_SCALE_MAX)
+            if (next == current.uiScale) current else current.copy(uiScale = next)
+        }
+    }
 }
 
 private fun launchShortcutAction(

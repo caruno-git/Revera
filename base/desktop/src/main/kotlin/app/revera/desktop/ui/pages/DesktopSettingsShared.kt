@@ -87,6 +87,7 @@ internal fun SettingsGroup(
     title: String? = null,
     footer: String? = null,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = LocalReveraPalette.current
@@ -101,6 +102,15 @@ internal fun SettingsGroup(
                 color = palette.textMuted,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 6.dp, bottom = if (subtitle.isNullOrBlank()) 7.dp else 2.dp),
+            )
+        }
+        if (!subtitle.isNullOrBlank()) {
+            Text(
+                text = subtitle,
+                color = palette.textSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
                 modifier = Modifier.padding(start = 6.dp, bottom = 7.dp),
             )
         }
@@ -359,7 +369,6 @@ internal fun CompactAccentDot(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val swatchColor = Color(preset.argb.toInt())
@@ -369,7 +378,7 @@ internal fun CompactAccentDot(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(30.dp)
-            .reveraHoverLift(hovered = hovered, hoverScale = 1.12f, liteGpuMode = palette.liteGpuMode)
+            .reveraHoverLift(hovered = hovered, hoverScale = 1.12f)
             .clip(CircleShape)
             .then(
                 if (selected) {
@@ -386,7 +395,7 @@ internal fun CompactAccentDot(
                 this.selected = selected
             }
             .pointerHoverIcon(PointerIcon.Hand)
-            .reveraPressable(pressedScale = 0.90f, liteGpuMode = palette.liteGpuMode, onClick = onClick),
+            .reveraPressable(pressedScale = 0.90f, onClick = onClick),
     ) {
         if (selected) {
             Icon(
@@ -423,7 +432,7 @@ internal fun <T> SettingsSegmentedPills(
                     hovered -> Color.White.copy(alpha = 0.14f)
                     else -> Color.White.copy(alpha = 0.08f)
                 },
-                animationSpec = tween(if (palette.liteGpuMode) 0 else 130),
+                animationSpec = tween(130),
                 label = "segPillBg",
             )
             Box(
@@ -434,7 +443,7 @@ internal fun <T> SettingsSegmentedPills(
                     .hoverable(interaction)
                     .semantics { this.selected = isSelected }
                     .pointerHoverIcon(PointerIcon.Hand)
-                    .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = { onSelect(option) })
+                    .reveraPressable(pressedScale = 0.95f, onClick = { onSelect(option) })
                     .padding(horizontal = 13.dp, vertical = 6.dp),
             ) {
                 Text(
@@ -463,7 +472,7 @@ internal fun CollapsibleAdvancedSection(
     val hovered by interaction.collectIsHoveredAsState()
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(if (palette.liteGpuMode) 0 else 180),
+        animationSpec = tween(180),
         label = "advancedChevron",
     )
 
@@ -477,7 +486,6 @@ internal fun CollapsibleAdvancedSection(
                 .pointerHoverIcon(PointerIcon.Hand)
                 .reveraPressable(
                     pressedScale = 0.99f,
-                    liteGpuMode = palette.liteGpuMode,
                     onClick = { userExpanded = !expanded },
                 )
                 .padding(horizontal = 16.dp, vertical = 13.dp),
@@ -497,21 +505,14 @@ internal fun CollapsibleAdvancedSection(
             )
         }
 
-        if (palette.liteGpuMode) {
-            if (expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(170)) + fadeOut(tween(130)),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 SettingsRowDivider(insetStart = 16.dp)
-                Column(modifier = Modifier.fillMaxWidth(), content = content)
-            }
-        } else {
-            AnimatedVisibility(
-                visible = expanded,
-                enter = expandVertically(tween(200)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(170)) + fadeOut(tween(130)),
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    SettingsRowDivider(insetStart = 16.dp)
-                    content()
-                }
+                content()
             }
         }
     }

@@ -20,6 +20,7 @@ enum class DesktopLibraryTab(val label: String) {
 
 enum class DesktopRightPanel(val label: String) {
     NONE("None"),
+    NOW_PLAYING("Now Playing"),
     QUEUE("Queue"),
     LYRICS("Lyrics"),
     DSP("Audio & DSP"),

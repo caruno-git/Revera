@@ -44,6 +44,7 @@ import app.revera.desktop.contracts.DesktopDownloadState
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -64,6 +65,7 @@ fun DesktopDownloadsPage(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
 
     val items by services.downloads.items.collectAsState()
@@ -108,7 +110,7 @@ fun DesktopDownloadsPage(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Downloads",
+                    text = strings.t("downloads.title"),
                     color = palette.textPrimary,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
@@ -129,7 +131,7 @@ fun DesktopDownloadsPage(
             ) {
                 if (failedItems.isNotEmpty()) {
                     DesktopPrimaryButton(
-                        label = "Retry All Failed (${failedItems.size})",
+                        label = "${strings.t("downloads.retry_all")} (${failedItems.size})",
                         icon = Icons.Rounded.Replay,
                         onClick = {
                             scope.launch {
@@ -161,7 +163,7 @@ fun DesktopDownloadsPage(
                     },
                 )
                 DesktopSecondaryButton(
-                    label = "Open Folder",
+                    label = strings.t("downloads.open_folder"),
                     icon = Icons.Rounded.FolderOpen,
                     onClick = {
                         scope.launch {
@@ -206,7 +208,7 @@ fun DesktopDownloadsPage(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (visibleItems.isEmpty()) {
                 val emptyTitle = if (items.isEmpty()) {
-                    "No downloads yet"
+                    strings.t("downloads.empty")
                 } else {
                     "No ${activeFilter.label.lowercase()} downloads"
                 }
@@ -218,7 +220,7 @@ fun DesktopDownloadsPage(
                 DesktopEmptyState(
                     title = emptyTitle,
                     detail = emptyDetail,
-                    actionLabel = if (items.isEmpty()) "Open Search" else "Show All",
+                    actionLabel = if (items.isEmpty()) strings.t("search.title") else "Show All",
                     onAction = {
                         if (items.isEmpty()) navigator.navigate(DesktopRoute.Search())
                         else activeFilter = DownloadsFilter.ALL

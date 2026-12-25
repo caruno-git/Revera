@@ -15,6 +15,12 @@ fun DesktopRightPanelContent(
     modifier: Modifier = Modifier,
 ) {
     when (panel) {
+        DesktopRightPanel.NOW_PLAYING -> DesktopNowPlayingPanel(
+            services = services,
+            navigator = navigator,
+            modifier = modifier,
+        )
+
         DesktopRightPanel.QUEUE -> DesktopQueuePanel(
             services = services,
             navigator = navigator,

@@ -57,6 +57,7 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopBrowserInfo
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraBrandLogo
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.reveraHoverLift
@@ -80,8 +81,8 @@ fun DesktopWelcomeScreen(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
-    val settings by services.settings.settings.collectAsState()
     val authState by services.auth.state.collectAsState()
     val detectedBrowsers by services.auth.detectedBrowsers.collectAsState()
 
@@ -240,7 +241,7 @@ fun DesktopWelcomeScreen(
             },
     ) {
         DesktopWelcomeCoverWall(
-            liteGpuMode = settings.liteGpuMode,
+            liteGpuMode = false,
             pageColor = palette.page,
             modifier = Modifier
                 .weight(0.46f)
@@ -294,7 +295,7 @@ fun DesktopWelcomeScreen(
                     }
 
                     Text(
-                        text = "Desktop music player for Spotify, YouTube Music, local audio folders, and extensions.",
+                        text = strings.t("welcome.subtitle"),
                         color = palette.textSecondary,
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
@@ -325,7 +326,7 @@ fun DesktopWelcomeScreen(
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         ProviderActionButton(
-                            title = "Sign in with Spotify",
+                            title = strings.t("welcome.spotify_btn"),
                             subtitle = "Opens an isolated Chromium session for your library, playlists, and devices.",
                             icon = Icons.Rounded.MusicNote,
                             emphasized = true,
@@ -334,7 +335,7 @@ fun DesktopWelcomeScreen(
                             onClick = startSpotifySignIn,
                         )
                         ProviderActionButton(
-                            title = "Sign in with YouTube Music",
+                            title = strings.t("welcome.ytm_btn"),
                             subtitle = "Opens an isolated Chromium session for YouTube Music playback and mixes.",
                             icon = DesktopReveraIcons.Play,
                             emphasized = false,
@@ -343,7 +344,7 @@ fun DesktopWelcomeScreen(
                             onClick = startYouTubeSignIn,
                         )
                         ProviderActionButton(
-                            title = "Continue without Account",
+                            title = strings.t("welcome.local_btn"),
                             subtitle = "Play local audio folders and installed extensions with no cloud sign-in.",
                             icon = DesktopReveraIcons.LocalFiles,
                             emphasized = false,
@@ -388,6 +389,7 @@ private fun WelcomeDismissButton(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     var focused by remember { mutableStateOf(false) }
@@ -399,15 +401,15 @@ private fun WelcomeDismissButton(
             .border(if (focused) 1.5.dp else 1.dp, if (focused) palette.accent else palette.border, WelcomeButtonShape)
             .hoverable(interactionSource)
             .onFocusChanged { focused = it.isFocused }
-            .semantics { contentDescription = "Back to app" }
+            .semantics { contentDescription = strings.t("welcome.back_to_app") }
             .pointerHoverIcon(PointerIcon.Hand)
-            .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+            .reveraPressable(pressedScale = 0.95f, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Icon(Icons.Rounded.Close, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
-        Text("Back to App", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Text(strings.t("welcome.back_to_app"), color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }
 

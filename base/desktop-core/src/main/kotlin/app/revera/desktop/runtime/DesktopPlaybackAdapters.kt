@@ -7,10 +7,13 @@ import app.myspoti.api.Uri
 import app.myspoti.api.sync.ListenSyncHost
 import app.myspoti.api.sync.LocalNow
 import app.myspoti.api.sync.SyncTrack
+import app.myspoti.extensions.TrackInfo
 import app.revera.desktop.audio.DesktopAudioEngineImpl
 import app.revera.desktop.contracts.DesktopAudioTrack
+import app.revera.desktop.contracts.DesktopDownloadManager
 import app.revera.desktop.contracts.DesktopDspConfig
 import app.revera.desktop.contracts.DesktopDspSettings
+import app.revera.desktop.contracts.DesktopExtensionHost
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopMediaMetadata
 import app.revera.desktop.contracts.DesktopPlaybackState
@@ -18,6 +21,7 @@ import app.revera.desktop.contracts.DesktopSettingsStore
 import app.revera.desktop.contracts.DesktopTrackSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal object DesktopPlaybackAdapters {
     fun toLocalNow(state: DesktopPlaybackState, speed: Float): LocalNow? {
@@ -138,13 +142,75 @@ internal object DesktopPlaybackAdapters {
                     uri = item.uri,
                     title = item.name,
                     artist = item.artists.joinToString(", ") { it.name },
+                    artists = item.artists.map { it.name },
+                    primaryArtistUri = item.artists.firstOrNull()?.uri?.takeIf { it.isNotBlank() },
                     album = item.album?.name.orEmpty(),
+                    albumUri = item.album?.uri?.takeIf { it.isNotBlank() },
                     durationMs = item.durationMs,
                     coverUrl = item.imageUrl,
                     source = DesktopTrackSource.EXTENSION,
                 )
                 onPlayRemotePick(track, positionMs)
             }
+        }
+    }
+
+    fun enrichTrackWithDownload(
+        track: DesktopAudioTrack,
+        downloads: DesktopDownloadManager,
+    ): DesktopAudioTrack {
+        if (!track.localPath.isNullOrBlank()) return track
+        val offline = downloads.downloadedTrack(track.id) ?: return track
+        val path = offline.outputPath?.takeIf { it.isNotBlank() } ?: return track
+        return track.copy(source = DesktopTrackSource.DOWNLOAD, localPath = path)
+    }
+
+    suspend fun resolveStreamForEngine(
+        track: DesktopAudioTrack,
+        ahead: Boolean,
+        downloads: DesktopDownloadManager,
+        settingsStore: DesktopSettingsStore,
+        extensions: DesktopExtensionHost,
+        routingToExtension: AtomicBoolean,
+    ): DesktopAudioTrack {
+        val downloaded = enrichTrackWithDownload(track, downloads)
+        if (!downloaded.localPath.isNullOrBlank() ||
+            !downloaded.streamUrl.isNullOrBlank() ||
+            !downloaded.dashManifest.isNullOrBlank()
+        ) {
+            return downloaded
+        }
+        val preferredExt = track.sourceExtensionId
+            ?: settingsStore.current().perTrackSourceOverrides[track.id]
+        val trackInfo = TrackInfo(
+            id = track.id,
+            uri = track.uri,
+            title = track.title,
+            artist = track.artist,
+            artists = track.artists,
+            album = track.album,
+            durationMs = track.durationMs,
+            isrc = track.isrc,
+            cover = track.coverUrl,
+        )
+        routingToExtension.set(true)
+        return try {
+            val stream = extensions.resolveAudio(trackInfo, ahead = ahead, preferredExtensionId = preferredExt)
+                ?: return downloaded
+            downloaded.copy(
+                source = DesktopTrackSource.EXTENSION,
+                sourceExtensionId = stream.providerId ?: preferredExt,
+                streamUrl = stream.url.ifBlank { null },
+                streamHeaders = stream.headers,
+                dashManifest = stream.manifest,
+                mimeType = stream.mimeType,
+                codec = stream.codec ?: downloaded.codec,
+                sampleRateHz = stream.sampleRate ?: downloaded.sampleRateHz,
+                bitDepth = stream.bitDepth ?: downloaded.bitDepth,
+                durationMs = stream.durationMs ?: downloaded.durationMs,
+            )
+        } finally {
+            routingToExtension.set(false)
         }
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -58,6 +59,7 @@ import app.revera.desktop.contracts.DesktopTrackSource
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
@@ -72,6 +74,7 @@ fun DesktopFriendsPanel(
     showCloseButton: Boolean = true,
 ) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val friends by services.library.friendActivity.collectAsState()
     val accountMode by services.auth.accountMode.collectAsState()
@@ -111,10 +114,9 @@ fun DesktopFriendsPanel(
             .background(if (palette.isImmersive) Color.Transparent else palette.surface),
     ) {
         DesktopDrawerHeader(
-            title = "Friend Activity",
+            title = s.t("panel.friends_title"),
             subtitle = subtitle,
-            showCloseButton = showCloseButton,
-            onClose = { navigator.closeRightPanel() },
+            showCloseButton = false,
             actions = {
                 if (refreshing) {
                     CircularProgressIndicator(
@@ -127,10 +129,19 @@ fun DesktopFriendsPanel(
                 } else {
                     DesktopIconButton(
                         icon = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh friend activity",
+                        contentDescription = s.t("common.refresh"),
                         onClick = refreshFriends,
                         size = 30.dp,
                         iconSize = 17.dp,
+                    )
+                }
+                if (showCloseButton) {
+                    DesktopIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = s.t("panel.close"),
+                        onClick = { navigator.closeRightPanel() },
+                        size = 30.dp,
+                        iconSize = 18.dp,
                     )
                 }
             },
@@ -374,6 +385,7 @@ private fun FriendsEmptyState(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     Column(
         modifier = modifier.padding(24.dp),
         verticalArrangement = Arrangement.Center,
@@ -427,7 +439,7 @@ private fun FriendsEmptyState(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = if (refreshing) "Refreshing..." else "Refresh",
+                    text = if (refreshing) "Refreshing..." else s.t("common.refresh"),
                     color = palette.accent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,

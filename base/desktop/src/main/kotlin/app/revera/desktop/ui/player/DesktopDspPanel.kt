@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.HorizontalDivider
@@ -56,6 +57,7 @@ import app.revera.desktop.contracts.DesktopDspConfig
 import app.revera.desktop.contracts.DesktopEqPreset
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopThinSlider
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -82,6 +84,7 @@ fun DesktopDspPanel(
     showCloseButton: Boolean = true,
 ) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val dsp by services.playback.dsp.collectAsState()
     val playback by services.playback.playback.collectAsState()
@@ -125,10 +128,9 @@ fun DesktopDspPanel(
             .background(panelBackground),
     ) {
         DesktopDrawerHeader(
-            title = "Audio & DSP",
+            title = s.t("panel.dsp_title"),
             subtitle = if (bypassActive) "Bit-Perfect Bypass" else "DSP Active",
-            showCloseButton = showCloseButton,
-            onClose = { navigator.closeRightPanel() },
+            showCloseButton = false,
             actions = {
                 TextButton(
                     onClick = { updateDsp { DesktopDspConfig() } },
@@ -142,10 +144,19 @@ fun DesktopDspPanel(
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        text = "Reset All",
+                        text = s.t("common.reset"),
                         color = palette.textSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
+                    )
+                }
+                if (showCloseButton) {
+                    DesktopIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = s.t("panel.close"),
+                        onClick = { navigator.closeRightPanel() },
+                        size = 30.dp,
+                        iconSize = 18.dp,
                     )
                 }
             },

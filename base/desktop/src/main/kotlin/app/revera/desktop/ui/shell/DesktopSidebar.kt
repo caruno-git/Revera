@@ -2,7 +2,7 @@
 package app.revera.desktop.ui.shell
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,7 +51,9 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopDownloadState
@@ -59,6 +61,7 @@ import app.revera.desktop.ui.DesktopLibraryTab
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraBrandLogo
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraGlyphSwap
@@ -83,8 +86,10 @@ fun DesktopSidebar(
     navigator: DesktopNavigator,
     onOpenAccountSwitcher: () -> Unit,
     modifier: Modifier = Modifier,
+    expandedWidthDp: Dp = SidebarExpandedWidth,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val settings by services.settings.settings.collectAsState()
     val currentRoute by navigator.currentRoute.collectAsState()
@@ -97,12 +102,13 @@ fun DesktopSidebar(
     val accountMode by services.auth.accountMode.collectAsState()
 
     val collapsed = settings.sidebarCollapsed
-    val targetWidth = if (collapsed) SidebarCollapsedWidth else SidebarExpandedWidth
-    val width by animateDpAsState(
-        targetValue = targetWidth,
+    // Animate only collapse/expand fraction so manual resize drags snap immediately with zero lag.
+    val expandFraction by animateFloatAsState(
+        targetValue = if (collapsed) 0f else 1f,
         animationSpec = tween(durationMillis = if (palette.liteGpuMode) 0 else 190),
-        label = "sidebarWidth",
+        label = "sidebarExpandFraction",
     )
+    val width = lerp(SidebarCollapsedWidth, expandedWidthDp, expandFraction)
 
     val downloadBadge = remember(downloads, palette) {
         val activeCount = downloads.count { item ->
@@ -134,7 +140,7 @@ fun DesktopSidebar(
     val toggleCollapse: () -> Unit = {
         scope.launch {
             try {
-                services.settings.update { it.copy(sidebarCollapsed = !collapsed) }
+                services.settings.update { it.copy(sidebarCollapsed = !it.sidebarCollapsed) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -143,8 +149,24 @@ fun DesktopSidebar(
         }
     }
 
+    val togglePlaylistsCollapsed: () -> Unit = {
+        scope.launch {
+            try {
+                services.settings.update { it.copy(playlistsSectionCollapsed = !it.playlistsSectionCollapsed) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                services.logger.warn("DesktopSidebar", "Failed to save playlists collapse state: ${e.message}", e)
+            }
+        }
+    }
+
     val route = currentRoute
     val isLibrarySelected = route is DesktopRoute.Library && route.tab != DesktopLibraryTab.LIKED
+    val showDiscover = settings.showSidebarWhatsNew ||
+        settings.showSidebarLiveRadio ||
+        settings.showSidebarRecents ||
+        settings.showSidebarRecap
 
     Column(
         modifier = modifier
@@ -165,7 +187,7 @@ fun DesktopSidebar(
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             SidebarNavItem(
-                label = "Home",
+                label = strings.t("nav.home"),
                 icon = DesktopReveraIcons.Home,
                 selected = currentRoute is DesktopRoute.Home,
                 collapsed = collapsed,
@@ -173,7 +195,7 @@ fun DesktopSidebar(
                 onClick = { navigator.navigate(DesktopRoute.Home) },
             )
             SidebarNavItem(
-                label = "Library",
+                label = strings.t("nav.library"),
                 icon = DesktopReveraIcons.Library,
                 selected = isLibrarySelected,
                 collapsed = collapsed,
@@ -182,50 +204,67 @@ fun DesktopSidebar(
             )
         }
 
-        // Compact discovery shortcuts.
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Spacer(Modifier.height(if (collapsed) 4.dp else 8.dp))
-            if (!collapsed) {
-                SidebarSectionLabel("Discover")
+        if (showDiscover) {
+            // Optional discovery shortcuts.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Spacer(Modifier.height(if (collapsed) 4.dp else 8.dp))
+                if (!collapsed) {
+                    SidebarSectionLabel(strings.t("nav.discover"))
+                }
+                if (settings.showSidebarWhatsNew) {
+                    val whatsNewLabel = strings.t("nav.whats_new")
+                    val whatsNewA11y = if (whatsNew.unseenCount > 0) {
+                        strings.tf("topbar.whats_new_unread", whatsNew.unseenCount)
+                    } else {
+                        whatsNewLabel
+                    }
+                    SidebarNavItem(
+                        label = whatsNewLabel,
+                        icon = Icons.Rounded.Notifications,
+                        selected = currentRoute is DesktopRoute.WhatsNew,
+                        collapsed = collapsed,
+                        primary = false,
+                        showUnreadDot = whatsNew.unseenCount > 0,
+                        accessibilityLabel = whatsNewA11y,
+                        onClick = { navigator.navigate(DesktopRoute.WhatsNew) },
+                    )
+                }
+                if (settings.showSidebarLiveRadio) {
+                    SidebarNavItem(
+                        label = strings.t("nav.live_radio"),
+                        icon = DesktopReveraIcons.Radio,
+                        selected = currentRoute is DesktopRoute.LiveRadio,
+                        collapsed = collapsed,
+                        primary = false,
+                        onClick = { navigator.navigate(DesktopRoute.LiveRadio) },
+                    )
+                }
+                if (settings.showSidebarRecents) {
+                    SidebarNavItem(
+                        label = strings.t("nav.recents"),
+                        icon = Icons.Rounded.History,
+                        selected = currentRoute is DesktopRoute.Recents,
+                        collapsed = collapsed,
+                        primary = false,
+                        onClick = { navigator.navigate(DesktopRoute.Recents) },
+                    )
+                }
+                if (settings.showSidebarRecap) {
+                    SidebarNavItem(
+                        label = strings.t("nav.recap"),
+                        icon = Icons.Rounded.Insights,
+                        selected = currentRoute is DesktopRoute.Recap,
+                        collapsed = collapsed,
+                        primary = false,
+                        onClick = { navigator.navigate(DesktopRoute.Recap) },
+                    )
+                }
             }
-            SidebarNavItem(
-                label = "What's New",
-                icon = Icons.Rounded.Notifications,
-                selected = currentRoute is DesktopRoute.WhatsNew,
-                collapsed = collapsed,
-                primary = false,
-                showUnreadDot = whatsNew.unseenCount > 0,
-                onClick = { navigator.navigate(DesktopRoute.WhatsNew) },
-            )
-            SidebarNavItem(
-                label = "Live Radio",
-                icon = DesktopReveraIcons.Radio,
-                selected = currentRoute is DesktopRoute.LiveRadio,
-                collapsed = collapsed,
-                primary = false,
-                onClick = { navigator.navigate(DesktopRoute.LiveRadio) },
-            )
-            SidebarNavItem(
-                label = "Recents",
-                icon = Icons.Rounded.History,
-                selected = currentRoute is DesktopRoute.Recents,
-                collapsed = collapsed,
-                primary = false,
-                onClick = { navigator.navigate(DesktopRoute.Recents) },
-            )
-            SidebarNavItem(
-                label = "Recap",
-                icon = Icons.Rounded.Insights,
-                selected = currentRoute is DesktopRoute.Recap,
-                collapsed = collapsed,
-                primary = false,
-                onClick = { navigator.navigate(DesktopRoute.Recap) },
-            )
         }
 
         Box(
@@ -244,6 +283,8 @@ fun DesktopSidebar(
             downloadsCount = completedDownloadsCount,
             downloadBadge = downloadBadge,
             collapsed = collapsed,
+            playlistsCollapsed = settings.playlistsSectionCollapsed,
+            onTogglePlaylistsCollapsed = togglePlaylistsCollapsed,
             currentRoute = currentRoute,
             services = services,
             navigator = navigator,
@@ -274,6 +315,7 @@ private fun SidebarHeader(
     onBrandClick: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val toggleInteraction = remember { MutableInteractionSource() }
     val toggleHovered by toggleInteraction.collectIsHoveredAsState()
     var toggleFocused by remember { mutableStateOf(false) }
@@ -322,7 +364,7 @@ private fun SidebarHeader(
             }
         }
 
-        val toggleLabel = if (collapsed) "Expand sidebar" else "Collapse sidebar"
+        val toggleLabel = if (collapsed) strings.t("nav.expand_sidebar") else strings.t("nav.collapse_sidebar")
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -383,6 +425,7 @@ private fun SidebarNavItem(
     primary: Boolean,
     onClick: () -> Unit,
     showUnreadDot: Boolean = false,
+    accessibilityLabel: String = label,
 ) {
     val palette = LocalReveraPalette.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -425,7 +468,7 @@ private fun SidebarNavItem(
             .hoverable(interactionSource)
             .onFocusChanged { focused = it.isFocused }
             .semantics {
-                contentDescription = if (showUnreadDot) "$label (unread)" else label
+                contentDescription = accessibilityLabel
                 this.selected = selected
             }
             .pointerHoverIcon(PointerIcon.Hand)

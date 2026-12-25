@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -39,7 +40,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,6 +48,7 @@ import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopDownloadItem
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -237,7 +238,7 @@ fun DesktopTrackTableHeader(
     onSortColumn: ((DesktopTrackSortColumn) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -254,7 +255,7 @@ fun DesktopTrackTableHeader(
         )
         Spacer(Modifier.width(8.dp))
         SortHeaderCell(
-            label = "Title",
+            label = strings.t("table.title"),
             column = DesktopTrackSortColumn.TITLE,
             sortState = sortState,
             onSort = onSortColumn,
@@ -263,7 +264,7 @@ fun DesktopTrackTableHeader(
         if (showAlbum) {
             Spacer(Modifier.width(12.dp))
             SortHeaderCell(
-                label = "Album",
+                label = strings.t("table.album"),
                 column = DesktopTrackSortColumn.ALBUM,
                 sortState = sortState,
                 onSort = onSortColumn,
@@ -273,35 +274,64 @@ fun DesktopTrackTableHeader(
         if (showSource) {
             Spacer(Modifier.width(12.dp))
             SortHeaderCell(
-                label = "Source / Quality",
+                label = strings.t("table.quality"),
                 column = DesktopTrackSortColumn.QUALITY,
                 sortState = sortState,
                 onSort = onSortColumn,
-                modifier = Modifier.width(132.dp),
+                modifier = Modifier.width(142.dp),
             )
-            // Header borrows 10.dp from Source/Quality and 4.dp from the spacer so "Duration" + sort arrow fits while keeping row column edges aligned (132+6+76 == 142+10+62).
-            Spacer(Modifier.width(6.dp))
-        } else {
-            // Reuses 8.dp of the row's 10.dp gap so "Duration" + sort arrow fits without shifting row columns (2+70 == 10+62).
-            Spacer(Modifier.width(2.dp))
         }
-        SortHeaderCell(
-            label = "Duration",
-            column = DesktopTrackSortColumn.DURATION,
+        Spacer(Modifier.width(10.dp))
+        DurationSortHeaderCell(
+            label = strings.t("table.duration"),
             sortState = sortState,
             onSort = onSortColumn,
-            alignEnd = true,
-            modifier = Modifier.width(if (showSource) 76.dp else 70.dp),
+            modifier = Modifier.width(62.dp),
         )
         Spacer(Modifier.width(10.dp))
-        Text(
-            text = "Actions",
-            color = palette.textSecondary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.End,
-            modifier = Modifier.width(128.dp),
-        )
+        Spacer(Modifier.width(128.dp))
+    }
+}
+
+@Composable
+private fun DurationSortHeaderCell(
+    label: String,
+    sortState: DesktopTrackSortState?,
+    onSort: ((DesktopTrackSortColumn) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalReveraPalette.current
+    val active = sortState?.column == DesktopTrackSortColumn.DURATION
+    val clickableModifier = if (onSort != null && sortState != null) {
+        Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .clickable { onSort(DesktopTrackSortColumn.DURATION) }
+            .pointerHoverIcon(PointerIcon.Hand)
+    } else {
+        Modifier
+    }
+    HeroTooltip(text = label) {
+        Row(
+            modifier = modifier.then(clickableModifier),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Schedule,
+                contentDescription = label,
+                tint = if (active) palette.textPrimary else palette.textSecondary,
+                modifier = Modifier.size(15.dp),
+            )
+            if (sortState != null && sortState.column == DesktopTrackSortColumn.DURATION) {
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    imageVector = if (sortState.ascending) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (sortState.ascending) "Sorted ascending" else "Sorted descending",
+                    tint = palette.accent,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
     }
 }
 

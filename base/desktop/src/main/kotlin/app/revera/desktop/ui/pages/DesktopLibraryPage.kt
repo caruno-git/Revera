@@ -30,13 +30,12 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -71,7 +70,10 @@ import app.revera.desktop.ui.DesktopLibraryTab
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.ReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -84,6 +86,7 @@ fun DesktopLibraryPage(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val playlists by services.library.playlists.collectAsState()
     val likedTracks by services.library.likedTracks.collectAsState()
@@ -153,30 +156,36 @@ fun DesktopLibraryPage(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Library", color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                Text(strings.t("library.title"), color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
                 Spacer(Modifier.height(2.dp))
                 Text(accountModeLabel(accountMode), color = palette.textSecondary, fontSize = 13.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                DesktopPrimaryButton(
-                    label = "Create Playlist",
-                    icon = Icons.Rounded.Add,
-                    onClick = { navigator.openCreatePlaylistDialog() },
-                )
+                HeroTooltip(text = strings.t("library.create_playlist")) {
+                    DesktopIconButton(
+                        icon = Icons.Rounded.Add,
+                        contentDescription = strings.t("library.create_playlist"),
+                        onClick = { navigator.openCreatePlaylistDialog() },
+                        size = 38.dp,
+                        iconSize = 20.dp,
+                    )
+                }
                 DesktopSearchInput(
                     value = filterQuery,
                     onValueChange = { filterQuery = it },
-                    placeholder = "Filter ${activeTab.label.lowercase()}…",
+                    placeholder = strings.t("library.filter_placeholder"),
                     modifier = Modifier.width(230.dp),
                 )
-                DesktopIconButton(
-                    icon = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh library",
-                    enabled = !libraryLoading && accountMode != DesktopAccountMode.NONE,
-                    onClick = refreshLibraryAction,
-                    size = 38.dp,
-                    iconSize = 20.dp,
-                )
+                HeroTooltip(text = strings.t("common.refresh")) {
+                    DesktopIconButton(
+                        icon = Icons.Rounded.Refresh,
+                        contentDescription = strings.t("common.refresh"),
+                        enabled = !libraryLoading && accountMode != DesktopAccountMode.NONE,
+                        onClick = refreshLibraryAction,
+                        size = 38.dp,
+                        iconSize = 20.dp,
+                    )
+                }
             }
         }
 
@@ -196,7 +205,7 @@ fun DesktopLibraryPage(
                     DesktopLibraryTab.PODCASTS -> savedPodcasts.size
                 }
                 DesktopFilterPill(
-                    label = tab.label,
+                    label = strings.libraryTabLabel(tab),
                     count = count.takeIf { it > 0 },
                     selected = activeTab == tab,
                     onClick = { navigator.navigate(DesktopRoute.Library(tab)) },
@@ -217,26 +226,27 @@ fun DesktopLibraryPage(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 accountMode == DesktopAccountMode.NONE && rawEmpty -> DesktopEmptyState(
-                    title = "Sign in to sync your cloud library",
-                    detail = "Playlists, liked songs, albums, artists, and podcasts sync with your Spotify or YouTube Music account. Local audio folders are available in Local Files.",
-                    actionLabel = "Connect Account",
+                    title = strings.t("library.signin_title"),
+                    detail = strings.t("library.signin_detail"),
+                    actionLabel = strings.t("library.connect_account"),
                     onAction = onOpenWelcome,
-                    secondaryActionLabel = "Open Local Files",
+                    secondaryActionLabel = strings.t("library.open_local_files"),
                     onSecondaryAction = { navigator.navigate(DesktopRoute.LocalFiles) },
                     icon = Icons.Rounded.LibraryMusic,
                 )
 
                 loadError != null && rawEmpty -> DesktopErrorState(
-                    title = "Could not load ${activeTab.label.lowercase()}",
+                    title = strings.libraryTabLabel(activeTab),
                     message = loadError.orEmpty(),
                     onRetry = refreshLibraryAction,
-                    secondaryLabel = "Account Setup",
+                    retryLabel = strings.t("common.retry"),
+                    secondaryLabel = strings.t("library.connect_account"),
                     onSecondary = onOpenWelcome,
                 )
 
                 libraryLoading && rawEmpty -> DesktopLoadingState(
-                    label = "Loading ${activeTab.label.lowercase()}…",
-                    detail = "Syncing library from ${accountModeLabel(accountMode)}",
+                    label = "${strings.libraryTabLabel(activeTab)}…",
+                    detail = accountModeLabel(accountMode),
                 )
 
                 else -> when (activeTab) {
@@ -248,13 +258,13 @@ fun DesktopLibraryPage(
                         filteredLiked, likedTracks.isEmpty(), trimmedFilter, services, navigator, { filterQuery = "" }, refreshLibraryAction,
                     )
                     DesktopLibraryTab.ALBUMS -> MediaItemsGridView(
-                        "albums", filteredAlbums, savedAlbums.isEmpty(), trimmedFilter, services, navigator, { filterQuery = "" }, refreshLibraryAction,
+                        strings.t("library.tab_albums"), filteredAlbums, savedAlbums.isEmpty(), trimmedFilter, services, navigator, { filterQuery = "" }, refreshLibraryAction,
                     )
                     DesktopLibraryTab.ARTISTS -> MediaItemsGridView(
-                        "artists", filteredArtists, savedArtists.isEmpty(), trimmedFilter, services, navigator, { filterQuery = "" }, refreshLibraryAction,
+                        strings.t("library.tab_artists"), filteredArtists, savedArtists.isEmpty(), trimmedFilter, services, navigator, { filterQuery = "" }, refreshLibraryAction,
                     )
                     DesktopLibraryTab.PODCASTS -> MediaItemsGridView(
-                        "podcasts", filteredPodcasts, savedPodcasts.isEmpty(), trimmedFilter, services, navigator, { filterQuery = "" }, refreshLibraryAction,
+                        strings.t("library.tab_podcasts"), filteredPodcasts, savedPodcasts.isEmpty(), trimmedFilter, services, navigator, { filterQuery = "" }, refreshLibraryAction,
                     )
                 }
             }
@@ -276,12 +286,14 @@ private fun PlaylistsGridView(
     onRefresh: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
-    val showLikedHero = (filterQuery.isBlank() || "liked songs".contains(filterQuery, ignoreCase = true)) &&
+    val likedTitle = strings.t("nav.liked_songs")
+    val showLikedHero = (filterQuery.isBlank() || "liked songs".contains(filterQuery, ignoreCase = true) || likedTitle.contains(filterQuery, ignoreCase = true)) &&
         (likedTracks.isNotEmpty() || accountMode != DesktopAccountMode.NONE)
 
     if (playlists.isEmpty() && !showLikedHero) {
-        LibraryEmptyView("playlists", rawEmpty, filterQuery, onClearFilter, onRefresh)
+        LibraryEmptyView(strings.t("library.tab_playlists"), rawEmpty, filterQuery, onClearFilter, onRefresh)
         return
     }
     val gridState = rememberLazyGridState()
@@ -301,11 +313,7 @@ private fun PlaylistsGridView(
                     LikedSongsHeroCard(
                         likedTracks = likedTracks,
                         onOpen = {
-                            if (accountMode == DesktopAccountMode.SPOTIFY) {
-                                navigator.navigate(DesktopRoute.ContextDetail(LIKED_SONGS_URI, MediaKind.PLAYLIST, "Liked Songs"))
-                            } else {
-                                navigator.navigate(DesktopRoute.Library(DesktopLibraryTab.LIKED))
-                            }
+                            navigator.navigate(DesktopRoute.ContextDetail(LIKED_SONGS_URI, MediaKind.COLLECTION, likedTitle))
                         },
                         onPlay = {
                             scope.launch {
@@ -324,8 +332,10 @@ private fun PlaylistsGridView(
                 val pinned = playlist.pinned || playlist.uri in pinnedSet
                 val subtitle = buildList {
                     playlist.owner?.takeIf { it.isNotBlank() }?.let { add(it) }
-                    if (playlist.trackCount > 0) add("${playlist.trackCount} tracks")
-                }.joinToString(" · ").ifBlank { "Playlist" }
+                    if (playlist.trackCount > 0) {
+                        add(if (playlist.trackCount == 1) strings.t("hero.track_one") else strings.tf("hero.track_many", playlist.trackCount))
+                    }
+                }.joinToString(" · ").ifBlank { strings.t("kind.playlist") }
                 val cardItem = DesktopMediaItem(playlist.uri, MediaKind.PLAYLIST, playlist.name, subtitle, playlist.imageUrl, source = source)
                 DesktopMediaCard(
                     item = cardItem,
@@ -360,6 +370,7 @@ private fun LikedSongsHeroCard(
     onPlay: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val fabProgress by animateFloatAsState(if (hovered) 1f else 0f, tween(170), label = "likedHeroFab")
@@ -386,7 +397,7 @@ private fun LikedSongsHeroCard(
     ) {
         Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
             Text(
-                text = previewLine.ifBlank { "Your saved favorite tracks across Spotify and desktop." },
+                text = previewLine.ifBlank { strings.t("library.signin_detail") },
                 color = Color.White.copy(alpha = 0.86f),
                 fontSize = 13.sp,
                 lineHeight = 20.sp,
@@ -394,32 +405,18 @@ private fun LikedSongsHeroCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(0.88f),
             )
-            Column(
-                modifier = Modifier.padding(end = 56.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+            Column(modifier = Modifier.padding(end = 56.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.Black.copy(alpha = 0.28f)),
+                        modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.28f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = DesktopReveraIcons.FavoriteFilled,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(17.dp),
-                        )
+                        Icon(DesktopReveraIcons.FavoriteFilled, null, tint = palette.accent, modifier = Modifier.size(17.dp))
                     }
-                    Text("Liked Songs", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(strings.t("nav.liked_songs"), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
                 }
                 Text(
-                    text = if (likedTracks.size == 1) "1 liked song" else "${likedTracks.size} liked songs",
+                    text = if (likedTracks.size == 1) strings.t("hero.track_one") else strings.tf("hero.track_many", likedTracks.size),
                     color = Color.White.copy(alpha = 0.85f),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
@@ -429,7 +426,7 @@ private fun LikedSongsHeroCard(
         if (fabProgress > 0.02f) {
             Surface(
                 onClick = onPlay,
-                shape = RoundedCornerShape(12.dp),
+                shape = CircleShape,
                 color = palette.accent,
                 contentColor = palette.onAccent,
                 shadowElevation = 8.dp,
@@ -440,12 +437,7 @@ private fun LikedSongsHeroCard(
                     .pointerHoverIcon(PointerIcon.Hand),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = DesktopReveraIcons.Play,
-                        contentDescription = "Play Liked Songs",
-                        tint = palette.onAccent,
-                        modifier = Modifier.size(24.dp),
-                    )
+                    Icon(DesktopReveraIcons.Play, strings.t("hero.play"), tint = palette.onAccent, modifier = Modifier.size(24.dp))
                 }
             }
         }
@@ -463,9 +455,10 @@ private fun LikedSongsView(
     onRefresh: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     if (tracks.isEmpty()) {
-        LibraryEmptyView("liked songs", rawEmpty, filterQuery, onClearFilter, onRefresh)
+        LibraryEmptyView(strings.t("library.tab_liked"), rawEmpty, filterQuery, onClearFilter, onRefresh)
         return
     }
     Column(modifier = Modifier.fillMaxSize()) {
@@ -474,14 +467,35 @@ private fun LikedSongsView(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("${tracks.size} tracks", color = palette.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                DesktopPrimaryButton("Play All", icon = Icons.Rounded.PlayArrow, onClick = {
-                    scope.launch { services.playback.setShuffle(false); services.playback.play(tracks.first(), tracks) }
-                })
-                DesktopSecondaryButton("Shuffle All", icon = Icons.Rounded.Shuffle, onClick = {
-                    scope.launch { val sh = tracks.shuffled(); services.playback.setShuffle(true); services.playback.play(sh.first(), sh) }
-                })
+            Text(
+                text = if (tracks.size == 1) strings.t("hero.track_one") else strings.tf("hero.track_many", tracks.size),
+                color = palette.textSecondary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                HeroTooltip(text = strings.t("library.play_all")) {
+                    Surface(
+                        shape = CircleShape, color = palette.accent, contentColor = palette.onAccent,
+                        shadowElevation = if (palette.liteGpuMode) 0.dp else 4.dp,
+                        modifier = Modifier.size(42.dp).reveraPressable(pressedScale = 0.93f, liteGpuMode = palette.liteGpuMode) {
+                            scope.launch { services.playback.setShuffle(false); services.playback.play(tracks.first(), tracks) }
+                        }.pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(DesktopReveraIcons.Play, strings.t("library.play_all"), tint = palette.onAccent, modifier = Modifier.size(22.dp))
+                        }
+                    }
+                }
+                HeroTooltip(text = strings.t("library.shuffle_all")) {
+                    DesktopIconButton(
+                        icon = DesktopReveraIcons.Shuffle,
+                        contentDescription = strings.t("library.shuffle_all"),
+                        onClick = { scope.launch { val sh = tracks.shuffled(); services.playback.setShuffle(true); services.playback.play(sh.first(), sh) } },
+                        size = 38.dp, iconSize = 19.dp,
+                        modifier = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.08f)).border(1.dp, palette.border, CircleShape),
+                    )
+                }
             }
         }
         DesktopTrackTable(tracks = tracks, services = services, navigator = navigator, modifier = Modifier.weight(1f))
@@ -508,53 +522,35 @@ private fun MediaItemsGridView(
     val gridState = rememberLazyGridState()
     Box(modifier = Modifier.fillMaxSize()) {
         LazyVerticalGrid(
-            state = gridState,
-            columns = GridCells.Adaptive(180.dp),
+            state = gridState, columns = GridCells.Adaptive(180.dp),
             contentPadding = PaddingValues(end = 14.dp, bottom = 32.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
             items(items = items, key = { "$label:${it.uri}" }) { item ->
-                DesktopMediaCard(
-                    item = item,
-                    services = services,
-                    onClick = { scope.launch { openMediaItem(item, services, navigator) } },
-                    onPlay = { scope.launch { playMediaItem(item, services) } },
-                )
+                DesktopMediaCard(item, services, onClick = { scope.launch { openMediaItem(item, services, navigator) } }, onPlay = { scope.launch { playMediaItem(item, services) } })
             }
         }
-        VerticalScrollbar(
-            adapter = rememberScrollbarAdapter(gridState),
-            style = desktopScrollbarStyle(palette),
-            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
-        )
+        VerticalScrollbar(rememberScrollbarAdapter(gridState), style = desktopScrollbarStyle(palette), modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight())
     }
 }
 
 @Composable
-private fun LibraryEmptyView(
-    categoryLabel: String,
-    rawEmpty: Boolean,
-    filterQuery: String,
-    onClearFilter: () -> Unit,
-    onRefresh: () -> Unit,
-) {
+private fun LibraryEmptyView(categoryLabel: String, rawEmpty: Boolean, filterQuery: String, onClearFilter: () -> Unit, onRefresh: () -> Unit) {
+    val strings = LocalReveraStrings.current
     if (!rawEmpty && filterQuery.isNotBlank()) {
-        DesktopEmptyState(
-            title = "No $categoryLabel match \"$filterQuery\"",
-            detail = "Try a different keyword or clear the filter to view your full collection.",
-            actionLabel = "Clear Filter",
-            onAction = onClearFilter,
-        )
+        DesktopEmptyState("\"$filterQuery\"", categoryLabel, actionLabel = strings.t("common.clear_filter"), onAction = onClearFilter)
     } else {
-        DesktopEmptyState(
-            title = "No saved $categoryLabel yet",
-            detail = "Save $categoryLabel from search or refresh your account library to pull the latest items.",
-            actionLabel = "Refresh Library",
-            onAction = onRefresh,
-        )
+        DesktopEmptyState(categoryLabel, strings.t("library.signin_detail"), actionLabel = strings.t("common.refresh"), onAction = onRefresh)
     }
+}
+
+private fun ReveraStrings.libraryTabLabel(tab: DesktopLibraryTab): String = when (tab) {
+    DesktopLibraryTab.PLAYLISTS -> t("library.tab_playlists")
+    DesktopLibraryTab.LIKED -> t("library.tab_liked")
+    DesktopLibraryTab.ALBUMS -> t("library.tab_albums")
+    DesktopLibraryTab.ARTISTS -> t("library.tab_artists")
+    DesktopLibraryTab.PODCASTS -> t("library.tab_podcasts")
 }
 
 private fun filterMediaItems(items: List<DesktopMediaItem>, query: String): List<DesktopMediaItem> {

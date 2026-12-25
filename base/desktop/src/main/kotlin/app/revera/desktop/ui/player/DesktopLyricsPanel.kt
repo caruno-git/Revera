@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Refresh
@@ -49,6 +50,7 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopLyricsState
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.delay
@@ -62,6 +64,7 @@ fun DesktopLyricsPanel(
     showCloseButton: Boolean = true,
 ) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     val playbackState by services.playback.playback.collectAsState()
     val trackTitle = playbackState.currentTrack?.title
 
@@ -71,10 +74,20 @@ fun DesktopLyricsPanel(
             .background(if (palette.isImmersive) Color.Transparent else palette.surface),
     ) {
         DesktopDrawerHeader(
-            title = "Lyrics",
+            title = s.t("panel.lyrics_title"),
             subtitle = trackTitle,
-            showCloseButton = showCloseButton,
-            onClose = { navigator.closeRightPanel() },
+            showCloseButton = false,
+            actions = {
+                if (showCloseButton) {
+                    DesktopIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = s.t("panel.close"),
+                        onClick = { navigator.closeRightPanel() },
+                        size = 30.dp,
+                        iconSize = 18.dp,
+                    )
+                }
+            },
         )
         DesktopLyricsContent(
             services = services,
@@ -96,6 +109,7 @@ fun DesktopLyricsContent(
     transparentHeader: Boolean = false,
 ) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val lyricsState by services.playback.lyrics.collectAsState()
     val playbackState by services.playback.playback.collectAsState()
@@ -200,8 +214,8 @@ fun DesktopLyricsContent(
         when (val st = lyricsState) {
             DesktopLyricsState.Idle -> {
                 LyricsStatusPlaceholder(
-                    title = "No lyrics loaded",
-                    message = "Start playing a track to resolve synchronized lyrics.",
+                    title = s.t("panel.lyrics_empty"),
+                    message = s.t("player.choose_track"),
                     loading = false,
                     onRetry = null,
                     modifier = Modifier
@@ -212,7 +226,7 @@ fun DesktopLyricsContent(
 
             is DesktopLyricsState.Loading -> {
                 LyricsStatusPlaceholder(
-                    title = "Loading lyrics",
+                    title = s.t("panel.lyrics_title"),
                     message = "Checking configured lyric providers...",
                     loading = true,
                     onRetry = null,
@@ -224,8 +238,8 @@ fun DesktopLyricsContent(
 
             is DesktopLyricsState.Unavailable -> {
                 LyricsStatusPlaceholder(
-                    title = "Lyrics unavailable",
-                    message = st.reason.ifBlank { "No matching lyrics found for this track." },
+                    title = s.t("panel.lyrics_empty"),
+                    message = st.reason.ifBlank { s.t("panel.lyrics_empty") },
                     loading = false,
                     onRetry = if (playbackState.currentTrack != null) {
                         {
@@ -278,6 +292,7 @@ private fun LyricsControlHeader(
     onRefresh: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     var menuExpanded by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -408,7 +423,7 @@ private fun LyricsControlHeader(
                 )
                 DesktopIconButton(
                     icon = Icons.Rounded.Refresh,
-                    contentDescription = "Reload lyrics",
+                    contentDescription = s.t("panel.lyrics_refresh"),
                     onClick = onRefresh,
                     enabled = canRefresh,
                     size = 28.dp,
@@ -432,6 +447,7 @@ private fun LyricsStatusPlaceholder(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     Column(
         modifier = modifier.padding(24.dp),
         verticalArrangement = Arrangement.Center,
@@ -486,7 +502,7 @@ private fun LyricsStatusPlaceholder(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "Retry",
+                    text = s.t("common.retry"),
                     color = palette.accent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,

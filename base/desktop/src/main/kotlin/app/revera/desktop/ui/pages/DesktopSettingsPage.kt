@@ -2,14 +2,10 @@
 package app.revera.desktop.ui.pages
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,14 +33,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Podcasts
-import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -52,7 +44,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,7 +61,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -81,35 +71,30 @@ import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopFontChoice
 import app.revera.desktop.contracts.DesktopSettings
+import app.revera.desktop.contracts.DesktopThemeMode
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.ReveraStrings
 import app.revera.desktop.ui.look.DesktopGlassTabRow
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.LocalDesktopOverlayInsets
 import app.revera.desktop.ui.look.reveraPressable
-import app.revera.desktop.ui.rememberDesktopFileImage
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
-import kotlin.math.roundToInt
 
-private enum class SettingsTab(val label: String) {
-    APPEARANCE("Appearance"),
-    ACCOUNT("Account"),
-    AUDIO_LYRICS("Audio & Lyrics"),
-    LIBRARY_STORAGE("Library & Storage"),
-    EXTENSIONS("Extensions"),
-    APP("App"),
+private enum class SettingsTab(val labelKey: String) {
+    APPEARANCE("settings.tab_appearance"),
+    ACCOUNT("settings.tab_account"),
+    AUDIO_LYRICS("settings.tab_audio_lyrics"),
+    LIBRARY_STORAGE("settings.tab_library_storage"),
+    EXTENSIONS("settings.tab_extensions"),
+    APP("settings.tab_app"),
 }
-
-private const val MIN_WALLPAPER_DIM = 20
-private const val MAX_WALLPAPER_DIM = 92
-private const val MAX_WALLPAPER_BLUR_DP = 24
 
 private data class SettingsSearchMatches(
     val look: Boolean,
     val style: Boolean,
+    val controls: Boolean,
     val feed: Boolean,
     val account: Boolean,
     val accountAdvanced: Boolean,
@@ -123,7 +108,7 @@ private data class SettingsSearchMatches(
     val diagnostics: Boolean,
 ) {
     val anyMatch: Boolean
-        get() = look || style || feed || account || accountAdvanced || audio || lyrics ||
+        get() = look || style || controls || feed || account || accountAdvanced || audio || lyrics ||
             audioAdvanced || downloads || localFolders || extensions || integration || diagnostics
 }
 
@@ -131,8 +116,9 @@ private fun matchSettingsQuery(rawQuery: String): SettingsSearchMatches {
     val q = rawQuery.trim().lowercase()
     fun has(vararg terms: String): Boolean = terms.any { it.contains(q) || q.contains(it) }
     return SettingsSearchMatches(
-        look = has("theme", "look", "classic", "immersive", "glass", "liquid", "mesh", "amoled", "black", "dark"),
-        style = has("accent", "color", "font", "manrope", "inter", "typography", "wallpaper", "background", "dim", "blur", "gpu", "lite"),
+        look = has("theme", "look", "classic", "immersive", "glass", "liquid", "mesh", "amoled", "oled", "black", "dark"),
+        style = has("language", "russian", "english", "scale", "zoom", "accent", "color", "font", "manrope", "inter", "typography", "wallpaper", "background", "dim", "blur"),
+        controls = has("controls", "buttons", "topbar", "sidebar", "player", "friends", "updates", "equalizer", "dsp", "now playing", "lyrics", "queue", "devices", "radio", "recents", "recap"),
         feed = has("feed", "home", "podcast", "audiobook", "dj", "hide", "discovery"),
         account = has("account", "sign", "login", "spotify", "youtube", "ytm", "qr", "phone", "reconnect", "sync", "logout"),
         accountAdvanced = has("browser", "chromium", "chrome", "edge", "cdp", "executable", "host"),
@@ -155,6 +141,7 @@ fun DesktopSettingsPage(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val settings by services.settings.settings.collectAsState()
     var activeTab by remember { mutableStateOf(SettingsTab.APPEARANCE) }
     var searchQuery by remember { mutableStateOf("") }
@@ -183,9 +170,15 @@ fun DesktopSettingsPage(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                        Text("Settings", color = palette.textPrimary, fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
                         Text(
-                            text = "Personalize look, audio, library, extensions, and desktop behavior.",
+                            text = strings.t("settings.title"),
+                            color = palette.textPrimary,
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.5).sp,
+                        )
+                        Text(
+                            text = strings.t("settings.subtitle"),
                             color = palette.textSecondary,
                             fontSize = 13.sp,
                             maxLines = 1,
@@ -204,9 +197,8 @@ fun DesktopSettingsPage(
                     DesktopGlassTabRow(
                         items = SettingsTab.entries,
                         selected = activeTab,
-                        labelOf = { it.label },
+                        labelOf = { strings.t(it.labelKey) },
                         onSelect = { activeTab = it },
-                        liteGpuMode = palette.liteGpuMode,
                     )
                 }
             }
@@ -244,10 +236,7 @@ fun DesktopSettingsPage(
                             if (trimmedQuery.isEmpty()) {
                                 AnimatedContent(
                                     targetState = activeTab,
-                                    transitionSpec = {
-                                        val dur = if (palette.liteGpuMode) 0 else 160
-                                        fadeIn(tween(dur)) togetherWith fadeOut(tween(dur))
-                                    },
+                                    transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(160)) },
                                     label = "settingsTab",
                                 ) { tab ->
                                     when (tab) {
@@ -299,6 +288,7 @@ private fun SettingsSearchResults(
     onClear: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val matches = remember(query) { matchSettingsQuery(query) }
     if (!matches.anyMatch) {
         SettingsGroup {
@@ -307,17 +297,25 @@ private fun SettingsSearchResults(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("No settings match \"$query\"", color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text("Try searching for theme, glass, wallpaper, crossfade, lyrics, extensions, tray, or downloads.", color = palette.textSecondary, fontSize = 12.sp)
-                DesktopSecondaryButton(label = "Clear Search", onClick = onClear)
+                Text(strings.tf("settings.no_matches", query), color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(strings.t("settings.subtitle"), color = palette.textSecondary, fontSize = 12.sp)
+                DesktopSecondaryButton(label = strings.t("settings.clear_search"), onClick = onClear)
             }
         }
         return
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        if (matches.look || matches.style || matches.feed) {
-            AppearanceSettingsSection(settings, services, navigator, matches.look, matches.style, matches.feed)
+        if (matches.look || matches.style || matches.controls || matches.feed) {
+            AppearanceSettingsSection(
+                settings = settings,
+                services = services,
+                navigator = navigator,
+                showLook = matches.look,
+                showStyle = matches.style,
+                showControls = matches.controls,
+                showFeed = matches.feed,
+            )
         }
         if (matches.account || matches.accountAdvanced) {
             AccountSettingsSection(settings, services, navigator, onOpenWelcome, forceExpandAdvanced = matches.accountAdvanced)
@@ -349,6 +347,7 @@ private fun ExtensionsSettingsSummarySection(
     onOpenExtensions: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val extensions by services.extensions.extensions.collectAsState()
     val ready by services.extensions.ready.collectAsState()
     val enabledCount = remember(extensions) { extensions.count { it.enabled } }
@@ -357,14 +356,14 @@ private fun ExtensionsSettingsSummarySection(
         extensions.isEmpty() -> "No extensions installed. Install .zip packages and manage source priority."
         else -> "$enabledCount of ${extensions.size} enabled. Manage .zip packages, source order, and logs."
     }
-    SettingsGroup(title = "Extensions & Providers") {
+    SettingsGroup(title = strings.t("settings.tab_extensions")) {
         SettingsActionRow(
-            title = "Extensions",
+            title = strings.t("settings.tab_extensions"),
             description = description,
             icon = Icons.Rounded.Extension,
             iconTint = palette.accent,
         ) {
-            DesktopSecondaryButton(label = "Open Extensions", icon = Icons.Rounded.Extension, onClick = onOpenExtensions)
+            DesktopSecondaryButton(label = strings.t("settings.tab_extensions"), icon = Icons.Rounded.Extension, onClick = onOpenExtensions)
         }
     }
 }
@@ -377,6 +376,7 @@ private fun SettingsSearchPill(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     var focused by remember { mutableStateOf(false) }
     val searchShape = RoundedCornerShape(10.dp)
     val surfaceModifier = Modifier
@@ -398,7 +398,7 @@ private fun SettingsSearchPill(
     ) {
         Icon(DesktopReveraIcons.Search, null, tint = if (focused || query.isNotEmpty()) palette.textPrimary else palette.textSecondary, modifier = Modifier.size(16.dp))
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (query.isEmpty()) Text("Search settings…", color = palette.textMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (query.isEmpty()) Text(strings.t("settings.search_placeholder"), color = palette.textMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicTextField(
                 value = query,
                 onValueChange = onQueryChange,
@@ -407,7 +407,7 @@ private fun SettingsSearchPill(
                 cursorBrush = SolidColor(palette.accent),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .semantics { contentDescription = "Search settings" }
+                    .semantics { contentDescription = strings.t("settings.search_placeholder") }
                     .onFocusChanged { focused = it.isFocused }
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown && event.key == Key.Escape && query.isNotEmpty()) {
@@ -429,9 +429,9 @@ private fun SettingsSearchPill(
                     .clip(CircleShape)
                     .background(if (clearHovered) Color.White.copy(alpha = 0.14f) else Color.Transparent)
                     .hoverable(clearInteraction)
-                    .semantics { contentDescription = "Clear settings search" }
+                    .semantics { contentDescription = strings.t("settings.clear_search") }
                     .pointerHoverIcon(PointerIcon.Hand)
-                    .reveraPressable(pressedScale = 0.90f, liteGpuMode = palette.liteGpuMode, onClick = onClear),
+                    .reveraPressable(pressedScale = 0.90f, onClick = onClear),
             ) {
                 Icon(Icons.Rounded.Close, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
             }
@@ -446,38 +446,51 @@ private fun AppearanceSettingsSection(
     navigator: DesktopNavigator,
     showLook: Boolean = true,
     showStyle: Boolean = true,
+    showControls: Boolean = true,
     showFeed: Boolean = true,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
-    val wallpaperBitmap = rememberDesktopFileImage(settings.wallpaperPath)
-    val hasWallpaper = !settings.wallpaperPath.isNullOrBlank()
-
-    var dimFraction by remember(settings.wallpaperDimPercent) {
-        mutableFloatStateOf(((settings.wallpaperDimPercent - MIN_WALLPAPER_DIM).toFloat() / (MAX_WALLPAPER_DIM - MIN_WALLPAPER_DIM)).coerceIn(0f, 1f))
-    }
-    var blurFraction by remember(settings.wallpaperBlurDp) {
-        mutableFloatStateOf((settings.wallpaperBlurDp.toFloat() / MAX_WALLPAPER_BLUR_DP).coerceIn(0f, 1f))
-    }
-    val dimPercentPreview = (MIN_WALLPAPER_DIM + dimFraction * (MAX_WALLPAPER_DIM - MIN_WALLPAPER_DIM)).roundToInt()
-    val blurDpPreview = (blurFraction * MAX_WALLPAPER_BLUR_DP).roundToInt()
 
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         if (showLook) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Theme and look", color = palette.textMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = strings.t("settings.theme_heading"),
+                    color = palette.textMuted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
                 DesktopLookPreviewCards(
                     selectedMode = settings.themeMode,
                     accentColor = palette.accent,
-                    liteGpuMode = palette.liteGpuMode,
                     onSelect = { mode -> scope.launch { services.settings.update { it.copy(themeMode = mode) } } },
                 )
+                val isImmersive = settings.themeMode == DesktopThemeMode.IMMERSIVE
+                SettingsGroup {
+                    SettingsToggleRow(
+                        title = strings.t("settings.amoled_title"),
+                        description = if (isImmersive) strings.t("settings.amoled_immersive_note") else strings.t("settings.amoled_desc"),
+                        checked = settings.themeMode == DesktopThemeMode.AMOLED,
+                        enabled = !isImmersive,
+                        icon = Icons.Rounded.Bedtime,
+                        iconTint = palette.accent,
+                        onCheckedChange = { enabled ->
+                            val target = if (enabled) DesktopThemeMode.AMOLED else DesktopThemeMode.DARK
+                            scope.launch { services.settings.update { it.copy(themeMode = target) } }
+                        },
+                    )
+                }
             }
         }
 
         if (showStyle) {
-            SettingsGroup(title = "Style & Display") {
-                SettingsActionRow("Accent Color", "Applied to buttons, tabs, and active highlights.", Icons.Rounded.Palette, palette.accent) {
+            SettingsGroup(title = strings.t("settings.style_group")) {
+                AppearanceLanguageAndScaleRows(settings = settings, services = services)
+                SettingsRowDivider()
+                SettingsActionRow(strings.t("settings.accent_title"), strings.t("settings.accent_desc"), Icons.Rounded.Palette, palette.accent) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         DESKTOP_ACCENT_PRESETS.forEach { preset ->
                             CompactAccentDot(preset, settings.accentArgb == preset.argb) {
@@ -487,104 +500,33 @@ private fun AppearanceSettingsSection(
                     }
                 }
                 SettingsRowDivider()
-                SettingsActionRow("Font", "Typeface used across navigation and lists.", Icons.Rounded.TextFields, Color(0xFF3B82F6)) {
+                SettingsActionRow(strings.t("settings.font_title"), strings.t("settings.font_desc"), Icons.Rounded.TextFields, Color(0xFF3B82F6)) {
                     SettingsSegmentedPills(
                         options = DesktopFontChoice.entries,
                         selected = settings.fontChoice,
-                        labelOf = ::fontChoiceShortLabel,
+                        labelOf = { choice -> fontChoiceShortLabel(choice, strings) },
                         onSelect = { choice ->
                             scope.launch { services.settings.update { it.copy(fontChoice = choice) } }
                         },
                     )
                 }
                 SettingsRowDivider()
-                SettingsActionRow(
-                    title = "Custom Wallpaper",
-                    description = settings.wallpaperPath?.takeIf { it.isNotBlank() }?.let { File(it).name } ?: "None selected",
-                    icon = Icons.Rounded.Image,
-                    iconTint = Color(0xFFEC4899),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (wallpaperBitmap != null) {
-                            Image(wallpaperBitmap, "Wallpaper preview", contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp, 30.dp).clip(RoundedCornerShape(6.dp)))
-                        }
-                        DesktopSecondaryButton(if (hasWallpaper) "Change" else "Pick Image", icon = Icons.Rounded.Image, onClick = {
-                            scope.launch {
-                                val chosen = withContext(Dispatchers.IO) { services.os.pickFile("Choose Wallpaper", listOf("png", "jpg", "jpeg", "webp")) }
-                                if (chosen != null) {
-                                    services.settings.update { it.copy(wallpaperPath = chosen.absolutePath) }
-                                    navigator.showStatus("Wallpaper set to ${chosen.name}")
-                                }
-                            }
-                        })
-                        if (hasWallpaper) {
-                            DesktopSecondaryButton("Clear", icon = Icons.Rounded.Close, onClick = {
-                                scope.launch {
-                                    services.settings.update { it.copy(wallpaperPath = null) }
-                                    navigator.showStatus("Custom wallpaper cleared")
-                                }
-                            })
-                        }
-                    }
-                }
-
-                AnimatedVisibility(
-                    visible = hasWallpaper,
-                    enter = if (palette.liteGpuMode) fadeIn(tween(0)) else expandVertically(tween(180)) + fadeIn(tween(160)),
-                    exit = if (palette.liteGpuMode) fadeOut(tween(0)) else shrinkVertically(tween(150)) + fadeOut(tween(120)),
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        SettingsRowDivider()
-                        SettingsSliderRow("Wallpaper Dim", "$dimPercentPreview%", dimFraction, onValueChange = { dimFraction = it }, onValueChangeFinished = {
-                            val target = (MIN_WALLPAPER_DIM + dimFraction * (MAX_WALLPAPER_DIM - MIN_WALLPAPER_DIM)).roundToInt()
-                            scope.launch { services.settings.update { it.copy(wallpaperDimPercent = target) } }
-                        })
-                        SettingsSliderRow(
-                            title = "Wallpaper Blur",
-                            valueLabel = if (blurDpPreview == 0) "Off" else "$blurDpPreview dp",
-                            value = blurFraction,
-                            enabled = !settings.liteGpuMode,
-                            onValueChange = { blurFraction = it },
-                            onValueChangeFinished = {
-                                val target = (blurFraction * MAX_WALLPAPER_BLUR_DP).roundToInt()
-                                scope.launch { services.settings.update { it.copy(wallpaperBlurDp = target) } }
-                            },
-                        )
-                    }
-                }
-
-                SettingsRowDivider()
-                SettingsToggleRow(
-                    title = "Lite GPU Mode",
-                    description = "Disable heavy blurs and continuous mesh motion on low-power GPUs.",
-                    icon = Icons.Rounded.Memory,
-                    iconTint = palette.warning,
-                    checked = settings.liteGpuMode,
-                    onCheckedChange = { enabled -> scope.launch { services.settings.update { it.copy(liteGpuMode = enabled) } } },
-                )
+                AppearanceWallpaperRows(settings = settings, services = services, navigator = navigator)
             }
         }
 
+        if (showControls) {
+            AppearanceInterfaceControlsSection(settings = settings, services = services)
+        }
+
         if (showFeed) {
-            SettingsGroup(title = "Home Feed") {
-                SettingsToggleRow("Hide Podcasts", "Remove podcast shows and episodes from Home.", settings.hidePodcasts, { enabled ->
-                    scope.launch { services.settings.update { it.copy(hidePodcasts = enabled) } }
-                }, Icons.Rounded.Podcasts, Color(0xFF14B8A6))
-                SettingsRowDivider()
-                SettingsToggleRow("Hide Audiobooks", "Remove audiobook shelves and chips from Home.", settings.hideAudiobooks, { enabled ->
-                    scope.launch { services.settings.update { it.copy(hideAudiobooks = enabled) } }
-                }, Icons.Rounded.AutoStories, Color(0xFF8B5CF6))
-                SettingsRowDivider()
-                SettingsToggleRow("Hide Spotify AI DJ", "Hide the AI DJ card from Home shortcuts.", settings.hideDj, { enabled ->
-                    scope.launch { services.settings.update { it.copy(hideDj = enabled) } }
-                }, Icons.Rounded.SmartToy, Color(0xFFF59E0B))
-            }
+            AppearanceHomeFeedSection(settings = settings, services = services)
         }
     }
 }
 
-private fun fontChoiceShortLabel(choice: DesktopFontChoice): String = when (choice) {
+private fun fontChoiceShortLabel(choice: DesktopFontChoice, strings: ReveraStrings): String = when (choice) {
     DesktopFontChoice.MANROPE -> "Manrope"
     DesktopFontChoice.INTER -> "Inter"
-    DesktopFontChoice.SYSTEM -> "System"
+    DesktopFontChoice.SYSTEM -> strings.t("lang.system")
 }

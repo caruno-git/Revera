@@ -132,6 +132,22 @@ data class DesktopSettings(
     val hideDj: Boolean = false,
     val sleepTimerFadeSeconds: Int = 8,
     val hiddenTrackUris: Set<String> = emptySet(),
+    val language: String = "system",
+    val uiScale: Float = 1.0f,
+    val sidebarWidthDp: Int = 248,
+    val rightPanelWidthDp: Int = 356,
+    val playlistsSectionCollapsed: Boolean = false,
+    val showTopBarUpdates: Boolean = false,
+    val showTopBarFriends: Boolean = false,
+    val showPlayerNowPlayingButton: Boolean = true,
+    val showPlayerLyricsButton: Boolean = true,
+    val showPlayerQueueButton: Boolean = true,
+    val showPlayerDspButton: Boolean = false,
+    val showPlayerDevicesButton: Boolean = true,
+    val showSidebarWhatsNew: Boolean = false,
+    val showSidebarLiveRadio: Boolean = false,
+    val showSidebarRecents: Boolean = true,
+    val showSidebarRecap: Boolean = false,
 )
 
 interface DesktopSettingsStore {

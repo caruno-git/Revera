@@ -228,6 +228,69 @@ class DesktopUiAndScreenshotTest {
                 onOpenWelcome = {},
             )
         }
+
+        val albumWithNowPlayingServices = classicServices.copy(
+            library = object : DesktopLibraryStore by classicServices.library {
+                override suspend fun loadContext(uri: Uri): DesktopContextPage =
+                    when (uri) {
+                        "spotify:album:al1" -> DesktopContextPage(
+                            uri = uri,
+                            kind = MediaKind.ALBUM,
+                            title = "Northern Lights",
+                            subtitle = "Kino Synth",
+                            description = "2026-12-05T00:00:00Z · Revera Records",
+                            imageUrl = DesktopUiTestArtwork.COVER_NORTHERN,
+                            primaryArtistUri = "spotify:artist:1",
+                            primaryArtistName = "Kino Synth",
+                            primaryArtistAvatarUrl = DesktopUiTestArtwork.COVER_HUSKY,
+                            releaseDate = "2026-12-05T00:00:00Z",
+                            label = "Revera Records",
+                            tracks = classicServices.library.likedTracks.value.map {
+                                it.copy(primaryArtistUri = "spotify:artist:1", albumUri = "spotify:album:al1")
+                            },
+                        )
+                        "spotify:artist:1" -> DesktopContextPage(
+                            uri = uri,
+                            kind = MediaKind.ARTIST,
+                            title = "Kino Synth",
+                            subtitle = "225.5K monthly listeners",
+                            description = "Synthwave and ambient studio recordings crafted for late-night coding.",
+                            imageUrl = DesktopUiTestArtwork.COVER_HUSKY,
+                            headerImageUrl = DesktopUiTestArtwork.COVER_NORTHERN,
+                            monthlyListeners = 225_551L,
+                            followersCount = 48_200L,
+                            tracks = classicServices.library.likedTracks.value,
+                        )
+                        else -> classicServices.library.loadContext(uri)
+                    }
+            },
+        )
+        renderScreenPng(File(outDir, "09_album_detail_now_playing.png")) {
+            val nav = DesktopNavigator(DesktopRoute.ContextDetail("spotify:album:al1", MediaKind.ALBUM, "Northern Lights"))
+            nav.openRightPanel(DesktopRightPanel.NOW_PLAYING)
+            ReveraDesktopRoot(
+                services = albumWithNowPlayingServices,
+                navigator = nav,
+                showWelcome = false,
+                onDismissWelcome = {},
+                onOpenWelcome = {},
+            )
+        }
+
+        val ruSettingsServices = createFakeDesktopServices(File(outDir, "sandbox-ru"), DesktopThemeMode.DARK)
+        kotlinx.coroutines.runBlocking {
+            ruSettingsServices.settings.update { it.copy(language = "ru") }
+        }
+        renderScreenPng(File(outDir, "10_settings_appearance_ru.png")) {
+            val nav = DesktopNavigator(DesktopRoute.Settings)
+            ReveraDesktopRoot(
+                services = ruSettingsServices,
+                navigator = nav,
+                showWelcome = false,
+                onDismissWelcome = {},
+                onOpenWelcome = {},
+            )
+        }
     }
 
     private fun renderScreenPng(target: File, content: @androidx.compose.runtime.Composable () -> Unit) {

@@ -32,16 +32,17 @@ import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private enum class LocalFilesView(val label: String) {
-    TRACKS("Tracks"),
-    ALBUMS("Albums"),
-    ARTISTS("Artists"),
+private enum class LocalFilesView(val labelKey: String) {
+    TRACKS("search.tracks"),
+    ALBUMS("search.albums"),
+    ARTISTS("search.artists"),
 }
 
 @Composable
@@ -51,6 +52,7 @@ fun DesktopLocalFilesPage(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
 
     val localLibrary by services.library.localLibrary.collectAsState()
@@ -144,7 +146,7 @@ fun DesktopLocalFilesPage(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Local Files",
+                    text = strings.t("local.title"),
                     color = palette.textPrimary,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
@@ -163,16 +165,16 @@ fun DesktopLocalFilesPage(
                 DesktopSearchInput(
                     value = filterQuery,
                     onValueChange = { filterQuery = it },
-                    placeholder = "Filter local library...",
+                    placeholder = strings.t("library.filter_placeholder"),
                     modifier = Modifier.width(240.dp),
                 )
                 DesktopPrimaryButton(
-                    label = "Add Folder",
+                    label = strings.t("local.add_folder"),
                     icon = Icons.Rounded.CreateNewFolder,
                     onClick = addFolderAction,
                 )
                 DesktopSecondaryButton(
-                    label = if (localLibrary.scanning) "Scanning..." else "Rescan",
+                    label = if (localLibrary.scanning) "${strings.t("local.rescan")}\u2026" else strings.t("local.rescan"),
                     icon = Icons.Rounded.Refresh,
                     enabled = !localLibrary.scanning && settings.localMusicDirectories.isNotEmpty(),
                     onClick = rescanAction,
@@ -235,7 +237,7 @@ fun DesktopLocalFilesPage(
                     LocalFilesView.ARTISTS -> filteredArtists.size
                 }
                 DesktopFilterChip(
-                    label = view.label,
+                    label = strings.t(view.labelKey),
                     count = count.takeIf { it > 0 },
                     selected = activeView == view,
                     onClick = {
@@ -252,9 +254,9 @@ fun DesktopLocalFilesPage(
             when {
                 settings.localMusicDirectories.isEmpty() -> {
                     DesktopEmptyState(
-                        title = "No local music folders added",
+                        title = strings.t("local.empty"),
                         detail = "Choose a folder on disk containing FLAC, MP3, OGG, Opus, WAV, M4A, or AAC audio files. Revera scans tags and embedded artwork locally.",
-                        actionLabel = "Add Music Folder",
+                        actionLabel = strings.t("local.add_folder"),
                         onAction = addFolderAction,
                         icon = Icons.Rounded.CreateNewFolder,
                     )
@@ -271,9 +273,9 @@ fun DesktopLocalFilesPage(
                     DesktopEmptyState(
                         title = "No supported audio files found",
                         detail = "No FLAC, MP3, OGG, Opus, WAV, M4A, or AAC files were found in your active folders. Check excluded subfolders or add another directory.",
-                        actionLabel = "Rescan Folders",
+                        actionLabel = strings.t("local.rescan"),
                         onAction = rescanAction,
-                        secondaryActionLabel = "Add Folder",
+                        secondaryActionLabel = strings.t("local.add_folder"),
                         onSecondaryAction = addFolderAction,
                         icon = Icons.Rounded.AudioFile,
                     )
@@ -286,7 +288,7 @@ fun DesktopLocalFilesPage(
                                 DesktopEmptyState(
                                     title = "No local tracks match \"$trimmedFilter\"",
                                     detail = "Clear the search filter to show all ${allAudioTracks.size} local tracks.",
-                                    actionLabel = "Clear Filter",
+                                    actionLabel = strings.t("common.clear_filter"),
                                     onAction = { filterQuery = "" },
                                 )
                             } else {
@@ -328,7 +330,7 @@ fun DesktopLocalFilesPage(
                                 DesktopEmptyState(
                                     title = "No local albums match \"$trimmedFilter\"",
                                     detail = "Clear the filter to view all ${localLibrary.albums.size} albums.",
-                                    actionLabel = "Clear Filter",
+                                    actionLabel = strings.t("common.clear_filter"),
                                     onAction = { filterQuery = "" },
                                 )
                             } else {
@@ -351,7 +353,7 @@ fun DesktopLocalFilesPage(
                                 DesktopEmptyState(
                                     title = "No local artists match \"$trimmedFilter\"",
                                     detail = "Clear the filter to view all ${localLibrary.artists.size} artists.",
-                                    actionLabel = "Clear Filter",
+                                    actionLabel = strings.t("common.clear_filter"),
                                     onAction = { filterQuery = "" },
                                 )
                             } else {

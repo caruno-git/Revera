@@ -5,6 +5,7 @@ import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -53,7 +54,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.myspoti.api.MediaKind
@@ -64,6 +67,7 @@ import app.revera.desktop.contracts.DesktopDownloadState
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraGlyphSwap
@@ -98,6 +102,7 @@ fun DesktopTrackRow(
     onRemoveFromPlaylist: (() -> Unit)? = null,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -143,12 +148,20 @@ fun DesktopTrackRow(
         }
     }
     val openAlbumAction: () -> Unit = {
-        if (onOpenAlbum != null) onOpenAlbum(track)
-        else if (track.album.isNotBlank()) navigator.navigate(DesktopRoute.Search(initialQuery = track.album))
+        val albumUri = track.albumUri
+        when {
+            onOpenAlbum != null -> onOpenAlbum(track)
+            !albumUri.isNullOrBlank() -> navigator.navigate(DesktopRoute.ContextDetail(albumUri, MediaKind.ALBUM, track.album))
+            track.album.isNotBlank() -> navigator.navigate(DesktopRoute.Search(initialQuery = track.album))
+        }
     }
     val openArtistAction: () -> Unit = {
-        if (onOpenArtist != null) onOpenArtist(track)
-        else if (track.artist.isNotBlank()) navigator.navigate(DesktopRoute.Search(initialQuery = track.artist))
+        val artistUri = track.primaryArtistUri
+        when {
+            onOpenArtist != null -> onOpenArtist(track)
+            !artistUri.isNullOrBlank() -> navigator.navigate(DesktopRoute.ContextDetail(artistUri, MediaKind.ARTIST, track.artist))
+            track.artist.isNotBlank() -> navigator.navigate(DesktopRoute.Search(initialQuery = track.artist))
+        }
     }
     val revealFileAction: () -> Unit = {
         revealPath?.let { targetPath ->
@@ -159,22 +172,27 @@ fun DesktopTrackRow(
         }
     }
 
-    val contextItems = remember(track.uri, isPlaying, isLiked, revealPath, audioSources, track.album, track.artist, onRemoveFromPlaylist) {
+    val canOpenAlbum = track.album.isNotBlank() || !track.albumUri.isNullOrBlank()
+    val canOpenArtist = track.artist.isNotBlank() || !track.primaryArtistUri.isNullOrBlank()
+    val contextItems = remember(
+        track.uri, isPlaying, isLiked, revealPath, audioSources,
+        track.album, track.albumUri, track.artist, track.primaryArtistUri, onRemoveFromPlaylist, strings,
+    ) {
         buildList {
-            add(ContextMenuItem(if (isPlaying) "Pause" else "Play") { onPlay() })
-            add(ContextMenuItem("Play Next") { enqueueTrack(true) })
-            add(ContextMenuItem("Add to Queue") { enqueueTrack(false) })
-            add(ContextMenuItem("Add to Playlist…") { navigator.openAddToPlaylist(track) })
+            add(ContextMenuItem(if (isPlaying) strings.t("hero.pause") else strings.t("hero.play")) { onPlay() })
+            add(ContextMenuItem(strings.t("row.play_next")) { enqueueTrack(true) })
+            add(ContextMenuItem(strings.t("row.add_to_queue")) { enqueueTrack(false) })
+            add(ContextMenuItem(strings.t("row.add_to_playlist")) { navigator.openAddToPlaylist(track) })
             if (onRemoveFromPlaylist != null) {
-                add(ContextMenuItem("Remove from Playlist") { onRemoveFromPlaylist() })
+                add(ContextMenuItem(strings.t("row.remove_from_playlist")) { onRemoveFromPlaylist() })
             }
-            add(ContextMenuItem(if (isLiked) "Remove from Liked Songs" else "Save to Liked Songs") { onToggleLike() })
-            add(ContextMenuItem("Start Track Radio") { startRadioAction() })
-            add(ContextMenuItem("View Credits") { navigator.openTrackCredits(track.uri, track.title) })
-            add(ContextMenuItem("Download") { downloadTrack() })
+            add(ContextMenuItem(if (isLiked) strings.t("player.unlike") else strings.t("player.like")) { onToggleLike() })
+            add(ContextMenuItem(strings.t("row.start_radio")) { startRadioAction() })
+            add(ContextMenuItem(strings.t("row.view_credits")) { navigator.openTrackCredits(track.uri, track.title) })
+            add(ContextMenuItem(strings.t("row.download")) { downloadTrack() })
             for ((extId, extName) in audioSources) {
                 add(
-                    ContextMenuItem("Play with $extName") {
+                    ContextMenuItem("${strings.t("hero.play")} ($extName)") {
                         scope.launch {
                             runTrackAction(navigator, "Failed to start playback with $extName") {
                                 services.playback.playWithSource(track, extId)
@@ -183,9 +201,9 @@ fun DesktopTrackRow(
                     },
                 )
             }
-            if (track.album.isNotBlank()) add(ContextMenuItem("Open Album") { openAlbumAction() })
-            if (track.artist.isNotBlank()) add(ContextMenuItem("Open Artist") { openArtistAction() })
-            if (revealPath != null) add(ContextMenuItem("Reveal in File Manager") { revealFileAction() })
+            if (canOpenAlbum) add(ContextMenuItem(strings.t("row.open_album")) { openAlbumAction() })
+            if (canOpenArtist) add(ContextMenuItem(strings.t("row.open_artist")) { openArtistAction() })
+            if (revealPath != null) add(ContextMenuItem(strings.t("row.reveal_file")) { revealFileAction() })
         }
     }
 
@@ -214,8 +232,8 @@ fun DesktopTrackRow(
         ) {
             Box(modifier = Modifier.width(38.dp), contentAlignment = Alignment.CenterStart) {
                 when {
-                    hovered && isPlaying -> Icon(DesktopReveraIcons.Pause, "Pause", tint = palette.accent, modifier = Modifier.size(18.dp))
-                    hovered -> Icon(DesktopReveraIcons.Play, "Play", tint = palette.textPrimary, modifier = Modifier.size(18.dp))
+                    hovered && isPlaying -> Icon(DesktopReveraIcons.Pause, strings.t("hero.pause"), tint = palette.accent, modifier = Modifier.size(18.dp))
+                    hovered -> Icon(DesktopReveraIcons.Play, strings.t("hero.play"), tint = palette.textPrimary, modifier = Modifier.size(18.dp))
                     isCurrentTrack -> ReveraNowPlayingBars(playing = isPlaying, color = palette.accent, modifier = Modifier.size(16.dp))
                     else -> Text(index.toString(), color = palette.textSecondary, fontSize = 13.sp)
                 }
@@ -226,7 +244,7 @@ fun DesktopTrackRow(
                 Spacer(Modifier.width(11.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = track.title.ifBlank { "Untitled Track" },
+                        text = track.title.ifBlank { strings.t("hero.untitled") },
                         color = if (isCurrentTrack) palette.accent else palette.textPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
@@ -234,12 +252,24 @@ fun DesktopTrackRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(2.dp))
-                    Text(track.artist.ifBlank { "Unknown Artist" }, color = palette.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TrackRowLinkText(
+                        text = track.artist.ifBlank { strings.t("kind.artist") },
+                        enabled = onOpenArtist != null || canOpenArtist,
+                        fontSize = 12.sp,
+                        onClick = openArtistAction,
+                    )
                 }
             }
             if (showAlbum) {
                 Spacer(Modifier.width(12.dp))
-                Text(track.album, color = palette.textSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1.4f))
+                Box(modifier = Modifier.weight(1.4f), contentAlignment = Alignment.CenterStart) {
+                    TrackRowLinkText(
+                        text = track.album,
+                        enabled = track.album.isNotBlank(),
+                        fontSize = 13.sp,
+                        onClick = openAlbumAction,
+                    )
+                }
             }
             if (showSource) {
                 Spacer(Modifier.width(12.dp))
@@ -263,7 +293,7 @@ fun DesktopTrackRow(
                     Spacer(Modifier.size(30.dp))
                 }
                 if (revealActions) {
-                    DesktopIconButton(Icons.AutoMirrored.Rounded.PlaylistAdd, "Add to playlist", { navigator.openAddToPlaylist(track) }, size = 30.dp, iconSize = 18.dp)
+                    DesktopIconButton(Icons.AutoMirrored.Rounded.PlaylistAdd, strings.t("row.add_to_playlist"), { navigator.openAddToPlaylist(track) }, size = 30.dp, iconSize = 18.dp)
                 } else {
                     Spacer(Modifier.size(30.dp))
                 }
@@ -276,7 +306,7 @@ fun DesktopTrackRow(
                     if (revealActions) {
                         DesktopIconButton(
                             icon = Icons.Rounded.MoreHoriz,
-                            contentDescription = "More track actions",
+                            contentDescription = strings.t("row.more_actions"),
                             onClick = { showSourcePicker = false; menuExpanded = true },
                             size = 30.dp,
                             iconSize = 18.dp,
@@ -318,8 +348,40 @@ fun DesktopTrackRow(
 }
 
 @Composable
+private fun TrackRowLinkText(
+    text: String,
+    enabled: Boolean,
+    fontSize: TextUnit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalReveraPalette.current
+    val hoverInteraction = remember { MutableInteractionSource() }
+    val hovered by hoverInteraction.collectIsHoveredAsState()
+    val clickInteraction = remember { MutableInteractionSource() }
+    val linkModifier = if (enabled) {
+        Modifier
+            .hoverable(hoverInteraction)
+            .clickable(interactionSource = clickInteraction, indication = null, onClick = onClick)
+            .pointerHoverIcon(PointerIcon.Hand)
+    } else {
+        Modifier
+    }
+    Text(
+        text = text,
+        color = if (enabled && hovered) palette.textPrimary else palette.textSecondary,
+        fontSize = fontSize,
+        textDecoration = if (enabled && hovered) TextDecoration.Underline else TextDecoration.None,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier.then(linkModifier),
+    )
+}
+
+@Composable
 private fun TrackHeartButton(isLiked: Boolean, onToggleLike: () -> Unit) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     Box(
@@ -335,7 +397,7 @@ private fun TrackHeartButton(isLiked: Boolean, onToggleLike: () -> Unit) {
         ReveraGlyphSwap(targetState = isLiked, liteGpuMode = palette.liteGpuMode) { liked ->
             Icon(
                 imageVector = if (liked) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite,
-                contentDescription = if (liked) "Remove from liked songs" else "Like track",
+                contentDescription = if (liked) strings.t("player.unlike") else strings.t("player.like"),
                 tint = if (liked) palette.accent else if (hovered) palette.textPrimary else palette.textSecondary,
                 modifier = Modifier.size(17.dp),
             )
@@ -352,11 +414,12 @@ private fun DesktopDownloadState?.isActiveDownload(): Boolean =
 @Composable
 private fun TrackDownloadButton(downloadState: DesktopDownloadState?, isActive: Boolean, onDownload: () -> Unit) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     if (isActive) {
         Box(
             modifier = Modifier
                 .size(30.dp)
-                .semantics { contentDescription = "Downloading track" },
+                .semantics { contentDescription = strings.t("row.download") },
             contentAlignment = Alignment.Center,
         ) {
             CircularProgressIndicator(color = palette.accent, trackColor = palette.surfaceRaised, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
@@ -364,7 +427,7 @@ private fun TrackDownloadButton(downloadState: DesktopDownloadState?, isActive: 
     } else {
         DesktopIconButton(
             icon = if (downloadState == DesktopDownloadState.COMPLETED) Icons.Rounded.DownloadDone else DesktopReveraIcons.Downloads,
-            contentDescription = if (downloadState == DesktopDownloadState.COMPLETED) "Downloaded" else "Download track",
+            contentDescription = if (downloadState == DesktopDownloadState.COMPLETED) strings.t("row.downloaded") else strings.t("row.download"),
             tint = if (downloadState == DesktopDownloadState.COMPLETED) palette.accent else null,
             onClick = onDownload,
             size = 30.dp,
@@ -396,6 +459,7 @@ private fun TrackOverflowMenu(
     onReveal: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val itemColors = MenuDefaults.itemColors(textColor = palette.textPrimary, leadingIconColor = palette.textSecondary)
 
     DropdownMenu(
@@ -405,70 +469,70 @@ private fun TrackOverflowMenu(
         shape = RoundedCornerShape(10.dp),
     ) {
         DropdownMenuItem(
-            text = { Text("Play Next", fontSize = 13.sp) },
+            text = { Text(strings.t("row.play_next"), fontSize = 13.sp) },
             leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(17.dp)) },
             colors = itemColors,
             onClick = onPlayNext,
         )
         DropdownMenuItem(
-            text = { Text("Add to Queue", fontSize = 13.sp) },
+            text = { Text(strings.t("row.add_to_queue"), fontSize = 13.sp) },
             leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(17.dp)) },
             colors = itemColors,
             onClick = onAddToQueue,
         )
         DropdownMenuItem(
-            text = { Text("Add to Playlist…", fontSize = 13.sp) },
+            text = { Text(strings.t("row.add_to_playlist"), fontSize = 13.sp) },
             leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(17.dp)) },
             colors = itemColors,
             onClick = onAddToPlaylist,
         )
         if (hasRemoveFromPlaylist) {
             DropdownMenuItem(
-                text = { Text("Remove from Playlist", fontSize = 13.sp, color = palette.destructive) },
+                text = { Text(strings.t("row.remove_from_playlist"), fontSize = 13.sp, color = palette.destructive) },
                 leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = palette.destructive, modifier = Modifier.size(17.dp)) },
                 colors = itemColors,
                 onClick = onRemoveFromPlaylist,
             )
         }
         DropdownMenuItem(
-            text = { Text("Start Track Radio", fontSize = 13.sp) },
+            text = { Text(strings.t("row.start_radio"), fontSize = 13.sp) },
             leadingIcon = { Icon(DesktopReveraIcons.Radio, null, Modifier.size(17.dp)) },
             colors = itemColors,
             onClick = onStartRadio,
         )
         DropdownMenuItem(
-            text = { Text("View Credits", fontSize = 13.sp) },
+            text = { Text(strings.t("row.view_credits"), fontSize = 13.sp) },
             leadingIcon = { Icon(Icons.Rounded.Info, null, Modifier.size(17.dp)) },
             colors = itemColors,
             onClick = onViewCredits,
         )
         DropdownMenuItem(
-            text = { Text(if (showSourcePicker) "Hide Audio Sources" else "Play with Audio Source…", fontSize = 13.sp) },
+            text = { Text(if (showSourcePicker) strings.t("row.hide_audio_source") else strings.t("row.audio_source"), fontSize = 13.sp) },
             leadingIcon = { Icon(Icons.Rounded.Tune, null, Modifier.size(17.dp)) },
             colors = itemColors,
             onClick = onToggleSourcePicker,
         )
         if (showSourcePicker) {
-            DropdownMenuItem(text = { Text("  Default (Auto)", fontSize = 12.sp, color = palette.textSecondary) }, colors = itemColors, onClick = { onPlayWithSource(null) })
+            DropdownMenuItem(text = { Text("  ${strings.t("row.default_source")}", fontSize = 12.sp, color = palette.textSecondary) }, colors = itemColors, onClick = { onPlayWithSource(null) })
             for ((extId, extName) in audioSources) {
                 DropdownMenuItem(text = { Text("  $extName", fontSize = 12.sp, color = palette.textSecondary) }, colors = itemColors, onClick = { onPlayWithSource(extId) })
             }
         }
         HorizontalDivider(color = palette.separator)
         DropdownMenuItem(
-            text = { Text("Download", fontSize = 13.sp) },
+            text = { Text(strings.t("row.download"), fontSize = 13.sp) },
             leadingIcon = { Icon(DesktopReveraIcons.Downloads, null, Modifier.size(17.dp)) },
             colors = itemColors,
             onClick = onDownload,
         )
-        if (track.album.isNotBlank()) {
-            DropdownMenuItem(text = { Text("Open Album", fontSize = 13.sp) }, leadingIcon = { Icon(DesktopReveraIcons.Albums, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onOpenAlbum)
+        if (track.album.isNotBlank() || !track.albumUri.isNullOrBlank()) {
+            DropdownMenuItem(text = { Text(strings.t("row.open_album"), fontSize = 13.sp) }, leadingIcon = { Icon(DesktopReveraIcons.Albums, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onOpenAlbum)
         }
-        if (track.artist.isNotBlank()) {
-            DropdownMenuItem(text = { Text("Open Artist", fontSize = 13.sp) }, leadingIcon = { Icon(DesktopReveraIcons.Artists, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onOpenArtist)
+        if (track.artist.isNotBlank() || !track.primaryArtistUri.isNullOrBlank()) {
+            DropdownMenuItem(text = { Text(strings.t("row.open_artist"), fontSize = 13.sp) }, leadingIcon = { Icon(DesktopReveraIcons.Artists, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onOpenArtist)
         }
         if (revealPath != null) {
-            DropdownMenuItem(text = { Text("Reveal in File Manager", fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onReveal)
+            DropdownMenuItem(text = { Text(strings.t("row.reveal_file"), fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onReveal)
         }
     }
 }

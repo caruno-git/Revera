@@ -96,6 +96,22 @@ class DesktopSettingsStoreTest {
             recentSearches = listOf("M83", "Daft Punk"),
             sidebarCollapsed = true,
             onboardingCompleted = true,
+            language = "ru",
+            uiScale = 1.15f,
+            sidebarWidthDp = 280,
+            rightPanelWidthDp = 410,
+            playlistsSectionCollapsed = true,
+            showTopBarUpdates = true,
+            showTopBarFriends = true,
+            showPlayerNowPlayingButton = false,
+            showPlayerLyricsButton = false,
+            showPlayerQueueButton = true,
+            showPlayerDspButton = true,
+            showPlayerDevicesButton = false,
+            showSidebarWhatsNew = true,
+            showSidebarLiveRadio = true,
+            showSidebarRecents = false,
+            showSidebarRecap = true,
         )
 
         val saved = store.update { expected }

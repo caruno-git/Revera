@@ -338,29 +338,55 @@ object DesktopArtworkLoader {
     }
 
     private fun loadRemoteOrFileBytes(url: String, cacheRoot: File): ByteArray? {
-        if (url.startsWith("file://")) {
-            val f = File(url.removePrefix("file://"))
+        val candidates = resolveArtworkUrlCandidates(url)
+        val first = candidates.firstOrNull() ?: return null
+        if (first.startsWith("file://")) {
+            val f = File(first.removePrefix("file://"))
             return if (f.isFile && f.length() <= MAX_IMAGE_BYTES) f.readBytes() else null
         }
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            val f = File(url)
+        if (!first.startsWith("http://") && !first.startsWith("https://")) {
+            val f = File(first)
             return if (f.isFile && f.length() <= MAX_IMAGE_BYTES) f.readBytes() else null
         }
         val artworkDir = File(cacheRoot, "artwork").apply { mkdirs() }
-        val diskFile = File(artworkDir, "${sha256Hex(url)}.img")
-        if (diskFile.isFile && diskFile.length() in 1L..MAX_IMAGE_BYTES) {
-            return runCatching { diskFile.readBytes() }.getOrNull()
-        }
-        return runCatching {
-            val req = Request.Builder().url(url).get().build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val bytes = resp.body.bytes()
-                if (bytes.isEmpty() || bytes.size > MAX_IMAGE_BYTES) return@use null
-                runCatching { diskFile.writeBytes(bytes) }
-                bytes
+        for (candidate in candidates) {
+            val diskFile = File(artworkDir, "${sha256Hex(candidate)}.img")
+            if (diskFile.isFile && diskFile.length() in 1L..MAX_IMAGE_BYTES) {
+                val cached = runCatching { diskFile.readBytes() }.getOrNull()
+                if (cached != null) return cached
             }
-        }.getOrNull()
+            val downloaded = runCatching {
+                val req = Request.Builder().url(candidate).get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val bytes = resp.body.bytes()
+                    if (bytes.isEmpty() || bytes.size > MAX_IMAGE_BYTES) return@use null
+                    runCatching { diskFile.writeBytes(bytes) }
+                    bytes
+                }
+            }.getOrNull()
+            if (downloaded != null) return downloaded
+        }
+        return null
+    }
+
+    internal fun resolveArtworkUrlCandidates(rawUrl: String): List<String> {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.startsWith("spotify:image:", ignoreCase = true)) {
+            val id = trimmed.substringAfter("spotify:image:")
+            val primary = "https://i.scdn.co/image/$id"
+            val cdnFallback = "https://image-cdn-ak.spotifycdn.com/image/$id"
+            return listOf(primary, cdnFallback)
+        }
+        val upgraded = when {
+            trimmed.contains("/ab67616d00004851") -> trimmed.replace("/ab67616d00004851", "/ab67616d0000b273")
+            trimmed.contains("/ab67616d00001e02") -> trimmed.replace("/ab67616d00001e02", "/ab67616d0000b273")
+            trimmed.contains("/ab6761610000f178") -> trimmed.replace("/ab6761610000f178", "/ab6761610000e5eb")
+            trimmed.contains("/ab67616100005174") -> trimmed.replace("/ab67616100005174", "/ab6761610000e5eb")
+            else -> null
+        }
+        return if (upgraded != null && upgraded != trimmed) listOf(upgraded, trimmed) else listOf(trimmed)
     }
 
     private fun decodeSkiaBitmap(bytes: ByteArray): ImageBitmap? = runCatching {
