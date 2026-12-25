@@ -196,6 +196,13 @@ fun DesktopContextDetailPage(
                                 scope.launch {
                                     if (isPlayingThisContext) {
                                         services.playback.togglePlayPause()
+                                    } else if (currentPage.uri.startsWith("spotify:") && displayedTracks.isNotEmpty()) {
+                                        val customOrder = trimmedFilter.isNotBlank() ||
+                                            sortState.column != DesktopTrackSortColumn.INDEX ||
+                                            !sortState.ascending
+                                        val uris = displayedTracks.map { it.uri }
+                                        val startUri = if (playback.shuffle) null else uris.first()
+                                        services.playback.playContext(currentPage.uri, startUri, if (customOrder) uris else null)
                                     } else if (displayedTracks.isNotEmpty()) {
                                         val queue = if (playback.shuffle) displayedTracks.shuffled() else displayedTracks
                                         services.playback.play(queue.first(), queue)
@@ -321,6 +328,9 @@ fun DesktopContextDetailPage(
                         }
 
                         if (displayedTracks.isNotEmpty()) {
+                            val customOrder = trimmedFilter.isNotBlank() ||
+                                sortState.column != DesktopTrackSortColumn.INDEX ||
+                                !sortState.ascending
                             itemsIndexed(
                                 items = displayedTracks,
                                 key = { idx, tr -> "ctx-tr:${tr.uri}:$idx" },
@@ -330,6 +340,8 @@ fun DesktopContextDetailPage(
                                     index = idx + 1,
                                     track = track,
                                     allTracks = displayedTracks,
+                                    contextUri = currentPage.uri,
+                                    customOrder = customOrder,
                                     showAlbum = showAlbumCol,
                                     showSource = showSourceCol,
                                     editablePlaylistUri = if (currentPage.editable) currentPage.uri else null,
@@ -416,6 +428,8 @@ private fun ContextDetailTrackItem(
     index: Int,
     track: DesktopAudioTrack,
     allTracks: List<DesktopAudioTrack>,
+    contextUri: String,
+    customOrder: Boolean,
     showAlbum: Boolean,
     showSource: Boolean,
     editablePlaylistUri: String?,
@@ -458,7 +472,17 @@ private fun ContextDetailTrackItem(
             audioSources = audioSources,
             showAlbum = showAlbum,
             showSource = showSource,
-            onPlay = { scope.launch { if (isCurrent) services.playback.togglePlayPause() else services.playback.play(track, allTracks) } },
+            onPlay = {
+                scope.launch {
+                    if (isCurrent) {
+                        services.playback.togglePlayPause()
+                    } else if (contextUri.startsWith("spotify:")) {
+                        services.playback.playContext(contextUri, track.uri, if (customOrder) allTracks.map { it.uri } else null)
+                    } else {
+                        services.playback.play(track, allTracks)
+                    }
+                }
+            },
             onToggleLike = { scope.launch { runTrackAction(navigator, "Failed to update like") { services.library.toggleLike(track) }?.let(onLikeChanged) } },
             onRemoveFromPlaylist = removeAction,
         )

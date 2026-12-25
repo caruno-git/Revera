@@ -86,10 +86,12 @@ fun DesktopSearchPage(
     val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val searchState by services.library.searchState.collectAsState()
+    val recentSearchItems by services.library.recentSearchItems.collectAsState()
     val categories by services.library.categories.collectAsState()
     val localLibrary by services.library.localLibrary.collectAsState()
     val settings by services.settings.settings.collectAsState()
     val accountMode by services.auth.accountMode.collectAsState()
+    val authState by services.auth.state.collectAsState()
     val playback by services.playback.playback.collectAsState()
     val likedTracks by services.library.likedTracks.collectAsState()
     val downloadItems by services.downloads.items.collectAsState()
@@ -102,7 +104,7 @@ fun DesktopSearchPage(
     var immediateTerm by remember { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(accountMode) {
+    LaunchedEffect(accountMode, authState) {
         if (categories.isEmpty()) {
             try {
                 services.library.refreshCategories()
@@ -111,6 +113,13 @@ fun DesktopSearchPage(
             } catch (_: Exception) {
                 // Offline fallback tags handle unavailable categories.
             }
+        }
+        try {
+            services.library.refreshRecentSearches()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Local recentSearches pills remain available offline.
         }
     }
     LaunchedEffect(focusSignal) {
@@ -244,6 +253,7 @@ fun DesktopSearchPage(
             when {
                 query.isBlank() -> SearchBrowseLanding(
                     recentSearches = settings.recentSearches,
+                    recentSearchItems = recentSearchItems,
                     categories = categories,
                     localTags = remember(localLibrary.artists) {
                         (localLibrary.artists.take(8).map { it.name } + OFFLINE_BROWSE_TAGS).distinct().take(12)
@@ -257,7 +267,7 @@ fun DesktopSearchPage(
                         }
                     },
                     onClearRecent = {
-                        scope.launch { services.settings.update { it.copy(recentSearches = emptyList()) } }
+                        scope.launch { services.library.clearRecentSearches() }
                     },
                 )
 

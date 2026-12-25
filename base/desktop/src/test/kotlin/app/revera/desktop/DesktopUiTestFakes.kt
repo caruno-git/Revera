@@ -257,7 +257,7 @@ internal fun createFakeDesktopServices(
         override val abLoop = MutableStateFlow(DesktopAbLoopState(12_000L, 45_000L))
         override val jam = MutableStateFlow(DesktopJamSnapshot(available = true, active = false))
         override suspend fun play(track: DesktopAudioTrack, contextTracks: List<DesktopAudioTrack>) = Unit
-        override suspend fun playContext(uri: Uri, startTrackUri: Uri?) = Unit
+        override suspend fun playContext(uri: Uri, startTrackUri: Uri?, order: List<Uri>?) = Unit
         override suspend fun playWithSource(track: DesktopAudioTrack, sourceExtensionId: String?) = Unit
         override suspend fun togglePlayPause() = Unit
         override suspend fun pause() = Unit

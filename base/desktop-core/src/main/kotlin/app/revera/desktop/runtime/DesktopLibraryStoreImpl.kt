@@ -50,7 +50,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -101,29 +100,21 @@ class DesktopLibraryStoreImpl(
     private val _savedPodcasts = MutableStateFlow<List<DesktopMediaItem>>(emptyList())
     private val _libraryLoading = MutableStateFlow(false)
     private val _searchState = MutableStateFlow(DesktopSearchSnapshot())
+    private val _recentSearchItems = MutableStateFlow<List<DesktopMediaItem>>(emptyList())
     private val _categories = MutableStateFlow<List<DesktopCategoryItem>>(emptyList())
     private val _whatsNew = MutableStateFlow(DesktopWhatsNewSnapshot())
     private val _recents = MutableStateFlow(DesktopRecentsSnapshot())
     private val _friendActivity = MutableStateFlow<List<DesktopFriendActivity>>(emptyList())
     private val _recap = MutableStateFlow(DesktopRecapSnapshot())
-
-    override val homeShelves: StateFlow<List<DesktopHomeShelf>> = _homeShelves.asStateFlow()
-    override val homeFeed: StateFlow<DesktopHomeFeedSnapshot> = _homeFeed.asStateFlow()
-    override val homeLoading: StateFlow<Boolean> = _homeLoading.asStateFlow()
-    override val homeError: StateFlow<String?> = _homeError.asStateFlow()
-    override val playlists: StateFlow<List<DesktopPlaylistSummary>> = _playlists.asStateFlow()
-    override val likedTracks: StateFlow<List<DesktopAudioTrack>> = _likedTracks.asStateFlow()
-    override val savedAlbums: StateFlow<List<DesktopMediaItem>> = _savedAlbums.asStateFlow()
-    override val savedArtists: StateFlow<List<DesktopMediaItem>> = _savedArtists.asStateFlow()
-    override val savedPodcasts: StateFlow<List<DesktopMediaItem>> = _savedPodcasts.asStateFlow()
-    override val libraryLoading: StateFlow<Boolean> = _libraryLoading.asStateFlow()
-    override val searchState: StateFlow<DesktopSearchSnapshot> = _searchState.asStateFlow()
-    override val localLibrary: StateFlow<DesktopLocalLibrarySnapshot> = localMusic.snapshot
-    override val categories: StateFlow<List<DesktopCategoryItem>> = _categories.asStateFlow()
-    override val whatsNew: StateFlow<DesktopWhatsNewSnapshot> = _whatsNew.asStateFlow()
-    override val recents: StateFlow<DesktopRecentsSnapshot> = _recents.asStateFlow()
-    override val friendActivity: StateFlow<List<DesktopFriendActivity>> = _friendActivity.asStateFlow()
-    override val recap: StateFlow<DesktopRecapSnapshot> = _recap.asStateFlow()
+    override val homeShelves = _homeShelves.asStateFlow(); override val homeFeed = _homeFeed.asStateFlow()
+    override val homeLoading = _homeLoading.asStateFlow(); override val homeError = _homeError.asStateFlow()
+    override val playlists = _playlists.asStateFlow(); override val likedTracks = _likedTracks.asStateFlow()
+    override val savedAlbums = _savedAlbums.asStateFlow(); override val savedArtists = _savedArtists.asStateFlow()
+    override val savedPodcasts = _savedPodcasts.asStateFlow(); override val libraryLoading = _libraryLoading.asStateFlow()
+    override val searchState = _searchState.asStateFlow(); override val localLibrary = localMusic.snapshot
+    override val recentSearchItems = _recentSearchItems.asStateFlow(); override val categories = _categories.asStateFlow()
+    override val whatsNew = _whatsNew.asStateFlow(); override val recents = _recents.asStateFlow()
+    override val friendActivity = _friendActivity.asStateFlow(); override val recap = _recap.asStateFlow()
 
     override suspend fun refreshHome(force: Boolean) {
         ensureSessionCoherence()
@@ -191,8 +182,8 @@ class DesktopLibraryStoreImpl(
             gate.withPermit {
                 guarded("Load playlist covers", emptyMap()) {
                     spotify.library.items(filter = LibraryFilter.PLAYLISTS, limit = 80).items.mapNotNull { item ->
-                        val url = item.images.best(640)?.url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
-                        url?.let { canonicalUri(item.uri) to it }
+                        item.images.best(640)?.url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                            ?.let { canonicalUri(item.uri) to it }
                     }.toMap()
                 }
             }
@@ -201,14 +192,11 @@ class DesktopLibraryStoreImpl(
         val albumsD = async { gate.withPermit { loadSpotifyItems(spotify, LibraryFilter.ALBUMS, MediaKind.ALBUM) } }
         val artistsD = async { gate.withPermit { loadSpotifyItems(spotify, LibraryFilter.ARTISTS, MediaKind.ARTIST) } }
         val podcastsD = async { gate.withPermit { loadSpotifyItems(spotify, LibraryFilter.PODCASTS, MediaKind.SHOW) } }
-
         val libraryPlaylistCovers = coversD.await()
         _playlists.value = mineD.await().map { pl ->
-            val summary = pl.toSummary(pl.uri in pinned)
-            val libraryCover = libraryPlaylistCovers[canonicalUri(pl.uri)]
-            val cur = summary.imageUrl
-            val hasHttp = !cur.isNullOrBlank() && (cur.startsWith("http://") || cur.startsWith("https://"))
-            if (!libraryCover.isNullOrBlank() && !hasHttp) summary.copy(imageUrl = libraryCover) else summary
+            val s = pl.toSummary(pl.uri in pinned); val cov = libraryPlaylistCovers[canonicalUri(pl.uri)]
+            val hasHttp = !s.imageUrl.isNullOrBlank() && (s.imageUrl.startsWith("http://") || s.imageUrl.startsWith("https://"))
+            if (!cov.isNullOrBlank() && !hasHttp) s.copy(imageUrl = cov) else s
         }
         val tracks = likedD.await().map { it.track.toAudioTrack(DesktopTrackSource.SPOTIFY_WEB) }
         _likedTracks.value = tracks; tracks.forEach { likedCache.put(canonicalUri(it.uri), true) }
@@ -408,6 +396,18 @@ class DesktopLibraryStoreImpl(
     override suspend fun refreshFriendActivity() {
         val spotify = readySpotify() ?: run { _friendActivity.value = emptyList(); return }
         _friendActivity.value = DesktopLibraryExtras.fetchSpotifyFriendActivity(spotify, logger)
+    }
+
+    override suspend fun refreshRecentSearches() {
+        val spotify = readySpotify() ?: run { _recentSearchItems.value = emptyList(); return }
+        _recentSearchItems.value = guarded("Load recent searches", _recentSearchItems.value) {
+            spotify.search.recent().map { it.toMediaItem(DesktopTrackSource.SPOTIFY_WEB) }
+        }
+    }
+
+    override suspend fun clearRecentSearches() {
+        settingsStore.update { it.copy(recentSearches = emptyList()) }; _recentSearchItems.value = emptyList()
+        readySpotify()?.let { sp -> guardedAction("Clear recent searches") { sp.search.clearRecent() } }
     }
 
     override suspend fun refreshRecap(range: DesktopRecapRange) {

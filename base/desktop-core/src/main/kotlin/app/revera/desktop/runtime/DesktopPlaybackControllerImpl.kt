@@ -106,19 +106,22 @@ class DesktopPlaybackControllerImpl(
         val enriched = enrichTrackWithDownload(track)
         localPlayTracker.onExplicitPlayStarting(enriched)?.let(::recordLocalPlayAsync)
         if (_playback.value.currentTrack?.uri != enriched.uri) abLoopController.clear()
-        val hasLocalOrStream = !enriched.localPath.isNullOrBlank() ||
-            !enriched.streamUrl.isNullOrBlank() ||
-            !enriched.dashManifest.isNullOrBlank()
-        if (!hasLocalOrStream && tryPlayRemoteSpotify(enriched.uri, null, "Spotify CDP playback")) return
-
+        val hasLocalOrStream = !enriched.localPath.isNullOrBlank() || !enriched.streamUrl.isNullOrBlank() || !enriched.dashManifest.isNullOrBlank()
+        if (!hasLocalOrStream) {
+            val remoteOrder = contextTracks.mapNotNull { t ->
+                t.uri.takeIf { it.startsWith("spotify:track:") || it.startsWith("spotify:episode:") }
+            }.distinct().takeIf { it.size > 1 && enriched.uri in it }
+            val startTrack = if (remoteOrder != null) enriched.uri else null
+            if (tryPlayRemoteSpotify(enriched.uri, startTrack, "Spotify CDP playback", remoteOrder)) return
+        }
         usingRemoteSpotify.set(false)
         val queueList = if (contextTracks.isNotEmpty()) contextTracks.map(::enrichTrackWithDownload) else listOf(enriched)
         val startIndex = queueList.indexOfFirst { it.uri == enriched.uri && it.id == enriched.id }.takeIf { it >= 0 } ?: 0
         audioEngine.setQueue(queueList, startIndex = startIndex, play = true)
     }
 
-    override suspend fun playContext(uri: Uri, startTrackUri: Uri?) {
-        if (tryPlayRemoteSpotify(uri, startTrackUri, "Spotify context play")) return
+    override suspend fun playContext(uri: Uri, startTrackUri: Uri?, order: List<Uri>?) {
+        if (tryPlayRemoteSpotify(uri, startTrackUri, "Spotify context play", order)) return
         val context = library.loadContext(uri)
         if (context.tracks.isEmpty()) return
         val startIdx = startTrackUri?.let { target -> context.tracks.indexOfFirst { it.uri == target } }?.takeIf { it >= 0 } ?: 0
@@ -264,26 +267,16 @@ class DesktopPlaybackControllerImpl(
 
     override suspend fun refreshDevices() {
         val sp = auth.spotifyApi.value ?: return
-        try {
-            sp.devices.refresh()
-            _devices.value = sp.devices.devices.value
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger.debug(TAG, "Device refresh failed: ${e.message}")
-        }
+        try { sp.devices.refresh(); _devices.value = sp.devices.devices.value }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { logger.debug(TAG, "Device refresh failed: ${e.message}") }
     }
 
     override suspend fun transferToDevice(deviceId: String) {
         val sp = auth.spotifyApi.value ?: return
-        try {
-            sp.devices.transfer(deviceId, play = true)
-            _devices.value = sp.devices.devices.value
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger.debug(TAG, "Device transfer failed: ${e.message}")
-        }
+        try { sp.devices.transfer(deviceId, play = true); _devices.value = sp.devices.devices.value }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { logger.debug(TAG, "Device transfer failed: ${e.message}") }
     }
 
     override suspend fun updateDsp(transform: (DesktopDspConfig) -> DesktopDspConfig) {
@@ -331,22 +324,16 @@ class DesktopPlaybackControllerImpl(
         (auth as? DesktopAuthSessionManager)?.listenSyncBridge?.detachHost()
     }
 
-    private suspend fun tryPlayRemoteSpotify(contextUri: Uri, trackUri: Uri?, label: String): Boolean {
+    private suspend fun tryPlayRemoteSpotify(contextUri: Uri, trackUri: Uri?, label: String, order: List<Uri>? = null): Boolean {
         val spotify = auth.spotifyApi.value ?: return false
-        if (extensions.audioSourceIds().isNotEmpty() || !spotify.ready.value || !contextUri.startsWith("spotify:")) {
-            return false
-        }
+        if (extensions.audioSourceIds().isNotEmpty() || !spotify.ready.value || !contextUri.startsWith("spotify:")) return false
         usingRemoteSpotify.set(true)
         audioEngine.pause()
         return try {
-            spotify.player.play(contextUri, trackUri = trackUri)
-            true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
+            spotify.player.play(contextUri, trackUri = trackUri, order = order); true
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
             logger.warn(TAG, "$label failed, falling back: ${e.message}", e)
-            usingRemoteSpotify.set(false)
-            false
+            usingRemoteSpotify.set(false); false
         }
     }
 

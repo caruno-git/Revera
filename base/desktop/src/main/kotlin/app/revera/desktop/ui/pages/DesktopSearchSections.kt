@@ -65,6 +65,7 @@ import app.revera.desktop.contracts.DesktopSearchSnapshot
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopLiveRadioCover
 import app.revera.desktop.ui.look.DesktopLocalFilesCover
@@ -88,6 +89,7 @@ private val CATEGORY_FALLBACK_COLORS = listOf(
 @Composable
 internal fun SearchBrowseLanding(
     recentSearches: List<String>,
+    recentSearchItems: List<DesktopMediaItem>,
     categories: List<DesktopCategoryItem>,
     localTags: List<String>,
     services: DesktopAppServices,
@@ -97,6 +99,8 @@ internal fun SearchBrowseLanding(
     onClearRecent: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
+    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -105,21 +109,36 @@ internal fun SearchBrowseLanding(
             verticalArrangement = Arrangement.spacedBy(24.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            if (recentSearches.isNotEmpty()) {
+            if (recentSearchItems.isNotEmpty() || recentSearches.isNotEmpty()) {
                 item(key = "sr-recents") {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         DesktopSectionHeader(
-                            title = "Recent Searches",
-                            trailing = { DesktopSecondaryButton("Clear All", onClick = onClearRecent) },
+                            title = strings.t("search.recent"),
+                            trailing = { DesktopSecondaryButton(strings.t("search.clear_recent"), onClick = onClearRecent) },
                         )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            recentSearches.forEach { term ->
-                                DesktopFilterPill(
-                                    label = term,
-                                    selected = false,
-                                    onClick = { onSelectQuery(term) },
-                                    onRemove = { onRemoveRecent(term) },
-                                )
+                        if (recentSearchItems.isNotEmpty()) {
+                            DesktopHorizontalShelf(title = "") {
+                                items(items = recentSearchItems, key = { "recent-item:${it.uri}" }) { item ->
+                                    DesktopMediaCard(
+                                        item = item,
+                                        services = services,
+                                        onClick = { scope.launch { openMediaItem(item, services, navigator) } },
+                                        onPlay = { scope.launch { playMediaItem(item, services) } },
+                                        modifier = Modifier.width(172.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (recentSearches.isNotEmpty()) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                recentSearches.forEach { term ->
+                                    DesktopFilterPill(
+                                        label = term,
+                                        selected = false,
+                                        onClick = { onSelectQuery(term) },
+                                        onRemove = { onRemoveRecent(term) },
+                                    )
+                                }
                             }
                         }
                     }

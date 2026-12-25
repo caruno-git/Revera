@@ -91,6 +91,8 @@ interface DesktopLibraryStore {
     val libraryLoading: StateFlow<Boolean>
     val searchState: StateFlow<DesktopSearchSnapshot>
     val localLibrary: StateFlow<DesktopLocalLibrarySnapshot>
+    val recentSearchItems: StateFlow<List<DesktopMediaItem>>
+        get() = MutableStateFlow(emptyList())
     val categories: StateFlow<List<DesktopCategoryItem>>
         get() = MutableStateFlow(emptyList())
     val whatsNew: StateFlow<DesktopWhatsNewSnapshot>
@@ -109,6 +111,10 @@ interface DesktopLibraryStore {
     suspend fun refreshLibrary(force: Boolean = false)
 
     suspend fun search(query: String)
+
+    suspend fun refreshRecentSearches() = Unit
+
+    suspend fun clearRecentSearches() = Unit
 
     suspend fun loadContext(uri: Uri): DesktopContextPage
 
@@ -172,7 +178,7 @@ interface DesktopPlaybackController {
 
     suspend fun play(track: DesktopAudioTrack, contextTracks: List<DesktopAudioTrack> = emptyList())
 
-    suspend fun playContext(uri: Uri, startTrackUri: Uri? = null)
+    suspend fun playContext(uri: Uri, startTrackUri: Uri? = null, order: List<Uri>? = null)
 
     suspend fun playWithSource(track: DesktopAudioTrack, sourceExtensionId: String?)
 
