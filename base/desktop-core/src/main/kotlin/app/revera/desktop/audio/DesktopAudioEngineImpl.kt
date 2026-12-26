@@ -45,11 +45,12 @@ class DesktopAudioEngineImpl(
     private val sinkFactory: (Int, Int) -> AudioOutputSink = { sr, ch -> JavaSoundAudioSink(sr, ch) },
     private val debugMonitor: DesktopDebugMonitorImpl? = null,
     private val streamInvalidator: ((DesktopAudioTrack) -> Unit)? = null,
+    private val librespotOpener: ((String) -> PcmAudioDecoder)? = null,
 ) : DesktopAudioEngine {
     private val engineJob = SupervisorJob(scope.coroutineContext[Job])
     private val engineScope = CoroutineScope(scope.coroutineContext + engineJob)
     private val streamCache = DesktopStreamCache(paths.streamCacheDir)
-    private val streamSource = StreamMediaSource(httpClient, streamCache)
+    private val streamSource = StreamMediaSource(httpClient, streamCache, librespotOpener = librespotOpener)
     private val prefetcher = DesktopQueuePrefetcher(
         settingsStore = settingsStore,
         streamSource = streamSource,
@@ -135,8 +136,27 @@ class DesktopAudioEngineImpl(
                 streamSource.openCancellable(resolved, cachedFile = prefetched?.cachedFile)
             } catch (e: IOException) {
                 val msg = e.message.orEmpty()
+                val isLibrespot = resolved.streamUrl?.startsWith(DesktopLibrespotService.URI_SCHEME) == true
                 val isStaleHttp = msg.contains("HTTP 403") || msg.contains("HTTP 410") || msg.contains("HTTP 401")
-                if (isStaleHttp && streamInvalidator != null && resolved.localPath.isNullOrBlank()) {
+                if (isLibrespot) {
+                    logger.warn("DesktopAudioEngine", "librespot open failed for '${track.title}', falling back: $msg")
+                    val fallbackTrack = streamResolver(
+                        track.copy(
+                            streamUrl = null,
+                            dashManifest = null,
+                            sourceExtensionId = DesktopBuiltinAudioResolver.PROVIDER_ID,
+                        ),
+                        false,
+                    )
+                    if (!fallbackTrack.streamUrl.isNullOrBlank() &&
+                        !fallbackTrack.streamUrl.startsWith(DesktopLibrespotService.URI_SCHEME)
+                    ) {
+                        resolved = fallbackTrack
+                        streamSource.openCancellable(resolved, cachedFile = null)
+                    } else {
+                        throw e
+                    }
+                } else if (isStaleHttp && streamInvalidator != null && resolved.localPath.isNullOrBlank()) {
                     streamInvalidator.invoke(resolved)
                     val refreshed = streamResolver(track.copy(streamUrl = null, dashManifest = null), false)
                     if (!refreshed.streamUrl.isNullOrBlank() && refreshed.streamUrl != resolved.streamUrl) {

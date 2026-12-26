@@ -10,6 +10,7 @@ import app.myspoti.api.sync.SyncTrack
 import app.myspoti.extensions.TrackInfo
 import app.revera.desktop.audio.DesktopAudioEngineImpl
 import app.revera.desktop.audio.DesktopBuiltinAudioResolver
+import app.revera.desktop.audio.DesktopLibrespotService
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopDownloadManager
 import app.revera.desktop.contracts.DesktopDspConfig
@@ -179,6 +180,7 @@ internal object DesktopPlaybackAdapters {
         extensions: DesktopExtensionHost,
         routingToExtension: AtomicBoolean,
         builtinAudioResolver: DesktopBuiltinAudioResolver? = null,
+        librespotService: DesktopLibrespotService? = null,
     ): DesktopAudioTrack {
         val downloaded = enrichTrackWithDownload(track, downloads)
         if (!downloaded.localPath.isNullOrBlank() ||
@@ -190,6 +192,25 @@ internal object DesktopPlaybackAdapters {
         val settings = settingsStore.current()
         val preferredExt = track.sourceExtensionId
             ?: settings.perTrackSourceOverrides[track.id]
+        val allowLibrespot = track.uri.startsWith("spotify:track:") &&
+            librespotService?.isPremiumReady == true &&
+            (preferredExt.isNullOrBlank() || preferredExt == DesktopLibrespotService.PROVIDER_ID)
+        if (allowLibrespot) {
+            val kbps = DesktopLibrespotService.resolveTargetBitrateKbps(
+                quality = settings.audioQuality,
+                dataSaver = settings.dataSaverEnabled,
+            )
+            return downloaded.copy(
+                source = DesktopTrackSource.SPOTIFY_WEB,
+                sourceExtensionId = DesktopLibrespotService.PROVIDER_ID,
+                streamUrl = "${DesktopLibrespotService.URI_SCHEME}${track.uri}",
+                streamHeaders = emptyMap(),
+                dashManifest = null,
+                mimeType = "audio/ogg",
+                codec = "vorbis",
+                bitrateKbps = kbps,
+            )
+        }
         val trackInfo = TrackInfo(
             id = track.id,
             uri = track.uri,

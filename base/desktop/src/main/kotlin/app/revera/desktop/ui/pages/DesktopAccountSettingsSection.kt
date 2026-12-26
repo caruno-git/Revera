@@ -20,7 +20,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.QrCode2
@@ -70,6 +72,7 @@ internal fun AccountSettingsSection(
     val authState by services.auth.state.collectAsState()
     val accountMode by services.auth.accountMode.collectAsState()
     val listenSync by services.auth.listenSyncStatus.collectAsState()
+    val librespot by services.auth.librespotStatus.collectAsState()
     var importMode by remember(settings.accountMode, accountMode) {
         mutableStateOf(
             if (accountMode == DesktopAccountMode.YTMUSIC || settings.accountMode == DesktopAccountMode.YTMUSIC) {
@@ -185,6 +188,121 @@ internal fun AccountSettingsSection(
                             }
                         },
                     )
+                }
+            }
+        }
+
+        if (accountMode == DesktopAccountMode.SPOTIFY || (authState as? DesktopAuthState.Connected)?.mode == DesktopAccountMode.SPOTIFY) {
+            val isPremiumAccount = (authState as? DesktopAuthState.Connected)?.isPremium == true
+            val statusColor = when {
+                librespot.isPremiumReady -> palette.accent
+                librespot.authorizing -> palette.warning
+                !librespot.lastError.isNullOrBlank() -> palette.destructive
+                else -> palette.textSecondary
+            }
+            val badgeLabel = when {
+                librespot.isPremiumReady -> "320 kbps Active"
+                librespot.authorizing -> "Waiting for browser..."
+                !librespot.nativeAvailable -> "Fallback Mode"
+                librespot.connected && !librespot.premium -> "Free Account"
+                !isPremiumAccount && authState is DesktopAuthState.Connected -> "Free Fallback"
+                else -> "Not Linked"
+            }
+            val statusDescription = when {
+                librespot.isPremiumReady ->
+                    "Streaming Ogg Vorbis 320 kbps directly from Spotify CDN through native 32-bit DSP (no browser)."
+                librespot.authorizing ->
+                    "Approve Spotify access in your browser window to enable direct 320 kbps native streaming."
+                !librespot.nativeAvailable ->
+                    "Native librespot module is unavailable on this build; using built-in YouTube / SoundCloud fallback."
+                librespot.connected && !librespot.premium ->
+                    "Spotify Access Point requires Premium. Playing automatically via built-in YouTube / SoundCloud engine."
+                !isPremiumAccount && authState is DesktopAuthState.Connected ->
+                    "Spotify Free account detected. Playing automatically via extensions and built-in YouTube / SoundCloud engine."
+                else ->
+                    "One-time Spotify Premium link for direct 320 kbps Spotify CDN audio with full 32-bit EQ / Slowed / Reverb (~15 MB RAM)."
+            }
+            SettingsGroup(
+                title = "Direct Spotify Audio (librespot)",
+                footer = if (librespot.isPremiumReady && librespot.username.isNotBlank()) {
+                    "Linked user: ${librespot.username} · Auto-falls back to YouTube / SoundCloud if a track is unavailable"
+                } else {
+                    "Premium: direct Spotify 320 kbps CDN · Free: automatic YouTube / HLS / SoundCloud engine"
+                },
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = statusColor,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        DesktopStatusTag(label = badgeLabel, color = statusColor)
+                    }
+                    Text(
+                        text = statusDescription,
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                    librespot.lastError?.takeIf { it.isNotBlank() }?.let { err ->
+                        Text(
+                            text = err,
+                            color = palette.destructive,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (librespot.authorizing) {
+                            DesktopSecondaryButton(
+                                label = "Cancel",
+                                icon = Icons.Rounded.Close,
+                                onClick = { scope.launch { services.auth.cancelLibrespotAuth() } },
+                            )
+                        } else if (!librespot.isPremiumReady && librespot.nativeAvailable) {
+                            DesktopPrimaryButton(
+                                label = "Link Spotify 320 kbps",
+                                icon = Icons.Rounded.Bolt,
+                                onClick = {
+                                    scope.launch {
+                                        val res = services.auth.authorizeLibrespot()
+                                        if (res.isPremiumReady) {
+                                            navigator.showStatus("Direct Spotify 320 kbps linked")
+                                        } else if (res.connected && !res.premium) {
+                                            navigator.showStatus("Free account detected — using built-in engine")
+                                        } else {
+                                            res.lastError?.takeIf { it.isNotBlank() }?.let { navigator.showStatus(it) }
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        if (librespot.connected || librespot.hasSavedCredentials) {
+                            DesktopSecondaryButton(
+                                label = "Unlink",
+                                icon = Icons.AutoMirrored.Rounded.Logout,
+                                destructive = true,
+                                onClick = {
+                                    scope.launch {
+                                        services.auth.disconnectLibrespot(clearSaved = true)
+                                        navigator.showStatus("Unlinked direct Spotify audio")
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }

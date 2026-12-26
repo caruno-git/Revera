@@ -2,6 +2,8 @@ pub mod dash_flac;
 #[cfg(not(target_os = "android"))]
 pub mod desktop_decoder;
 #[cfg(not(target_os = "android"))]
+pub mod desktop_librespot;
+#[cfg(not(target_os = "android"))]
 pub mod desktop_window;
 pub mod dsp;
 pub mod safe_net;
@@ -268,6 +270,7 @@ pub extern "system" fn Java_app_myspoti_extensions_SafeNet_isPrivateAddressNativ
 #[cfg(not(target_os = "android"))]
 mod desktop_jni {
     use super::desktop_decoder;
+    use super::desktop_librespot;
     use super::desktop_window;
     use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JString};
     use jni::sys::{jboolean, jint, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
@@ -418,6 +421,115 @@ mod desktop_jni {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             desktop_decoder::close(handle);
         }));
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_audio_DesktopLibrespotNative_connectCachedNative(
+        mut env: JNIEnv,
+        _class: JClass,
+        cache_dir: JString,
+    ) -> jstring {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let dir: String = if cache_dir.is_null() {
+                String::new()
+            } else {
+                env.get_string(&cache_dir).map(Into::into).unwrap_or_default()
+            };
+            let out = desktop_librespot::connect_cached(&dir);
+            env.new_string(out).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+        }))
+        .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_audio_DesktopLibrespotNative_connectAccessTokenNative(
+        mut env: JNIEnv,
+        _class: JClass,
+        cache_dir: JString,
+        access_token: JString,
+    ) -> jstring {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let dir: String = if cache_dir.is_null() {
+                String::new()
+            } else {
+                env.get_string(&cache_dir).map(Into::into).unwrap_or_default()
+            };
+            let token: String = if access_token.is_null() {
+                String::new()
+            } else {
+                env.get_string(&access_token).map(Into::into).unwrap_or_default()
+            };
+            let out = desktop_librespot::connect_access_token(&dir, &token);
+            env.new_string(out).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+        }))
+        .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_audio_DesktopLibrespotNative_statusNative(
+        mut env: JNIEnv,
+        _class: JClass,
+        cache_dir: JString,
+    ) -> jstring {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let dir: String = if cache_dir.is_null() {
+                String::new()
+            } else {
+                env.get_string(&cache_dir).map(Into::into).unwrap_or_default()
+            };
+            let out = desktop_librespot::status(&dir);
+            env.new_string(out).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+        }))
+        .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_audio_DesktopLibrespotNative_disconnectNative(
+        mut env: JNIEnv,
+        _class: JClass,
+        cache_dir: JString,
+        clear_saved: jboolean,
+    ) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let dir: String = if cache_dir.is_null() {
+                String::new()
+            } else {
+                env.get_string(&cache_dir).map(Into::into).unwrap_or_default()
+            };
+            desktop_librespot::disconnect(&dir, clear_saved != JNI_FALSE);
+        }));
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_audio_DesktopLibrespotNative_openTrackNative(
+        mut env: JNIEnv,
+        _class: JClass,
+        track_uri: JString,
+        preferred_bitrate_kbps: jint,
+    ) -> jlong {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if track_uri.is_null() {
+                return -1;
+            }
+            let Ok(uri_str) = env.get_string(&track_uri) else {
+                return -1;
+            };
+            let uri_owned: String = uri_str.into();
+            desktop_librespot::open_track(&uri_owned, preferred_bitrate_kbps).unwrap_or(-1)
+        }))
+        .unwrap_or(-1)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_audio_DesktopLibrespotNative_lastErrorNative(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jstring {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let out = desktop_librespot::last_error();
+            env.new_string(out).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+        }))
+        .unwrap_or(std::ptr::null_mut())
     }
 
     #[no_mangle]

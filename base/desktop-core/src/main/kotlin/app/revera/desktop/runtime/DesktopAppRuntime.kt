@@ -5,6 +5,7 @@ import app.myspoti.extensions.TrackInfo
 import app.revera.desktop.audio.AutoEqCatalogLoader
 import app.revera.desktop.audio.DesktopAudioEngineImpl
 import app.revera.desktop.audio.DesktopBuiltinAudioResolver
+import app.revera.desktop.audio.DesktopLibrespotService
 import app.revera.desktop.canvas.DesktopCanvasServiceImpl
 import app.revera.desktop.contracts.DesktopAccessKeyConfig
 import app.revera.desktop.contracts.DesktopAccessKeyState
@@ -49,6 +50,7 @@ class DesktopAppRuntime private constructor(
     private val scope: CoroutineScope,
     private val audioEngine: DesktopAudioEngineImpl,
     private val playbackController: DesktopPlaybackControllerImpl,
+    private val librespotService: DesktopLibrespotService,
 ) : Closeable {
     private val started = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -216,6 +218,7 @@ class DesktopAppRuntime private constructor(
         }
         runCatching { playbackController.close() }
         runCatching { audioEngine.close() }
+        runCatching { librespotService.close() }
         runCatching { services.downloads.close() }
         runCatching { services.extensions.close() }
         runCatching { services.auth.close() }
@@ -313,6 +316,12 @@ class DesktopAppRuntime private constructor(
                 debugMonitor = debugMonitor,
             )
 
+            val librespotService = DesktopLibrespotService(
+                paths = paths,
+                httpClient = httpClient,
+                logger = logger,
+            )
+
             val auth = DesktopAuthSessionManager(
                 paths = paths,
                 settingsStore = settingsStore,
@@ -322,6 +331,7 @@ class DesktopAppRuntime private constructor(
                 onPassExtension = { _, zipBytes ->
                     runCatching { extensions.installBytes(zipBytes, source = "pass", grantAll = true) }
                 },
+                librespotService = librespotService,
             )
             authRef = auth
 
@@ -381,6 +391,14 @@ class DesktopAppRuntime private constructor(
                         ),
                     )
                 },
+                librespotOpener = { spotifyUri ->
+                    val current = settingsStore.current()
+                    librespotService.openTrackDecoder(
+                        trackUri = spotifyUri,
+                        quality = current.audioQuality,
+                        dataSaver = current.dataSaverEnabled,
+                    )
+                },
             )
 
             val playbackController = DesktopPlaybackControllerImpl(
@@ -395,6 +413,7 @@ class DesktopAppRuntime private constructor(
                 logger = logger,
                 scope = scope,
                 builtinAudioResolver = builtinAudioResolver,
+                librespotService = librespotService,
             )
             playbackRef = playbackController
 
@@ -439,7 +458,7 @@ class DesktopAppRuntime private constructor(
                 accessKey = accessKeyManager,
                 canvas = canvasService,
             )
-            val runtime = DesktopAppRuntime(services, scope, audioEngine, playbackController)
+            val runtime = DesktopAppRuntime(services, scope, audioEngine, playbackController, librespotService)
             runtime.registerShutdownHook()
             return runtime
         }

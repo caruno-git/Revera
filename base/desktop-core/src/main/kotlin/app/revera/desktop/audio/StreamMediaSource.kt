@@ -37,6 +37,7 @@ import kotlin.coroutines.resumeWithException
 class StreamMediaSource(
     private val httpClient: OkHttpClient,
     private val cache: DesktopStreamCache? = null,
+    private val librespotOpener: ((String) -> PcmAudioDecoder)? = null,
 ) {
     fun open(
         track: DesktopAudioTrack,
@@ -164,7 +165,11 @@ class StreamMediaSource(
             }
         }
         val streamUrl = track.streamUrl?.trim().orEmpty()
-        if (streamUrl.isEmpty() || track.isLive || HlsLiveDecoder.isHlsUrl(streamUrl, track.mimeType)) {
+        if (streamUrl.isEmpty() ||
+            streamUrl.startsWith(DesktopLibrespotService.URI_SCHEME) ||
+            track.isLive ||
+            HlsLiveDecoder.isHlsUrl(streamUrl, track.mimeType)
+        ) {
             return null
         }
         val effectiveTransform = transform ?: extractTransformFromHeaders(track.streamHeaders)
@@ -194,6 +199,10 @@ class StreamMediaSource(
         localFileIfPresent(track)?.let { return AudioDecoderFactory.openFile(it) }
         if (resolveDashManifest(track) != null) return null
         val streamUrl = requireStreamUrl(track)
+        if (streamUrl.startsWith(DesktopLibrespotService.URI_SCHEME)) {
+            val opener = librespotOpener ?: throw IOException("Native Spotify librespot opener unavailable")
+            return opener(streamUrl.removePrefix(DesktopLibrespotService.URI_SCHEME))
+        }
         if (HlsLiveDecoder.isHlsUrl(streamUrl, track.mimeType)) {
             return HlsLiveDecoder(streamUrl, stripInternalHeaders(track.streamHeaders), httpClient)
         }

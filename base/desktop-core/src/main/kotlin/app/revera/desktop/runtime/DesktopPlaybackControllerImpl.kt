@@ -6,6 +6,7 @@ import app.myspoti.api.Repeat
 import app.myspoti.api.Uri
 import app.revera.desktop.audio.DesktopAudioEngineImpl
 import app.revera.desktop.audio.DesktopBuiltinAudioResolver
+import app.revera.desktop.audio.DesktopLibrespotService
 import app.revera.desktop.contracts.DesktopAbLoopState
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopAuthSession
@@ -50,6 +51,7 @@ class DesktopPlaybackControllerImpl(
     private val logger: DesktopLogger,
     private val scope: CoroutineScope,
     private val builtinAudioResolver: DesktopBuiltinAudioResolver? = null,
+    private val librespotService: DesktopLibrespotService? = null,
 ) : DesktopPlaybackController, Closeable {
 
     private val _playback = MutableStateFlow(audioEngine.state.value)
@@ -251,6 +253,7 @@ class DesktopPlaybackControllerImpl(
             extensions = extensions,
             routingToExtension = routingToExtension,
             builtinAudioResolver = builtinAudioResolver,
+            librespotService = librespotService,
         )
 
     override fun close() {

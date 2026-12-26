@@ -3,6 +3,7 @@ package app.revera.desktop.contracts
 
 import app.myspoti.spotify.SpotifyApi
 import app.myspoti.ytmusic.YtmAccount
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.Closeable
 
@@ -83,6 +84,19 @@ data class DesktopListenSyncSnapshot(
     val licenceGuard: DesktopLicenceGuardSnapshot = DesktopLicenceGuardSnapshot(),
 )
 
+data class DesktopLibrespotStatus(
+    val nativeAvailable: Boolean = false,
+    val connected: Boolean = false,
+    val premium: Boolean = false,
+    val username: String = "",
+    val hasSavedCredentials: Boolean = false,
+    val authorizing: Boolean = false,
+    val lastError: String? = null,
+) {
+    val isPremiumReady: Boolean
+        get() = nativeAvailable && connected && premium
+}
+
 interface DesktopAuthSession : Closeable {
     val state: StateFlow<DesktopAuthState>
     val accountMode: StateFlow<DesktopAccountMode>
@@ -90,6 +104,8 @@ interface DesktopAuthSession : Closeable {
     val ytmAccount: StateFlow<YtmAccount?>
     val listenSyncStatus: StateFlow<DesktopListenSyncSnapshot>
     val detectedBrowsers: StateFlow<List<DesktopBrowserInfo>>
+    val librespotStatus: StateFlow<DesktopLibrespotStatus>
+        get() = MutableStateFlow(DesktopLibrespotStatus())
 
     suspend fun discoverBrowsers(): List<DesktopBrowserInfo>
 
@@ -118,6 +134,12 @@ interface DesktopAuthSession : Closeable {
     suspend fun importYouTubeMusicSessionCookies(rawInput: String): DesktopAuthState = state.value
 
     suspend fun applySpotifyPlaybackRate(speed: Float, preservesPitch: Boolean) {}
+
+    suspend fun authorizeLibrespot(): DesktopLibrespotStatus = librespotStatus.value
+
+    suspend fun cancelLibrespotAuth() {}
+
+    suspend fun disconnectLibrespot(clearSaved: Boolean = true) {}
 
     suspend fun reconnect(): DesktopAuthState
 

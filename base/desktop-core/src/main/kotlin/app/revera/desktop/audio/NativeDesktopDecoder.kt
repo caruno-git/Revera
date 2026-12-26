@@ -55,7 +55,20 @@ object NativeDesktopDecoder {
         return buildDecoder(handle, container)
     }
 
-    private fun buildDecoder(handle: Long, container: String): PcmAudioDecoder? {
+    internal fun wrapHandle(
+        handle: Long,
+        container: String,
+        backendLabel: String = "Rust Symphonia",
+    ): PcmAudioDecoder? {
+        if (!isAvailable || handle <= 0L) return null
+        return buildDecoder(handle, container, backendLabel)
+    }
+
+    private fun buildDecoder(
+        handle: Long,
+        container: String,
+        backendLabel: String = "Rust Symphonia",
+    ): PcmAudioDecoder? {
         val rawInfo = probeInfoNative(handle)
         if (rawInfo == null || rawInfo.size < 5) {
             closeNative(handle)
@@ -79,7 +92,7 @@ object NativeDesktopDecoder {
             bitrateKbps = bitrateKbps,
             codec = codec,
             container = container,
-            decoderBackend = "Rust Symphonia",
+            decoderBackend = backendLabel,
         )
         return NativePcmAudioDecoder(handle, info)
     }

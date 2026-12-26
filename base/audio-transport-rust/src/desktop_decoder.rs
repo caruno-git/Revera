@@ -500,6 +500,29 @@ pub fn open_bytes(bytes: Vec<u8>, hint_ext: Option<&str>) -> Result<i64, String>
     Ok(insert_session(session))
 }
 
+pub fn open_media_source(
+    source: Box<dyn symphonia::core::io::MediaSource>,
+    hint_ext: Option<&str>,
+    byte_len: Option<u64>,
+    bitrate_override_kbps: Option<i64>,
+) -> Result<i64, String> {
+    let mut hint = Hint::new();
+    if let Some(ext) = hint_ext {
+        let trimmed = ext.trim().trim_start_matches('.');
+        if !trimmed.is_empty() {
+            hint.with_extension(trimmed);
+        }
+    }
+    let mss = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
+    let mut session = DecoderSession::open_mss(mss, hint, byte_len)?;
+    if let Some(kbps) = bitrate_override_kbps.filter(|&v| v > 0) {
+        if session.info.bitrate_kbps <= 0 {
+            session.info.bitrate_kbps = kbps;
+        }
+    }
+    Ok(insert_session(session))
+}
+
 pub fn probe_info(handle: i64) -> Result<[i64; 5], String> {
     let arc = get_session(handle)?;
     let session = arc

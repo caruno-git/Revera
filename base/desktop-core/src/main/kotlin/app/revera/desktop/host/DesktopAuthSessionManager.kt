@@ -5,10 +5,12 @@ import app.myspoti.pass.PassCookie
 import app.myspoti.pass.PassInvite
 import app.myspoti.spotify.SpotifyApi
 import app.myspoti.ytmusic.YtmAccount
+import app.revera.desktop.audio.DesktopLibrespotService
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAuthSession
 import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopBrowserInfo
+import app.revera.desktop.contracts.DesktopLibrespotStatus
 import app.revera.desktop.contracts.DesktopListenSyncSnapshot
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopPaths
@@ -47,6 +49,7 @@ class DesktopAuthSessionManager internal constructor(
     private val passHostAddressProvider: () -> String?,
     private val openBrowserUrl: (String) -> Boolean = { url -> DesktopBrowserSessionHelper.openSystemBrowser(url, logger) },
     private val cookieVault: DesktopSessionCookieVault = DesktopSessionCookieVault(paths, logger),
+    private val librespotService: DesktopLibrespotService? = null,
 ) : DesktopAuthSession {
 
     constructor(
@@ -56,6 +59,7 @@ class DesktopAuthSessionManager internal constructor(
         scope: CoroutineScope,
         httpClient: OkHttpClient = createDefaultHttpClient(),
         onPassExtension: suspend (String, ByteArray) -> Unit = { _, _ -> },
+        librespotService: DesktopLibrespotService? = null,
     ) : this(
         paths = paths,
         settingsStore = settingsStore,
@@ -65,6 +69,7 @@ class DesktopAuthSessionManager internal constructor(
         onPassExtension = onPassExtension,
         sessionConnector = DefaultDesktopDirectSessionConnector(paths, logger),
         passHostAddressProvider = { PassInvite.localAddress() },
+        librespotService = librespotService,
     )
 
     private val sessionJob = SupervisorJob(scope.coroutineContext[Job])
@@ -86,6 +91,9 @@ class DesktopAuthSessionManager internal constructor(
 
     private val _detectedBrowsers = MutableStateFlow<List<DesktopBrowserInfo>>(emptyList())
     override val detectedBrowsers: StateFlow<List<DesktopBrowserInfo>> = _detectedBrowsers.asStateFlow()
+
+    override val librespotStatus: StateFlow<DesktopLibrespotStatus> =
+        librespotService?.status ?: MutableStateFlow(DesktopLibrespotStatus())
 
     val listenSyncBridge = DesktopListenSyncBridge(sessionScope, logger)
     override val listenSyncStatus: StateFlow<DesktopListenSyncSnapshot> = listenSyncBridge.status
@@ -121,6 +129,7 @@ class DesktopAuthSessionManager internal constructor(
         val fresh = interactive && freshLogin
         val savedCookies = if (fresh) {
             withContext(Dispatchers.IO) { cookieVault.clearSpotifyCookies() }
+            librespotService?.disconnect(clearSaved = true)
             emptyList()
         } else {
             withContext(Dispatchers.IO) { cookieVault.loadSpotifyCookies() }
@@ -294,6 +303,19 @@ class DesktopAuthSessionManager internal constructor(
         return signInYouTubeMusic(interactive = false)
     }
 
+    override suspend fun authorizeLibrespot(): DesktopLibrespotStatus {
+        val service = librespotService ?: return librespotStatus.value
+        return service.authorizeInteractive(openBrowserUrl)
+    }
+
+    override suspend fun cancelLibrespotAuth() {
+        librespotService?.cancelAuth()
+    }
+
+    override suspend fun disconnectLibrespot(clearSaved: Boolean) {
+        librespotService?.disconnect(clearSaved = clearSaved)
+    }
+
     override suspend fun reconnect(): DesktopAuthState = when (settingsStore.current().accountMode) {
         DesktopAccountMode.SPOTIFY -> signInSpotify(interactive = false)
         DesktopAccountMode.YTMUSIC -> signInYouTubeMusic(interactive = false)
@@ -311,6 +333,7 @@ class DesktopAuthSessionManager internal constructor(
             }
             activeYtm?.let { ytm -> runCatching { ytm.signOut() } }
             activeSpotify?.let { sp -> runCatching { sp.clearCookies() } }
+            librespotService?.disconnect(clearSaved = true)
             teardownActiveSessionLocked("signed out")
             settingsStore.update { it.copy(accountMode = DesktopAccountMode.NONE) }
             _accountMode.value = DesktopAccountMode.NONE
@@ -402,6 +425,9 @@ class DesktopAuthSessionManager internal constructor(
             )
         }
         listenSyncBridge.bindSpotify(session.api)
+        if (connected.isPremium && librespotService != null) {
+            sessionScope.launch { runCatching { librespotService.tryConnectCached() } }
+        }
         logger.info(TAG, "Connected Spotify account '${connected.accountName}' directly over HTTPS (premium=${connected.isPremium})")
         return publishConnectedState(DesktopAccountMode.SPOTIFY, connected, spotify = session.api, ytm = null)
     }
