@@ -30,6 +30,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -111,6 +112,8 @@ object DesktopArtworkLoader {
 
     private const val MAX_PALETTE_ENTRIES = 256
     private const val MAX_CONCURRENT_DOWNLOADS = 6
+    private const val MAX_CONCURRENT_DECODES = 2
+    private const val FAST_SCROLL_DECODE_DELAY_MS = 28L
     private const val MAX_IMAGE_BYTES = 10 * 1024 * 1024
     private const val DISK_TOUCH_INTERVAL_MS = 60_000L
     private const val DISK_PRUNE_WRITE_INTERVAL = 16
@@ -129,6 +132,7 @@ object DesktopArtworkLoader {
 
     private val loaderScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val downloadSemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
+    private val decodeSemaphore = Semaphore(MAX_CONCURRENT_DECODES)
     private val inFlightLoads = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
     private val diskWriteCounter = AtomicInteger(0)
     private val diskPruneRunning = AtomicBoolean(false)
@@ -156,23 +160,35 @@ object DesktopArtworkLoader {
         memoryCache.clear(); accentCache.clear(); meshPaletteCache.clear()
     }
 
-    fun peekCached(coverUrl: String?, localPath: String?): ImageBitmap? =
-        buildKey(coverUrl, localPath)?.let { memoryCache[it] }
-
-    internal fun seedArtworkCache(coverUrl: String, bitmap: ImageBitmap) {
-        memoryCache["url:$coverUrl"] = bitmap
+    fun peekCached(coverUrl: String?, localPath: String?, maxDimensionPx: Int = MAX_COVER_DIMENSION_PX): ImageBitmap? {
+        val base = buildKey(coverUrl, localPath) ?: return null
+        val cap = maxDimensionPx.coerceIn(32, MAX_COVER_DIMENSION_PX)
+        if (cap < MAX_COVER_DIMENSION_PX) memoryCache["$base@$cap"]?.let { return it }
+        return memoryCache[base]
     }
 
-    suspend fun load(coverUrl: String?, localPath: String?, services: DesktopAppServices): ImageBitmap? {
-        val key = buildKey(coverUrl, localPath) ?: return null
+    internal fun seedArtworkCache(coverUrl: String, bitmap: ImageBitmap) { memoryCache["url:$coverUrl"] = bitmap }
+
+    suspend fun load(
+        coverUrl: String?,
+        localPath: String?,
+        services: DesktopAppServices,
+        maxDimensionPx: Int = MAX_COVER_DIMENSION_PX,
+    ): ImageBitmap? {
+        val base = buildKey(coverUrl, localPath) ?: return null
+        val cap = maxDimensionPx.coerceIn(32, MAX_COVER_DIMENSION_PX)
+        memoryCache[base]?.let { return it }
+        val key = if (cap < MAX_COVER_DIMENSION_PX) "$base@$cap" else base
         memoryCache[key]?.let { return it }
         return loadOrPut(key) {
             val bytes = when {
                 !localPath.isNullOrBlank() -> withContext(Dispatchers.IO) { services.localMusic.readCoverArt(localPath) }
-                !coverUrl.isNullOrBlank() -> loadRemoteOrFileBytes(coverUrl, services.os.paths.cacheDir)
+                !coverUrl.isNullOrBlank() -> loadRemoteOrFileBytes(coverUrl, services.os.paths.cacheDir, preferHighRes = cap > 128)
                 else -> null
             } ?: return@loadOrPut null
-            withContext(Dispatchers.Default) { decodeSkiaBitmap(bytes, MAX_COVER_DIMENSION_PX) }
+            decodeSemaphore.withPermit {
+                withContext(Dispatchers.Default) { decodeSkiaBitmap(bytes, cap) }
+            }
         }
     }
 
@@ -183,7 +199,7 @@ object DesktopArtworkLoader {
         memoryCache[key]?.let { return it }
         return loadOrPut(key) {
             val bytes = withContext(Dispatchers.IO) { readBoundedFile(File(trimmed)) } ?: return@loadOrPut null
-            withContext(Dispatchers.Default) { decodeSkiaBitmap(bytes, MAX_WALLPAPER_DIMENSION_PX) }
+            decodeSemaphore.withPermit { withContext(Dispatchers.Default) { decodeSkiaBitmap(bytes, MAX_WALLPAPER_DIMENSION_PX) } }
         }
     }
 
@@ -373,39 +389,26 @@ object DesktopArtworkLoader {
     }
 
     private fun hslToColor(h: Float, s: Float, l: Float): Color {
-        val c = (1f - abs(2f * l - 1f)) * s
-        val x = c * (1f - abs(((h / 60f) % 2f) - 1f))
-        val m = l - c / 2f
+        val c = (1f - abs(2f * l - 1f)) * s; val x = c * (1f - abs(((h / 60f) % 2f) - 1f)); val m = l - c / 2f
         val (r1, g1, b1) = when {
-            h < 60f -> Triple(c, x, 0f)
-            h < 120f -> Triple(x, c, 0f)
-            h < 180f -> Triple(0f, c, x)
-            h < 240f -> Triple(0f, x, c)
-            h < 300f -> Triple(x, 0f, c)
-            else -> Triple(c, 0f, x)
+            h < 60f -> Triple(c, x, 0f); h < 120f -> Triple(x, c, 0f); h < 180f -> Triple(0f, c, x)
+            h < 240f -> Triple(0f, x, c); h < 300f -> Triple(x, 0f, c); else -> Triple(c, 0f, x)
         }
         return Color((r1 + m).coerceIn(0f, 1f), (g1 + m).coerceIn(0f, 1f), (b1 + m).coerceIn(0f, 1f), 1f)
     }
 
-    private suspend fun loadRemoteOrFileBytes(url: String, cacheRoot: File): ByteArray? {
-        val candidates = resolveArtworkUrlCandidates(url)
+    private suspend fun loadRemoteOrFileBytes(url: String, cacheRoot: File, preferHighRes: Boolean = true): ByteArray? {
+        val candidates = resolveArtworkUrlCandidates(url, preferHighRes)
         val first = candidates.firstOrNull() ?: return null
-        if (first.startsWith("file://")) {
-            return withContext(Dispatchers.IO) { readBoundedFile(File(first.removePrefix("file://"))) }
-        }
-        if (!first.startsWith("http://") && !first.startsWith("https://")) {
-            return withContext(Dispatchers.IO) { readBoundedFile(File(first)) }
-        }
+        if (first.startsWith("file://")) return withContext(Dispatchers.IO) { readBoundedFile(File(first.removePrefix("file://"))) }
+        if (!first.startsWith("http://") && !first.startsWith("https://")) return withContext(Dispatchers.IO) { readBoundedFile(File(first)) }
         val artworkDir = withContext(Dispatchers.IO) { File(cacheRoot, "artwork").apply { mkdirs() } }
         for (candidate in candidates) {
             val diskFile = File(artworkDir, "${sha256Hex(candidate)}.img")
             val cached = withContext(Dispatchers.IO) { readDiskCacheHit(diskFile) }
             if (cached != null) return cached
-
             val downloaded = downloadSemaphore.withPermit {
-                withContext(Dispatchers.IO) {
-                    readDiskCacheHit(diskFile) ?: downloadAndPersistCandidate(candidate, artworkDir, diskFile)
-                }
+                withContext(Dispatchers.IO) { readDiskCacheHit(diskFile) ?: downloadAndPersistCandidate(candidate, artworkDir, diskFile) }
             }
             if (downloaded != null) return downloaded
         }
@@ -480,13 +483,14 @@ object DesktopArtworkLoader {
         }
     }
 
-    internal fun resolveArtworkUrlCandidates(rawUrl: String): List<String> {
+    internal fun resolveArtworkUrlCandidates(rawUrl: String, preferHighRes: Boolean = true): List<String> {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return emptyList()
         if (trimmed.startsWith("spotify:image:", ignoreCase = true)) {
             val id = trimmed.substringAfter("spotify:image:")
             return listOf("https://i.scdn.co/image/$id", "https://image-cdn-ak.spotifycdn.com/image/$id")
         }
+        if (!preferHighRes) return listOf(trimmed)
         val upgraded = when {
             trimmed.contains("/ab67616d00004851") -> trimmed.replace("/ab67616d00004851", "/ab67616d0000b273")
             trimmed.contains("/ab67616d00001e02") -> trimmed.replace("/ab67616d00001e02", "/ab67616d0000b273")
@@ -497,39 +501,25 @@ object DesktopArtworkLoader {
         return if (upgraded != null && upgraded != trimmed) listOf(upgraded, trimmed) else listOf(trimmed)
     }
 
-    internal fun decodeSkiaBitmap(bytes: ByteArray, maxDimensionPx: Int = MAX_COVER_DIMENSION_PX): ImageBitmap? =
-        runCatching {
-            val decoded = SkiaImage.makeFromEncoded(bytes)
-            try {
-                val srcW = decoded.width
-                val srcH = decoded.height
-                if (srcW <= 0 || srcH <= 0) return@runCatching null
-                val cap = maxDimensionPx.coerceAtLeast(1)
-                if (srcW <= cap && srcH <= cap) return@runCatching decoded.toComposeImageBitmap()
-                val scale = min(cap.toFloat() / srcW.toFloat(), cap.toFloat() / srcH.toFloat())
-                val dstW = (srcW * scale).roundToInt().coerceIn(1, cap)
-                val dstH = (srcH * scale).roundToInt().coerceIn(1, cap)
-                scaleSkiaImageToComposeBitmap(decoded, srcW, srcH, dstW, dstH)
-            } finally {
-                decoded.close()
-            }
-        }.getOrNull()
+    internal fun decodeSkiaBitmap(bytes: ByteArray, maxDimensionPx: Int = MAX_COVER_DIMENSION_PX): ImageBitmap? = runCatching {
+        val decoded = SkiaImage.makeFromEncoded(bytes)
+        try {
+            val srcW = decoded.width; val srcH = decoded.height
+            if (srcW <= 0 || srcH <= 0) return@runCatching null
+            val cap = maxDimensionPx.coerceAtLeast(1)
+            if (srcW <= cap && srcH <= cap) return@runCatching decoded.toComposeImageBitmap()
+            val scale = min(cap.toFloat() / srcW.toFloat(), cap.toFloat() / srcH.toFloat())
+            scaleSkiaImageToComposeBitmap(decoded, srcW, srcH, (srcW * scale).roundToInt().coerceIn(1, cap), (srcH * scale).roundToInt().coerceIn(1, cap))
+        } finally { decoded.close() }
+    }.getOrNull()
 
     private fun scaleSkiaImageToComposeBitmap(src: SkiaImage, srcW: Int, srcH: Int, dstW: Int, dstH: Int): ImageBitmap {
         val surface = Surface.makeRasterN32Premul(dstW, dstH)
         try {
-            val srcRect = Rect.makeWH(srcW.toFloat(), srcH.toFloat())
-            val dstRect = Rect.makeWH(dstW.toFloat(), dstH.toFloat())
-            surface.canvas.drawImageRect(src, srcRect, dstRect, SamplingMode.LINEAR, null, true)
+            surface.canvas.drawImageRect(src, Rect.makeWH(srcW.toFloat(), srcH.toFloat()), Rect.makeWH(dstW.toFloat(), dstH.toFloat()), SamplingMode.LINEAR, null, true)
             val snapshot = surface.makeImageSnapshot()
-            try {
-                return snapshot.toComposeImageBitmap()
-            } finally {
-                snapshot.close()
-            }
-        } finally {
-            surface.close()
-        }
+            try { return snapshot.toComposeImageBitmap() } finally { snapshot.close() }
+        } finally { surface.close() }
     }
 
     private fun buildKey(coverUrl: String?, localPath: String?): String? = when {
@@ -544,15 +534,25 @@ object DesktopArtworkLoader {
         for (b in digest) sb.append(String.format(Locale.ROOT, "%02x", b.toInt() and 0xFF))
         return sb.toString()
     }
+    internal suspend fun delayIfFastScrolling() { delay(FAST_SCROLL_DECODE_DELAY_MS) }
 }
 
 @Composable
-fun rememberDesktopArtwork(coverUrl: String?, localPath: String? = null, services: DesktopAppServices): ImageBitmap? {
-    var bitmap by remember(coverUrl, localPath) {
-        mutableStateOf(DesktopArtworkLoader.peekCached(coverUrl, localPath))
+fun rememberDesktopArtwork(
+    coverUrl: String?,
+    localPath: String? = null,
+    services: DesktopAppServices,
+    maxDimensionPx: Int = DesktopArtworkLoader.MAX_COVER_DIMENSION_PX,
+): ImageBitmap? {
+    var bitmap by remember(coverUrl, localPath, maxDimensionPx) {
+        mutableStateOf(DesktopArtworkLoader.peekCached(coverUrl, localPath, maxDimensionPx))
     }
-    LaunchedEffect(coverUrl, localPath) {
-        if (bitmap == null) bitmap = DesktopArtworkLoader.load(coverUrl, localPath, services)
+    LaunchedEffect(coverUrl, localPath, maxDimensionPx) {
+        if (bitmap == null) {
+            // Brief cancelable pause avoids decoding transient off-screen covers during fast scroll.
+            DesktopArtworkLoader.delayIfFastScrolling()
+            bitmap = DesktopArtworkLoader.load(coverUrl, localPath, services, maxDimensionPx)
+        }
     }
     return bitmap
 }

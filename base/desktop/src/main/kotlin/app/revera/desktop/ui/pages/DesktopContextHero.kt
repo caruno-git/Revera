@@ -143,7 +143,9 @@ internal fun DesktopContextHero(
         label = "contextHeroTint",
     )
     val totalDurationMs = remember(page.tracks) { page.tracks.sumOf { it.durationMs.coerceAtLeast(0L) } }
-    val artworkShape = if (page.kind == MediaKind.ARTIST) CircleShape else RoundedCornerShape(6.dp)
+    val isUserProfile = page.kind == MediaKind.USER
+    val isOwnProfile = isUserProfile && page.editable
+    val artworkShape = if (page.kind == MediaKind.ARTIST || isUserProfile) CircleShape else RoundedCornerShape(6.dp)
     var showRenameDialog by remember(page.uri) { mutableStateOf(false) }
     var showDeleteDialog by remember(page.uri) { mutableStateOf(false) }
     var overflowExpanded by remember(page.uri) { mutableStateOf(false) }
@@ -176,7 +178,7 @@ internal fun DesktopContextHero(
                 if (isLikedCollection) {
                     DesktopLikedSongsCover(size = 208.dp, shape = artworkShape, modifier = artMod)
                 } else {
-                    DesktopArtworkBox(page.imageUrl ?: page.headerImageUrl, page.tracks.firstOrNull()?.localPath, services, displayTitle, artMod, artworkShape, page.kind)
+                    DesktopArtworkBox(page.imageUrl ?: page.headerImageUrl, page.tracks.firstOrNull()?.localPath, services, displayTitle, artMod, artworkShape, page.kind, maxDimensionPx = 384)
                 }
                 Spacer(Modifier.width(24.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -249,17 +251,19 @@ internal fun DesktopContextHero(
             }
 
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                HeroPlayButton(isPlaying = isPlayingContext, tooltip = if (isPlayingContext) strings.t("hero.pause") else strings.t("hero.play"), onClick = onPlay)
-                HeroActionIconButton(DesktopReveraIcons.Shuffle, strings.t("hero.shuffle"), shuffleActive, onToggleShuffle, isToggle = true)
-                if (!isLikedCollection) {
-                    if (page.kind == MediaKind.ARTIST) {
+                if (!isUserProfile || page.tracks.isNotEmpty()) {
+                    HeroPlayButton(isPlaying = isPlayingContext, tooltip = if (isPlayingContext) strings.t("hero.pause") else strings.t("hero.play"), onClick = onPlay)
+                    HeroActionIconButton(DesktopReveraIcons.Shuffle, strings.t("hero.shuffle"), shuffleActive, onToggleShuffle, isToggle = true)
+                }
+                if (!isLikedCollection && !isOwnProfile) {
+                    if (page.kind == MediaKind.ARTIST || isUserProfile) {
                         HeroFollowButton(if (savedState) strings.t("hero.following") else strings.t("hero.follow"), savedState, onToggleFollow)
                     } else {
                         val saveLabel = if (savedState) strings.t("hero.saved") else strings.t("hero.save")
                         HeroActionIconButton(if (savedState) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite, saveLabel, savedState, onToggleFollow, isToggle = true)
                     }
                 }
-                if (page.tracks.isNotEmpty()) {
+                if (page.tracks.isNotEmpty() && !isUserProfile) {
                     HeroActionIconButton(DesktopReveraIcons.Downloads, strings.t("hero.download_all"), false, onDownloadAll)
                 }
                 if (onShare != null) {
@@ -296,7 +300,7 @@ internal fun DesktopContextHero(
                             HeroMenuItem(if (isPinned) strings.t("hero.unpin") else strings.t("hero.pin"), DesktopReveraIcons.Pin, { overflowExpanded = false; onTogglePin() })
                         }
                         HeroMenuItem(strings.t("hero.refresh"), DesktopReveraIcons.Refresh, { overflowExpanded = false; onRefresh() }, enabled = !refreshing)
-                        if (page.editable) {
+                        if (page.editable && !isUserProfile) {
                             HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 4.dp))
                             if (page.kind == MediaKind.PLAYLIST && !isLikedCollection && onTogglePublic != null && isPlaylistPublic != null) {
                                 val nextPublic = !isPlaylistPublic

@@ -283,7 +283,20 @@ class DesktopPlaybackControllerImpl(
         val next = transform(audioEngine.dspConfig.value)
         audioEngine.updateDsp(next)
         settingsStore.update { it.copy(dsp = DesktopPlaybackAdapters.toPersistedSettings(next, it.dsp)) }
+        applyRemotePlaybackRate(next)
     }
+
+    private suspend fun applyRemotePlaybackRate(cfg: DesktopDspConfig) {
+        val speed = cfg.speed.coerceIn(0.5f, 2.0f)
+        val preservesPitch = !cfg.linkPitchToSpeed
+        auth.applySpotifyPlaybackRate(speed, preservesPitch)
+        if (usingRemoteSpotify.get()) {
+            val pitch = if (cfg.linkPitchToSpeed) speed else 1.0f
+            _playback.value = _playback.value.copy(stats = _playback.value.stats.copy(speedFactor = speed, pitchFactor = pitch))
+        }
+    }
+
+    private fun activeRemoteSpeedFactor(): Float = audioEngine.dspConfig.value.speed.coerceIn(0.5f, 2.0f)
 
     override suspend fun refreshLyrics(preferredProvider: String?, force: Boolean) {
         val track = _playback.value.currentTrack
@@ -402,6 +415,7 @@ class DesktopPlaybackControllerImpl(
                 launch {
                     api.ready.collectLatest { isReady ->
                         if (!isReady) { remoteVolumeSync.resetInboundSession(); return@collectLatest }
+                        applyRemotePlaybackRate(audioEngine.dspConfig.value)
                         while (true) {
                             if (remoteVolumeSync.shouldPollInbound(api.player.state.value)) syncRemoteSpotifyVolume(api.player)
                             delay(remoteVolumeSync.nextPollIntervalMs(api.player.state.value))
@@ -428,31 +442,22 @@ class DesktopPlaybackControllerImpl(
                             }
                         }
                         remoteClock.onRemoteState(remote)
-                        val mapped = mapRemoteSpotifyPlaybackState(remote, _playback.value.volume, _playback.value.muted)
-                        val effective = if (remoteClock.isHoldingSeek()) {
-                            mapped.copy(positionMs = _playback.value.positionMs)
-                        } else {
-                            mapped
-                        }
+                        val mappedBase = mapRemoteSpotifyPlaybackState(remote, _playback.value.volume, _playback.value.muted)
+                        val curDsp = audioEngine.dspConfig.value
+                        val rSpeed = curDsp.speed.coerceIn(0.5f, 2.0f)
+                        val mapped = mappedBase.copy(stats = mappedBase.stats.copy(speedFactor = rSpeed, pitchFactor = if (curDsp.linkPitchToSpeed) rSpeed else 1.0f))
+                        val effective = if (remoteClock.isHoldingSeek()) mapped.copy(positionMs = _playback.value.positionMs) else mapped
                         publishPlaybackState(effective, usingRemote = true, updateOs = true)
                         remoteClock.runForState(
-                            remote = remote,
-                            stalled = stalled,
-                            isStillRemote = { usingRemoteSpotify.get() },
-                            onTick = { livePos, syncOs ->
-                                val ticked = _playback.value.copy(positionMs = livePos)
-                                publishPlaybackState(ticked, usingRemote = true, updateOs = syncOs)
-                            },
+                            remote = remote, stalled = stalled, isStillRemote = { usingRemoteSpotify.get() },
+                            onTick = { livePos, syncOs -> publishPlaybackState(_playback.value.copy(positionMs = livePos), usingRemote = true, updateOs = syncOs) },
                             onRefreshState = {
-                                try {
-                                    api.player.refreshState()
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    logger.debug(TAG, "Spotify state resync skipped: ${e.message}")
-                                }
+                                try { api.player.refreshState() }
+                                catch (e: CancellationException) { throw e }
+                                catch (e: Exception) { logger.debug(TAG, "Spotify state resync skipped: ${e.message}") }
                             },
                             isWindowVisible = { windowVisible },
+                            speedProvider = { activeRemoteSpeedFactor() },
                         )
                     }
                 }
@@ -520,64 +525,40 @@ class DesktopPlaybackControllerImpl(
 
     private fun attachListenSyncHost() {
         val manager = auth as? DesktopAuthSessionManager ?: return
-        val host = DesktopPlaybackAdapters.createListenSyncHost(
-            scope = scope,
-            audioEngine = audioEngine,
-            settingsStore = settingsStore,
-            logger = logger,
-            tag = TAG,
-            playbackProvider = { _playback.value },
-            usingRemoteSpotify = { usingRemoteSpotify.get() },
-            routingToExtension = { routingToExtension.get() },
-            onPlayRemotePick = { track, positionMs ->
-                play(track)
-                if (positionMs > 0L) seekTo(positionMs)
-            },
+        manager.listenSyncBridge.attachHost(
+            DesktopPlaybackAdapters.createListenSyncHost(
+                scope, audioEngine, settingsStore, logger, TAG,
+                playbackProvider = { _playback.value }, usingRemoteSpotify = { usingRemoteSpotify.get() },
+                routingToExtension = { routingToExtension.get() },
+                onPlayRemotePick = { track, posMs -> play(track); if (posMs > 0L) seekTo(posMs) },
+            ),
         )
-        manager.listenSyncBridge.attachHost(host)
     }
 
     private fun notifyListenSync(state: DesktopPlaybackState) {
         val manager = auth as? DesktopAuthSessionManager ?: return
-        val localNow = DesktopPlaybackAdapters.toLocalNow(state, audioEngine.dspConfig.value.speed) ?: return
-        manager.listenSyncBridge.onLocal(localNow)
+        DesktopPlaybackAdapters.toLocalNow(state, audioEngine.dspConfig.value.speed)?.let(manager.listenSyncBridge::onLocal)
     }
 
     private fun maybeFetchLyrics(track: DesktopAudioTrack?) {
-        if (track == null || track.isLive || track.source == DesktopTrackSource.LIVE_RADIO) {
-            clearLyricsToIdle()
-            return
-        }
+        if (track == null || track.isLive || track.source == DesktopTrackSource.LIVE_RADIO) { clearLyricsToIdle(); return }
         val key = "${track.id}:${track.title}:${track.artist}"
         if (key == lastLyricsTrackKey) return
         lastLyricsTrackKey = key
         loadLyricsFor(track, preferredProvider = null, forceRefresh = false)
     }
 
-    private fun loadLyricsFor(
-        track: DesktopAudioTrack,
-        preferredProvider: String?,
-        forceRefresh: Boolean,
-    ) {
+    private fun loadLyricsFor(track: DesktopAudioTrack, preferredProvider: String?, forceRefresh: Boolean) {
         lyricsJob?.cancel()
         val key = "${track.id}:${track.title}:${track.artist}"
         _lyrics.value = DesktopLyricsState.Loading(key)
         lyricsJob = scope.launch {
             try {
                 val found = lyricsResolver.resolve(track, preferredProvider, forceRefresh)
-                _lyrics.value = if (found != null) {
-                    DesktopLyricsState.Loaded(
-                        lyrics = found,
-                        availableProviders = lyricsResolver.availableProviders(),
-                    )
-                } else {
-                    DesktopLyricsState.Unavailable(key, "No lyrics found across enabled providers")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _lyrics.value = DesktopLyricsState.Unavailable(key, e.message ?: "Lyrics lookup failed")
-            }
+                _lyrics.value = if (found != null) DesktopLyricsState.Loaded(found, lyricsResolver.availableProviders())
+                else DesktopLyricsState.Unavailable(key, "No lyrics found across enabled providers")
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { _lyrics.value = DesktopLyricsState.Unavailable(key, e.message ?: "Lyrics lookup failed") }
         }
     }
 

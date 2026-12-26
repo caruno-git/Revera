@@ -56,6 +56,7 @@ internal class DesktopRemotePlaybackClock(
         onTick: suspend (positionMs: Long, syncOs: Boolean) -> Unit,
         onRefreshState: suspend () -> Unit,
         isWindowVisible: () -> Boolean = { true },
+        speedProvider: () -> Float = { 1.0f },
     ) {
         val item = remote.item ?: return
         if (remote.isPaused || stalled) return
@@ -74,6 +75,7 @@ internal class DesktopRemotePlaybackClock(
         val durationMs = item.durationMs
         var lastOsSyncMs = clockMs()
         var lastResyncMs = lastOsSyncMs
+        var lastTickWallMs = lastOsSyncMs
         var lastPublishedPos = remote.positionAt(lastOsSyncMs)
         var lastSyncedOsPos = lastPublishedPos
 
@@ -84,7 +86,15 @@ internal class DesktopRemotePlaybackClock(
             if (!isStillRemote() || remote.isPaused || stalled) break
             val now = clockMs()
             val visibleNow = isWindowVisible()
-            val livePos = remote.positionAt(now)
+            val customSpeed = speedProvider().takeIf { it.isFinite() && it in 0.5f..2.0f } ?: 1.0f
+            val livePos = if (abs(customSpeed - 1.0f) > 0.005f) {
+                val delta = ((now - lastTickWallMs).coerceAtLeast(0L) * customSpeed.toDouble()).toLong()
+                val nextPos = lastPublishedPos + delta
+                if (durationMs > 0L) nextPos.coerceIn(0L, durationMs) else nextPos.coerceAtLeast(0L)
+            } else {
+                remote.positionAt(now)
+            }
+            lastTickWallMs = now
             if (!isHoldingSeek() && livePos != lastPublishedPos) {
                 val effectiveOsSyncMs = if (visibleNow) {
                     osSyncIntervalMs
@@ -100,7 +110,8 @@ internal class DesktopRemotePlaybackClock(
                 }
             }
 
-            val rate = remote.speed.takeIf { it.isFinite() && it >= 0.0 } ?: 1.0
+            val rate = if (abs(customSpeed - 1.0f) > 0.005f) customSpeed.toDouble()
+            else remote.speed.takeIf { it.isFinite() && it >= 0.0 } ?: 1.0
             val unboundedPos = remote.positionMs + ((now - remote.timestampMs).coerceAtLeast(0L) * rate).toLong()
             val overdue = durationMs > 0L && unboundedPos > durationMs + OVERDUE_GRACE_MS
             val duePeriodicResync = (now - lastResyncMs) >= resyncIntervalMs

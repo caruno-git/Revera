@@ -55,10 +55,14 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAutoEqProfile
 import app.revera.desktop.contracts.DesktopDspConfig
 import app.revera.desktop.contracts.DesktopEqPreset
+import app.revera.desktop.contracts.DesktopTrackSource
 import app.revera.desktop.ui.DesktopNavigator
+import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopThinSlider
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -87,11 +91,18 @@ fun DesktopDspPanel(
     val s = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val dsp by services.playback.dsp.collectAsState()
-    val playback by services.playback.playback.collectAsState()
+    val playbackSlice by remember(services.playback) {
+        services.playback.playback
+            .map { Triple(it.currentTrack, it.stats.dspBypassActive, it.currentTrack?.source) }
+            .distinctUntilChanged()
+    }.collectAsState(initial = services.playback.playback.value.let { Triple(it.currentTrack, it.stats.dspBypassActive, it.currentTrack?.source) })
+    val extensions by services.extensions.extensions.collectAsState()
     val sleepTimerRemainingMs by services.playback.sleepTimerRemainingMs.collectAsState()
     val sleepTimerEndOfTrack by services.playback.sleepTimerEndOfTrack.collectAsState()
     val abLoop by services.playback.abLoop.collectAsState()
     val scrollState = rememberScrollState()
+    val hasAudioExtension = remember(extensions) { services.extensions.audioSourceIds().isNotEmpty() }
+    val isSpotifyWebDrm = playbackSlice.third == DesktopTrackSource.SPOTIFY_WEB && !hasAudioExtension
 
     var autoEqBrowserExpanded by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
@@ -119,7 +130,7 @@ fun DesktopDspPanel(
         }
     }
 
-    val bypassActive = playback.stats.dspBypassActive
+    val bypassActive = playbackSlice.second
     val panelBackground = Color.Transparent
 
     Column(
@@ -174,6 +185,12 @@ fun DesktopDspPanel(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                if (isSpotifyWebDrm) {
+                    SpotifyDrmDspNotice(
+                        onOpenExtensions = { navigator.navigate(DesktopRoute.Extensions) },
+                    )
+                }
+
                 DspStatusAndBypassBlock(
                     dsp = dsp,
                     bypassActive = bypassActive,
@@ -195,7 +212,7 @@ fun DesktopDspPanel(
 
                 DesktopAbLoopCard(
                     abLoop = abLoop,
-                    hasTrack = playback.currentTrack != null,
+                    hasTrack = playbackSlice.first != null,
                     onSetA = { services.playback.setAbLoopPointA() },
                     onSetB = { services.playback.setAbLoopPointB() },
                     onClear = { services.playback.clearAbLoop() },
@@ -248,6 +265,24 @@ fun DesktopDspPanel(
             onDismiss = { showImportDialog = false },
             onImport = applyAutoEqProfile,
         )
+    }
+}
+
+@Composable
+private fun SpotifyDrmDspNotice(onOpenExtensions: () -> Unit) {
+    val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
+    Surface(
+        color = palette.warning.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(1.dp, palette.warning.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(s.t("panel.dsp_spotify_drm_title"), color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text(s.t("panel.dsp_spotify_drm_body"), color = palette.textSecondary, fontSize = 11.sp, lineHeight = 16.sp)
+            DesktopDspActionButton(label = s.t("panel.dsp_open_extensions"), emphasized = true, onClick = onOpenExtensions)
+        }
     }
 }
 

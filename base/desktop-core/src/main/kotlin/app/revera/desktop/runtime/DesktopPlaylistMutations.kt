@@ -1,9 +1,17 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.runtime
 
+import app.myspoti.api.MediaKind
 import app.myspoti.api.PlaylistAccess
+import app.myspoti.api.TimeRange
 import app.myspoti.api.Uri
+import app.myspoti.api.best
+import app.myspoti.api.canonicalUri
 import app.myspoti.spotify.SpotifyApi
+import app.revera.desktop.contracts.DesktopContextPage
+import app.revera.desktop.contracts.DesktopTrackSource
+import app.revera.desktop.runtime.DesktopLibraryMappers.toAudioTrack
+import app.revera.desktop.runtime.DesktopLibraryMappers.toMediaItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -62,6 +70,54 @@ internal object DesktopPlaylistMutations {
 
     suspend fun createInviteLink(spotify: SpotifyApi, key: Uri): String =
         spotify.playlists.collaboratorInvite(key)
+
+    suspend fun loadSpotifyUserProfile(spotify: SpotifyApi, uri: Uri): DesktopContextPage = coroutineScope {
+        val meD = async { safeOrNull { spotify.users.me() } }
+        val profileD = async { safeOrNull { spotify.users.profile(uri) } }
+        val me = meD.await()
+        val uriId = uri.substringAfterLast(':')
+        val isSelf = me != null && (
+            canonicalUri(me.uri) == canonicalUri(uri) ||
+                (me.username.isNotBlank() && me.username.equals(uriId, ignoreCase = true))
+            )
+        val followingD = async {
+            if (isSelf) false else safeOrNull { spotify.users.isFollowing(listOf(uri)).firstOrNull() == true } == true
+        }
+        val topD = if (isSelf) async { safeOrNull { spotify.users.top(TimeRange.SHORT_TERM, limit = 10) } } else null
+        val mineD = if (isSelf) async { safeOrNull { spotify.playlists.mine(forceRefresh = false) } } else null
+        val profile = profileD.await()
+        if (profile == null && !isSelf) {
+            return@coroutineScope DesktopContextPage(uri = uri, kind = MediaKind.USER, title = uriId, error = "Profile unavailable")
+        }
+        val top = topD?.await()
+        val playlists = profile?.publicPlaylists.orEmpty()
+            .ifEmpty { mineD?.await().orEmpty() }
+            .map { it.toMediaItem(DesktopTrackSource.SPOTIFY_WEB) }
+        val avatarUrl = profile?.images?.best(480)?.url ?: me?.images?.best(480)?.url
+        val headerUrl = profile?.images?.best(640)?.url ?: me?.images?.best(640)?.url
+        val displayName = profile?.name?.takeIf { it.isNotBlank() }
+            ?: me?.name?.takeIf { it.isNotBlank() }
+            ?: me?.username?.takeIf { it.isNotBlank() }
+            ?: uriId
+        val subtitleParts = buildList {
+            if (isSelf && me.username.isNotBlank()) add("@${me.username}")
+            profile?.following?.takeIf { it > 0 }?.let { add("${formatCompactListenerCount(it.toLong())} following") }
+        }
+        DesktopContextPage(
+            uri = profile?.uri?.takeIf { it.isNotBlank() } ?: me?.uri?.takeIf { it.isNotBlank() } ?: uri,
+            kind = MediaKind.USER,
+            title = displayName,
+            subtitle = subtitleParts.takeIf { it.isNotEmpty() }?.joinToString(" · "),
+            imageUrl = avatarUrl,
+            headerImageUrl = headerUrl,
+            tracks = top?.tracks.orEmpty().map { it.toAudioTrack(DesktopTrackSource.SPOTIFY_WEB) },
+            relatedArtists = top?.artists.orEmpty().map { it.toMediaItem(DesktopTrackSource.SPOTIFY_WEB) },
+            relatedItems = playlists,
+            followersCount = profile?.followers?.takeIf { it >= 0 }?.toLong(),
+            saved = followingD.await(),
+            editable = isSelf,
+        )
+    }
 
     private inline fun <T> safeOrNull(block: () -> T): T? = try {
         block()

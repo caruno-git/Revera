@@ -172,6 +172,24 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         }
     }
 
+    /** Applies playback rate and pitch preservation directly to Chromium media elements (works on Widevine EME). */
+    suspend fun setPlaybackRate(speed: Float, preservesPitch: Boolean) {
+        val clamped = speed.takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f
+        val rateLiteral = String.format(java.util.Locale.ROOT, "%.3f", clamped)
+        val pitchFlag = if (preservesPitch) "true" else "false"
+        try {
+            evaluate(
+                "if (window.__reveraSetPlaybackRate) window.__reveraSetPlaybackRate($rateLiteral, $pitchFlag); " +
+                    "else document.querySelectorAll('audio,video').forEach(e => { " +
+                    "e.preservesPitch = $pitchFlag; e.webkitPreservesPitch = $pitchFlag; e.playbackRate = $rateLiteral; });",
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Ignore transient navigation evaluation failures.
+        }
+    }
+
     /**
      * Reclaims transient V8 heap and ResourceTiming buffer memory while background playback is
      * paused >60s. Never calls `Memory.forciblyPurgeJavaScriptMemory` (which broadcasts

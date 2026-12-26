@@ -13,19 +13,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.PaintingStyle
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.addOutline
-import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -47,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toIntSize
 import kotlinx.coroutines.launch
 import org.jetbrains.skia.FilterBlurMode
+import org.jetbrains.skia.ImageFilter as SkiaImageFilter
 import org.jetbrains.skia.MaskFilter
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
@@ -54,7 +52,7 @@ import kotlin.math.ceil
 private const val HIGHLIGHT_WIDTH_DP = 0.80f
 private const val HIGHLIGHT_BLUR_DP = 0.40f
 private const val HIGHLIGHT_ALPHA = 0.38f
-private const val GLASS_REFRESH_MIN_INTERVAL_NANOS = 50_000_000L
+private const val GLASS_REFRESH_MIN_INTERVAL_NANOS = 80_000_000L
 
 val LocalDesktopBackdrop = compositionLocalOf<DesktopLayerBackdrop?> { null }
 val LocalDesktopOverlayInsets = compositionLocalOf { PaddingValues(0.dp) }
@@ -199,7 +197,9 @@ private class DesktopBackdropSourceNode(
 ) : DrawModifierNode, GlobalPositionAwareModifierNode, Modifier.Node() {
     private val source = DesktopLayerBackdrop.Source()
     private val pendingNotify = AtomicBoolean(false)
-    private var lastSignalNanos = Long.MIN_VALUE
+    @Volatile private var cooldownActive = false
+    @Volatile private var skippedDuringCooldown = false
+    private var lastRecordedSize = IntSize.Zero
     private var lastPosInWindow = Offset.Unspecified
     private var lastSize = IntSize.Zero
 
@@ -231,13 +231,22 @@ private class DesktopBackdropSourceNode(
 
     override fun ContentDrawScope.draw() {
         val layer = source.layer
+        val targetSize = size.toIntSize()
         if (size.width < 1f || size.height < 1f || layer == null || layer.isReleased) {
             drawContent()
             return
         }
+        val mustRecord = !cooldownActive || lastRecordedSize != targetSize || backdrop.sourceRecordCount == 0
+        if (!mustRecord) {
+            skippedDuringCooldown = true
+            drawContent()
+            return
+        }
+        skippedDuringCooldown = false
+        lastRecordedSize = targetSize
         val recorded = runCatching {
             val drawDensity = requireDensity()
-            layer.record(size.toIntSize()) {
+            layer.record(targetSize) {
                 val prevDensity = drawContext.density
                 drawContext.density = drawDensity
                 try {
@@ -249,7 +258,10 @@ private class DesktopBackdropSourceNode(
             }
             drawLayer(layer)
         }.isSuccess
-        if (!recorded) drawContent() else {
+        if (!recorded) {
+            drawContent()
+        } else {
+            cooldownActive = true
             backdrop.onSourceRecorded()
             scheduleGlassRefresh()
         }
@@ -259,21 +271,21 @@ private class DesktopBackdropSourceNode(
         if (!isAttached || !pendingNotify.compareAndSet(false, true)) return
         coroutineScope.launch {
             try {
-                var now = withFrameNanos { it }
-                // Frame-clock coalescing caps frosted backdrop re-blur to ~20 Hz during continuous
-                // scroll/animations while keeping idle-to-active transitions immediate (next frame).
-                while (
-                    isAttached &&
-                    lastSignalNanos != Long.MIN_VALUE &&
-                    now - lastSignalNanos < GLASS_REFRESH_MIN_INTERVAL_NANOS
-                ) {
+                // Signal glass on the next frame, then hold cooldown (~12.5 Hz max) so rapid
+                // scrolling draws content directly without re-recording the full window every frame.
+                val startNanos = withFrameNanos { it }
+                if (isAttached) backdrop.signalChange()
+                var now = startNanos
+                while (isAttached && now - startNanos < GLASS_REFRESH_MIN_INTERVAL_NANOS) {
                     now = withFrameNanos { it }
                 }
-                if (isAttached) {
-                    lastSignalNanos = now
-                    backdrop.signalChange()
+                cooldownActive = false
+                if (isAttached && skippedDuringCooldown) {
+                    skippedDuringCooldown = false
+                    invalidateDraw()
                 }
             } finally {
+                cooldownActive = false
                 pendingNotify.set(false)
             }
         }
@@ -282,6 +294,9 @@ private class DesktopBackdropSourceNode(
     override fun onDetach() {
         backdrop.removeSource(source)
         source.coordinates = null
+        cooldownActive = false
+        skippedDuringCooldown = false
+        lastRecordedSize = IntSize.Zero
         lastPosInWindow = Offset.Unspecified
         lastSize = IntSize.Zero
         source.layer?.let { layer ->
@@ -352,7 +367,7 @@ private class DesktopBackdropGlassElement(
 
 private data class BackdropRecordStamp(
     val backdrop: DesktopLayerBackdrop, val contentGen: Int, val primaryOffset: Offset,
-    val scaledW: Int, val scaledH: Int, val clearColor: Color, val effect: RenderEffect?,
+    val scaledW: Int, val scaledH: Int, val clearColor: Color, val filter: SkiaImageFilter?,
     val density: Float, val fontScale: Float,
 )
 
@@ -363,6 +378,9 @@ internal class DesktopBackdropGlassNode(
     private var backdropLayer: GraphicsLayer? = null
     private var highlightLayer: GraphicsLayer? = null
     private val highlightPaint = Paint().apply { style = PaintingStyle.Stroke }
+    private val rasterCache = DesktopGlassRasterCache()
+    private var cachedBlurredBitmap: ImageBitmap? = null
+    private var cachedHighlightBitmap: ImageBitmap? = null
     private var clipPath = Path()
     private var coordinates: LayoutCoordinates? = null
     private var lastCoordsPosInWindow = Offset.Unspecified
@@ -378,7 +396,7 @@ internal class DesktopBackdropGlassNode(
     private var lastEffectRefraction = false
     private var lastEffectShape: Shape? = null
     private var lastEffectDir: LayoutDirection? = null
-    private var cachedComposeEffect: RenderEffect? = null
+    private var cachedSkiaFilter: SkiaImageFilter? = null
     private var lastRecordStamp: BackdropRecordStamp? = null
 
     fun activeLayerCount(): Int =
@@ -389,14 +407,17 @@ internal class DesktopBackdropGlassNode(
         backdrop = next
         if (isAttached) backdrop.registerGlassNode(this)
         lastRecordStamp = null
+        cachedBlurredBitmap = null
     }
 
     fun resetCaches() {
         lastHighlightOutline = null
         lastHighlightSize = Size.Unspecified
         lastEffectSize = Size.Unspecified
-        cachedComposeEffect = null
+        cachedSkiaFilter = null
         lastRecordStamp = null
+        cachedBlurredBitmap = null
+        cachedHighlightBitmap = null
     }
 
     override fun onAttach() {
@@ -416,6 +437,7 @@ internal class DesktopBackdropGlassNode(
         coordinates = null
         lastCoordsPosInWindow = Offset.Unspecified
         lastCoordsSize = IntSize.Zero
+        rasterCache.release()
         resetCaches()
     }
 
@@ -448,7 +470,6 @@ internal class DesktopBackdropGlassNode(
             val scaledSize = Size(scaledW.toFloat(), scaledH.toFloat())
             val minDp = size.minDimension / density
             val depth = ((minDp - THIN_SURFACE_DP) / (LARGE_SURFACE_DP - THIN_SURFACE_DP)).coerceIn(0f, 1f)
-            // Quarter-res backdrop + bilinear upscale already softens edges; 11..16dp sigma matches iOS frosted glass cheaply.
             val blurSigma = lerpGlassFloat(11f, 16f, depth) * density * scaleFactor
 
             if (lastEffectSize != scaledSize || lastEffectDensity != density ||
@@ -459,37 +480,27 @@ internal class DesktopBackdropGlassNode(
                 lastEffectRefraction = refraction
                 lastEffectShape = shape
                 lastEffectDir = layoutDirection
-                // Matte frosted material only: refraction warped content at panel edges.
-                cachedComposeEffect = DesktopLiquidGlassShaders.buildGlassImageFilter(
+                cachedSkiaFilter = DesktopLiquidGlassShaders.buildGlassImageFilter(
                     this, shape, scaledSize, blurSigma, depth, minDp, scaleFactor, refraction = false,
-                )?.asComposeRenderEffect()
+                )
             }
-            layer.renderEffect = cachedComposeEffect
-            layer.topLeft = IntOffset.Zero
 
             val drawDensity = requireDensity()
             val clearCol = backdrop.clearColor
             val targetStamp = if (backdrop.sourceCount() == 1) {
                 BackdropRecordStamp(
                     backdrop, backdrop.contentGeneration, backdrop.sourceOffsetAt(0, coords),
-                    scaledW, scaledH, clearCol, cachedComposeEffect, drawDensity.density, drawDensity.fontScale,
+                    scaledW, scaledH, clearCol, cachedSkiaFilter, drawDensity.density, drawDensity.fontScale,
                 )
             } else null
-            var recordReady = targetStamp != null && lastRecordStamp == targetStamp
-            if (!recordReady) {
-                recordReady = runCatching {
-                    layer.record(IntSize(scaledW, scaledH)) {
-                        val prevDensity = drawContext.density
-                        drawContext.density = drawDensity
-                        try {
-                            drawRect(color = clearCol)
-                            scale(scaleFactor, scaleFactor, Offset.Zero) { backdrop.drawInto(this, coords) }
-                        } finally {
-                            drawContext.density = prevDensity
-                        }
-                    }
-                }.isSuccess
-                if (recordReady) {
+
+            var blurredBmp = if (targetStamp != null && lastRecordStamp == targetStamp) cachedBlurredBitmap else null
+            if (blurredBmp == null) {
+                blurredBmp = rasterCache.rasterizeBlurredBackdrop(
+                    scaledW, scaledH, drawDensity, layoutDirection, clearCol, scaleFactor, cachedSkiaFilter, backdrop, coords,
+                )
+                cachedBlurredBitmap = blurredBmp
+                if (blurredBmp != null) {
                     backdrop.glassBackdropRecordCount += 1
                     lastRecordStamp = targetStamp
                 } else {
@@ -497,18 +508,17 @@ internal class DesktopBackdropGlassNode(
                 }
             }
 
-            val drawn = recordReady && runCatching {
-                scale(1f / scaleFactor, 1f / scaleFactor, Offset.Zero) { drawLayer(layer) }
-            }.isSuccess
-
-            if (!drawn) {
-                drawRect(color = tint.copy(alpha = (tint.alpha + 0.18f).coerceAtMost(0.92f)), size = size)
-            } else {
+            if (blurredBmp != null) {
+                val dstSize = IntSize(ceil(size.width).toInt().coerceAtLeast(1), ceil(size.height).toInt().coerceAtLeast(1))
+                drawImage(image = blurredBmp, dstSize = dstSize, filterQuality = FilterQuality.Low)
                 val resolvedAlpha = if (adaptiveTint) lerpGlassFloat(tint.alpha, 0.52f, depth) else tint.alpha
                 drawRect(color = tint.copy(alpha = resolvedAlpha), size = size)
+            } else {
+                drawRect(color = tint.copy(alpha = (tint.alpha + 0.18f).coerceAtMost(0.92f)), size = size)
             }
         } else {
             lastRecordStamp = null
+            cachedBlurredBitmap = null
             drawRect(color = tint.copy(alpha = (tint.alpha + 0.22f).coerceAtMost(0.94f)), size = size)
         }
 
@@ -520,7 +530,8 @@ internal class DesktopBackdropGlassNode(
         val layer = highlightLayer ?: return
         if (layer.isReleased || size.width <= 1f || size.height <= 1f) return
         val outline = shape.createOutline(size, layoutDirection, this)
-        val needsRecord = outline is Outline.Generic ||
+        val needsRecord = cachedHighlightBitmap == null ||
+            outline is Outline.Generic ||
             lastHighlightOutline != outline ||
             lastHighlightSize != size ||
             lastHighlightDensity != density ||
@@ -532,7 +543,8 @@ internal class DesktopBackdropGlassNode(
             lastHighlightDensity = density
             lastHighlightDir = layoutDirection
 
-            val safeSize = IntSize(ceil(size.width).toInt() + 2, ceil(size.height).toInt() + 2)
+            val safeW = (ceil(size.width).toInt() + 2).coerceAtLeast(2)
+            val safeH = (ceil(size.height).toInt() + 2).coerceAtLeast(2)
             val widthPx = ceil((HIGHLIGHT_WIDTH_DP.dp.toPx()).coerceAtMost(size.minDimension * 0.5f)) * 2f
             val blurPx = HIGHLIGHT_BLUR_DP.dp.toPx()
 
@@ -545,34 +557,21 @@ internal class DesktopBackdropGlassNode(
             }
             val shader = DesktopLiquidGlassShaders.buildHighlightShader(this, shape, size)
             skiaPaint.shader = shader
-            if (shader == null) {
-                highlightPaint.color = Color.White.copy(alpha = 0.24f)
-            }
+            if (shader == null) highlightPaint.color = Color.White.copy(alpha = 0.24f)
 
             clipPath.reset()
             clipPath.addOutline(outline)
-
-            val recorded = runCatching {
-                layer.record(safeSize) {
-                    translate(1f, 1f) {
-                        val canvas = drawContext.canvas
-                        canvas.save()
-                        canvas.clipPath(clipPath)
-                        canvas.drawOutline(outline, highlightPaint)
-                        canvas.restore()
-                    }
-                }
-            }.isSuccess
-            if (!recorded) {
-                resetCaches()
-                return
-            }
+            cachedHighlightBitmap = rasterCache.rasterizeHighlight(safeW, safeH, clipPath, outline, highlightPaint)
         }
 
-        layer.alpha = HIGHLIGHT_ALPHA
-        layer.blendMode = BlendMode.Plus
-        translate(-1f, -1f) {
-            drawLayer(layer)
+        cachedHighlightBitmap?.let { bmp ->
+            drawImage(
+                image = bmp,
+                dstOffset = IntOffset(-1, -1),
+                alpha = HIGHLIGHT_ALPHA,
+                blendMode = BlendMode.Plus,
+                filterQuality = FilterQuality.Low,
+            )
         }
     }
 }

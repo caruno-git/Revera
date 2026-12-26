@@ -17,6 +17,38 @@ object CdpEmeAudioSync {
 
   const media = window.__mspMedia || (window.__mspMedia = new Set());
   const SILENT = 0.001;
+  if (typeof window.__reveraPlaybackRate !== 'number') window.__reveraPlaybackRate = 1.0;
+  if (typeof window.__reveraPreservesPitch !== 'boolean') window.__reveraPreservesPitch = true;
+  const applyRate = el => {
+    const rate = Math.max(0.5, Math.min(2.0, Number(window.__reveraPlaybackRate) || 1.0));
+    const preserves = Boolean(window.__reveraPreservesPitch);
+    try {
+      if ('preservesPitch' in el && el.preservesPitch !== preserves) el.preservesPitch = preserves;
+      if ('webkitPreservesPitch' in el && el.webkitPreservesPitch !== preserves) el.webkitPreservesPitch = preserves;
+      if (Math.abs((el.defaultPlaybackRate || 1.0) - rate) > 0.001) el.defaultPlaybackRate = rate;
+      if (Math.abs((el.playbackRate || 1.0) - rate) > 0.001) el.playbackRate = rate;
+    } catch (e) { void e; }
+  };
+  const guardRate = el => {
+    if (el.__reveraRateGuard) return;
+    el.__reveraRateGuard = () => applyRate(el);
+    el.addEventListener('playing', el.__reveraRateGuard);
+    el.addEventListener('loadedmetadata', el.__reveraRateGuard);
+    el.addEventListener('ratechange', el.__reveraRateGuard);
+  };
+  window.__reveraSetPlaybackRate = function (rate, preservesPitch) {
+    const clamped = Math.max(0.5, Math.min(2.0, Number(rate) || 1.0));
+    window.__reveraPlaybackRate = clamped;
+    window.__reveraPreservesPitch = Boolean(preservesPitch);
+    media.forEach(el => { guardRate(el); applyRate(el); });
+    try {
+      document.querySelectorAll('audio,video').forEach(el => {
+        media.add(el);
+        guardRate(el);
+        applyRate(el);
+      });
+    } catch (e) { void e; }
+  };
   const silence = window.__mspSilence || (el => {
     if (el.__mspGuard) return;
     el.__mspGuard = () => {
@@ -101,6 +133,8 @@ object CdpEmeAudioSync {
   HTMLMediaElement.prototype.play = function () {
     media.add(this);
     silence(this);
+    guardRate(this);
+    applyRate(this);
     this.__mspUserPaused = false;
     if (!this.__mspWaitingKeyGuard) {
       this.__mspWaitingKeyGuard = true;

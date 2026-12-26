@@ -568,31 +568,29 @@ class DesktopAuthSessionManager internal constructor(
     }
 
     private fun startSpotifyIdleTrimmer(session: SpotifyCdpSession) {
-        idleTrimJob?.cancel()
-        idleTrimJob = launchSpotifyIdleMemoryTrimmer(sessionScope, session, logger)
+        idleTrimJob?.cancel(); idleTrimJob = launchSpotifyIdleMemoryTrimmer(sessionScope, session, logger)
     }
 
     private suspend fun teardownActiveSessionLocked(reason: String, cancelHandoff: Boolean = true) {
-        cancelWatchers(cancelHandoff = cancelHandoff)
-        listenSyncBridge.unbind(reason)
+        cancelWatchers(cancelHandoff = cancelHandoff); listenSyncBridge.unbind(reason)
         _spotifyApi.value = null; _ytmAccount.value = null
-        activeSpotify?.close(); activeSpotify = null
-        activeYtm?.close(); activeYtm = null
-        val browser = activeBrowser; activeBrowser = null
-        browser?.stop()
+        activeSpotify?.close(); activeSpotify = null; activeYtm?.close(); activeYtm = null
+        val browser = activeBrowser; activeBrowser = null; browser?.stop()
     }
 
     private fun cancelWatchers(cancelHandoff: Boolean, cancelSignIn: Boolean = false) {
         if (cancelSignIn) { activeSignInJob?.cancel(); activeSignInJob = null }
-        loginWatchJob?.cancel(); loginWatchJob = null
-        pageLoadJob?.cancel(); pageLoadJob = null
+        loginWatchJob?.cancel(); loginWatchJob = null; pageLoadJob?.cancel(); pageLoadJob = null
         idleTrimJob?.cancel(); idleTrimJob = null
         if (cancelHandoff) { handoffJob?.cancel(); handoffJob = null }
     }
 
+    override suspend fun applySpotifyPlaybackRate(speed: Float, preservesPitch: Boolean) {
+        activeSpotify?.cdpHost?.setPlaybackRate(speed, preservesPitch)
+    }
+
     companion object {
         private const val TAG = "AuthSessionManager"
-
         fun createDefaultHttpClient(): OkHttpClient = buildDefaultAuthHttpClient()
     }
 }

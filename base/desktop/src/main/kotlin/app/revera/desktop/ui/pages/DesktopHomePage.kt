@@ -14,6 +14,7 @@ import androidx.compose.foundation.TooltipPlacement
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -127,7 +128,7 @@ fun DesktopHomePage(
     val downloadItems by services.downloads.items.collectAsState()
     val accountMode by services.auth.accountMode.collectAsState()
     val authState by services.auth.state.collectAsState()
-    val playback by services.playback.playback.collectAsState()
+    val playback by rememberTrackPlaybackSlice(services.playback)
     val settings by services.settings.settings.collectAsState()
 
     val rawShelves = if (homeFeed.shelves.isNotEmpty()) homeFeed.shelves else fallbackShelves
@@ -499,11 +500,11 @@ private fun OfflineQuickTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .reveraPressable(pressedScale = 0.99f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
             .clip(RoundedCornerShape(4.dp))
             .background(when { hovered -> palette.surfaceHover; isCurrent -> palette.accent.copy(alpha = 0.12f); else -> Color.Transparent })
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(interactionSource = interaction, indication = null, onClick = onPlay)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

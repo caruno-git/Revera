@@ -82,7 +82,7 @@ fun DesktopRecentsPage(
     val palette = LocalReveraPalette.current
     val scope = rememberCoroutineScope()
     val snapshot by services.library.recents.collectAsState()
-    val playback by services.playback.playback.collectAsState()
+    val playback by rememberTrackPlaybackSlice(services.playback)
     val listState = rememberLazyListState()
 
     LaunchedEffect(Unit) {

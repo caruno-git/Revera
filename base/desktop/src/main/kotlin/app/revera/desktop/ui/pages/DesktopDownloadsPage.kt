@@ -70,7 +70,7 @@ fun DesktopDownloadsPage(
 
     val items by services.downloads.items.collectAsState()
     val settings by services.settings.settings.collectAsState()
-    val playback by services.playback.playback.collectAsState()
+    val playback by rememberTrackPlaybackSlice(services.playback)
 
     var activeFilter by remember { mutableStateOf(DownloadsFilter.ALL) }
 

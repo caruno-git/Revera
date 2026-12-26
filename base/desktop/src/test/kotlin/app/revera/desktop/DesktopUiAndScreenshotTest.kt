@@ -461,6 +461,39 @@ class DesktopUiAndScreenshotTest {
             )
         }
 
+        // 17. Own Spotify user profile page (RU) with circular avatar, Top Tracks, Top Artists, Public Playlists, Share.
+        val profileServices = playlistBase.copy(
+            library = object : DesktopLibraryStore by playlistBase.library {
+                override suspend fun loadContext(uri: Uri): DesktopContextPage =
+                    if (uri == "spotify:user:komarov") {
+                        DesktopContextPage(
+                            uri = uri,
+                            kind = MediaKind.USER,
+                            title = "Komarov",
+                            subtitle = "@komarov \u00B7 14 following",
+                            imageUrl = DesktopUiTestArtwork.COVER_HUSKY,
+                            tracks = playlistBase.library.likedTracks.value,
+                            relatedArtists = playlistBase.library.savedArtists.value,
+                            relatedItems = playlistBase.library.savedAlbums.value,
+                            followersCount = 28L,
+                            editable = true,
+                        )
+                    } else {
+                        playlistBase.library.loadContext(uri)
+                    }
+            },
+        )
+        renderScreenPng(File(outDir, "17_user_profile_ru.png")) {
+            val nav = DesktopNavigator(DesktopRoute.ContextDetail("spotify:user:komarov", MediaKind.USER, "Komarov"))
+            ReveraDesktopRoot(
+                services = profileServices,
+                navigator = nav,
+                showWelcome = false,
+                onDismissWelcome = {},
+                onOpenWelcome = {},
+            )
+        }
+
         // 14. Typography comparison across MANROPE, INTER, and SYSTEM (English + Cyrillic).
         val cyrillicHeading = "\u041C\u043E\u044F \u043C\u0435\u0434\u0438\u0430\u0442\u0435\u043A\u0430 \u2022 \u041B\u044E\u0431\u0438\u043C\u044B\u0435 \u0442\u0440\u0435\u043A\u0438"
         renderScreenPng(File(outDir, "14_fonts_comparison.png")) {

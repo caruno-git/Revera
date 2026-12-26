@@ -187,7 +187,7 @@ internal fun AccountAvatarBadge(bitmap: ImageBitmap?, initial: String?, accentCo
         modifier = Modifier.size(sizeDp.dp).clip(CircleShape).background(bgColor).then(borderModifier),
     ) {
         when {
-            bitmap != null -> Image(bitmap, null, contentScale = ContentScale.Crop, filterQuality = FilterQuality.High, modifier = Modifier.fillMaxSize())
+            bitmap != null -> Image(bitmap, null, contentScale = ContentScale.Crop, filterQuality = FilterQuality.Medium, modifier = Modifier.fillMaxSize())
             !initial.isNullOrBlank() -> Text(initial, color = contentColor, fontSize = (sizeDp * 0.44f).sp, fontWeight = FontWeight.Bold)
             else -> Icon(DesktopReveraIcons.Artists, null, tint = contentColor, modifier = Modifier.size((sizeDp * 0.56f).dp))
         }
