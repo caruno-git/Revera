@@ -67,6 +67,20 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         return remoteObject["value"]?.toString()
     }
 
+    suspend fun evaluateAsyncValue(script: String): String? {
+        val response = send(
+            "Runtime.evaluate",
+            buildJsonObject {
+                put("expression", script)
+                put("awaitPromise", true)
+                put("returnByValue", true)
+            },
+        )
+        val remoteObject = response["result"] as? JsonObject ?: return null
+        val value = remoteObject["value"] ?: return null
+        return (value as? JsonPrimitive)?.contentOrNull ?: value.toString()
+    }
+
     /**
      * Sets each cookie ([name] to [value]) on [domain] for a year, secure, on the whole site.
      *

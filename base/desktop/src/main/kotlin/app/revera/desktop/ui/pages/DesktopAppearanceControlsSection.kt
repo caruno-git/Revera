@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.SlowMotionVideo
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -249,6 +250,17 @@ internal fun AppearanceInterfaceControlsSection(
         title = strings.t("settings.controls_group"),
         subtitle = strings.t("settings.controls_desc"),
     ) {
+        SettingsToggleRow(
+            title = strings.t("settings.canvas_title"),
+            description = strings.t("settings.canvas_desc"),
+            checked = settings.showCanvasVideos,
+            onCheckedChange = { enabled ->
+                scope.launch { services.settings.update { it.copy(showCanvasVideos = enabled) } }
+            },
+            icon = Icons.Rounded.SlowMotionVideo,
+            iconTint = Color(0xFFEC4899),
+        )
+        SettingsRowDivider()
         SettingsToggleRow(
             title = strings.t("settings.ctrl_topbar_updates"),
             description = strings.t("settings.ctrl_topbar_updates_desc"),

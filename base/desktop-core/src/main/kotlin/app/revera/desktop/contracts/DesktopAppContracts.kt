@@ -271,4 +271,5 @@ data class DesktopAppServices(
     val radio: DesktopRadioService,
     val debug: DesktopDebugMonitor = NoopDesktopDebugMonitor,
     val accessKey: DesktopAccessKeyService = DisabledDesktopAccessKeyService,
+    val canvas: DesktopCanvasService = NoopDesktopCanvasService,
 )

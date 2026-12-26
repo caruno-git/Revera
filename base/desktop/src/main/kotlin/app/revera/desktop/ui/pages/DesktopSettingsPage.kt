@@ -121,7 +121,11 @@ private fun matchSettingsQuery(rawQuery: String): SettingsSearchMatches {
     return SettingsSearchMatches(
         look = has("theme", "look", "classic", "immersive", "glass", "liquid", "mesh", "amoled", "oled", "black", "dark"),
         style = has("language", "locale", "russian", "english", "scale", "zoom", "accent", "color", "font", "manrope", "inter", "typography", "wallpaper", "background", "dim", "blur"),
-        controls = has("controls", "buttons", "topbar", "sidebar", "player", "friends", "updates", "equalizer", "dsp", "now playing", "lyrics", "queue", "devices", "radio", "recents", "recap"),
+        controls = has(
+            "controls", "buttons", "topbar", "sidebar", "player", "friends", "updates", "equalizer",
+            "dsp", "now playing", "lyrics", "queue", "devices", "radio", "recents", "recap",
+            "canvas", "video", "videos", "loop", "visuals",
+        ),
         feed = has("feed", "home", "podcast", "audiobook", "dj", "hide", "discovery"),
         account = has("account", "sign", "login", "spotify", "youtube", "ytm", "qr", "phone", "reconnect", "sync", "logout"),
         accountAdvanced = has("browser", "chromium", "chrome", "edge", "cdp", "executable", "host"),

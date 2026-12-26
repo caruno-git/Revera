@@ -36,7 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -65,7 +64,6 @@ import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopGlassTabRow
 import app.revera.desktop.ui.look.DesktopMeshGradient
 import app.revera.desktop.ui.look.DesktopReveraIcons
-import app.revera.desktop.ui.look.ReveraAnimatedArtwork
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -104,6 +102,14 @@ fun DesktopImmersivePlayer(
         DesktopArtworkLoader.extractMeshColors(artworkKey, coverBitmap)
     }
     val liteGpu = palette.liteGpuMode || settings.liteGpuMode
+    val canvasEnabled = settings.showCanvasVideos && !settings.dataSaverEnabled
+    val trackCanvas = rememberTrackCanvas(
+        trackUri = track?.uri,
+        nextTrackUri = null,
+        services = services,
+        enabled = canvasEnabled,
+    )
+    var showCanvasVideo by remember(track?.uri, canvasEnabled) { mutableStateOf(true) }
 
     var rightView by remember { mutableStateOf(ImmersiveRightView.LYRICS) }
     var isLiked by remember(track?.uri) { mutableStateOf(track != null && likedTracks.any { it.uri == track.uri }) }
@@ -213,23 +219,18 @@ fun DesktopImmersivePlayer(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(if (isCompact) 12.dp else 16.dp),
                     ) {
-                        ReveraAnimatedArtwork(
-                            bitmap = coverBitmap,
+                        ImmersiveArtworkOrCanvas(
+                            canvas = trackCanvas,
+                            showCanvas = showCanvasVideo,
+                            coverBitmap = coverBitmap,
                             artworkKey = artworkKey,
                             isPlaying = state.isPlaying || track == null,
                             contentDescription = track?.title ?: "Album artwork",
+                            artSize = artSize,
                             shape = ImmersiveArtShape,
-                            modifier = Modifier
-                                .size(artSize)
-                                .shadow(
-                                    elevation = if (liteGpu) 0.dp else 28.dp,
-                                    shape = ImmersiveArtShape,
-                                    clip = false,
-                                    ambientColor = coverGlowColor,
-                                    spotColor = Color.Black.copy(alpha = 0.85f),
-                                ),
-                            pauseShrink = true,
-                            liteGpuMode = liteGpu,
+                            coverGlowColor = coverGlowColor,
+                            liteGpu = liteGpu,
+                            onToggleCanvas = { showCanvasVideo = !showCanvasVideo },
                         ) {
                             Box(
                                 modifier = Modifier

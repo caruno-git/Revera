@@ -4,6 +4,7 @@ package app.revera.desktop.runtime
 import app.myspoti.extensions.TrackInfo
 import app.revera.desktop.audio.AutoEqCatalogLoader
 import app.revera.desktop.audio.DesktopAudioEngineImpl
+import app.revera.desktop.canvas.DesktopCanvasServiceImpl
 import app.revera.desktop.contracts.DesktopAccessKeyConfig
 import app.revera.desktop.contracts.DesktopAccessKeyState
 import app.revera.desktop.contracts.DesktopAccountMode
@@ -400,6 +401,17 @@ class DesktopAppRuntime private constructor(
                 logger = logger,
             )
 
+            val canvasService = DesktopCanvasServiceImpl(
+                paths = paths,
+                settingsStore = settingsStore,
+                spotifyApiProvider = { auth.spotifyApi.value },
+                cdpHostProvider = { auth.activeSpotifyCdpHost() },
+                httpClient = httpClient,
+                logger = logger,
+                debugMonitor = debugMonitor,
+                scope = scope,
+            )
+
             val services = DesktopAppServices(
                 settings = settingsStore,
                 auth = auth,
@@ -415,6 +427,7 @@ class DesktopAppRuntime private constructor(
                 radio = radioService,
                 debug = debugMonitor,
                 accessKey = accessKeyManager,
+                canvas = canvasService,
             )
             val runtime = DesktopAppRuntime(services, scope, audioEngine, playbackController, adBlockCoordinator)
             runtime.registerShutdownHook()

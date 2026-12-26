@@ -5,6 +5,7 @@ import app.myspoti.api.MediaKind
 import app.myspoti.api.Uri
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
+import java.io.File
 
 data class DesktopHomeChip(
     val id: String,
@@ -224,3 +225,25 @@ data class DesktopAbLoopState(
     val active: Boolean
         get() = pointAMs != null && pointBMs != null && pointBMs > pointAMs
 }
+
+data class DesktopTrackCanvas(
+    val trackUri: Uri,
+    val videoUrl: String,
+    val sequenceFile: File,
+    val width: Int,
+    val height: Int,
+    val frameCount: Int,
+    val durationMs: Long,
+)
+
+interface DesktopCanvasService {
+    fun peekReady(trackUri: Uri): DesktopTrackCanvas? = null
+
+    suspend fun resolveCanvas(trackUri: Uri): DesktopTrackCanvas? = null
+
+    suspend fun warmTrackCanvas(trackUri: Uri) = Unit
+
+    suspend fun clearCache() = Unit
+}
+
+object NoopDesktopCanvasService : DesktopCanvasService

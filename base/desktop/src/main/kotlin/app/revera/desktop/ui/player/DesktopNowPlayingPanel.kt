@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.SlowMotionVideo
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -96,6 +97,13 @@ private class NowPlayingArtistCache private constructor() {
     }
 }
 
+private data class NowPlayingPlaybackSlice(
+    val track: DesktopAudioTrack?,
+    val queue: List<DesktopAudioTrack>,
+    val queueIndex: Int,
+    val isPlaying: Boolean,
+)
+
 @Composable
 fun DesktopNowPlayingPanel(
     services: DesktopAppServices,
@@ -105,15 +113,22 @@ fun DesktopNowPlayingPanel(
     val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
+    val settings by services.settings.settings.collectAsState()
     val playback by remember(services.playback) {
         services.playback.playback
-            .map { Triple(it.currentTrack, it.queue, it.queueIndex) }
+            .map { NowPlayingPlaybackSlice(it.currentTrack, it.queue, it.queueIndex, it.isPlaying) }
             .distinctUntilChanged()
-    }.collectAsState(initial = services.playback.playback.value.let { Triple(it.currentTrack, it.queue, it.queueIndex) })
+    }.collectAsState(
+        initial = services.playback.playback.value.let {
+            NowPlayingPlaybackSlice(it.currentTrack, it.queue, it.queueIndex, it.isPlaying)
+        },
+    )
     val likedTracks by services.library.likedTracks.collectAsState()
-    val track = playback.first
-    val playbackQueue = playback.second
-    val playbackQueueIndex = playback.third
+    val track = playback.track
+    val playbackQueue = playback.queue
+    val playbackQueueIndex = playback.queueIndex
+    val isPlaying = playback.isPlaying
+    val canvasEnabled = settings.showCanvasVideos && !settings.dataSaverEnabled
 
     var isLiked by remember(track?.uri) { mutableStateOf(track != null && likedTracks.any { it.uri == track.uri }) }
     LaunchedEffect(track?.uri, likedTracks) {
@@ -181,52 +196,97 @@ fun DesktopNowPlayingPanel(
             }
             val nextIndex = playbackQueueIndex + 1
             val nextTrack = playbackQueue.getOrNull(nextIndex)?.takeIf { playbackQueueIndex >= 0 || it.id != track.id }
+            val trackCanvas = rememberTrackCanvas(
+                trackUri = track.uri,
+                nextTrackUri = nextTrack?.uri,
+                services = services,
+                enabled = canvasEnabled,
+            )
+            var showCanvasVideo by remember(track.uri, canvasEnabled) { mutableStateOf(true) }
+            val onToggleLikeAction: () -> Unit = {
+                scope.launch {
+                    try { isLiked = services.library.toggleLike(track) }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { navigator.showStatus(e.message ?: s.t("player.like")) }
+                }
+            }
+            val onShareAction: () -> Unit = {
+                val shareTarget = buildDesktopShareUrl(track.uri)
+                    ?: listOf(track.title, track.artist)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" - ")
+                        .ifBlank { track.uri }
+                if (copyPlayerTextToClipboard(shareTarget)) {
+                    navigator.showStatus(s.t("hero.link_copied"))
+                } else {
+                    navigator.showStatus(shareTarget)
+                }
+            }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 Column(
                     modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    val coverBorder = if (palette.isImmersive) palette.glassEdge else palette.border.copy(alpha = 0.6f)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth().aspectRatio(1f)
-                            .reveraPressable(pressedScale = 0.98f, liteGpuMode = palette.liteGpuMode) { navigator.toggleImmersiveFullscreen() }
-                            .clip(CoverShape).background(palette.surfaceRaised).border(1.dp, coverBorder, CoverShape)
-                            .pointerHoverIcon(PointerIcon.Hand),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (coverBitmap != null) {
-                            Image(coverBitmap, track.title, contentScale = ContentScale.Crop, filterQuality = FilterQuality.Medium, modifier = Modifier.fillMaxSize())
-                        } else {
-                            Icon(DesktopReveraIcons.ReveraLogo, track.title, tint = palette.textMuted, modifier = Modifier.size(56.dp))
+                    if (trackCanvas != null && showCanvasVideo) {
+                        NowPlayingCanvasHeroCard(
+                            canvas = trackCanvas,
+                            coverBitmap = coverBitmap,
+                            title = track.title,
+                            isPlaying = isPlaying,
+                            onOpenFullscreen = { navigator.toggleImmersiveFullscreen() },
+                            onSwitchToCover = { showCanvasVideo = false },
+                        ) {
+                            NowPlayingTrackMetaRow(
+                                track = track,
+                                isLiked = isLiked,
+                                onOpenAlbum = openAlbum,
+                                onOpenArtist = if (artistUri != null || track.artist.isNotBlank()) openArtist else null,
+                                onToggleLike = onToggleLikeAction,
+                                onAddToPlaylist = { navigator.openAddToPlaylist(track) },
+                                onShare = onShareAction,
+                                onDarkCanvas = true,
+                            )
                         }
-                    }
+                    } else {
+                        val coverBorder = if (palette.isImmersive) palette.glassEdge else palette.border.copy(alpha = 0.6f)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth().aspectRatio(1f)
+                                .clip(CoverShape).background(palette.surfaceRaised).border(1.dp, coverBorder, CoverShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .reveraPressable(pressedScale = 0.98f, liteGpuMode = palette.liteGpuMode) { navigator.toggleImmersiveFullscreen() }
+                                    .pointerHoverIcon(PointerIcon.Hand),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (coverBitmap != null) {
+                                    Image(coverBitmap, track.title, contentScale = ContentScale.Crop, filterQuality = FilterQuality.Medium, modifier = Modifier.fillMaxSize())
+                                } else {
+                                    Icon(DesktopReveraIcons.ReveraLogo, track.title, tint = palette.textMuted, modifier = Modifier.size(56.dp))
+                                }
+                            }
+                            if (trackCanvas != null) {
+                                CanvasModeTogglePill(
+                                    icon = Icons.Rounded.SlowMotionVideo,
+                                    label = s.t("canvas.show_video"),
+                                    onClick = { showCanvasVideo = true },
+                                    modifier = Modifier.align(Alignment.TopEnd).padding(10.dp),
+                                )
+                            }
+                        }
 
-                    NowPlayingTrackMetaRow(
-                        track = track, isLiked = isLiked, onOpenAlbum = openAlbum,
-                        onOpenArtist = if (artistUri != null || track.artist.isNotBlank()) openArtist else null,
-                        onToggleLike = {
-                            scope.launch {
-                                try { isLiked = services.library.toggleLike(track) }
-                                catch (e: CancellationException) { throw e }
-                                catch (e: Exception) { navigator.showStatus(e.message ?: s.t("player.like")) }
-                            }
-                        },
-                        onAddToPlaylist = { navigator.openAddToPlaylist(track) },
-                        onShare = {
-                            val shareTarget = buildDesktopShareUrl(track.uri)
-                                ?: listOf(track.title, track.artist)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString(" - ")
-                                    .ifBlank { track.uri }
-                            if (copyPlayerTextToClipboard(shareTarget)) {
-                                navigator.showStatus(s.t("hero.link_copied"))
-                            } else {
-                                navigator.showStatus(shareTarget)
-                            }
-                        },
-                    )
+                        NowPlayingTrackMetaRow(
+                            track = track, isLiked = isLiked, onOpenAlbum = openAlbum,
+                            onOpenArtist = if (artistUri != null || track.artist.isNotBlank()) openArtist else null,
+                            onToggleLike = onToggleLikeAction,
+                            onAddToPlaylist = { navigator.openAddToPlaylist(track) },
+                            onShare = onShareAction,
+                        )
+                    }
 
                     if (artistUri != null || track.artist.isNotBlank()) {
                         NowPlayingAboutArtistCard(
@@ -271,20 +331,24 @@ private fun NowPlayingTrackMetaRow(
     track: DesktopAudioTrack, isLiked: Boolean, onOpenAlbum: (() -> Unit)?,
     onOpenArtist: (() -> Unit)?, onToggleLike: () -> Unit, onAddToPlaylist: () -> Unit,
     onShare: () -> Unit,
+    onDarkCanvas: Boolean = false,
 ) {
     val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
+    val primaryColor = if (onDarkCanvas) Color.White else palette.textPrimary
+    val secondaryColor = if (onDarkCanvas) Color.White.copy(alpha = 0.80f) else palette.textSecondary
+    val iconTint = if (onDarkCanvas) Color.White.copy(alpha = 0.90f) else null
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             HoverLinkText(
-                text = track.title, color = palette.textPrimary, hoverColor = palette.textPrimary, fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold, maxLines = 2,
+                text = track.title, color = primaryColor, hoverColor = primaryColor, fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold, maxLines = 2,
                 accessibilityLabel = if (onOpenAlbum != null && track.album.isNotBlank()) s.tf("player.open_album", track.album) else null,
                 onClick = onOpenAlbum,
             )
             val artistLabel = track.artist.ifBlank { track.album }
             if (artistLabel.isNotBlank()) {
                 HoverLinkText(
-                    text = artistLabel, color = palette.textSecondary, hoverColor = palette.textPrimary, fontSize = 13.sp,
+                    text = artistLabel, color = secondaryColor, hoverColor = primaryColor, fontSize = 13.sp,
                     accessibilityLabel = if (onOpenArtist != null) s.tf("player.open_artist", artistLabel) else null,
                     onClick = onOpenArtist,
                 )
@@ -295,10 +359,10 @@ private fun NowPlayingTrackMetaRow(
                 targetState = isLiked,
                 iconFor = { liked -> if (liked) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite },
                 contentDescriptionFor = { liked -> if (liked) s.t("player.unlike") else s.t("player.like") },
-                onClick = onToggleLike, active = isLiked, size = 32.dp, iconSize = 19.dp,
+                onClick = onToggleLike, active = isLiked, size = 32.dp, iconSize = 19.dp, tint = iconTint,
             )
-            DesktopIconButton(Icons.AutoMirrored.Rounded.PlaylistAdd, s.t("player.add_to_playlist"), onAddToPlaylist, size = 32.dp, iconSize = 19.dp)
-            DesktopIconButton(DesktopReveraIcons.Share, s.t("hero.share"), onShare, size = 32.dp, iconSize = 18.dp)
+            DesktopIconButton(Icons.AutoMirrored.Rounded.PlaylistAdd, s.t("player.add_to_playlist"), onAddToPlaylist, size = 32.dp, iconSize = 19.dp, tint = iconTint)
+            DesktopIconButton(DesktopReveraIcons.Share, s.t("hero.share"), onShare, size = 32.dp, iconSize = 18.dp, tint = iconTint)
         }
     }
 }
