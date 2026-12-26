@@ -120,7 +120,7 @@ object DesktopLyricsAiTranslator {
             id = "gemini",
             label = "Gemini",
             baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
-            defaultModel = "gemini-2.5-flash",
+            defaultModel = "gemini-helium",
             requiresKey = true,
         ),
     )
@@ -128,9 +128,9 @@ object DesktopLyricsAiTranslator {
     private val aiClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
-            .callTimeout(55, TimeUnit.SECONDS)
+            .callTimeout(105, TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
@@ -401,12 +401,17 @@ object DesktopLyricsAiTranslator {
         return out.takeIf { list -> list.none { it.isBlank() } }
     }
 
-    private fun extractApiError(body: String): String? {
-        val root = runCatching { JSON.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return null
+    internal fun extractApiError(body: String): String? {
+        val parsed = runCatching { JSON.parseToJsonElement(body) }.getOrNull() ?: return null
+        val root = when (parsed) {
+            is JsonObject -> parsed
+            is JsonArray -> parsed.firstOrNull() as? JsonObject
+            else -> null
+        } ?: return null
         val err = root["error"]
         return when (err) {
-            is JsonObject -> (err["message"] as? JsonPrimitive)?.contentOrNull?.trim()?.take(160)
-            is JsonPrimitive -> err.contentOrNull?.trim()?.take(160)
+            is JsonObject -> (err["message"] as? JsonPrimitive)?.contentOrNull?.trim()?.take(200)
+            is JsonPrimitive -> err.contentOrNull?.trim()?.take(200)
             else -> null
         }
     }

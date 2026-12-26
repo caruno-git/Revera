@@ -449,6 +449,17 @@ class DesktopLyricsTranslationAndProviderTest {
 
         val completionJson = """{"choices":[{"message":{"role":"assistant","content":"[\"A\"]"}}]}"""
         assertEquals("""["A"]""", DesktopLyricsAiTranslator.extractAssistantContent(completionJson))
+
+        val geminiPreset = DesktopLyricsAiTranslator.PRESETS.first { it.id == "gemini" }
+        assertEquals("gemini-helium", geminiPreset.defaultModel)
+        assertEquals(
+            "Model retired",
+            DesktopLyricsAiTranslator.extractApiError("""[{"error":{"code":404,"message":"Model retired"}}]"""),
+        )
+        assertEquals(
+            "Invalid key",
+            DesktopLyricsAiTranslator.extractApiError("""{"error":{"message":"Invalid key"}}"""),
+        )
     }
 
     @Test
