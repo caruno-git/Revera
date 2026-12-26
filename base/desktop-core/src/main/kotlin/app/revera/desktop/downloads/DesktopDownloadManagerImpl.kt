@@ -4,6 +4,7 @@ package app.revera.desktop.downloads
 import app.myspoti.extensions.AudioStream
 import app.myspoti.extensions.PatternedBlowfish
 import app.myspoti.extensions.TrackInfo
+import app.revera.desktop.audio.DesktopBuiltinAudioResolver
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopDownloadItem
 import app.revera.desktop.contracts.DesktopDownloadManager
@@ -45,6 +46,7 @@ class DesktopDownloadManagerImpl(
     private val extensions: DesktopExtensionHost,
     private val lyricsResolver: DesktopLyricsResolver? = null,
     private val logger: DesktopLogger? = null,
+    private val builtinAudioResolver: DesktopBuiltinAudioResolver? = null,
     private val fetcher: DesktopStreamFetcher = DesktopDownloadIo.defaultMediaFetcher(),
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     maxConcurrentDownloads: Int = 2,
@@ -237,6 +239,25 @@ class DesktopDownloadManagerImpl(
         if (fromAudio != null) {
             val id = fromAudio.providerId ?: preferredSourceId ?: "audio"
             return listOf(id to fromAudio)
+        }
+
+        if (builtinAudioResolver != null && (preferredSourceId == null || preferredSourceId == DesktopBuiltinAudioResolver.PROVIDER_ID)) {
+            val currentSettings = settingsStore.current()
+            val fromBuiltin = try {
+                builtinAudioResolver.resolve(
+                    track = trackInfo,
+                    quality = currentSettings.audioQuality,
+                    dataSaver = currentSettings.dataSaverEnabled,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger?.warn(LOG_TAG, "Built-in audio fallback resolution error", e)
+                null
+            }
+            if (fromBuiltin != null) {
+                return listOf(DesktopBuiltinAudioResolver.PROVIDER_ID to fromBuiltin)
+            }
         }
 
         val directUrl = track.streamUrl?.takeIf { it.isNotBlank() }

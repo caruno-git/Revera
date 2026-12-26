@@ -101,6 +101,10 @@ fun DesktopWelcomeScreen(
     var qrInviteUri by remember { mutableStateOf<String?>(null) }
     var qrError by remember { mutableStateOf<String?>(null) }
     var uriCopied by remember { mutableStateOf(false) }
+    var pasteMode by remember { mutableStateOf<DesktopAccountMode?>(null) }
+    var cookieInput by remember { mutableStateOf("") }
+    var cookieImporting by remember { mutableStateOf(false) }
+    var cookieError by remember { mutableStateOf<String?>(null) }
 
     val parts = remember(palette.liteGpuMode) { List(3) { Animatable(if (palette.liteGpuMode) 1f else 0f) } }
     LaunchedEffect(palette.liteGpuMode) {
@@ -123,8 +127,16 @@ fun DesktopWelcomeScreen(
             qrStarting = false
             qrError = null
         }
+        if (currentAuth is DesktopAuthState.AwaitingLogin) {
+            pasteMode = currentAuth.mode
+            cookieImporting = false
+        }
         if (currentAuth !is DesktopAuthState.Connected) pendingCompletion = true
-        if (currentAuth is DesktopAuthState.SignedOut || currentAuth is DesktopAuthState.Error) signInStarted = false
+        if (currentAuth is DesktopAuthState.SignedOut || currentAuth is DesktopAuthState.Error) {
+            signInStarted = false
+            cookieImporting = false
+            if (currentAuth is DesktopAuthState.Error) cookieError = currentAuth.message
+        }
     }
 
     LaunchedEffect(pendingCompletion, authState) {
@@ -163,8 +175,38 @@ fun DesktopWelcomeScreen(
         }
     }
 
-    val startSpotifySignIn: () -> Unit = { launchSignIn("Spotify") { services.auth.signInSpotify(interactive = true, freshLogin = true) } }
-    val startYouTubeSignIn: () -> Unit = { launchSignIn("YouTube Music") { services.auth.signInYouTubeMusic(interactive = true, freshLogin = true) } }
+    val startSpotifySignIn: () -> Unit = {
+        pasteMode = DesktopAccountMode.SPOTIFY
+        cookieError = null
+        launchSignIn("Spotify") { services.auth.signInSpotify(interactive = true, freshLogin = true) }
+    }
+    val startYouTubeSignIn: () -> Unit = {
+        pasteMode = DesktopAccountMode.YTMUSIC
+        cookieError = null
+        launchSignIn("YouTube Music") { services.auth.signInYouTubeMusic(interactive = true, freshLogin = true) }
+    }
+    val submitPastedCookies: () -> Unit = {
+        val targetMode = pasteMode ?: DesktopAccountMode.SPOTIFY
+        cookieImporting = true
+        cookieError = null
+        pendingCompletion = true
+        scope.launch {
+            try {
+                val res = if (targetMode == DesktopAccountMode.YTMUSIC) {
+                    services.auth.importYouTubeMusicSessionCookies(cookieInput)
+                } else {
+                    services.auth.importSpotifySessionCookies(cookieInput)
+                }
+                if (res is DesktopAuthState.Error) cookieError = res.message
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                cookieError = e.message ?: "Failed to connect session"
+            } finally {
+                cookieImporting = false
+            }
+        }
+    }
 
     val continueWithoutAccount: () -> Unit = {
         pendingCompletion = false
@@ -309,6 +351,32 @@ fun DesktopWelcomeScreen(
                             WelcomeTextLink(
                                 label = strings.t("welcome.phone_link"),
                                 onClick = { if (qrExpanded) cancelQrReceive() else startQrReceive() },
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = pasteMode != null && !qrExpanded,
+                            enter = expandVertically(tween(220)) + fadeIn(tween(200)),
+                            exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
+                        ) {
+                            val activePasteMode = pasteMode ?: DesktopAccountMode.SPOTIFY
+                            WelcomeSessionPasteSection(
+                                mode = activePasteMode,
+                                cookieText = cookieInput,
+                                busy = cookieImporting,
+                                errorMessage = cookieError,
+                                onCookieChange = { cookieInput = it; cookieError = null },
+                                onSubmit = submitPastedCookies,
+                                onOpenHelper = {
+                                    scope.launch {
+                                        runCatching { services.auth.startBrowserSessionHelper(activePasteMode) }
+                                    }
+                                },
+                                onDismiss = {
+                                    pasteMode = null
+                                    cookieError = null
+                                    scope.launch { services.auth.stopBrowserSessionHelper() }
+                                },
                             )
                         }
 

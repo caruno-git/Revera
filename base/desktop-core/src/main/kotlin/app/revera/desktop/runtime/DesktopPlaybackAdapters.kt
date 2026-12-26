@@ -9,6 +9,7 @@ import app.myspoti.api.sync.LocalNow
 import app.myspoti.api.sync.SyncTrack
 import app.myspoti.extensions.TrackInfo
 import app.revera.desktop.audio.DesktopAudioEngineImpl
+import app.revera.desktop.audio.DesktopBuiltinAudioResolver
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopDownloadManager
 import app.revera.desktop.contracts.DesktopDspConfig
@@ -177,6 +178,7 @@ internal object DesktopPlaybackAdapters {
         settingsStore: DesktopSettingsStore,
         extensions: DesktopExtensionHost,
         routingToExtension: AtomicBoolean,
+        builtinAudioResolver: DesktopBuiltinAudioResolver? = null,
     ): DesktopAudioTrack {
         val downloaded = enrichTrackWithDownload(track, downloads)
         if (!downloaded.localPath.isNullOrBlank() ||
@@ -185,8 +187,9 @@ internal object DesktopPlaybackAdapters {
         ) {
             return downloaded
         }
+        val settings = settingsStore.current()
         val preferredExt = track.sourceExtensionId
-            ?: settingsStore.current().perTrackSourceOverrides[track.id]
+            ?: settings.perTrackSourceOverrides[track.id]
         val trackInfo = TrackInfo(
             id = track.id,
             uri = track.uri,
@@ -200,8 +203,16 @@ internal object DesktopPlaybackAdapters {
         )
         routingToExtension.set(true)
         return try {
-            val stream = extensions.resolveAudio(trackInfo, ahead = ahead, preferredExtensionId = preferredExt)
-                ?: return downloaded
+            val fromExtension = if (preferredExt == DesktopBuiltinAudioResolver.PROVIDER_ID) {
+                null
+            } else {
+                extensions.resolveAudio(trackInfo, ahead = ahead, preferredExtensionId = preferredExt)
+            }
+            val stream = fromExtension ?: builtinAudioResolver?.resolve(
+                track = trackInfo,
+                quality = settings.audioQuality,
+                dataSaver = settings.dataSaverEnabled,
+            ) ?: return downloaded
             downloaded.copy(
                 source = DesktopTrackSource.EXTENSION,
                 sourceExtensionId = stream.providerId ?: preferredExt,

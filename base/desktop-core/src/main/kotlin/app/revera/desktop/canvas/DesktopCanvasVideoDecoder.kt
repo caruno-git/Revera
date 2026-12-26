@@ -1,30 +1,16 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.canvas
 
-import app.myspoti.host.cdp.CdpHost
 import app.revera.desktop.contracts.DesktopLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.builtins.serializer
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 interface CanvasMp4Decoder {
     suspend fun decodeToFrames(
@@ -40,7 +26,8 @@ interface CanvasMp4Decoder {
 }
 
 /**
- * Decodes Spotify Canvas MP4 clips via a system `ffmpeg` binary when present on `PATH`.
+ * Decodes Spotify Canvas MP4 clips via `ffmpeg` (`PATH` or standard Windows/Linux install paths)
+ * without requiring any browser or WebCodecs host.
  *
  * Uses `image2pipe` + MJPEG output so all frames stream through stdout without creating dozens
  * of temporary image files on disk.
@@ -49,23 +36,28 @@ class FfmpegCanvasDecoder(
     private val logger: DesktopLogger,
     private val executableName: String = "ffmpeg",
 ) : CanvasMp4Decoder {
-    private val availabilityState = AtomicInteger(PROBE_UNKNOWN)
+    private val resolvedExecutable = AtomicReference<String?>(null)
+    @Volatile private var probed = false
 
-    fun isAvailable(): Boolean {
-        val current = availabilityState.get()
-        if (current != PROBE_UNKNOWN) return current == PROBE_AVAILABLE
-        val probed = try {
-            val proc = ProcessBuilder(executableName, "-version")
-                .redirectErrorStream(true)
-                .start()
-            proc.inputStream.use { it.readBytes() }
-            proc.waitFor(3, TimeUnit.SECONDS) && proc.exitValue() == 0
-        } catch (_: Exception) {
-            false
+    fun isAvailable(): Boolean = resolveExecutable() != null
+
+    private fun resolveExecutable(): String? {
+        if (probed) return resolvedExecutable.get()
+        val candidates = buildCandidateExecutables(executableName)
+        val found = candidates.firstOrNull { candidate ->
+            try {
+                val proc = ProcessBuilder(candidate, "-version")
+                    .redirectErrorStream(true)
+                    .start()
+                proc.inputStream.use { it.readBytes() }
+                proc.waitFor(3, TimeUnit.SECONDS) && proc.exitValue() == 0
+            } catch (_: Exception) {
+                false
+            }
         }
-        val next = if (probed) PROBE_AVAILABLE else PROBE_UNAVAILABLE
-        availabilityState.compareAndSet(PROBE_UNKNOWN, next)
-        return availabilityState.get() == PROBE_AVAILABLE
+        resolvedExecutable.set(found)
+        probed = true
+        return found
     }
 
     override suspend fun decodeToFrames(
@@ -73,7 +65,8 @@ class FfmpegCanvasDecoder(
         maxDimensionPx: Int,
         targetFps: Int,
     ): DecodedCanvasFrames? {
-        if (mp4Bytes.isEmpty() || !isAvailable()) return null
+        val executable = resolveExecutable() ?: return null
+        if (mp4Bytes.isEmpty()) return null
         return withContext(Dispatchers.IO) {
             val tempInput = File.createTempFile("revera-canvas-", ".mp4")
             try {
@@ -82,7 +75,7 @@ class FfmpegCanvasDecoder(
                 val fps = targetFps.coerceIn(8, 30)
                 val scaleFilter = "fps=$fps,scale='if(gt(iw,ih),min($maxDim,iw),-2)':'if(gt(iw,ih),-2,min($maxDim,ih))'"
                 val process = ProcessBuilder(
-                    executableName,
+                    executable,
                     "-hide_banner",
                     "-loglevel",
                     "error",
@@ -153,13 +146,32 @@ class FfmpegCanvasDecoder(
 
     companion object {
         private const val TAG = "FfmpegCanvasDecoder"
-        private const val PROBE_UNKNOWN = 0
-        private const val PROBE_AVAILABLE = 1
-        private const val PROBE_UNAVAILABLE = -1
         private const val MAX_DURATION_SEC_ARG = "10"
         private const val PROCESS_TIMEOUT_SEC = 12L
         private const val MAX_PIPE_BYTES = 16 * 1024 * 1024
         private const val MAX_FRAMES = 180
+
+        internal fun buildCandidateExecutables(primary: String): List<String> {
+            val out = LinkedHashSet<String>()
+            out.add(primary)
+            if (primary != "ffmpeg") return out.toList()
+            val os = System.getProperty("os.name", "").lowercase(Locale.ROOT)
+            if (os.contains("win")) {
+                val localAppData = System.getenv("LOCALAPPDATA").orEmpty()
+                val userHome = System.getProperty("user.home", "")
+                listOf(
+                    "$localAppData\\Microsoft\\WinGet\\Links\\ffmpeg.exe",
+                    "$userHome\\scoop\\shims\\ffmpeg.exe",
+                    "C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe",
+                    "C:\\ffmpeg\\bin\\ffmpeg.exe",
+                ).filter { File(it).isFile }.forEach(out::add)
+            } else {
+                listOf("/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg")
+                    .filter { File(it).isFile }
+                    .forEach(out::add)
+            }
+            return out.toList()
+        }
 
         internal fun splitMjpegFrames(streamBytes: ByteArray, maxFrames: Int): List<ByteArray> {
             val out = ArrayList<ByteArray>(64)
@@ -223,112 +235,6 @@ class FfmpegCanvasDecoder(
             }
             return null
         }
-    }
-}
-
-/**
- * Decodes Spotify Canvas MP4 clips inside the already-running Spotify Chromium tab via CDP
- * WebCodecs `VideoDecoder`, transferring payloads in bounded chunks so Spotify's audio bridge stays
- * responsive and zero extra native dependencies or browser windows are required.
- */
-class CdpWebCodecsCanvasDecoder(
-    private val cdpHostProvider: () -> CdpHost?,
-    private val logger: DesktopLogger,
-) : CanvasMp4Decoder {
-    private val decodeLock = Mutex()
-
-    override suspend fun decodeToFrames(
-        mp4Bytes: ByteArray,
-        maxDimensionPx: Int,
-        targetFps: Int,
-    ): DecodedCanvasFrames? {
-        if (mp4Bytes.isEmpty()) return null
-        val host = cdpHostProvider() ?: return null
-        return decodeLock.withLock {
-            try {
-                withTimeout(TOTAL_TIMEOUT_MS) {
-                    decodeWithHost(host, mp4Bytes, maxDimensionPx, targetFps)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.debug(TAG, "CDP Canvas decode failed: ${e.message}")
-                null
-            } finally {
-                withContext(NonCancellable) {
-                    runCatching { host.evaluate(DesktopCanvasCdpScript.CLEANUP_JS) }
-                }
-            }
-        }
-    }
-
-    private suspend fun decodeWithHost(
-        host: CdpHost,
-        mp4Bytes: ByteArray,
-        maxDimensionPx: Int,
-        targetFps: Int,
-    ): DecodedCanvasFrames? {
-        host.evaluateAsyncValue(DesktopCanvasCdpScript.INIT_CHUNKS_JS)
-        val b64 = withContext(Dispatchers.Default) { Base64.getEncoder().encodeToString(mp4Bytes) }
-        var offset = 0
-        while (offset < b64.length) {
-            val end = minOf(b64.length, offset + UPLOAD_CHUNK_CHARS)
-            val literal = json.encodeToString(String.serializer(), b64.substring(offset, end))
-            host.evaluate(DesktopCanvasCdpScript.buildAppendChunkJs(literal))
-            offset = end
-        }
-
-        val metaRaw = host.evaluateAsyncValue(DesktopCanvasCdpScript.buildDecodeJs(maxDimensionPx, targetFps))
-            ?: return null
-        val metaObj = runCatching { json.parseToJsonElement(metaRaw) as? JsonObject }.getOrNull() ?: return null
-        val ok = metaObj["ok"]?.jsonPrimitive?.booleanOrNull == true
-        if (!ok) {
-            val err = metaObj["err"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            logger.debug(TAG, "CDP WebCodecs returned error: $err")
-            return null
-        }
-        val width = metaObj["width"]?.jsonPrimitive?.intOrNull ?: return null
-        val height = metaObj["height"]?.jsonPrimitive?.intOrNull ?: return null
-        val durationMs = metaObj["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L
-        val frameCount = metaObj["frameCount"]?.jsonPrimitive?.intOrNull ?: return null
-        if (width <= 0 || height <= 0 || frameCount <= 0) return null
-
-        val decoder = Base64.getDecoder()
-        val frames = ArrayList<EncodedCanvasFrame>(frameCount)
-        var cursor = 0
-        while (cursor < frameCount) {
-            val batchRaw = host.evaluateAsyncValue(DesktopCanvasCdpScript.buildFetchBatchJs(cursor, FETCH_BATCH_SIZE))
-                ?: break
-            val batchArr = runCatching { json.parseToJsonElement(batchRaw) as? JsonArray }.getOrNull() ?: break
-            if (batchArr.isEmpty()) break
-            for (elem in batchArr) {
-                val obj = elem as? JsonObject ?: continue
-                val delayMs = obj["d"]?.jsonPrimitive?.intOrNull
-                    ?: DesktopCanvasSequenceIndex.DEFAULT_FRAME_DELAY_MS
-                val frameB64 = obj["b"]?.jsonPrimitive?.contentOrNull ?: continue
-                val frameBytes = runCatching { decoder.decode(frameB64) }.getOrNull() ?: continue
-                if (frameBytes.isNotEmpty()) {
-                    frames.add(EncodedCanvasFrame(bytes = frameBytes, delayMs = delayMs))
-                }
-            }
-            cursor += batchArr.size
-        }
-        if (frames.isEmpty()) return null
-        val totalDuration = durationMs.takeIf { it > 0L } ?: frames.sumOf { it.delayMs.toLong() }
-        return DecodedCanvasFrames(
-            width = width,
-            height = height,
-            durationMs = totalDuration,
-            frames = frames,
-        )
-    }
-
-    companion object {
-        private const val TAG = "CdpCanvasDecoder"
-        private const val UPLOAD_CHUNK_CHARS = 384 * 1024
-        private const val FETCH_BATCH_SIZE = 18
-        private const val TOTAL_TIMEOUT_MS = 22_000L
-        private val json = Json { ignoreUnknownKeys = true }
     }
 }
 

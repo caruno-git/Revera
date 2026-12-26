@@ -2,6 +2,7 @@
 package app.revera.desktop.host
 
 import app.myspoti.pass.PassCookie
+import app.revera.desktop.contracts.DesktopAccountMode
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -56,7 +57,7 @@ class DesktopBrowserSessionHelperTest {
         val client = OkHttpClient()
         server.use {
             val connectUrl = it.start()
-            assertTrue(connectUrl.endsWith("/connect"))
+            assertTrue(connectUrl.endsWith("/connect?provider=spotify"))
 
             client.newCall(Request.Builder().url(connectUrl).get().build()).execute().use { resp ->
                 assertEquals(200, resp.code)
@@ -65,13 +66,25 @@ class DesktopBrowserSessionHelperTest {
                 assertTrue(html.contains("sp_dc"))
             }
 
-            val submitUrl = connectUrl.replace("/connect", "/submit")
-            val badForm = FormBody.Builder().add("cookie", "invalid").build()
+            val ytmUrl = it.start(DesktopAccountMode.YTMUSIC)
+            assertTrue(ytmUrl.endsWith("/connect?provider=ytmusic"))
+            client.newCall(Request.Builder().url(ytmUrl).get().build()).execute().use { resp ->
+                assertEquals(200, resp.code)
+                val html = resp.body.string()
+                assertTrue(html.contains("Connect YouTube Music to Revera Desktop"))
+                assertTrue(html.contains("SAPISID"))
+            }
+
+            val submitUrl = connectUrl.substringBefore('?').replace("/connect", "/submit")
+            val badForm = FormBody.Builder().add("provider", "spotify").add("cookie", "invalid").build()
             client.newCall(Request.Builder().url(submitUrl).post(badForm).build()).execute().use { resp ->
                 assertEquals(400, resp.code)
             }
 
-            val validForm = FormBody.Builder().add("cookie", "sp_dc=AQLoopbackToken54321; sp_key=k99").build()
+            val validForm = FormBody.Builder()
+                .add("provider", "spotify")
+                .add("cookie", "sp_dc=AQLoopbackToken54321; sp_key=k99")
+                .build()
             client.newCall(Request.Builder().url(submitUrl).post(validForm).build()).execute().use { resp ->
                 assertEquals(200, resp.code)
                 assertTrue(resp.body.string().contains("Session Received"))

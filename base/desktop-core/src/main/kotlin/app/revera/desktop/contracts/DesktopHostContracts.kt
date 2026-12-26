@@ -105,11 +105,17 @@ interface DesktopAuthSession : Closeable {
 
     fun openSystemBrowserSpotifyLogin(): Boolean = false
 
+    fun openSystemBrowserYtmLogin(): Boolean = false
+
     suspend fun startBrowserSessionHelper(): String = ""
+
+    suspend fun startBrowserSessionHelper(mode: DesktopAccountMode): String = startBrowserSessionHelper()
 
     suspend fun stopBrowserSessionHelper() {}
 
     suspend fun importSpotifySessionCookies(rawInput: String): DesktopAuthState = state.value
+
+    suspend fun importYouTubeMusicSessionCookies(rawInput: String): DesktopAuthState = state.value
 
     suspend fun applySpotifyPlaybackRate(speed: Float, preservesPitch: Boolean) {}
 

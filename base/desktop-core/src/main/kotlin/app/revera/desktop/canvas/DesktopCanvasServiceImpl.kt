@@ -3,7 +3,6 @@ package app.revera.desktop.canvas
 
 import app.myspoti.api.Uri
 import app.myspoti.api.canonicalUri
-import app.myspoti.host.cdp.CdpHost
 import app.myspoti.spotify.SpotifyApi
 import app.revera.desktop.contracts.DesktopCanvasService
 import app.revera.desktop.contracts.DesktopDebugEventKind
@@ -58,7 +57,6 @@ class DesktopCanvasServiceImpl internal constructor(
         paths: DesktopPaths,
         settingsStore: DesktopSettingsStore,
         spotifyApiProvider: () -> SpotifyApi?,
-        cdpHostProvider: () -> CdpHost?,
         httpClient: OkHttpClient,
         logger: DesktopLogger,
         debugMonitor: DesktopDebugMonitorImpl? = null,
@@ -68,12 +66,7 @@ class DesktopCanvasServiceImpl internal constructor(
         settingsStore = settingsStore,
         canvasUrlFetcher = { uri -> fetchSpotifyCanvasUrl(spotifyApiProvider, uri, logger) },
         mp4Downloader = { url -> downloadCanvasMp4(httpClient, url, logger) },
-        mp4Decoder = CompositeCanvasMp4Decoder(
-            listOf(
-                FfmpegCanvasDecoder(logger),
-                CdpWebCodecsCanvasDecoder(cdpHostProvider, logger),
-            ),
-        ),
+        mp4Decoder = FfmpegCanvasDecoder(logger),
         logger = logger,
         debugMonitor = debugMonitor,
         scope = scope,

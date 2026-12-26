@@ -470,7 +470,7 @@ internal fun PhoneQrSection(
 }
 
 @Composable
-private fun CompactActionChip(
+internal fun CompactActionChip(
     label: String,
     onClick: () -> Unit,
     icon: ImageVector? = null,

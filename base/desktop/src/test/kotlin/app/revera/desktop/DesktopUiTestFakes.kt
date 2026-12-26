@@ -157,9 +157,7 @@ internal fun createFakeDesktopServices(
         override val spotifyApi = MutableStateFlow<SpotifyApi?>(null)
         override val ytmAccount = MutableStateFlow<YtmAccount?>(null)
         override val listenSyncStatus = MutableStateFlow(DesktopListenSyncSnapshot(enabled = true, running = true, provider = "spotify"))
-        override val detectedBrowsers = MutableStateFlow(
-            listOf(DesktopBrowserInfo(DesktopBrowserKind.CHROME, "Google Chrome", "C:\\Chrome\\chrome.exe")),
-        )
+        override val detectedBrowsers = MutableStateFlow(emptyList<DesktopBrowserInfo>())
         override suspend fun discoverBrowsers() = detectedBrowsers.value
         override suspend fun signInSpotify(interactive: Boolean, freshLogin: Boolean) = state.value
         override suspend fun signInYouTubeMusic(interactive: Boolean, freshLogin: Boolean) = state.value

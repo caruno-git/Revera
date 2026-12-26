@@ -14,23 +14,64 @@ import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermission
 
 class DesktopSessionCookieVault(
-    private val file: File,
+    private val spotifyFile: File,
+    private val ytmFile: File,
     private val logger: DesktopLogger,
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
+    constructor(
+        file: File,
+        logger: DesktopLogger,
+        clockMs: () -> Long = System::currentTimeMillis,
+    ) : this(
+        spotifyFile = file,
+        ytmFile = File(file.parentFile ?: File("."), YTM_SESSION_FILE_NAME),
+        logger = logger,
+        clockMs = clockMs,
+    )
+
     constructor(
         paths: DesktopPaths,
         logger: DesktopLogger,
         clockMs: () -> Long = System::currentTimeMillis,
     ) : this(
-        file = File(paths.dataDir, SPOTIFY_SESSION_FILE_NAME),
+        spotifyFile = File(paths.dataDir, SPOTIFY_SESSION_FILE_NAME),
+        ytmFile = File(paths.dataDir, YTM_SESSION_FILE_NAME),
         logger = logger,
         clockMs = clockMs,
     )
 
     private val lock = Any()
 
-    fun saveSpotifyCookies(cookies: List<PassCookie>) {
+    fun saveSpotifyCookies(cookies: List<PassCookie>) = saveToFile(spotifyFile, "Spotify", cookies)
+
+    fun loadSpotifyCookies(): List<PassCookie> = loadFromFile(spotifyFile, "Spotify")
+
+    fun loadMergedSpotifyCookies(primary: List<PassCookie>): List<PassCookie> =
+        mergeCookies(primary = primary, fallback = loadSpotifyCookies())
+
+    fun mergeAndSaveSpotifyCookies(primary: List<PassCookie>) {
+        val merged = mergeCookies(primary = primary, fallback = loadSpotifyCookies())
+        if (merged.isNotEmpty()) saveSpotifyCookies(merged)
+    }
+
+    fun clearSpotifyCookies() = clearFile(spotifyFile, "Spotify")
+
+    fun saveYtmCookies(cookies: List<PassCookie>) = saveToFile(ytmFile, "YouTube Music", cookies)
+
+    fun loadYtmCookies(): List<PassCookie> = loadFromFile(ytmFile, "YouTube Music")
+
+    fun loadMergedYtmCookies(primary: List<PassCookie>): List<PassCookie> =
+        mergeCookies(primary = primary, fallback = loadYtmCookies())
+
+    fun mergeAndSaveYtmCookies(primary: List<PassCookie>) {
+        val merged = mergeCookies(primary = primary, fallback = loadYtmCookies())
+        if (merged.isNotEmpty()) saveYtmCookies(merged)
+    }
+
+    fun clearYtmCookies() = clearFile(ytmFile, "YouTube Music")
+
+    private fun saveToFile(target: File, label: String, cookies: List<PassCookie>) {
         val sanitized = sanitizeCookies(cookies)
         val envelope = StoredCookieEnvelope(
             version = SCHEMA_VERSION,
@@ -40,19 +81,19 @@ class DesktopSessionCookieVault(
         val encoded = json.encodeToString(StoredCookieEnvelope.serializer(), envelope)
         synchronized(lock) {
             try {
-                AtomicFileStore.writeTextAtomically(file, encoded)
-                restrictPosixPermissionsIfSupported(file)
+                AtomicFileStore.writeTextAtomically(target, encoded)
+                restrictPosixPermissionsIfSupported(target)
             } catch (e: IOException) {
-                logger.warn(TAG, "Failed to persist Spotify session cookies: ${e.message}", e)
+                logger.warn(TAG, "Failed to persist $label session cookies: ${e.message}", e)
             }
         }
     }
 
-    fun loadSpotifyCookies(): List<PassCookie> = synchronized(lock) {
+    private fun loadFromFile(target: File, label: String): List<PassCookie> = synchronized(lock) {
         val raw = try {
-            AtomicFileStore.readTextOrNull(file)
+            AtomicFileStore.readTextOrNull(target)
         } catch (e: IOException) {
-            logger.warn(TAG, "Failed to read Spotify session cookie vault: ${e.message}", e)
+            logger.warn(TAG, "Failed to read $label session cookie vault: ${e.message}", e)
             return emptyList()
         } ?: return emptyList()
 
@@ -62,30 +103,20 @@ class DesktopSessionCookieVault(
             val envelope = json.decodeFromString(StoredCookieEnvelope.serializer(), raw)
             sanitizeCookies(envelope.cookies)
         } catch (e: SerializationException) {
-            logger.warn(TAG, "Spotify session cookie vault is corrupt: ${e.message}")
+            logger.warn(TAG, "$label session cookie vault is corrupt: ${e.message}")
             emptyList()
         } catch (e: IllegalArgumentException) {
-            logger.warn(TAG, "Spotify session cookie vault contains invalid data: ${e.message}")
+            logger.warn(TAG, "$label session cookie vault contains invalid data: ${e.message}")
             emptyList()
         }
     }
 
-    fun loadMergedSpotifyCookies(primary: List<PassCookie>): List<PassCookie> =
-        mergeCookies(primary = primary, fallback = loadSpotifyCookies())
-
-    fun mergeAndSaveSpotifyCookies(primary: List<PassCookie>) {
-        val merged = mergeCookies(primary = primary, fallback = loadSpotifyCookies())
-        if (merged.isNotEmpty()) {
-            saveSpotifyCookies(merged)
-        }
-    }
-
-    fun clearSpotifyCookies() {
+    private fun clearFile(target: File, label: String) {
         synchronized(lock) {
             try {
-                Files.deleteIfExists(file.toPath())
+                Files.deleteIfExists(target.toPath())
             } catch (e: IOException) {
-                logger.warn(TAG, "Failed to clear Spotify session cookie vault: ${e.message}", e)
+                logger.warn(TAG, "Failed to clear $label session cookie vault: ${e.message}", e)
             }
         }
     }
@@ -112,6 +143,7 @@ class DesktopSessionCookieVault(
 
     companion object {
         const val SPOTIFY_SESSION_FILE_NAME = "spotify-session.json"
+        const val YTM_SESSION_FILE_NAME = "ytmusic-session.json"
         private const val SCHEMA_VERSION = 1
         private const val TAG = "SessionCookieVault"
 

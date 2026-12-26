@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.host
 
-import app.myspoti.host.cdp.CdpHost
 import app.myspoti.pass.PassCookie
 import app.myspoti.pass.PassInvite
 import app.myspoti.pass.PassPayload
@@ -44,8 +43,7 @@ sealed interface PassReceiveStatus {
 
 class DesktopPassReceiver(
     private val logger: DesktopLogger,
-    private val cdpHostProvider: () -> CdpHost? = { null },
-    private val onCookiesReceived: suspend (cookies: List<PassCookie>, appliedDirectly: Boolean) -> Unit = { _, _ -> },
+    private val onCookiesReceived: suspend (cookies: List<PassCookie>) -> Unit = { _ -> },
     private val onExtensionZip: suspend (id: String, zipBytes: ByteArray) -> Unit = { _, _ -> },
     private val hostAddressProvider: () -> String? = { PassInvite.localAddress() },
     private val lifetimeMs: Long = DEFAULT_LIFETIME_MS,
@@ -171,11 +169,7 @@ class DesktopPassReceiver(
     private suspend fun applyPayload(payload: PassPayload) {
         val validCookies = payload.cookies.filter { it.name.isNotBlank() }
         if (validCookies.isNotEmpty()) {
-            val cdpHost = cdpHostProvider()
-            if (cdpHost != null) {
-                applyCookies(cdpHost, validCookies)
-            }
-            onCookiesReceived(validCookies, cdpHost != null)
+            onCookiesReceived(validCookies)
         }
 
         var deliveredExtensions = 0
@@ -225,16 +219,6 @@ class DesktopPassReceiver(
         const val SPOTIFY_COOKIE_DOMAIN = ".spotify.com"
         const val DEFAULT_LIFETIME_MS = 10 * 60_000L
         const val DEFAULT_APPLY_TIMEOUT_MS = 25_000L
-
-        suspend fun applyCookies(cdpHost: CdpHost, cookies: List<PassCookie>) {
-            val pairs = cookies
-                .asSequence()
-                .map { it.name.trim() to it.value }
-                .filter { (name, _) -> name.isNotEmpty() }
-                .toList()
-            if (pairs.isEmpty()) return
-            cdpHost.setCookies(pairs, SPOTIFY_COOKIE_DOMAIN)
-        }
 
         internal fun decodeBase64(encoded: String): ByteArray {
             return try {

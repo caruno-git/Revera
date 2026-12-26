@@ -128,7 +128,7 @@ private fun matchSettingsQuery(rawQuery: String): SettingsSearchMatches {
         ),
         feed = has("feed", "home", "podcast", "audiobook", "dj", "hide", "discovery"),
         account = has("account", "sign", "login", "spotify", "youtube", "ytm", "qr", "phone", "reconnect", "sync", "logout"),
-        accountAdvanced = has("browser", "chromium", "chrome", "edge", "cdp", "executable", "host"),
+        accountAdvanced = has("cookie", "sp_dc", "sapisid", "https", "session", "token", "import", "browser"),
         audio = has("audio", "playback", "quality", "lossless", "automix", "crossfade", "sync", "dsp", "equalizer", "eq", "autoeq", "reverb"),
         lyrics = has(
             "lyric", "karaoke", "word", "translation", "translator", "romanization",

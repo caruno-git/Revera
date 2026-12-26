@@ -4,28 +4,30 @@ package app.revera.desktop.ui.pages
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,7 +47,6 @@ import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAuthState
-import app.revera.desktop.contracts.DesktopPlatform
 import app.revera.desktop.contracts.DesktopSettings
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopQrCode
@@ -67,25 +70,22 @@ internal fun AccountSettingsSection(
     val authState by services.auth.state.collectAsState()
     val accountMode by services.auth.accountMode.collectAsState()
     val listenSync by services.auth.listenSyncStatus.collectAsState()
-    val browsers by services.auth.detectedBrowsers.collectAsState()
-    var scanningBrowsers by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        if (browsers.isEmpty()) {
-            try {
-                services.auth.discoverBrowsers()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Users can pick a browser executable manually in Advanced.
-            }
-        }
+    var importMode by remember(settings.accountMode, accountMode) {
+        mutableStateOf(
+            if (accountMode == DesktopAccountMode.YTMUSIC || settings.accountMode == DesktopAccountMode.YTMUSIC) {
+                DesktopAccountMode.YTMUSIC
+            } else {
+                DesktopAccountMode.SPOTIFY
+            },
+        )
     }
+    var cookieInput by remember { mutableStateOf("") }
+    var importing by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         SettingsGroup(
             title = "Connected Account",
-            footer = "Active mode: ${accountModeLabel(accountMode)}",
+            footer = "Active mode: ${accountModeLabel(accountMode)} · Direct HTTPS (0 MB browser RAM)",
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -106,9 +106,6 @@ internal fun AccountSettingsSection(
                         add(if (listenSync.running) "Listen Sync active" else "Listen Sync idle")
                         if (listenSync.provider.isNotBlank()) add(listenSync.provider)
                         listenSync.note?.takeIf { it.isNotBlank() }?.let { add(it) }
-                        if (listenSync.licenceGuard.stormActive) {
-                            add("DRM cooldown (${listenSync.licenceGuard.holdRemainingMs / 1000L}s)")
-                        }
                     }.joinToString(" · ")
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -193,89 +190,113 @@ internal fun AccountSettingsSection(
         }
 
         CollapsibleAdvancedSection(
-            title = "Advanced: Browser Engine",
-            subtitle = "Custom Chromium executable path for Spotify & YouTube sessions",
+            title = "Direct HTTPS Session Import",
+            subtitle = "Zero Chrome dependency · connect Spotify or YouTube Music from any browser",
             forceExpanded = forceExpandAdvanced,
         ) {
-            val currentOverride = settings.browserExecutableOverride
             SettingsControlBlock(
-                title = "Chromium Session Host",
-                description = currentOverride ?: "Auto-detect installed Chromium browser",
-                icon = Icons.Rounded.Language,
-                iconTint = palette.textSecondary,
+                title = "Pure-HTTP Session",
+                description = "No Chromium process is launched. Paste a session cookie from Firefox, Edge, Chrome, Brave, or Safari, or open the local helper.",
+                icon = Icons.Rounded.Bolt,
+                iconTint = palette.accent,
             ) {
-                if (currentOverride != null) {
-                    Text(
-                        text = currentOverride,
-                        color = palette.textMuted,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     DesktopFilterChip(
-                        label = "Auto-detect",
-                        selected = currentOverride.isNullOrBlank(),
-                        onClick = {
-                            scope.launch { services.settings.update { it.copy(browserExecutableOverride = null) } }
-                        },
+                        label = "Spotify (sp_dc)",
+                        selected = importMode == DesktopAccountMode.SPOTIFY,
+                        onClick = { importMode = DesktopAccountMode.SPOTIFY },
                     )
-                    browsers.forEach { info ->
-                        val label = if (!info.version.isNullOrBlank()) "${info.name} (${info.version})" else info.name
-                        DesktopFilterChip(
-                            label = label,
-                            selected = currentOverride == info.executablePath,
-                            onClick = {
-                                scope.launch {
-                                    services.settings.update { it.copy(browserExecutableOverride = info.executablePath) }
-                                }
-                            },
+                    DesktopFilterChip(
+                        label = "YouTube Music (SAPISID)",
+                        selected = importMode == DesktopAccountMode.YTMUSIC,
+                        onClick = { importMode = DesktopAccountMode.YTMUSIC },
+                    )
+                }
+
+                val placeholder = if (importMode == DesktopAccountMode.YTMUSIC) {
+                    "Paste YouTube Music Cookie header (with SAPISID) or JSON export..."
+                } else {
+                    "Paste Spotify sp_dc cookie value, Cookie header, or JSON export..."
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 64.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.page)
+                        .border(1.dp, palette.border, RoundedCornerShape(6.dp))
+                        .padding(10.dp),
+                ) {
+                    if (cookieInput.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            color = palette.textMuted,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
                         )
                     }
+                    BasicTextField(
+                        value = cookieInput,
+                        onValueChange = { cookieInput = it },
+                        textStyle = TextStyle(
+                            color = palette.textPrimary,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        cursorBrush = SolidColor(palette.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    DesktopSecondaryButton(
-                        label = "Browse Executable...",
-                        icon = Icons.Rounded.FolderOpen,
+                    DesktopPrimaryButton(
+                        label = if (importing) "Connecting..." else "Connect Session",
+                        icon = Icons.Rounded.Key,
+                        enabled = !importing && cookieInput.isNotBlank(),
                         onClick = {
                             scope.launch {
-                                val exts = if (services.os.platform == DesktopPlatform.WINDOWS) listOf("exe") else emptyList()
-                                val chosen = withContext(Dispatchers.IO) {
-                                    services.os.pickFile("Select Browser Executable", exts)
-                                }
-                                if (chosen != null) {
-                                    services.settings.update { it.copy(browserExecutableOverride = chosen.absolutePath) }
-                                    navigator.showStatus("Browser set to ${chosen.name}")
+                                importing = true
+                                try {
+                                    val result = if (importMode == DesktopAccountMode.YTMUSIC) {
+                                        services.auth.importYouTubeMusicSessionCookies(cookieInput)
+                                    } else {
+                                        services.auth.importSpotifySessionCookies(cookieInput)
+                                    }
+                                    if (result is DesktopAuthState.Connected) {
+                                        cookieInput = ""
+                                        navigator.showStatus("Connected ${result.accountName}")
+                                    } else if (result is DesktopAuthState.Error) {
+                                        navigator.showStatus(result.message)
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    navigator.showStatus(e.message ?: "Session import failed")
+                                } finally {
+                                    importing = false
                                 }
                             }
                         },
                     )
                     DesktopSecondaryButton(
-                        label = if (scanningBrowsers) "Scanning..." else "Rescan Browsers",
-                        icon = Icons.Rounded.Computer,
-                        enabled = !scanningBrowsers,
+                        label = "Open Browser Helper",
+                        icon = Icons.Rounded.Language,
                         onClick = {
                             scope.launch {
-                                scanningBrowsers = true
                                 try {
-                                    val found = services.auth.discoverBrowsers()
-                                    navigator.showStatus("Detected ${found.size} Chromium browser(s)")
+                                    services.auth.startBrowserSessionHelper(importMode)
+                                    navigator.showStatus("Opened session helper in your browser")
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
-                                    navigator.showStatus(e.message ?: "Browser scan failed")
-                                } finally {
-                                    scanningBrowsers = false
+                                    navigator.showStatus(e.message ?: "Could not open browser helper")
                                 }
                             }
                         },
@@ -294,7 +315,7 @@ private fun AuthStatusBlock(
     val palette = LocalReveraPalette.current
     when (authState) {
         DesktopAuthState.SignedOut -> Text(
-            text = "Not signed into a streaming service. Switch account to connect Spotify or YouTube Music, or keep listening offline.",
+            text = "Not signed into a streaming service. Switch account to connect Spotify or YouTube Music over direct HTTPS, or listen offline.",
             color = palette.textSecondary,
             fontSize = 13.sp,
             lineHeight = 18.sp,
@@ -304,13 +325,17 @@ private fun AuthStatusBlock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            DesktopStatusTag(label = "Launching", color = palette.warning)
-            Text("${authState.browserName}: ${authState.message}", color = palette.textPrimary, fontSize = 13.sp)
+            DesktopStatusTag(label = "Connecting", color = palette.warning)
+            Text(authState.message.ifBlank { "Connecting directly over HTTPS..." }, color = palette.textPrimary, fontSize = 13.sp)
         }
 
         is DesktopAuthState.AwaitingLogin -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            DesktopStatusTag(label = "Waiting for sign-in", color = palette.warning)
-            Text("Complete sign-in in ${authState.browserName} (${authState.loginUrl}).", color = palette.textSecondary, fontSize = 12.sp)
+            DesktopStatusTag(label = "Waiting for session", color = palette.warning)
+            Text(
+                text = "Paste your session cookie below or submit it in your browser helper (${authState.loginUrl}).",
+                color = palette.textSecondary,
+                fontSize = 12.sp,
+            )
         }
 
         is DesktopAuthState.AwaitingPassQr -> Row(

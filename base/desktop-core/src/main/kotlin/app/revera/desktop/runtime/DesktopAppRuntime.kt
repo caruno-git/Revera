@@ -4,6 +4,7 @@ package app.revera.desktop.runtime
 import app.myspoti.extensions.TrackInfo
 import app.revera.desktop.audio.AutoEqCatalogLoader
 import app.revera.desktop.audio.DesktopAudioEngineImpl
+import app.revera.desktop.audio.DesktopBuiltinAudioResolver
 import app.revera.desktop.canvas.DesktopCanvasServiceImpl
 import app.revera.desktop.contracts.DesktopAccessKeyConfig
 import app.revera.desktop.contracts.DesktopAccessKeyState
@@ -48,7 +49,6 @@ class DesktopAppRuntime private constructor(
     private val scope: CoroutineScope,
     private val audioEngine: DesktopAudioEngineImpl,
     private val playbackController: DesktopPlaybackControllerImpl,
-    private val adBlockCoordinator: DesktopAdBlockCoordinator,
 ) : Closeable {
     private val started = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -60,14 +60,12 @@ class DesktopAppRuntime private constructor(
     fun start(onShowWindow: () -> Unit, onQuit: () -> Unit) {
         if (closed.get() || !started.compareAndSet(false, true)) return
         services.os.start(onShowWindow = onShowWindow, onQuit = onQuit)
-        adBlockCoordinator.start()
         observeSessionConnections()
         observeAccessKeyState()
         scope.launch {
             try {
                 services.accessKey.initialize()
                 services.extensions.initialize()
-                services.auth.discoverBrowsers()
                 val currentSettings = services.settings.current()
                 if (currentSettings.localMusicDirectories.isNotEmpty()) {
                     services.library.scanLocalFolders()
@@ -216,7 +214,6 @@ class DesktopAppRuntime private constructor(
                 services.logger.debug(TAG, "Unable to remove JVM shutdown hook: ${e.message}")
             }
         }
-        runCatching { adBlockCoordinator.close() }
         runCatching { playbackController.close() }
         runCatching { audioEngine.close() }
         runCatching { services.downloads.close() }
@@ -325,9 +322,15 @@ class DesktopAppRuntime private constructor(
                 onPassExtension = { _, zipBytes ->
                     runCatching { extensions.installBytes(zipBytes, source = "pass", grantAll = true) }
                 },
-                debugMonitor = debugMonitor,
             )
             authRef = auth
+
+            val builtinAudioResolver = DesktopBuiltinAudioResolver(
+                httpClient = httpClient,
+                logger = logger,
+                spotifyApiProvider = { auth.spotifyApi.value },
+                debugMonitor = debugMonitor,
+            )
 
             val lyricsResolver = DesktopLyricsResolverImpl(
                 paths = paths,
@@ -341,6 +344,7 @@ class DesktopAppRuntime private constructor(
                 extensions = extensions,
                 lyricsResolver = lyricsResolver,
                 logger = logger,
+                builtinAudioResolver = builtinAudioResolver,
             )
             val library = DesktopLibraryStoreImpl(
                 paths = paths,
@@ -375,17 +379,9 @@ class DesktopAppRuntime private constructor(
                 os = os,
                 logger = logger,
                 scope = scope,
+                builtinAudioResolver = builtinAudioResolver,
             )
             playbackRef = playbackController
-
-            val adBlockCoordinator = DesktopAdBlockCoordinator(
-                settingsStore = settingsStore,
-                auth = auth,
-                cdpHostProvider = { auth.activeSpotifyCdpHost() },
-                debugMonitor = debugMonitor,
-                logger = logger,
-                scope = scope,
-            )
 
             val radioService = DesktopRadioServiceImpl(
                 paths = paths,
@@ -405,7 +401,6 @@ class DesktopAppRuntime private constructor(
                 paths = paths,
                 settingsStore = settingsStore,
                 spotifyApiProvider = { auth.spotifyApi.value },
-                cdpHostProvider = { auth.activeSpotifyCdpHost() },
                 httpClient = httpClient,
                 logger = logger,
                 debugMonitor = debugMonitor,
@@ -429,7 +424,7 @@ class DesktopAppRuntime private constructor(
                 accessKey = accessKeyManager,
                 canvas = canvasService,
             )
-            val runtime = DesktopAppRuntime(services, scope, audioEngine, playbackController, adBlockCoordinator)
+            val runtime = DesktopAppRuntime(services, scope, audioEngine, playbackController)
             runtime.registerShutdownHook()
             return runtime
         }

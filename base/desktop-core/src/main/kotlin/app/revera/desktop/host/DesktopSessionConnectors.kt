@@ -2,55 +2,34 @@
 package app.revera.desktop.host
 
 import app.myspoti.api.best
-import app.myspoti.host.cdp.CdpAdBlock
-import app.myspoti.host.cdp.CdpHost
-import app.myspoti.host.cdp.CdpPageHost
 import app.myspoti.pass.PassCookie
 import app.myspoti.spotify.AccountPlan
 import app.myspoti.spotify.SpotifyApi
-import app.myspoti.spotify.bridge.AdBlock
-import app.myspoti.ytmusic.Ytm
+import app.myspoti.spotify.gql.ClientTokenStore
 import app.myspoti.ytmusic.YtmAccount
-import app.myspoti.ytmusic.YtmAdBlock
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAuthState
-import app.revera.desktop.contracts.DesktopDebugEventKind
-import app.revera.desktop.contracts.DesktopDebugEventStatus
 import app.revera.desktop.contracts.DesktopLogger
-import app.revera.desktop.runtime.DesktopDebugMonitorImpl
-import kotlinx.coroutines.CancellationException
+import app.revera.desktop.contracts.DesktopPaths
+import app.revera.desktop.os.AtomicFileStore
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.TimeUnit
 
-internal interface SpotifyCdpSession {
+internal interface DesktopSpotifySession {
     val api: SpotifyApi
-    val cdpHost: CdpHost?
 
     suspend fun applyCookies(cookies: List<PassCookie>)
 
-    suspend fun clearCookies() {}
+    suspend fun clearCookies()
 
     suspend fun exportCookies(): List<PassCookie>
-
-    suspend fun navigate(url: String)
-
-    suspend fun reload()
-
-    suspend fun awaitLoad()
-
-    suspend fun setLowPowerMode(enabled: Boolean) {}
-
-    suspend fun trimIdleMemory() {}
 
     suspend fun isSignedIn(): Boolean
 
@@ -59,141 +38,121 @@ internal interface SpotifyCdpSession {
     fun close()
 }
 
-internal interface YtmCdpSession {
+internal interface DesktopYtmSession {
     val account: YtmAccount
-    val loads: Flow<String>
 
-    suspend fun navigate(url: String)
+    suspend fun applyCookies(cookies: List<PassCookie>)
 
-    suspend fun open()
+    suspend fun exportCookies(): List<PassCookie>
 
     suspend fun refreshSignIn(): Boolean
 
-    suspend fun clearCookies() {}
+    suspend fun clearCookies()
 
     suspend fun signOut()
 
     fun close()
 }
 
-internal interface DesktopCdpConnector {
+internal interface DesktopDirectSessionConnector {
     suspend fun connectSpotify(
-        cdpUrl: String,
+        cookies: List<PassCookie>,
         httpClient: OkHttpClient,
         parentScope: CoroutineScope,
-    ): SpotifyCdpSession
+    ): DesktopSpotifySession
 
     suspend fun connectYouTubeMusic(
-        cdpUrl: String,
+        cookies: List<PassCookie>,
         httpClient: OkHttpClient,
         parentScope: CoroutineScope,
-    ): YtmCdpSession
+        onClearPersisted: () -> Unit,
+    ): DesktopYtmSession
 }
 
-internal class DefaultDesktopCdpConnector(
-    private val logger: DesktopLogger? = null,
-    private val adBlockEnabledProvider: () -> Boolean = { true },
-    private val debugMonitor: DesktopDebugMonitorImpl? = null,
-) : DesktopCdpConnector {
+internal class DefaultDesktopDirectSessionConnector(
+    private val paths: DesktopPaths,
+    private val logger: DesktopLogger,
+) : DesktopDirectSessionConnector {
+
+    private val tokenStore = DiskClientTokenStore(File(paths.cacheDir, "spotify-tokens"))
+
     override suspend fun connectSpotify(
-        cdpUrl: String,
+        cookies: List<PassCookie>,
         httpClient: OkHttpClient,
         parentScope: CoroutineScope,
-    ): SpotifyCdpSession {
+    ): DesktopSpotifySession {
         val apiJob = SupervisorJob(parentScope.coroutineContext[Job])
         val apiScope = CoroutineScope(parentScope.coroutineContext + apiJob)
-        AdBlock.setActive(adBlockEnabledProvider() && !AccountPlan.isPremium)
-        val host = CdpHost.connect(
-            cdpUrl = cdpUrl,
-            http = httpClient,
-            onAdBlocked = { url ->
-                debugMonitor?.recordEvent(
-                    kind = DesktopDebugEventKind.ADBLOCK,
-                    status = DesktopDebugEventStatus.OK,
-                    source = "SpotifyAdBlock",
-                    summary = "Blocked ${DesktopDebugMonitorImpl.sanitizeUrl(url)}",
-                    detail = "BlockedByClient",
-                )
-            },
+        val tokenProvider = SpotifyDirectTokenProvider(
+            httpClient = httpClient,
+            cacheFile = File(paths.cacheDir, "spotify-totp-secrets.json"),
+            logger = logger,
         )
-        val api = SpotifyApi(host, apiScope, httpClient)
-        logger?.let { log ->
-            api.bridge.logger = { message -> log.debug("SpotifyBridge", message) }
-        }
-        return RealSpotifyCdpSession(host, api, apiJob, adBlockEnabledProvider)
+        val host = DirectSpotifyBridgeHost(
+            tokenProvider = tokenProvider,
+            logger = logger,
+            scope = apiScope,
+            initialCookies = cookies,
+        )
+        val api = SpotifyApi(
+            host = host,
+            scope = apiScope,
+            http = httpClient,
+            userAgent = SpotifyDirectTokenProvider.USER_AGENT,
+            tokenStore = tokenStore,
+        )
+        host.attachHttp(api.http)
+        api.bridge.logger = { message -> logger.debug("SpotifyBridge", message) }
+        api.onPageLoaded()
+        withTimeoutOrNull(2_000) { api.bridge.ready.first { it } }
+        return RealDirectSpotifySession(host, api, apiJob)
     }
 
     override suspend fun connectYouTubeMusic(
-        cdpUrl: String,
+        cookies: List<PassCookie>,
         httpClient: OkHttpClient,
         parentScope: CoroutineScope,
-    ): YtmCdpSession {
+        onClearPersisted: () -> Unit,
+    ): DesktopYtmSession {
         val apiJob = SupervisorJob(parentScope.coroutineContext[Job])
         val apiScope = CoroutineScope(parentScope.coroutineContext + apiJob)
-        val adBlockOn = adBlockEnabledProvider()
-        val host = CdpPageHost.connect(
-            origin = Ytm.ORIGIN,
-            startUrl = Ytm.HOME_URL,
-            sessionUrls = Ytm.SESSION_URLS,
-            cdpUrl = cdpUrl,
-            http = httpClient,
-            documentStartScript = if (adBlockOn) YtmAdBlock.SCRIPT else null,
-            blockedUrlPatterns = if (adBlockOn) CdpAdBlock.YTM_AD_BLOCKED_URLS else emptyList(),
+        val host = DirectYtmHost(
+            initialCookies = cookies,
+            onClearPersisted = onClearPersisted,
         )
         val account = YtmAccount(host, host, httpClient, apiScope)
-        return RealYtmCdpSession(host, account, apiJob)
+        return RealDirectYtmSession(host, account, apiJob)
     }
 }
 
-private class RealSpotifyCdpSession(
-    override val cdpHost: CdpHost,
+private class RealDirectSpotifySession(
+    private val host: DirectSpotifyBridgeHost,
     override val api: SpotifyApi,
     private val apiJob: CompletableJob,
-    private val adBlockEnabledProvider: () -> Boolean,
-) : SpotifyCdpSession {
-    init {
-        api.player.reloadHost = { cdpHost.reload() }
-    }
-
+) : DesktopSpotifySession {
     override suspend fun applyCookies(cookies: List<PassCookie>) {
-        DesktopPassReceiver.applyCookies(cdpHost, cookies)
+        host.setCookies(cookies)
+        api.forgetAccount()
+        api.onPageStarting()
+        api.onPageLoaded()
+        withTimeoutOrNull(2_000) { api.bridge.ready.first { it } }
     }
 
     override suspend fun clearCookies() {
-        cdpHost.clearBrowserCookies()
+        host.clearCookies()
+        api.forgetAccount()
     }
 
-    override suspend fun exportCookies(): List<PassCookie> =
-        cdpHost.getCookies().map { (name, value) -> PassCookie(name = name, value = value) }
+    override suspend fun exportCookies(): List<PassCookie> = host.exportCookies()
 
-    override suspend fun navigate(url: String) {
-        cdpHost.navigate(url)
+    override suspend fun isSignedIn(): Boolean {
+        if (!host.hasSessionCookie()) return false
+        return api.isSignedIn()
     }
-
-    override suspend fun reload() {
-        cdpHost.reload()
-    }
-
-    override suspend fun awaitLoad() {
-        cdpHost.awaitLoad()
-    }
-
-    override suspend fun setLowPowerMode(enabled: Boolean) {
-        cdpHost.setLowPowerMode(enabled)
-    }
-
-    override suspend fun trimIdleMemory() {
-        cdpHost.trimIdleMemory()
-    }
-
-    override suspend fun isSignedIn(): Boolean = api.isSignedIn()
 
     override suspend fun fetchConnectedProfile(): DesktopAuthState.Connected {
         val account = api.users.me()
         AccountPlan.set(account.premium)
-        val shouldBlock = adBlockEnabledProvider() && !account.premium
-        AdBlock.setActive(shouldBlock)
-        runCatching { cdpHost.setAdBlockEnabled(shouldBlock) }
         val displayName = account.name.trim()
             .ifEmpty { account.username.trim() }
             .ifEmpty { DEFAULT_SPOTIFY_NAME }
@@ -213,7 +172,7 @@ private class RealSpotifyCdpSession(
     }
 
     override fun close() {
-        cdpHost.close()
+        host.close()
         apiJob.cancel()
     }
 
@@ -224,26 +183,23 @@ private class RealSpotifyCdpSession(
     }
 }
 
-private class RealYtmCdpSession(
-    private val pageHost: CdpPageHost,
+private class RealDirectYtmSession(
+    private val host: DirectYtmHost,
     override val account: YtmAccount,
     private val apiJob: CompletableJob,
-) : YtmCdpSession {
-    override val loads: Flow<String>
-        get() = pageHost.loads
-
-    override suspend fun navigate(url: String) {
-        pageHost.navigate(url)
+) : DesktopYtmSession {
+    override suspend fun applyCookies(cookies: List<PassCookie>) {
+        host.setCookies(cookies)
+        account.api.invalidateCookies()
     }
 
-    override suspend fun open() {
-        account.open()
-    }
+    override suspend fun exportCookies(): List<PassCookie> = host.exportCookies()
 
     override suspend fun refreshSignIn(): Boolean = account.refreshSignIn()
 
     override suspend fun clearCookies() {
-        pageHost.clearBrowserCookies()
+        host.clear()
+        account.api.invalidateCookies()
     }
 
     override suspend fun signOut() {
@@ -251,45 +207,65 @@ private class RealYtmCdpSession(
     }
 
     override fun close() {
-        pageHost.close()
+        host.close()
         apiJob.cancel()
     }
 }
 
-internal const val SPOTIFY_IDLE_TRIM_THRESHOLD_MS: Long = 60_000L
-internal const val SPOTIFY_IDLE_TRIM_REPEAT_MS: Long = 180_000L
-private const val IDLE_TRIM_TAG = "SpotifyIdleTrimmer"
+private class DiskClientTokenStore(private val dir: File) : ClientTokenStore {
+    override fun load(deviceId: String): String? {
+        val target = File(dir, "${sanitizeKey(deviceId)}.json")
+        return runCatching { AtomicFileStore.readTextOrNull(target) }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
 
-/**
- * Periodically trims V8 heap and PerformanceResourceTiming buffers on background/headless Spotify
- * sessions once playback has remained paused or idle continuously for [idleThresholdMs], repeating
- * every [repeatIntervalMs] while paused and resetting immediately on playback resume.
- */
-internal fun launchSpotifyIdleMemoryTrimmer(
-    scope: CoroutineScope,
-    session: SpotifyCdpSession,
-    logger: DesktopLogger? = null,
-    idleThresholdMs: Long = SPOTIFY_IDLE_TRIM_THRESHOLD_MS,
-    repeatIntervalMs: Long = SPOTIFY_IDLE_TRIM_REPEAT_MS,
-): Job = scope.launch {
-    val firstDelayMs = idleThresholdMs.coerceAtLeast(1L)
-    val nextDelayMs = repeatIntervalMs.coerceAtLeast(1L)
-    session.api.player.state
-        .map { state -> state?.isPaused != false }
-        .distinctUntilChanged()
-        .collectLatest { isIdle ->
-            if (!isIdle) return@collectLatest
-            delay(firstDelayMs)
-            while (isActive) {
-                try {
-                    session.trimIdleMemory()
-                    logger?.debug(IDLE_TRIM_TAG, "Trimmed idle Chromium memory after background pause")
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logger?.debug(IDLE_TRIM_TAG, "Idle Chromium memory trim skipped: ${e.message}")
-                }
-                delay(nextDelayMs)
-            }
+    override fun save(deviceId: String, text: String) {
+        val target = File(dir, "${sanitizeKey(deviceId)}.json")
+        runCatching {
+            if (text.isBlank()) target.delete()
+            else AtomicFileStore.writeTextAtomically(target, text)
         }
+    }
+
+    private fun sanitizeKey(raw: String): String =
+        raw.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifBlank { "default" }
 }
+
+internal fun noAccountConnectedState(): DesktopAuthState.Connected = DesktopAuthState.Connected(
+    mode = DesktopAccountMode.NONE,
+    accountName = "Local & Extensions",
+    accountHandle = "offline",
+    isPremium = false,
+)
+
+internal fun ytmConnectedState(): DesktopAuthState.Connected = DesktopAuthState.Connected(
+    mode = DesktopAccountMode.YTMUSIC,
+    accountName = "YouTube Music",
+    accountHandle = "music.youtube.com",
+    avatarUrl = null,
+    isPremium = false,
+)
+
+internal fun resolvePassStatusTransition(
+    current: DesktopAuthState,
+    previous: DesktopAuthState?,
+    passStatus: PassReceiveStatus,
+): Pair<DesktopAuthState, Boolean>? {
+    if (current !is DesktopAuthState.AwaitingPassQr) return null
+    return when (passStatus) {
+        is PassReceiveStatus.Failed ->
+            DesktopAuthState.Error(DesktopAccountMode.SPOTIFY, passStatus.message, recoverable = true) to false
+        is PassReceiveStatus.Completed -> if (passStatus.cookieCount == 0) {
+            (previous ?: DesktopAuthState.SignedOut) to true
+        } else {
+            null
+        }
+        PassReceiveStatus.Idle, is PassReceiveStatus.Listening, PassReceiveStatus.Cancelled -> null
+    }
+}
+
+internal fun buildDefaultAuthHttpClient(): OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .writeTimeout(15, TimeUnit.SECONDS)
+    .readTimeout(30, TimeUnit.SECONDS)
+    .pingInterval(30, TimeUnit.SECONDS)
+    .build()

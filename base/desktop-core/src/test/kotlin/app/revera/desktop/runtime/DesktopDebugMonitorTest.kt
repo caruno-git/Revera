@@ -20,7 +20,7 @@ class DesktopDebugMonitorTest {
         val id = monitor.beginEvent(DesktopDebugEventKind.HTTP, "ext-a", "GET api.example.com/v1")
         assertEquals(DesktopDebugMonitorImpl.DISABLED_ID, id)
         monitor.finishEvent(id, DesktopDebugEventStatus.OK, durationMs = 42L)
-        monitor.recordEvent(DesktopDebugEventKind.ADBLOCK, DesktopDebugEventStatus.OK, "CdpHost", "Blocked ad")
+        monitor.recordEvent(DesktopDebugEventKind.ADBLOCK, DesktopDebugEventStatus.OK, "DirectHttp", "Blocked ad")
         monitor.updateCacheItem("t1", "Song", "Artist", "prefetch", DesktopDebugCacheState.CACHING)
 
         assertFalse(monitor.enabled.value)

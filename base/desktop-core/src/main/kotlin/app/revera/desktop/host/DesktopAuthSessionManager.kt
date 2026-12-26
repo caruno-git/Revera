@@ -4,7 +4,6 @@ package app.revera.desktop.host
 import app.myspoti.pass.PassCookie
 import app.myspoti.pass.PassInvite
 import app.myspoti.spotify.SpotifyApi
-import app.myspoti.ytmusic.Ytm
 import app.myspoti.ytmusic.YtmAccount
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAuthSession
@@ -14,7 +13,6 @@ import app.revera.desktop.contracts.DesktopListenSyncSnapshot
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.contracts.DesktopSettingsStore
-import app.revera.desktop.runtime.DesktopDebugMonitorImpl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -30,25 +28,24 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Pure-HTTP authentication and session manager for Spotify and YouTube Music.
+ *
+ * Connects directly over OkHttp using vaulted session cookies (`sp_dc` / `SAPISID`) — zero
+ * Chromium, Chrome, Edge, or CDP subprocesses are ever required or spawned.
+ */
 class DesktopAuthSessionManager internal constructor(
     private val paths: DesktopPaths,
     private val settingsStore: DesktopSettingsStore,
     private val logger: DesktopLogger,
     scope: CoroutineScope,
     private val httpClient: OkHttpClient,
-    private val browserDiscovery: BrowserDiscovery,
     private val onPassExtension: suspend (String, ByteArray) -> Unit,
-    private val browserLauncher: DesktopBrowserLauncher,
-    private val cdpConnector: DesktopCdpConnector,
+    private val sessionConnector: DesktopDirectSessionConnector,
     private val passHostAddressProvider: () -> String?,
-    private val loginPollIntervalMs: Long = DEFAULT_LOGIN_POLL_MS,
-    private val initialReadyTimeoutMs: Long = DEFAULT_INITIAL_READY_TIMEOUT_MS,
-    private val bridgeReadyTimeoutMs: Long = DEFAULT_BRIDGE_READY_TIMEOUT_MS,
-    private val signInCheckAttempts: Int = DEFAULT_SPOTIFY_SIGN_IN_ATTEMPTS,
-    private val signInCheckDelayMs: Long = DEFAULT_SPOTIFY_SIGN_IN_DELAY_MS,
+    private val openBrowserUrl: (String) -> Boolean = { url -> DesktopBrowserSessionHelper.openSystemBrowser(url, logger) },
     private val cookieVault: DesktopSessionCookieVault = DesktopSessionCookieVault(paths, logger),
 ) : DesktopAuthSession {
 
@@ -58,21 +55,21 @@ class DesktopAuthSessionManager internal constructor(
         logger: DesktopLogger,
         scope: CoroutineScope,
         httpClient: OkHttpClient = createDefaultHttpClient(),
-        browserDiscovery: BrowserDiscovery = BrowserDiscovery(),
         onPassExtension: suspend (String, ByteArray) -> Unit = { _, _ -> },
-        debugMonitor: DesktopDebugMonitorImpl? = null,
     ) : this(
-        paths = paths, settingsStore = settingsStore, logger = logger, scope = scope,
-        httpClient = httpClient, browserDiscovery = browserDiscovery, onPassExtension = onPassExtension,
-        browserLauncher = DesktopBrowserLauncher(httpClient, logger),
-        cdpConnector = DefaultDesktopCdpConnector(logger, { settingsStore.current().adBlockEnabled }, debugMonitor),
+        paths = paths,
+        settingsStore = settingsStore,
+        logger = logger,
+        scope = scope,
+        httpClient = httpClient,
+        onPassExtension = onPassExtension,
+        sessionConnector = DefaultDesktopDirectSessionConnector(paths, logger),
         passHostAddressProvider = { PassInvite.localAddress() },
     )
 
     private val sessionJob = SupervisorJob(scope.coroutineContext[Job])
     private val sessionScope = CoroutineScope(scope.coroutineContext + sessionJob)
     private val sessionLock = Mutex()
-    private val cookieLock = Any()
     private val closed = AtomicBoolean(false)
 
     private val _state = MutableStateFlow<DesktopAuthState>(DesktopAuthState.SignedOut)
@@ -93,29 +90,19 @@ class DesktopAuthSessionManager internal constructor(
     val listenSyncBridge = DesktopListenSyncBridge(sessionScope, logger)
     override val listenSyncStatus: StateFlow<DesktopListenSyncSnapshot> = listenSyncBridge.status
 
-    @Volatile
-    private var activeBrowser: LaunchedBrowser? = null
-    @Volatile
-    private var activeSpotify: SpotifyCdpSession? = null
-    @Volatile
-    private var activeYtm: YtmCdpSession? = null
-    private var pageLoadJob: Job? = null
-    private var idleTrimJob: Job? = null
-    private var loginWatchJob: Job? = null
-    private var handoffJob: Job? = null
+    @Volatile private var activeSpotify: DesktopSpotifySession? = null
+    @Volatile private var activeYtm: DesktopYtmSession? = null
     private var activeSignInJob: Deferred<DesktopAuthState>? = null
     private var stateBeforePassQr: DesktopAuthState? = null
-    private val storedSpotifyCookies = ArrayList<PassCookie>()
 
     internal val passReceiver = DesktopPassReceiver(
         logger = logger,
-        cdpHostProvider = { activeSpotify?.cdpHost },
-        onCookiesReceived = { cookies, appliedDirectly -> handlePassCookiesReceived(cookies, appliedDirectly) },
+        onCookiesReceived = { cookies -> handleReceivedCookies(DesktopAccountMode.SPOTIFY, cookies) },
         onExtensionZip = { id, zipBytes -> onPassExtension(id, zipBytes) },
         hostAddressProvider = passHostAddressProvider,
     )
-    private val browserLoginServer = DesktopBrowserLoginServer(logger) { cookies ->
-        handlePassCookiesReceived(cookies, appliedDirectly = false)
+    private val browserLoginServer = DesktopBrowserLoginServer(logger) { mode, cookies ->
+        handleReceivedCookies(mode, cookies)
     }
 
     init {
@@ -128,100 +115,116 @@ class DesktopAuthSessionManager internal constructor(
         }
     }
 
-    internal fun pendingSpotifyCookies(): List<PassCookie> = synchronized(cookieLock) {
-        storedSpotifyCookies.toList()
-    }
-
-    override suspend fun discoverBrowsers(): List<DesktopBrowserInfo> {
-        val overridePath = settingsStore.current().browserExecutableOverride
-        val browsers = withContext(Dispatchers.IO) { browserDiscovery.discover(overridePath = overridePath) }
-        _detectedBrowsers.value = browsers
-        return browsers
-    }
+    override suspend fun discoverBrowsers(): List<DesktopBrowserInfo> = emptyList()
 
     override suspend fun signInSpotify(interactive: Boolean, freshLogin: Boolean): DesktopAuthState {
         val fresh = interactive && freshLogin
-        val mergedCookies = if (fresh) {
-            synchronized(cookieLock) { storedSpotifyCookies.clear() }
+        val savedCookies = if (fresh) {
             withContext(Dispatchers.IO) { cookieVault.clearSpotifyCookies() }
             emptyList()
         } else {
-            withContext(Dispatchers.IO) { cookieVault.loadMergedSpotifyCookies(pendingSpotifyCookies()) }
+            withContext(Dispatchers.IO) { cookieVault.loadSpotifyCookies() }
         }
-        val directLogin = interactive && (fresh || mergedCookies.isEmpty())
-        val startUrl = when {
-            directLogin -> SPOTIFY_LOGIN_URL
-            !interactive -> SPOTIFY_BACKGROUND_URL
-            else -> SPOTIFY_HOME_URL
+
+        if (savedCookies.none { it.name == "sp_dc" && it.value.isNotBlank() }) {
+            return awaitBrowserCookieLogin(
+                mode = DesktopAccountMode.SPOTIFY,
+                interactive = interactive,
+                clearActive = fresh,
+                fallbackUrl = DesktopBrowserSessionHelper.SPOTIFY_WEB_URL,
+            )
         }
-        return runBrowserSignIn(
-            mode = DesktopAccountMode.SPOTIFY,
-            providerLabel = "Spotify",
-            profileSubdir = SPOTIFY_PROFILE_DIR,
-            startUrl = startUrl,
-            interactive = interactive,
-            clearProfileFirst = fresh,
-        ) { browser, launched ->
-            val session = attachSpotifySessionLocked(launched, mergedCookies, skipInitialBridgeWait = directLogin)
-            if (fresh) {
-                clearSpotifyCookiesSafely(session, logger)
-                runCatching { session.navigate(SPOTIFY_LOGIN_URL) }
-            }
-            val signedIn = when {
-                !interactive -> awaitSpotifySignedIn(session, logger, signInCheckAttempts, signInCheckDelayMs)
-                directLogin -> false
-                else -> checkSpotifySignedInSafely(session, logger)
+
+        return runDirectConnect(DesktopAccountMode.SPOTIFY, "Spotify") {
+            val session = sessionConnector.connectSpotify(savedCookies, httpClient, sessionScope)
+            activeSpotify = session
+            val signedIn = try {
+                session.isSignedIn()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn(TAG, "Spotify direct sign-in probe failed: ${e.message}")
+                false
             }
             if (signedIn) {
-                val connected = completeSpotifyConnectedLocked(session)
-                if (hideOrNeedSpotifyHandoff(session, launched)) scheduleSpotifyHeadlessHandoff(session, launched.browser)
-                connected
-            } else if (!interactive) {
-                teardownActiveSessionLocked("Spotify session not signed in")
-                publishAwaitingLogin(DesktopAccountMode.SPOTIFY, browser.name, SPOTIFY_LOGIN_URL)
+                completeSpotifyConnectedLocked(session)
             } else {
-                if (!fresh && startUrl != SPOTIFY_LOGIN_URL) {
-                    runCatching { session.navigate(SPOTIFY_LOGIN_URL) }.onFailure { err ->
-                        if (err is CancellationException) throw err
-                        logger.debug(TAG, "Could not navigate existing tab to Spotify login: ${err.message}")
-                    }
+                teardownActiveSessionLocked("Spotify session expired or invalid")
+                if (interactive) {
+                    val helperUrl = withContext(Dispatchers.IO) { browserLoginServer.start(DesktopAccountMode.SPOTIFY) }
+                    openBrowserUrl(helperUrl)
+                    DesktopAuthState.AwaitingLogin(DesktopAccountMode.SPOTIFY, DIRECT_HTTP_LABEL, helperUrl).also { _state.value = it }
+                } else {
+                    DesktopAuthState.AwaitingLogin(
+                        DesktopAccountMode.SPOTIFY,
+                        DIRECT_HTTP_LABEL,
+                        DesktopBrowserSessionHelper.SPOTIFY_WEB_URL,
+                    ).also { _state.value = it }
                 }
-                publishAwaitingLogin(DesktopAccountMode.SPOTIFY, browser.name, SPOTIFY_LOGIN_URL).also { startSpotifyLoginWatch(session, launched) }
             }
         }
     }
 
     override suspend fun signInYouTubeMusic(interactive: Boolean, freshLogin: Boolean): DesktopAuthState {
         val fresh = interactive && freshLogin
-        return runBrowserSignIn(
-            mode = DesktopAccountMode.YTMUSIC,
-            providerLabel = "YouTube Music",
-            profileSubdir = YTM_PROFILE_DIR,
-            startUrl = if (fresh) Ytm.SIGN_IN_URL else Ytm.HOME_URL,
-            interactive = interactive,
-            clearProfileFirst = fresh,
-        ) { browser, launched ->
-            val session = cdpConnector.connectYouTubeMusic(launched.cdpUrl, httpClient, sessionScope)
+        val savedCookies = if (fresh) {
+            withContext(Dispatchers.IO) { cookieVault.clearYtmCookies() }
+            emptyList()
+        } else {
+            withContext(Dispatchers.IO) { cookieVault.loadYtmCookies() }
+        }
+
+        val hasAuthCookie = savedCookies.any {
+            (it.name == "SAPISID" || it.name == "__Secure-3PAPISID") && it.value.isNotBlank()
+        }
+        if (!hasAuthCookie) {
+            return awaitBrowserCookieLogin(
+                mode = DesktopAccountMode.YTMUSIC,
+                interactive = interactive,
+                clearActive = fresh,
+                fallbackUrl = DesktopBrowserSessionHelper.YTM_WEB_URL,
+            )
+        }
+
+        return runDirectConnect(DesktopAccountMode.YTMUSIC, "YouTube Music") {
+            val session = sessionConnector.connectYouTubeMusic(
+                cookies = savedCookies,
+                httpClient = httpClient,
+                parentScope = sessionScope,
+                onClearPersisted = { cookieVault.clearYtmCookies() },
+            )
             activeYtm = session
-            if (fresh) clearYtmCookiesSafely(session, logger)
-            session.open()
-            if (!fresh && checkYtmSignedInSafely(session, logger)) {
-                val connected = completeYtmConnectedLocked(session)
-                if (!launched.headless) launched.hideWindow()
-                connected
-            } else if (!interactive) {
-                teardownActiveSessionLocked("YouTube Music session not signed in")
-                publishAwaitingLogin(DesktopAccountMode.YTMUSIC, browser.name, Ytm.SIGN_IN_URL)
+            val signedIn = try {
+                session.refreshSignIn()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn(TAG, "YouTube Music sign-in probe failed: ${e.message}")
+                false
+            }
+            if (signedIn) {
+                completeYtmConnectedLocked(session)
             } else {
-                session.navigate(Ytm.SIGN_IN_URL)
-                publishAwaitingLogin(DesktopAccountMode.YTMUSIC, browser.name, Ytm.SIGN_IN_URL).also { startYtmLoginWatch(session, launched) }
+                teardownActiveSessionLocked("YouTube Music session expired or invalid")
+                if (interactive) {
+                    val helperUrl = withContext(Dispatchers.IO) { browserLoginServer.start(DesktopAccountMode.YTMUSIC) }
+                    openBrowserUrl(helperUrl)
+                    DesktopAuthState.AwaitingLogin(DesktopAccountMode.YTMUSIC, DIRECT_HTTP_LABEL, helperUrl).also { _state.value = it }
+                } else {
+                    DesktopAuthState.AwaitingLogin(
+                        DesktopAccountMode.YTMUSIC,
+                        DIRECT_HTTP_LABEL,
+                        DesktopBrowserSessionHelper.YTM_WEB_URL,
+                    ).also { _state.value = it }
+                }
             }
         }
     }
 
     override suspend fun useNoAccountMode(): DesktopAuthState {
         passReceiver.cancel()
-        cancelWatchers(cancelHandoff = true, cancelSignIn = true)
+        browserLoginServer.stop()
+        cancelSignIn()
         return sessionLock.withLock {
             teardownActiveSessionLocked("switching to no-account mode")
             settingsStore.update { it.copy(accountMode = DesktopAccountMode.NONE) }
@@ -245,26 +248,50 @@ class DesktopAuthSessionManager internal constructor(
     }
 
     override fun openSystemBrowserSpotifyLogin(): Boolean =
-        DesktopBrowserSessionHelper.openSystemBrowser(DesktopBrowserSessionHelper.SPOTIFY_WEB_URL, logger)
+        openBrowserUrl(DesktopBrowserSessionHelper.SPOTIFY_WEB_URL)
 
-    override suspend fun startBrowserSessionHelper(): String = withContext(Dispatchers.IO) {
-        browserLoginServer.start().also { DesktopBrowserSessionHelper.openSystemBrowser(it, logger) }
+    override fun openSystemBrowserYtmLogin(): Boolean =
+        openBrowserUrl(DesktopBrowserSessionHelper.YTM_WEB_URL)
+
+    override suspend fun startBrowserSessionHelper(): String =
+        startBrowserSessionHelper(DesktopAccountMode.SPOTIFY)
+
+    override suspend fun startBrowserSessionHelper(mode: DesktopAccountMode): String = withContext(Dispatchers.IO) {
+        browserLoginServer.start(mode).also { openBrowserUrl(it) }
     }
 
-    override suspend fun stopBrowserSessionHelper() { browserLoginServer.stop() }
+    override suspend fun stopBrowserSessionHelper() {
+        browserLoginServer.stop()
+    }
 
     override suspend fun importSpotifySessionCookies(rawInput: String): DesktopAuthState {
         val cookies = DesktopBrowserSessionHelper.parseSpotifyCookieInput(rawInput)
         if (cookies.isEmpty()) {
-            val err = DesktopAuthState.Error(DesktopAccountMode.SPOTIFY, "No valid Spotify sp_dc cookie found.", recoverable = true)
-            _state.value = err
-            return err
+            return DesktopAuthState.Error(
+                DesktopAccountMode.SPOTIFY,
+                "No valid Spotify sp_dc cookie found.",
+                recoverable = true,
+            ).also { _state.value = it }
         }
         browserLoginServer.stop()
-        cancelWatchers(cancelHandoff = true, cancelSignIn = true)
-        synchronized(cookieLock) { storedSpotifyCookies.clear(); storedSpotifyCookies.addAll(cookies) }
+        cancelSignIn()
         withContext(Dispatchers.IO) { cookieVault.mergeAndSaveSpotifyCookies(cookies) }
         return signInSpotify(interactive = false)
+    }
+
+    override suspend fun importYouTubeMusicSessionCookies(rawInput: String): DesktopAuthState {
+        val cookies = DesktopBrowserSessionHelper.parseYtmCookieInput(rawInput)
+        if (cookies.isEmpty()) {
+            return DesktopAuthState.Error(
+                DesktopAccountMode.YTMUSIC,
+                "No valid YouTube Music SAPISID / __Secure-3PAPISID cookies found.",
+                recoverable = true,
+            ).also { _state.value = it }
+        }
+        browserLoginServer.stop()
+        cancelSignIn()
+        withContext(Dispatchers.IO) { cookieVault.mergeAndSaveYtmCookies(cookies) }
+        return signInYouTubeMusic(interactive = false)
     }
 
     override suspend fun reconnect(): DesktopAuthState = when (settingsStore.current().accountMode) {
@@ -274,14 +301,17 @@ class DesktopAuthSessionManager internal constructor(
     }
 
     override suspend fun signOut() {
-        passReceiver.cancel(); browserLoginServer.stop()
-        cancelWatchers(cancelHandoff = true, cancelSignIn = true)
+        passReceiver.cancel()
+        browserLoginServer.stop()
+        cancelSignIn()
         sessionLock.withLock {
-            synchronized(cookieLock) { storedSpotifyCookies.clear() }
-            withContext(Dispatchers.IO) { cookieVault.clearSpotifyCookies() }
-            signOutActiveProvidersSafely(activeYtm, activeSpotify, logger)
+            withContext(Dispatchers.IO) {
+                cookieVault.clearSpotifyCookies()
+                cookieVault.clearYtmCookies()
+            }
+            activeYtm?.let { ytm -> runCatching { ytm.signOut() } }
+            activeSpotify?.let { sp -> runCatching { sp.clearCookies() } }
             teardownActiveSessionLocked("signed out")
-            deleteBrowserProfiles(paths.browserProfileDir, SPOTIFY_PROFILE_DIR, YTM_PROFILE_DIR)
             settingsStore.update { it.copy(accountMode = DesktopAccountMode.NONE) }
             _accountMode.value = DesktopAccountMode.NONE
             _state.value = DesktopAuthState.SignedOut
@@ -291,74 +321,65 @@ class DesktopAuthSessionManager internal constructor(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        passReceiver.close(); browserLoginServer.close()
-        cancelWatchers(cancelHandoff = true, cancelSignIn = true)
+        passReceiver.close()
+        browserLoginServer.close()
+        cancelSignIn()
         listenSyncBridge.close()
-        activeSpotify?.close(); activeSpotify = null
-        activeYtm?.close(); activeYtm = null
-        activeBrowser?.close(); activeBrowser = null
+        activeSpotify?.close()
+        activeSpotify = null
+        activeYtm?.close()
+        activeYtm = null
         sessionJob.cancel()
     }
 
-    private suspend fun attachSpotifySessionLocked(
-        launched: LaunchedBrowser,
-        cookies: List<PassCookie>,
-        skipInitialBridgeWait: Boolean = false,
-    ): SpotifyCdpSession {
-        val session = cdpConnector.connectSpotify(launched.cdpUrl, httpClient, sessionScope)
-        activeSpotify = session
-        if (launched.headless) {
-            applySpotifyLowPowerSafely(session, enabled = true, logger = logger)
-            startSpotifyIdleTrimmer(session)
+    private suspend fun awaitBrowserCookieLogin(
+        mode: DesktopAccountMode,
+        interactive: Boolean,
+        clearActive: Boolean,
+        fallbackUrl: String,
+    ): DesktopAuthState {
+        passReceiver.cancel()
+        cancelSignIn()
+        return sessionLock.withLock {
+            if (clearActive) teardownActiveSessionLocked("starting fresh $mode sign-in")
+            val loginUrl = if (interactive) {
+                withContext(Dispatchers.IO) { browserLoginServer.start(mode) }.also { openBrowserUrl(it) }
+            } else {
+                fallbackUrl
+            }
+            DesktopAuthState.AwaitingLogin(mode, DIRECT_HTTP_LABEL, loginUrl).also { _state.value = it }
         }
-        pageLoadJob?.cancel()
-        pageLoadJob = launchSpotifyLoadWatcher(sessionScope, session, logger)
-        if (!skipInitialBridgeWait) {
-            prepareSpotifySessionBridge(
-                session = session,
-                pendingCookies = cookies,
-                onCookiesApplied = { synchronized(cookieLock) { storedSpotifyCookies.clear() } },
-                initialReadyTimeoutMs = initialReadyTimeoutMs,
-                bridgeReadyTimeoutMs = bridgeReadyTimeoutMs,
-                logger = logger,
-            )
-        }
-        return session
     }
 
-    private suspend fun runBrowserSignIn(
+    private suspend fun runDirectConnect(
         mode: DesktopAccountMode,
         providerLabel: String,
-        profileSubdir: String,
-        startUrl: String,
-        interactive: Boolean,
-        clearProfileFirst: Boolean = false,
-        connect: suspend (DesktopBrowserInfo, LaunchedBrowser) -> DesktopAuthState,
+        connect: suspend () -> DesktopAuthState,
     ): DesktopAuthState {
-        passReceiver.cancel(); cancelWatchers(cancelHandoff = true, cancelSignIn = true)
+        passReceiver.cancel()
+        cancelSignIn()
         val signIn = sessionScope.async {
             sessionLock.withLock {
-                if (clearProfileFirst) signOutActiveProvidersSafely(activeYtm, activeSpotify, logger)
-                teardownActiveSessionLocked("starting $providerLabel sign-in")
-                if (clearProfileFirst) deleteBrowserProfiles(paths.browserProfileDir, profileSubdir)
+                teardownActiveSessionLocked("connecting $providerLabel over HTTPS")
                 withContext(Dispatchers.IO) { paths.ensureDirectories() }
-
-                val browser = discoverBrowsers().firstOrNull() ?: return@withLock noBrowserAuthError(mode).also {
-                    _state.value = it
-                }
-                _state.value = DesktopAuthState.LaunchingBrowser(mode, browser.name, "Launching ${browser.name} for $providerLabel...")
-
-                var launched: LaunchedBrowser? = null
+                _state.value = DesktopAuthState.LaunchingBrowser(
+                    mode = mode,
+                    browserName = DIRECT_HTTP_LABEL,
+                    message = "Connecting to $providerLabel directly over HTTPS...",
+                )
                 try {
-                    launched = browserLauncher.launch(BrowserLaunchConfig(browser, File(paths.browserProfileDir, profileSubdir), startUrl, !interactive))
-                    activeBrowser = launched
-                    connect(browser, launched)
+                    connect()
                 } catch (e: CancellationException) {
-                    if (activeBrowser !== launched) launched?.stop(); teardownActiveSessionLocked("$providerLabel sign-in cancelled"); throw e
+                    teardownActiveSessionLocked("$providerLabel connect cancelled")
+                    throw e
                 } catch (e: Exception) {
-                    logger.error(TAG, "$providerLabel sign-in failed: ${e.message}", e)
-                    if (activeBrowser !== launched) launched?.stop(); teardownActiveSessionLocked("$providerLabel sign-in failed")
-                    providerConnectError(mode, providerLabel, e).also { _state.value = it }
+                    logger.error(TAG, "$providerLabel direct connect failed: ${e.message}", e)
+                    teardownActiveSessionLocked("$providerLabel connect failed")
+                    DesktopAuthState.Error(
+                        mode = mode,
+                        message = e.message?.takeIf { it.isNotBlank() } ?: "Failed to connect $providerLabel session",
+                        recoverable = true,
+                    ).also { _state.value = it }
                 }
             }
         }
@@ -366,111 +387,30 @@ class DesktopAuthSessionManager internal constructor(
         return signIn.await()
     }
 
-    private fun startSpotifyLoginWatch(session: SpotifyCdpSession, browser: LaunchedBrowser) {
-        loginWatchJob?.cancel()
-        loginWatchJob = launchSpotifyLoginWatcher(
-            scope = sessionScope,
-            session = session,
-            browser = browser,
-            pollIntervalMs = loginPollIntervalMs,
-            logger = logger,
-            onSignedIn = {
-                val shouldHandoff = sessionLock.withLock {
-                    if (activeSpotify !== session) {
-                        false
-                    } else {
-                        completeSpotifyConnectedLocked(session)
-                        hideOrNeedSpotifyHandoff(session, browser)
-                    }
-                }
-                if (shouldHandoff) scheduleSpotifyHeadlessHandoff(session, browser.browser)
-            },
-            onBrowserClosed = {
-                sessionLock.withLock {
-                    if (activeSpotify === session) {
-                        teardownActiveSessionLocked("login window closed")
-                        _state.value = DesktopAuthState.SignedOut
-                    }
-                }
-            },
-        )
-    }
-
-    private fun scheduleSpotifyHeadlessHandoff(expectedSession: SpotifyCdpSession, browserInfo: DesktopBrowserInfo) {
-        handoffJob?.cancel()
-        handoffJob = sessionScope.launch {
-            sessionLock.withLock { handoffInteractiveSpotifyToHeadlessLocked(expectedSession, browserInfo) }
-            // Login is already saved; quietly retry once instead of surfacing an error to the user.
-            if (_state.value is DesktopAuthState.Error && activeSpotify == null) sessionScope.launch { signInSpotify(interactive = false) }
-        }
-    }
-
-    private suspend fun handoffInteractiveSpotifyToHeadlessLocked(
-        expectedSession: SpotifyCdpSession,
-        browserInfo: DesktopBrowserInfo,
-    ) {
-        if (closed.get() || activeSpotify !== expectedSession) return
-        val savedCookies = withContext(Dispatchers.IO) { cookieVault.loadSpotifyCookies() }
-        teardownActiveSessionLocked("handing off Spotify session to headless host", cancelHandoff = false)
-
-        var headlessBrowser: LaunchedBrowser? = null
-        try {
-            val profileDir = File(paths.browserProfileDir, SPOTIFY_PROFILE_DIR)
-            headlessBrowser = browserLauncher.launch(BrowserLaunchConfig(browserInfo, profileDir, SPOTIFY_BACKGROUND_URL, true))
-            activeBrowser = headlessBrowser
-            val headlessSession = attachSpotifySessionLocked(headlessBrowser, savedCookies)
-            if (awaitSpotifySignedIn(headlessSession, logger, signInCheckAttempts, signInCheckDelayMs)) {
-                completeSpotifyConnectedLocked(headlessSession)
-                logger.info(TAG, "Switched Spotify session to background headless host")
-            } else {
-                logger.warn(TAG, "Headless Spotify handoff did not confirm sign-in; saved cookies preserved")
-                teardownActiveSessionLocked("headless handoff not confirmed", cancelHandoff = false)
-                _state.value = headlessHandoffError("Spotify login was saved, but background reconnect needs a retry.")
-            }
+    private suspend fun completeSpotifyConnectedLocked(session: DesktopSpotifySession): DesktopAuthState.Connected {
+        val connected = try {
+            session.fetchConnectedProfile()
         } catch (e: CancellationException) {
-            if (activeBrowser !== headlessBrowser) headlessBrowser?.stop()
-            teardownActiveSessionLocked("headless handoff cancelled", cancelHandoff = false)
             throw e
         } catch (e: Exception) {
-            logger.warn(TAG, "Headless Spotify handoff failed (saved cookies preserved): ${e.message}", e)
-            if (activeBrowser !== headlessBrowser) headlessBrowser?.stop()
-            teardownActiveSessionLocked("headless handoff failed", cancelHandoff = false)
-            _state.value = headlessHandoffError(
-                "Spotify login was saved, but background host failed to start: ${e.message ?: "unknown error"}",
+            logger.warn(TAG, "Failed to fetch Spotify profile: ${e.message}", e)
+            DesktopAuthState.Connected(
+                mode = DesktopAccountMode.SPOTIFY,
+                accountName = "Spotify Account",
+                accountHandle = "spotify",
+                isPremium = false,
             )
         }
+        listenSyncBridge.bindSpotify(session.api)
+        logger.info(TAG, "Connected Spotify account '${connected.accountName}' directly over HTTPS (premium=${connected.isPremium})")
+        return publishConnectedState(DesktopAccountMode.SPOTIFY, connected, spotify = session.api, ytm = null)
     }
 
-    private fun startYtmLoginWatch(session: YtmCdpSession, browser: LaunchedBrowser) {
-        loginWatchJob?.cancel()
-        loginWatchJob = launchYtmLoginWatcher(
-            scope = sessionScope,
-            session = session,
-            browser = browser,
-            pollIntervalMs = loginPollIntervalMs,
-            logger = logger,
-            isAlreadyConnected = { _state.value is DesktopAuthState.Connected && activeYtm === session },
-            onSignedIn = {
-                sessionLock.withLock {
-                    if (activeYtm === session && _state.value !is DesktopAuthState.Connected) {
-                        completeYtmConnectedLocked(session)
-                        if (!browser.headless) browser.hideWindow()
-                    }
-                }
-            },
-            onBrowserClosed = {
-                sessionLock.withLock {
-                    if (activeYtm === session) {
-                        teardownActiveSessionLocked("login window closed")
-                        _state.value = DesktopAuthState.SignedOut
-                    }
-                }
-            },
-        )
+    private suspend fun completeYtmConnectedLocked(session: DesktopYtmSession): DesktopAuthState.Connected {
+        listenSyncBridge.bindYouTubeMusic(session.account)
+        logger.info(TAG, "Connected YouTube Music account directly over HTTPS")
+        return publishConnectedState(DesktopAccountMode.YTMUSIC, ytmConnectedState(), spotify = null, ytm = session.account)
     }
-
-    private fun publishAwaitingLogin(mode: DesktopAccountMode, browserName: String, loginUrl: String): DesktopAuthState.AwaitingLogin =
-        DesktopAuthState.AwaitingLogin(mode, browserName, loginUrl).also { _state.value = it }
 
     private suspend fun publishConnectedState(
         mode: DesktopAccountMode,
@@ -479,23 +419,12 @@ class DesktopAuthSessionManager internal constructor(
         ytm: YtmAccount?,
     ): DesktopAuthState.Connected {
         settingsStore.update { it.copy(accountMode = mode) }
-        _spotifyApi.value = spotify; _ytmAccount.value = ytm; _accountMode.value = mode
-        stateBeforePassQr = null; _state.value = connected
+        _spotifyApi.value = spotify
+        _ytmAccount.value = ytm
+        _accountMode.value = mode
+        stateBeforePassQr = null
+        _state.value = connected
         return connected
-    }
-
-    private suspend fun completeSpotifyConnectedLocked(session: SpotifyCdpSession): DesktopAuthState.Connected {
-        persistExportedSpotifyCookies(session, cookieVault, logger)
-        val connected = fetchSpotifyProfileWithFallback(session, logger)
-        listenSyncBridge.bindSpotify(session.api)
-        logger.info(TAG, "Connected Spotify account '${connected.accountName}' (premium=${connected.isPremium})")
-        return publishConnectedState(DesktopAccountMode.SPOTIFY, connected, spotify = session.api, ytm = null)
-    }
-
-    private suspend fun completeYtmConnectedLocked(session: YtmCdpSession): DesktopAuthState.Connected {
-        listenSyncBridge.bindYouTubeMusic(session.account)
-        logger.info(TAG, "Connected YouTube Music account")
-        return publishConnectedState(DesktopAccountMode.YTMUSIC, ytmConnectedState(), spotify = null, ytm = session.account)
     }
 
     private fun handlePassStatusChange(passStatus: PassReceiveStatus) {
@@ -504,89 +433,37 @@ class DesktopAuthSessionManager internal constructor(
         if (transition.second) stateBeforePassQr = null
     }
 
-    private fun handlePassCookiesReceived(cookies: List<PassCookie>, appliedDirectly: Boolean) {
+    private fun handleReceivedCookies(mode: DesktopAccountMode, cookies: List<PassCookie>) {
         if (cookies.isEmpty()) return
-        if (!appliedDirectly) synchronized(cookieLock) { storedSpotifyCookies.clear(); storedSpotifyCookies.addAll(cookies) }
         sessionScope.launch {
-            withContext(Dispatchers.IO) { cookieVault.mergeAndSaveSpotifyCookies(cookies) }
-            val active = activeSpotify
-            val activated = if (active != null) {
-                activatePassOnActiveSpotify(active, cookies, appliedDirectly)
+            if (mode == DesktopAccountMode.YTMUSIC) {
+                withContext(Dispatchers.IO) { cookieVault.mergeAndSaveYtmCookies(cookies) }
+                signInYouTubeMusic(interactive = false)
             } else {
-                false
-            }
-            if (activated) return@launch
-            if (discoverBrowsers().firstOrNull() != null) {
+                withContext(Dispatchers.IO) { cookieVault.mergeAndSaveSpotifyCookies(cookies) }
                 signInSpotify(interactive = false)
-            } else {
-                logger.info(TAG, "Stored ${cookies.size} Spotify Pass cookie(s); they will apply when Spotify connects")
-                if (_state.value is DesktopAuthState.AwaitingPassQr) {
-                    _state.value = stateBeforePassQr ?: DesktopAuthState.SignedOut; stateBeforePassQr = null
-                }
             }
         }
     }
 
-    private suspend fun activatePassOnActiveSpotify(
-        active: SpotifyCdpSession,
-        cookies: List<PassCookie>,
-        appliedDirectly: Boolean,
-    ): Boolean {
-        var connected = false
-        val handoffInfo = sessionLock.withLock {
-            if (activeSpotify !== active) return@withLock null
-            val signedIn = activatePassCookiesOnSession(
-                session = active,
-                cookies = cookies,
-                appliedDirectly = appliedDirectly,
-                onCookiesApplied = { synchronized(cookieLock) { storedSpotifyCookies.clear() } },
-                bridgeReadyTimeoutMs = bridgeReadyTimeoutMs,
-                signInAttempts = signInCheckAttempts,
-                signInDelayMs = signInCheckDelayMs,
-                logger = logger,
-            )
-            if (!signedIn) return@withLock null
-            connected = true
-            completeSpotifyConnectedLocked(active)
-            val browser = activeBrowser
-            if (hideOrNeedSpotifyHandoff(active, browser)) browser?.browser else null
-        }
-        if (handoffInfo != null) scheduleSpotifyHeadlessHandoff(active, handoffInfo)
-        return connected
+    private fun teardownActiveSessionLocked(reason: String) {
+        listenSyncBridge.unbind(reason)
+        _spotifyApi.value = null
+        _ytmAccount.value = null
+        activeSpotify?.close()
+        activeSpotify = null
+        activeYtm?.close()
+        activeYtm = null
     }
 
-    private suspend fun hideOrNeedSpotifyHandoff(session: SpotifyCdpSession, browser: LaunchedBrowser?): Boolean {
-        val needHandoff = hideInteractiveBrowserOrNeedHandoff(session, browser, logger)
-        if (!needHandoff) startSpotifyIdleTrimmer(session)
-        return needHandoff
-    }
-
-    private fun startSpotifyIdleTrimmer(session: SpotifyCdpSession) {
-        idleTrimJob?.cancel(); idleTrimJob = launchSpotifyIdleMemoryTrimmer(sessionScope, session, logger)
-    }
-
-    private suspend fun teardownActiveSessionLocked(reason: String, cancelHandoff: Boolean = true) {
-        cancelWatchers(cancelHandoff = cancelHandoff); listenSyncBridge.unbind(reason)
-        _spotifyApi.value = null; _ytmAccount.value = null
-        activeSpotify?.close(); activeSpotify = null; activeYtm?.close(); activeYtm = null
-        val browser = activeBrowser; activeBrowser = null; browser?.stop()
-    }
-
-    private fun cancelWatchers(cancelHandoff: Boolean, cancelSignIn: Boolean = false) {
-        if (cancelSignIn) { activeSignInJob?.cancel(); activeSignInJob = null }
-        loginWatchJob?.cancel(); loginWatchJob = null; pageLoadJob?.cancel(); pageLoadJob = null
-        idleTrimJob?.cancel(); idleTrimJob = null
-        if (cancelHandoff) { handoffJob?.cancel(); handoffJob = null }
-    }
-
-    internal fun activeSpotifyCdpHost(): app.myspoti.host.cdp.CdpHost? = activeSpotify?.cdpHost
-
-    override suspend fun applySpotifyPlaybackRate(speed: Float, preservesPitch: Boolean) {
-        activeSpotify?.cdpHost?.setPlaybackRate(speed, preservesPitch)
+    private fun cancelSignIn() {
+        activeSignInJob?.cancel()
+        activeSignInJob = null
     }
 
     companion object {
         private const val TAG = "AuthSessionManager"
+        internal const val DIRECT_HTTP_LABEL = "Direct HTTPS"
         fun createDefaultHttpClient(): OkHttpClient = buildDefaultAuthHttpClient()
     }
 }

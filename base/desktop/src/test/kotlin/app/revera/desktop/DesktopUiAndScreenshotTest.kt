@@ -395,7 +395,7 @@ class DesktopUiAndScreenshotTest {
             override val state = MutableStateFlow<DesktopAuthState>(
                 DesktopAuthState.LaunchingBrowser(
                     mode = app.revera.desktop.contracts.DesktopAccountMode.SPOTIFY,
-                    browserName = "Google Chrome",
+                    browserName = "Direct HTTPS",
                     message = "Connecting to Spotify",
                 ),
             )

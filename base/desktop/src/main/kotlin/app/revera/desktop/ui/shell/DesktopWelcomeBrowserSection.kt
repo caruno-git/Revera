@@ -1,13 +1,34 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.shell
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 
@@ -29,4 +50,103 @@ internal fun WelcomeRotatingHeadline(
         textAlign = TextAlign.Center,
         modifier = modifier.fillMaxWidth(),
     )
+}
+
+@Composable
+internal fun WelcomeSessionPasteSection(
+    mode: DesktopAccountMode,
+    cookieText: String,
+    busy: Boolean,
+    errorMessage: String?,
+    onCookieChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onOpenHelper: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
+    val isYtm = mode == DesktopAccountMode.YTMUSIC
+    val title = if (isYtm) "YouTube Music Session" else "Spotify Session (sp_dc)"
+    val hint = if (isYtm) {
+        "Open music.youtube.com in any browser, copy your Cookie header (SAPISID) or JSON export, and paste here."
+    } else {
+        "Open open.spotify.com in any browser (F12 → Cookies → sp_dc), or submit in the opened helper tab."
+    }
+    val placeholder = if (isYtm) "Paste Cookie header or JSON..." else "Paste sp_dc value or Cookie header..."
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(WelcomeCardShape)
+            .background(palette.surface)
+            .border(1.dp, palette.border, WelcomeCardShape)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Rounded.Key, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+            Text(
+                text = title,
+                color = palette.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            CompactActionChip(label = strings.t("common.cancel"), onClick = onDismiss)
+        }
+        Text(
+            text = hint,
+            color = palette.textSecondary,
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 54.dp)
+                .clip(WelcomeButtonShape)
+                .background(palette.page)
+                .border(1.dp, palette.border, WelcomeButtonShape)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            if (cookieText.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    color = palette.textMuted,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+            BasicTextField(
+                value = cookieText,
+                onValueChange = onCookieChange,
+                textStyle = TextStyle(
+                    color = palette.textPrimary,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                ),
+                cursorBrush = SolidColor(palette.accent),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (!errorMessage.isNullOrBlank()) {
+            Text(text = errorMessage, color = palette.destructive, fontSize = 11.sp, lineHeight = 15.sp)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CompactActionChip(
+                label = if (busy) "..." else "Connect",
+                icon = Icons.Rounded.Key,
+                onClick = { if (!busy && cookieText.isNotBlank()) onSubmit() },
+            )
+            CompactActionChip(
+                label = "Browser Helper",
+                icon = Icons.Rounded.OpenInBrowser,
+                onClick = onOpenHelper,
+            )
+        }
+    }
 }
