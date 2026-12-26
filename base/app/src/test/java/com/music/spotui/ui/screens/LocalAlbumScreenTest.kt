@@ -11,7 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -45,6 +45,8 @@ import org.robolectric.shadows.ShadowContentResolver
 @Config(sdk = [35], application = Application::class, qualifiers = "w393dp-h852dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class LocalAlbumScreenTest {
+    // v2: what is read on IO comes back on the main thread, as in the app. The older rule went on from
+    // the IO thread while the page was still being drawn, and now and then left it half updated.
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private var indexedAlbumId = 0L
 
