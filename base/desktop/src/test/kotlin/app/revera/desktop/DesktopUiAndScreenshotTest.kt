@@ -461,6 +461,41 @@ class DesktopUiAndScreenshotTest {
             )
         }
 
+        // 18. Immersive playlist detail with short title and Now Playing side panel open.
+        val immersivePlaylistServices = immersiveServices.copy(
+            library = object : DesktopLibraryStore by immersiveServices.library {
+                override suspend fun loadContext(uri: Uri): DesktopContextPage =
+                    if (uri == "spotify:playlist:pl-peak") {
+                        DesktopContextPage(
+                            uri = uri,
+                            kind = MediaKind.PLAYLIST,
+                            title = "peak",
+                            subtitle = "Komarov",
+                            imageUrl = DesktopUiTestArtwork.COVER_NIGHT_CODING,
+                            tracks = datedTracks,
+                            trackUids = datedTracks.mapIndexed { idx, _ -> "uid-$idx" },
+                            editable = true,
+                            saved = true,
+                            playlistAccess = PlaylistAccess.PUBLIC,
+                            playlistPublished = true,
+                        )
+                    } else {
+                        immersiveServices.library.loadContext(uri)
+                    }
+            },
+        )
+        renderScreenPng(File(outDir, "18_playlist_detail_immersive.png")) {
+            val nav = DesktopNavigator(DesktopRoute.ContextDetail("spotify:playlist:pl-peak", MediaKind.PLAYLIST, "peak"))
+            nav.openRightPanel(DesktopRightPanel.NOW_PLAYING)
+            ReveraDesktopRoot(
+                services = immersivePlaylistServices,
+                navigator = nav,
+                showWelcome = false,
+                onDismissWelcome = {},
+                onOpenWelcome = {},
+            )
+        }
+
         // 17. Own Spotify user profile page (RU) with circular avatar, Top Tracks, Top Artists, Public Playlists, Share.
         val profileServices = playlistBase.copy(
             library = object : DesktopLibraryStore by playlistBase.library {

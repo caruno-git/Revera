@@ -13,16 +13,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,7 +41,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -55,29 +57,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.myspoti.api.MediaKind
 import app.revera.desktop.contracts.DesktopAppServices
+import app.revera.desktop.runtime.buildDesktopShareUrl
 import app.revera.desktop.ui.DesktopArtworkLoader
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.formatDurationMs
-import app.revera.desktop.ui.look.DesktopGlassTabRow
 import app.revera.desktop.ui.look.DesktopMeshGradient
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val ImmersiveArtShape = RoundedCornerShape(8.dp)
-private val ImmersiveStageShape = RoundedCornerShape(10.dp)
-
-private enum class ImmersiveRightView {
-    LYRICS,
-    QUEUE,
-    DSP,
-    CREDITS,
-    STATS,
-}
+private val ImmersiveArtShape = RoundedCornerShape(14.dp)
+private val ImmersiveStageShape = RoundedCornerShape(16.dp)
 
 @Composable
 fun DesktopImmersivePlayer(
@@ -110,7 +104,6 @@ fun DesktopImmersivePlayer(
         enabled = canvasEnabled,
     )
     var showCanvasVideo by remember(track?.uri, canvasEnabled) { mutableStateOf(true) }
-
     var rightView by remember { mutableStateOf(ImmersiveRightView.LYRICS) }
     var isLiked by remember(track?.uri) { mutableStateOf(track != null && likedTracks.any { it.uri == track.uri }) }
     LaunchedEffect(track?.uri, likedTracks) {
@@ -131,16 +124,6 @@ fun DesktopImmersivePlayer(
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
 
-    val qualityPillLabel = remember(track) {
-        if (track == null) {
-            "Idle"
-        } else {
-            val badge = track.qualityBadge()
-            val src = track.source.badgeLabel
-            if (badge.equals(src, ignoreCase = true)) src else "$src · $badge"
-        }
-    }
-
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -155,7 +138,6 @@ fun DesktopImmersivePlayer(
                 }
             },
     ) {
-        // Layered cinematic Fullscreen backdrop (blurred artwork + normalized mesh + vignette + grain).
         DesktopMeshGradient(
             colors = meshColors,
             artwork = coverBitmap,
@@ -164,19 +146,13 @@ fun DesktopImmersivePlayer(
             liteGpuMode = liteGpu,
             continuous = false,
             blurRadius = 74.dp,
-            scrimAlpha = 0.42f,
+            scrimAlpha = 0.44f,
         )
 
         Column(modifier = Modifier.fillMaxSize()) {
             ImmersiveTopBar(
-                qualityLabel = qualityPillLabel,
-                isLive = track?.isLive == true,
-                statsActive = rightView == ImmersiveRightView.STATS,
-                liteGpu = liteGpu,
                 activeView = rightView,
-                onToggleStats = {
-                    rightView = if (rightView == ImmersiveRightView.STATS) ImmersiveRightView.LYRICS else ImmersiveRightView.STATS
-                },
+                liteGpu = liteGpu,
                 onSelectView = { rightView = it },
                 onClose = { navigator.setImmersiveFullscreen(false) },
             )
@@ -190,13 +166,13 @@ fun DesktopImmersivePlayer(
                 val isUltrawide = maxWidth >= 1560.dp
                 val isCompact = maxWidth < 960.dp
                 val artSize = when {
-                    isUltrawide -> 376.dp
-                    isCompact -> 244.dp
-                    maxHeight < 680.dp -> 260.dp
-                    else -> 336.dp
+                    isUltrawide -> 396.dp
+                    isCompact -> 252.dp
+                    maxHeight < 680.dp -> 268.dp
+                    else -> 352.dp
                 }
-                val hPad = if (isCompact) 22.dp else if (isUltrawide) 56.dp else 40.dp
-                val splitGap = if (isCompact) 22.dp else 38.dp
+                val hPad = if (isCompact) 24.dp else if (isUltrawide) 64.dp else 44.dp
+                val splitGap = if (isCompact) 24.dp else 44.dp
                 val coverGlowColor = remember(meshColors, palette.accent) {
                     meshColors.firstOrNull()?.copy(alpha = 0.55f) ?: palette.accent.copy(alpha = 0.45f)
                 }
@@ -205,367 +181,328 @@ fun DesktopImmersivePlayer(
                     modifier = Modifier
                         .widthIn(max = 1520.dp)
                         .fillMaxSize()
-                        .padding(start = hPad, end = hPad, top = 8.dp, bottom = 24.dp),
+                        .padding(start = hPad, end = hPad, top = 4.dp, bottom = 24.dp),
                     horizontalArrangement = Arrangement.spacedBy(splitGap),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                Column(
-                    modifier = Modifier.weight(if (isUltrawide) 0.42f else 0.44f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
                     Column(
-                        modifier = Modifier.widthIn(max = if (isUltrawide) 450.dp else 410.dp).fillMaxWidth(),
+                        modifier = Modifier
+                            .weight(if (isUltrawide) 0.42f else 0.44f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(if (isCompact) 12.dp else 16.dp),
                     ) {
-                        ImmersiveArtworkOrCanvas(
-                            canvas = trackCanvas,
-                            showCanvas = showCanvasVideo,
-                            coverBitmap = coverBitmap,
-                            artworkKey = artworkKey,
-                            isPlaying = state.isPlaying || track == null,
-                            contentDescription = track?.title ?: "Album artwork",
-                            artSize = artSize,
-                            shape = ImmersiveArtShape,
-                            coverGlowColor = coverGlowColor,
-                            liteGpu = liteGpu,
-                            onToggleCanvas = { showCanvasVideo = !showCanvasVideo },
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = if (isUltrawide) 452.dp else 412.dp)
+                                .fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(if (isCompact) 12.dp else 16.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(ImmersiveArtShape)
-                                    .background(Color.White.copy(alpha = 0.08f)),
-                                contentAlignment = Alignment.Center,
+                            ImmersiveArtworkOrCanvas(
+                                canvas = trackCanvas,
+                                showCanvas = showCanvasVideo,
+                                coverBitmap = coverBitmap,
+                                artworkKey = artworkKey,
+                                isPlaying = state.isPlaying || track == null,
+                                contentDescription = track?.title ?: "Album artwork",
+                                artSize = artSize,
+                                shape = ImmersiveArtShape,
+                                coverGlowColor = coverGlowColor,
+                                liteGpu = liteGpu,
+                                onToggleCanvas = { showCanvasVideo = !showCanvasVideo },
                             ) {
-                                Icon(
-                                    imageVector = DesktopReveraIcons.ReveraLogo,
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.55f),
-                                    modifier = Modifier.size(88.dp),
-                                )
-                            }
-                        }
-
-                        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = track?.title ?: s.t("player.nothing_playing"),
-                                color = Color.White,
-                                fontSize = 26.sp,
-                                lineHeight = 32.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val artistName = track?.artist?.takeIf { it.isNotBlank() }
-                            val albumName = track?.album?.takeIf { it.isNotBlank() }
-                            if (track == null || (artistName == null && albumName == null)) {
-                                Text(
-                                    text = s.t("player.choose_track"),
-                                    color = Color.White.copy(alpha = 0.76f),
-                                    fontSize = 15.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            } else {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(ImmersiveArtShape)
+                                        .background(Color.White.copy(alpha = 0.08f)),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    if (artistName != null) {
-                                        val artistInteraction = remember { MutableInteractionSource() }
-                                        val artistHovered by artistInteraction.collectIsHoveredAsState()
-                                        val artistMod = (if (albumName != null) Modifier.widthIn(max = 240.dp) else Modifier.weight(1f, fill = false))
-                                            .hoverable(artistInteraction)
-                                            .pointerHoverIcon(PointerIcon.Hand)
-                                            .clickable(
-                                                interactionSource = artistInteraction,
-                                                indication = null,
-                                                role = Role.Button,
-                                            ) {
-                                                navigator.setImmersiveFullscreen(false)
-                                                val artistUri = track.primaryArtistUri
-                                                if (!artistUri.isNullOrBlank()) {
-                                                    navigator.navigate(DesktopRoute.ContextDetail(artistUri, MediaKind.ARTIST, artistName))
+                                    Icon(
+                                        imageVector = DesktopReveraIcons.ReveraLogo,
+                                        contentDescription = null,
+                                        tint = Color.White.copy(alpha = 0.55f),
+                                        modifier = Modifier.size(88.dp),
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        text = track?.title ?: s.t("player.nothing_playing"),
+                                        color = Color.White,
+                                        fontSize = 25.sp,
+                                        lineHeight = 31.sp,
+                                        letterSpacing = (-0.4).sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val artistName = track?.artist?.takeIf { it.isNotBlank() }
+                                    val distinctAlbumName = track?.album
+                                        ?.takeIf { it.isNotBlank() && !it.equals(track.title, ignoreCase = true) }
+                                    if (track == null || (artistName == null && distinctAlbumName == null)) {
+                                        Text(
+                                            text = s.t("player.choose_track"),
+                                            color = Color.White.copy(alpha = 0.72f),
+                                            fontSize = 15.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    } else {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (artistName != null) {
+                                                val artistInteraction = remember { MutableInteractionSource() }
+                                                val artistHovered by artistInteraction.collectIsHoveredAsState()
+                                                val artistMod = (if (distinctAlbumName != null) Modifier.widthIn(max = 220.dp) else Modifier.weight(1f, fill = false))
+                                                    .hoverable(artistInteraction)
+                                                    .pointerHoverIcon(PointerIcon.Hand)
+                                                    .clickable(
+                                                        interactionSource = artistInteraction,
+                                                        indication = null,
+                                                        role = Role.Button,
+                                                    ) {
+                                                        navigator.setImmersiveFullscreen(false)
+                                                        val artistUri = track.primaryArtistUri
+                                                        if (!artistUri.isNullOrBlank()) {
+                                                            navigator.navigate(DesktopRoute.ContextDetail(artistUri, MediaKind.ARTIST, artistName))
+                                                        } else {
+                                                            navigator.navigate(DesktopRoute.Search(artistName))
+                                                        }
+                                                    }
+                                                Text(
+                                                    text = artistName,
+                                                    color = if (artistHovered) Color.White else Color.White.copy(alpha = 0.78f),
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    textDecoration = if (artistHovered) TextDecoration.Underline else TextDecoration.None,
+                                                    modifier = artistMod,
+                                                )
+                                            }
+                                            if (distinctAlbumName != null) {
+                                                if (artistName != null) {
+                                                    Text(
+                                                        text = " · ",
+                                                        color = Color.White.copy(alpha = 0.50f),
+                                                        fontSize = 15.sp,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                                val albumUri = track.albumUri?.takeIf { it.isNotBlank() }
+                                                val albumInteraction = remember { MutableInteractionSource() }
+                                                val albumHovered by albumInteraction.collectIsHoveredAsState()
+                                                val albumMod = if (albumUri != null) {
+                                                    Modifier
+                                                        .weight(1f, fill = false)
+                                                        .hoverable(albumInteraction)
+                                                        .pointerHoverIcon(PointerIcon.Hand)
+                                                        .clickable(
+                                                            interactionSource = albumInteraction,
+                                                            indication = null,
+                                                            role = Role.Button,
+                                                        ) {
+                                                            navigator.setImmersiveFullscreen(false)
+                                                            navigator.navigate(DesktopRoute.ContextDetail(albumUri, MediaKind.ALBUM, distinctAlbumName))
+                                                        }
                                                 } else {
-                                                    navigator.navigate(DesktopRoute.Search(artistName))
+                                                    Modifier.weight(1f, fill = false)
+                                                }
+                                                Text(
+                                                    text = distinctAlbumName,
+                                                    color = if (albumUri != null && albumHovered) Color.White else Color.White.copy(alpha = 0.66f),
+                                                    fontSize = 15.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    textDecoration = if (albumUri != null && albumHovered) TextDecoration.Underline else TextDecoration.None,
+                                                    modifier = albumMod,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    ImmersiveGhostIconButton(
+                                        icon = if (isLiked) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite,
+                                        tooltip = if (isLiked) s.t("player.unlike") else s.t("player.like"),
+                                        active = isLiked,
+                                        enabled = track != null,
+                                        liteGpu = liteGpu,
+                                        onClick = {
+                                            val active = track ?: return@ImmersiveGhostIconButton
+                                            scope.launch {
+                                                try {
+                                                    isLiked = services.library.toggleLike(active)
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (e: Exception) {
+                                                    navigator.showStatus("Could not update liked status: ${e.message ?: "unknown error"}")
                                                 }
                                             }
-                                        Text(
-                                            text = artistName,
-                                            color = if (artistHovered) Color.White else Color.White.copy(alpha = 0.78f),
-                                            fontSize = 15.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            textDecoration = if (artistHovered) TextDecoration.Underline else TextDecoration.None,
-                                            modifier = artistMod,
-                                        )
-                                    }
-                                    if (albumName != null) {
-                                        if (artistName != null) {
-                                            Text(
-                                                text = " · ",
-                                                color = Color.White.copy(alpha = 0.56f),
-                                                fontSize = 15.sp,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                        val albumUri = track.albumUri?.takeIf { it.isNotBlank() }
-                                        val albumInteraction = remember { MutableInteractionSource() }
-                                        val albumHovered by albumInteraction.collectIsHoveredAsState()
-                                        val albumMod = if (albumUri != null) {
-                                            Modifier
-                                                .weight(1f, fill = false)
-                                                .hoverable(albumInteraction)
-                                                .pointerHoverIcon(PointerIcon.Hand)
-                                                .clickable(
-                                                    interactionSource = albumInteraction,
-                                                    indication = null,
-                                                    role = Role.Button,
-                                                ) {
-                                                    navigator.setImmersiveFullscreen(false)
-                                                    navigator.navigate(DesktopRoute.ContextDetail(albumUri, MediaKind.ALBUM, albumName))
-                                                }
-                                        } else {
-                                            Modifier.weight(1f, fill = false)
-                                        }
-                                        Text(
-                                            text = albumName,
-                                            color = if (albumUri != null && albumHovered) Color.White else Color.White.copy(alpha = 0.74f),
-                                            fontSize = 15.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            textDecoration = if (albumUri != null && albumHovered) TextDecoration.Underline else TextDecoration.None,
-                                            modifier = albumMod,
-                                        )
-                                    }
+                                        },
+                                    )
+                                    ImmersiveGhostIconButton(
+                                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                        tooltip = s.t("player.add_to_playlist"),
+                                        active = false,
+                                        enabled = track != null,
+                                        liteGpu = liteGpu,
+                                        onClick = { track?.let(navigator::openAddToPlaylist) },
+                                    )
+                                    ImmersiveGhostIconButton(
+                                        icon = DesktopReveraIcons.Share,
+                                        tooltip = s.t("hero.share"),
+                                        active = false,
+                                        enabled = track != null,
+                                        liteGpu = liteGpu,
+                                        iconSize = 18.dp,
+                                        onClick = {
+                                            val active = track ?: return@ImmersiveGhostIconButton
+                                            val target = buildDesktopShareUrl(active.uri)
+                                                ?: listOf(active.title, active.artist).filter { it.isNotBlank() }.joinToString(" - ").ifBlank { active.uri }
+                                            if (copyPlayerTextToClipboard(target)) {
+                                                navigator.showStatus(s.t("hero.link_copied"))
+                                            } else {
+                                                navigator.showStatus(target)
+                                            }
+                                        },
+                                    )
                                 }
                             }
-                        }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            DesktopSwapIconButton(
-                                targetState = isLiked,
-                                iconFor = { liked -> if (liked) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite },
-                                contentDescriptionFor = { liked -> if (liked) s.t("player.unlike") else s.t("player.like") },
-                                active = isLiked,
+                            DesktopLiveSeekBar(
+                                playbackController = services.playback,
+                                trackKey = track?.id,
+                                durationMs = state.durationMs.takeIf { it > 0L } ?: (track?.durationMs ?: 0L),
                                 enabled = track != null,
-                                size = 36.dp,
-                                iconSize = 19.dp,
-                                tint = Color.White.copy(alpha = 0.88f),
-                                glassSurface = true,
-                                liteGpuMode = liteGpu,
-                                onClick = {
-                                    val active = track ?: return@DesktopSwapIconButton
-                                    scope.launch {
-                                        try {
-                                            isLiked = services.library.toggleLike(active)
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: Exception) {
-                                            navigator.showStatus("Could not update liked status: ${e.message ?: "unknown error"}")
-                                        }
-                                    }
-                                },
+                                isLive = track?.isLive == true,
+                                isPlaying = state.isPlaying,
+                                isBuffering = state.isBuffering,
+                                speedFactor = state.speedFactor,
+                                idleHeight = 5.dp,
+                                activeHeight = 10.dp,
+                                activeColor = Color.White,
+                                inactiveColor = Color.White.copy(alpha = 0.24f),
+                                showThumbOnHover = false,
+                                stackedTimestamps = true,
+                                onSeek = { targetMs -> scope.launch { services.playback.seekTo(targetMs) } },
                             )
-                            DesktopSwapIconButton(
-                                targetState = track?.uri,
-                                iconFor = { DesktopReveraIcons.Playlists },
-                                contentDescriptionFor = { s.t("player.add_to_playlist") },
-                                enabled = track != null,
-                                size = 36.dp,
-                                iconSize = 19.dp,
-                                tint = Color.White.copy(alpha = 0.88f),
-                                glassSurface = true,
-                                liteGpuMode = liteGpu,
-                                onClick = { track?.let(navigator::openAddToPlaylist) },
+
+                            DesktopPlaybackTransport(
+                                isPlaying = state.isPlaying,
+                                isBuffering = state.isBuffering,
+                                shuffle = state.shuffle,
+                                repeat = state.repeat,
+                                hasTrack = track != null,
+                                primarySize = 58.dp,
+                                spacing = 14.dp,
+                                secondaryTint = Color.White.copy(alpha = 0.88f),
+                                activeTint = palette.accent,
+                                onToggleShuffle = { scope.launch { services.playback.setShuffle(!state.shuffle) } },
+                                onPrevious = { scope.launch { services.playback.previous() } },
+                                onTogglePlayPause = { scope.launch { services.playback.togglePlayPause() } },
+                                onNext = { scope.launch { services.playback.next() } },
+                                onCycleRepeat = { scope.launch { services.playback.setRepeat(nextRepeatMode(state.repeat)) } },
                             )
-                            val creditsOpen = rightView == ImmersiveRightView.CREDITS
-                            DesktopSwapIconButton(
-                                targetState = creditsOpen,
-                                iconFor = { DesktopReveraIcons.Info },
-                                contentDescriptionFor = { s.t("now_playing.show_credits") },
-                                active = creditsOpen,
-                                enabled = track != null,
-                                size = 36.dp,
-                                iconSize = 19.dp,
-                                tint = Color.White.copy(alpha = 0.88f),
-                                glassSurface = true,
-                                liteGpuMode = liteGpu,
-                                onClick = { rightView = ImmersiveRightView.CREDITS },
-                            )
-                            val sleepActive = sleepTimerRemainingMs != null || sleepTimerEndOfTrack
-                            DesktopSwapIconButton(
-                                targetState = sleepActive,
-                                iconFor = { DesktopReveraIcons.SleepTimer },
-                                contentDescriptionFor = { "Sleep timer settings" },
-                                active = sleepActive,
-                                size = 36.dp,
-                                iconSize = 19.dp,
-                                tint = Color.White.copy(alpha = 0.88f),
-                                glassSurface = true,
-                                liteGpuMode = liteGpu,
-                                onClick = { rightView = ImmersiveRightView.DSP },
-                            )
-                            DesktopSwapIconButton(
-                                targetState = abLoop.active,
-                                iconFor = { active -> if (active) DesktopReveraIcons.Repeat else DesktopReveraIcons.AbLoop },
-                                contentDescriptionFor = { "A-B loop settings" },
-                                active = abLoop.active,
-                                size = 36.dp,
-                                iconSize = 19.dp,
-                                tint = Color.White.copy(alpha = 0.88f),
-                                glassSurface = true,
-                                liteGpuMode = liteGpu,
-                                onClick = { rightView = ImmersiveRightView.DSP },
-                            )
-                            val remaining = sleepTimerRemainingMs
-                            if (remaining != null) {
-                                Text(formatDurationMs(remaining), color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                val sleepActive = sleepTimerRemainingMs != null || sleepTimerEndOfTrack
+                                ImmersiveGhostIconButton(
+                                    icon = DesktopReveraIcons.SleepTimer,
+                                    tooltip = "Sleep timer",
+                                    active = sleepActive,
+                                    enabled = true,
+                                    liteGpu = liteGpu,
+                                    iconSize = 18.dp,
+                                    onClick = { rightView = ImmersiveRightView.DSP },
+                                )
+                                if (sleepTimerRemainingMs != null) {
+                                    Text(
+                                        text = formatDurationMs(sleepTimerRemainingMs ?: 0L),
+                                        color = palette.accent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(end = 6.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                DesktopVolumeControl(
+                                    volume = state.volume,
+                                    muted = state.muted,
+                                    onToggleMute = { scope.launch { services.playback.setMuted(!state.muted) } },
+                                    onVolumeChange = { level -> scope.launch { services.playback.setVolume(level) } },
+                                    sliderWidth = 156.dp,
+                                    activeColor = Color.White,
+                                    inactiveColor = Color.White.copy(alpha = 0.22f),
+                                    iconTint = Color.White.copy(alpha = 0.85f),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                ImmersiveGhostIconButton(
+                                    icon = if (abLoop.active) DesktopReveraIcons.Repeat else DesktopReveraIcons.AbLoop,
+                                    tooltip = "A-B loop",
+                                    active = abLoop.active,
+                                    enabled = true,
+                                    liteGpu = liteGpu,
+                                    iconSize = 18.dp,
+                                    onClick = { rightView = ImmersiveRightView.DSP },
+                                )
                             }
                         }
-
-                        DesktopLiveSeekBar(
-                            playbackController = services.playback,
-                            trackKey = track?.id,
-                            durationMs = state.durationMs.takeIf { it > 0L } ?: (track?.durationMs ?: 0L),
-                            enabled = track != null,
-                            isLive = track?.isLive == true,
-                            isPlaying = state.isPlaying,
-                            isBuffering = state.isBuffering,
-                            speedFactor = state.speedFactor,
-                            idleHeight = 6.dp,
-                            activeHeight = 11.dp,
-                            activeColor = Color.White,
-                            inactiveColor = Color.White.copy(alpha = 0.24f),
-                            showThumbOnHover = false,
-                            stackedTimestamps = true,
-                            onSeek = { targetMs -> scope.launch { services.playback.seekTo(targetMs) } },
-                        )
-
-                        DesktopPlaybackTransport(
-                            isPlaying = state.isPlaying,
-                            isBuffering = state.isBuffering,
-                            shuffle = state.shuffle,
-                            repeat = state.repeat,
-                            hasTrack = track != null,
-                            primarySize = 58.dp,
-                            spacing = 14.dp,
-                            secondaryTint = Color.White.copy(alpha = 0.88f),
-                            activeTint = palette.accent,
-                            onToggleShuffle = { scope.launch { services.playback.setShuffle(!state.shuffle) } },
-                            onPrevious = { scope.launch { services.playback.previous() } },
-                            onTogglePlayPause = { scope.launch { services.playback.togglePlayPause() } },
-                            onNext = { scope.launch { services.playback.next() } },
-                            onCycleRepeat = { scope.launch { services.playback.setRepeat(nextRepeatMode(state.repeat)) } },
-                        )
-
-                        DesktopVolumeControl(
-                            volume = state.volume,
-                            muted = state.muted,
-                            onToggleMute = { scope.launch { services.playback.setMuted(!state.muted) } },
-                            onVolumeChange = { level ->
-                                scope.launch {
-                                    services.playback.setVolume(level)
-                                }
-                            },
-                            sliderWidth = 176.dp,
-                            activeColor = Color.White,
-                            inactiveColor = Color.White.copy(alpha = 0.22f),
-                            iconTint = Color.White.copy(alpha = 0.88f),
-                        )
                     }
-                }
 
-                // Smoked translucent stage directly over the already-blurred mesh so track color crossfades stay live and never stall.
-                Box(
-                    modifier = Modifier
+                    // Borderless open lyrics directly over the live mesh; frosted glass sheet for utility tabs.
+                    val isLyricsView = rightView == ImmersiveRightView.LYRICS
+                    val stageMod = Modifier
                         .weight(if (isUltrawide) 0.58f else 0.56f)
                         .fillMaxHeight()
-                        .clip(ImmersiveStageShape)
-                        .background(Color(0x6E0B0B10), ImmersiveStageShape)
-                        .border(
-                            width = 1.dp,
-                            brush = Brush.verticalGradient(
-                                0f to Color.White.copy(alpha = 0.20f),
-                                0.5f to Color.White.copy(alpha = 0.08f),
-                                1f to Color.White.copy(alpha = 0.14f),
-                            ),
-                            shape = ImmersiveStageShape,
-                        ),
-                ) {
-                    val fill = Modifier.fillMaxSize()
-                    when (rightView) {
-                        ImmersiveRightView.LYRICS -> DesktopLyricsContent(services, largeTypography = true, modifier = fill, navigator = navigator, transparentHeader = true)
-                        ImmersiveRightView.QUEUE -> DesktopQueuePanel(services, navigator, modifier = fill, showCloseButton = false)
-                        ImmersiveRightView.DSP -> DesktopDspPanel(services, navigator, modifier = fill, showCloseButton = false)
-                        ImmersiveRightView.CREDITS -> DesktopTrackCreditsContent(track, services, modifier = fill)
-                        ImmersiveRightView.STATS -> DesktopStatsPanel(services, navigator, modifier = fill, showCloseButton = false)
+                        .let { base ->
+                            if (isLyricsView) {
+                                base
+                            } else {
+                                base
+                                    .clip(ImmersiveStageShape)
+                                    .background(Color(0x780B0B10), ImmersiveStageShape)
+                                    .border(1.dp, Color.White.copy(alpha = 0.08f), ImmersiveStageShape)
+                            }
+                        }
+
+                    Box(modifier = stageMod) {
+                        val fill = Modifier.fillMaxSize()
+                        when (rightView) {
+                            ImmersiveRightView.LYRICS -> DesktopLyricsContent(
+                                services = services,
+                                largeTypography = true,
+                                modifier = fill,
+                                navigator = navigator,
+                                transparentHeader = true,
+                                minimalFullscreenChrome = true,
+                            )
+                            ImmersiveRightView.QUEUE -> DesktopQueuePanel(services, navigator, modifier = fill, showCloseButton = false)
+                            ImmersiveRightView.DSP -> DesktopDspPanel(services, navigator, modifier = fill, showCloseButton = false)
+                            ImmersiveRightView.CREDITS -> DesktopTrackCreditsContent(track, services, modifier = fill)
+                        }
                     }
-                }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ImmersiveTopBar(
-    qualityLabel: String,
-    isLive: Boolean,
-    statsActive: Boolean,
-    liteGpu: Boolean,
-    activeView: ImmersiveRightView,
-    onToggleStats: () -> Unit,
-    onSelectView: (ImmersiveRightView) -> Unit,
-    onClose: () -> Unit,
-) {
-    val s = LocalReveraStrings.current
-    val tabs = remember {
-        listOf(
-            ImmersiveRightView.LYRICS,
-            ImmersiveRightView.QUEUE,
-            ImmersiveRightView.DSP,
-            ImmersiveRightView.CREDITS,
-        )
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 28.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        DesktopQualityBadge(label = qualityLabel, active = statsActive, isLive = isLive, onClick = onToggleStats)
-
-        DesktopGlassTabRow(
-            items = tabs,
-            selected = activeView,
-            labelOf = { view ->
-                when (view) {
-                    ImmersiveRightView.LYRICS -> s.t("player.lyrics")
-                    ImmersiveRightView.QUEUE -> s.t("player.queue")
-                    ImmersiveRightView.DSP -> s.t("player.dsp")
-                    ImmersiveRightView.CREDITS -> s.t("now_playing.credits")
-                    ImmersiveRightView.STATS -> s.t("player.stats")
-                }
-            },
-            onSelect = onSelectView,
-            liteGpuMode = liteGpu,
-        )
-
-        DesktopIconButton(
-            icon = DesktopReveraIcons.FullscreenExit,
-            contentDescription = s.t("player.fullscreen_exit"),
-            onClick = onClose,
-            size = 34.dp,
-            iconSize = 18.dp,
-            tint = Color.White,
-            glassSurface = true,
-        )
     }
 }

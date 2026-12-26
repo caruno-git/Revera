@@ -1,10 +1,16 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.player
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lyrics
@@ -118,6 +125,13 @@ internal fun LyricsSyncedList(
     }
 
     val applyEdgeFade = !palette.liteGpuMode && (largeTypography || palette.isImmersive)
+    val listInteraction = remember { MutableInteractionSource() }
+    val listHovered by listInteraction.collectIsHoveredAsState()
+    val scrollbarAlpha by animateFloatAsState(
+        targetValue = if (!largeTypography || listHovered || listState.isScrollInProgress) 0.72f else 0f,
+        animationSpec = tween(durationMillis = if (palette.liteGpuMode) 0 else 200),
+        label = "lyricsScrollbarAlpha",
+    )
     val listModifier = if (applyEdgeFade) {
         Modifier
             .fillMaxSize()
@@ -127,8 +141,8 @@ internal fun LyricsSyncedList(
                 drawRect(
                     brush = Brush.verticalGradient(
                         0.0f to Color.Transparent,
-                        0.09f to Color.Black,
-                        0.87f to Color.Black,
+                        0.11f to Color.Black,
+                        0.85f to Color.Black,
                         1.0f to Color.Transparent,
                     ),
                     blendMode = BlendMode.DstIn,
@@ -138,14 +152,14 @@ internal fun LyricsSyncedList(
         Modifier.fillMaxSize()
     }
 
-    Box(modifier = modifier) {
+    Box(modifier = modifier.hoverable(listInteraction)) {
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(
-                horizontal = if (largeTypography) 28.dp else 14.dp,
-                vertical = if (largeTypography) 48.dp else 22.dp,
+                horizontal = if (largeTypography) 24.dp else 14.dp,
+                vertical = if (largeTypography) 64.dp else 22.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(if (largeTypography) 16.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (largeTypography) 20.dp else 10.dp),
             modifier = listModifier,
         ) {
             items(
@@ -186,11 +200,23 @@ internal fun LyricsSyncedList(
 
         VerticalScrollbar(
             adapter = rememberScrollbarAdapter(listState),
-            style = desktopScrollbarStyle(palette),
+            style = if (largeTypography) {
+                ScrollbarStyle(
+                    minimalHeight = 28.dp,
+                    thickness = 4.dp,
+                    shape = CircleShape,
+                    hoverDurationMillis = 180,
+                    unhoverColor = Color.White.copy(alpha = 0.22f),
+                    hoverColor = Color.White.copy(alpha = 0.50f),
+                )
+            } else {
+                desktopScrollbarStyle(palette)
+            },
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
-                .padding(vertical = 8.dp, horizontal = 2.dp),
+                .padding(vertical = if (largeTypography) 24.dp else 8.dp, horizontal = 2.dp)
+                .graphicsLayer { alpha = scrollbarAlpha },
         )
 
         if (userScrolledAway && hasRealSync && activeLineIndex >= 0) {

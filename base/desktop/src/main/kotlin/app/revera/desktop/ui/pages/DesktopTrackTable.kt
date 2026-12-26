@@ -5,6 +5,7 @@ import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,6 +44,7 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
@@ -154,6 +156,28 @@ fun sortDesktopTracks(
     return tracks.sortedWith(if (sort.ascending) comparator else comparator.reversed())
 }
 
+@Immutable
+internal data class ResponsiveTrackColumns(
+    val showAlbum: Boolean,
+    val showAddedAt: Boolean,
+    val showSource: Boolean,
+)
+
+internal fun resolveResponsiveTrackColumns(
+    availableWidth: Dp,
+    wantAlbum: Boolean,
+    wantAddedAt: Boolean,
+    wantSource: Boolean,
+): ResponsiveTrackColumns {
+    var remaining = availableWidth - 470.dp
+    val useAlbum = wantAlbum && remaining >= 145.dp
+    if (useAlbum) remaining -= 150.dp
+    val useAddedAt = wantAddedAt && remaining >= 128.dp
+    if (useAddedAt) remaining -= 128.dp
+    val useSource = wantSource && remaining >= 148.dp
+    return ResponsiveTrackColumns(showAlbum = useAlbum, showAddedAt = useAddedAt, showSource = useSource)
+}
+
 internal fun hasMeaningfulAlbumColumn(tracks: List<DesktopAudioTrack>): Boolean =
     tracks.any { it.album.isNotBlank() }
 
@@ -228,72 +252,80 @@ fun DesktopTrackTable(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        DesktopTrackTableHeader(
-            showAlbum = effectiveShowAlbum,
-            showAddedAt = effectiveShowAddedAt,
-            showSource = effectiveShowSource,
-            sortState = if (sortable) sortState else null,
-            onSortColumn = onSortColumn,
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val responsiveCols = resolveResponsiveTrackColumns(
+            availableWidth = maxWidth,
+            wantAlbum = effectiveShowAlbum,
+            wantAddedAt = effectiveShowAddedAt,
+            wantSource = effectiveShowSource,
         )
-        HorizontalDivider(color = palette.separator, thickness = 1.dp)
-
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().padding(end = 10.dp),
-            ) {
-                itemsIndexed(
-                    items = sortedTracks,
-                    key = { idx, track -> "${track.uri}#${track.id}#$idx" },
-                    contentType = { _, _ -> "track-row" },
-                ) { idx, track ->
-                    val isCurrent = playbackSlice.matches(track)
-                    val isLiked = likedOverrides[track.uri] ?: (track.uri in likedBase)
-                    val dlItem = downloadsByKey[track.id] ?: downloadsByKey[track.uri]
-
-                    DesktopTrackRow(
-                        index = idx + 1,
-                        track = track,
-                        services = services,
-                        navigator = navigator,
-                        isCurrentTrack = isCurrent,
-                        isPlaying = isCurrent && playbackSlice.isPlaying,
-                        isLiked = isLiked,
-                        downloadItem = dlItem,
-                        audioSources = audioSources,
-                        showAlbum = effectiveShowAlbum,
-                        showAddedAt = effectiveShowAddedAt,
-                        showSource = effectiveShowSource,
-                        onPlay = {
-                            if (isCurrent) {
-                                scope.launch { services.playback.togglePlayPause() }
-                            } else if (onPlayTrack != null) {
-                                onPlayTrack(track, sortedTracks)
-                            } else {
-                                scope.launch { services.playback.play(track, sortedTracks) }
-                            }
-                        },
-                        onToggleLike = {
-                            scope.launch {
-                                val updated = runTrackAction(navigator, "Failed to update liked state") {
-                                    services.library.toggleLike(track)
-                                }
-                                if (updated != null) {
-                                    likedOverrides[track.uri] = updated
-                                }
-                            }
-                        },
-                        onOpenAlbum = onOpenAlbum,
-                        onOpenArtist = onOpenArtist,
-                    )
-                }
-            }
-            VerticalScrollbar(
-                adapter = rememberScrollbarAdapter(listState),
-                style = desktopScrollbarStyle(palette),
-                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+        Column(modifier = Modifier.fillMaxSize()) {
+            DesktopTrackTableHeader(
+                showAlbum = responsiveCols.showAlbum,
+                showAddedAt = responsiveCols.showAddedAt,
+                showSource = responsiveCols.showSource,
+                sortState = if (sortable) sortState else null,
+                onSortColumn = onSortColumn,
             )
+            HorizontalDivider(color = palette.separator, thickness = 1.dp)
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                ) {
+                    itemsIndexed(
+                        items = sortedTracks,
+                        key = { idx, track -> "${track.uri}#${track.id}#$idx" },
+                        contentType = { _, _ -> "track-row" },
+                    ) { idx, track ->
+                        val isCurrent = playbackSlice.matches(track)
+                        val isLiked = likedOverrides[track.uri] ?: (track.uri in likedBase)
+                        val dlItem = downloadsByKey[track.id] ?: downloadsByKey[track.uri]
+
+                        DesktopTrackRow(
+                            index = idx + 1,
+                            track = track,
+                            services = services,
+                            navigator = navigator,
+                            isCurrentTrack = isCurrent,
+                            isPlaying = isCurrent && playbackSlice.isPlaying,
+                            isLiked = isLiked,
+                            downloadItem = dlItem,
+                            audioSources = audioSources,
+                            showAlbum = responsiveCols.showAlbum,
+                            showAddedAt = responsiveCols.showAddedAt,
+                            showSource = responsiveCols.showSource,
+                            onPlay = {
+                                if (isCurrent) {
+                                    scope.launch { services.playback.togglePlayPause() }
+                                } else if (onPlayTrack != null) {
+                                    onPlayTrack(track, sortedTracks)
+                                } else {
+                                    scope.launch { services.playback.play(track, sortedTracks) }
+                                }
+                            },
+                            onToggleLike = {
+                                scope.launch {
+                                    val updated = runTrackAction(navigator, "Failed to update liked state") {
+                                        services.library.toggleLike(track)
+                                    }
+                                    if (updated != null) {
+                                        likedOverrides[track.uri] = updated
+                                    }
+                                }
+                            },
+                            onOpenAlbum = onOpenAlbum,
+                            onOpenArtist = onOpenArtist,
+                        )
+                    }
+                }
+                VerticalScrollbar(
+                    adapter = rememberScrollbarAdapter(listState),
+                    style = desktopScrollbarStyle(palette),
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                )
+            }
         }
     }
 }
@@ -311,7 +343,7 @@ fun DesktopTrackTableHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SortHeaderCell(
@@ -320,7 +352,8 @@ fun DesktopTrackTableHeader(
             sortState = sortState,
             onSort = onSortColumn,
             alignEnd = false,
-            modifier = Modifier.width(38.dp),
+            center = true,
+            modifier = Modifier.width(34.dp),
         )
         Spacer(Modifier.width(8.dp))
         SortHeaderCell(
@@ -328,7 +361,7 @@ fun DesktopTrackTableHeader(
             column = DesktopTrackSortColumn.TITLE,
             sortState = sortState,
             onSort = onSortColumn,
-            modifier = Modifier.weight(2.4f),
+            modifier = Modifier.weight(2.6f),
         )
         if (showAlbum) {
             Spacer(Modifier.width(12.dp))
@@ -337,7 +370,7 @@ fun DesktopTrackTableHeader(
                 column = DesktopTrackSortColumn.ALBUM,
                 sortState = sortState,
                 onSort = onSortColumn,
-                modifier = Modifier.weight(1.4f),
+                modifier = Modifier.weight(1.45f),
             )
         }
         if (showAddedAt) {
@@ -347,7 +380,7 @@ fun DesktopTrackTableHeader(
                 column = DesktopTrackSortColumn.ADDED_AT,
                 sortState = sortState,
                 onSort = onSortColumn,
-                modifier = Modifier.width(120.dp),
+                modifier = Modifier.width(116.dp),
             )
         }
         if (showSource) {
@@ -357,7 +390,7 @@ fun DesktopTrackTableHeader(
                 column = DesktopTrackSortColumn.QUALITY,
                 sortState = sortState,
                 onSort = onSortColumn,
-                modifier = Modifier.width(142.dp),
+                modifier = Modifier.width(136.dp),
             )
         }
         Spacer(Modifier.width(10.dp))
@@ -365,10 +398,10 @@ fun DesktopTrackTableHeader(
             label = strings.t("table.duration"),
             sortState = sortState,
             onSort = onSortColumn,
-            modifier = Modifier.width(62.dp),
+            modifier = Modifier.width(54.dp),
         )
-        Spacer(Modifier.width(10.dp))
-        Spacer(Modifier.width(128.dp))
+        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(120.dp))
     }
 }
 
@@ -422,6 +455,7 @@ private fun SortHeaderCell(
     onSort: ((DesktopTrackSortColumn) -> Unit)?,
     modifier: Modifier = Modifier,
     alignEnd: Boolean = false,
+    center: Boolean = false,
 ) {
     val palette = LocalReveraPalette.current
     val active = sortState?.column == column
@@ -437,13 +471,18 @@ private fun SortHeaderCell(
     Row(
         modifier = modifier.then(clickableModifier),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (alignEnd) Arrangement.End else Arrangement.Start,
+        horizontalArrangement = when {
+            center -> Arrangement.Center
+            alignEnd -> Arrangement.End
+            else -> Arrangement.Start
+        },
     ) {
         Text(
             text = label,
-            color = if (active) palette.textPrimary else palette.textSecondary,
-            fontSize = 12.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (active) palette.textPrimary else palette.textSecondary.copy(alpha = 0.80f),
+            fontSize = 11.sp,
+            letterSpacing = 0.4.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
@@ -454,7 +493,7 @@ private fun SortHeaderCell(
                 imageVector = if (sortState.ascending) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                 contentDescription = if (sortState.ascending) "Sorted ascending" else "Sorted descending",
                 tint = palette.accent,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(14.dp),
             )
         }
     }

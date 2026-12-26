@@ -1,26 +1,31 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.pages
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,11 +39,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.myspoti.api.MediaKind
 import app.myspoti.api.PlaylistAccess
 import app.revera.desktop.contracts.DesktopAppServices
@@ -172,12 +178,36 @@ fun DesktopContextDetailPage(
         playback.isPlaying && rawTracks.any { it.uri == cur.uri || (it.id.isNotBlank() && it.id == cur.id) }
     }
     val listState = rememberLazyListState()
+    val pageInteraction = remember { MutableInteractionSource() }
+    val pageHovered by pageInteraction.collectIsHoveredAsState()
+    val scrollbarAlpha by animateFloatAsState(
+        targetValue = if (pageHovered || listState.isScrollInProgress) 0.78f else 0f,
+        animationSpec = tween(durationMillis = if (palette.liteGpuMode) 0 else 200),
+        label = "contextPageScrollbarAlpha",
+    )
+    val pageBackdropMod = if (palette.isImmersive) {
+        Modifier.background(
+            Brush.verticalGradient(
+                0.00f to Color(0x3009090E),
+                0.32f to Color(0x940A0A0F),
+                1.00f to Color(0xB009090E),
+            ),
+        )
+    } else {
+        Modifier.background(palette.pageFill)
+    }
     val overlayInsets = LocalDesktopOverlayInsets.current
     val layoutDir = LocalLayoutDirection.current
     val startInset = overlayInsets.calculateStartPadding(layoutDir)
     val endInset = overlayInsets.calculateEndPadding(layoutDir)
 
-    Box(modifier = modifier.fillMaxSize().background(palette.pageFill)) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().then(pageBackdropMod).hoverable(pageInteraction)) {
+        val responsiveCols = resolveResponsiveTrackColumns(
+            availableWidth = (maxWidth - startInset - endInset).coerceAtLeast(0.dp),
+            wantAlbum = showAlbumCol,
+            wantAddedAt = showAddedAtCol,
+            wantSource = showSourceCol,
+        )
         when {
             loading && currentPage == null -> Box(Modifier.fillMaxSize().padding(overlayInsets)) {
                 DesktopContextDetailSkeleton(circularArtwork = route.kind == MediaKind.ARTIST || route.kind == MediaKind.USER)
@@ -371,47 +401,40 @@ fun DesktopContextDetailPage(
                                     }
                                 }
                             }) else null,
+                            filterQuery = filterQuery,
+                            onFilterQueryChange = { filterQuery = it },
+                            showFilterInput = rawTracks.isNotEmpty(),
+                            filteredCountLabel = if (trimmedFilter.isNotBlank()) {
+                                val totalLabel = if (rawTracks.size == 1) strings.t("hero.track_one") else strings.tf("hero.track_many", rawTracks.size)
+                                strings.tf("hero.tracks_filtered", displayedTracks.size, totalLabel)
+                            } else {
+                                null
+                            },
                         )
                     }
 
                     if (rawTracks.isNotEmpty()) {
                         item(key = "ctx-controls") {
-                            val totalLabel = if (rawTracks.size == 1) strings.t("hero.track_one") else strings.tf("hero.track_many", rawTracks.size)
-                            val trackCountLabel = if (trimmedFilter.isNotBlank()) strings.tf("hero.tracks_filtered", displayedTracks.size, totalLabel) else totalLabel
-                            Column(modifier = Modifier.padding(start = 26.dp, end = 32.dp, top = 4.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 28.dp, end = 32.dp, top = 2.dp, bottom = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
                                 if (isArtist) {
                                     DesktopSectionHeader(strings.t("hero.popular"))
                                 } else if (isUser) {
                                     DesktopSectionHeader(strings.t("profile.top_tracks"))
                                 }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    DesktopSearchInput(
-                                        value = filterQuery,
-                                        onValueChange = { filterQuery = it },
-                                        placeholder = strings.t("hero.find_in_list"),
-                                        modifier = Modifier.width(260.dp),
-                                    )
-                                    Text(
-                                        text = trackCountLabel,
-                                        color = palette.textSecondary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                    )
-                                }
                                 if (displayedTracks.isNotEmpty()) {
                                     DesktopTrackTableHeader(
-                                        showAlbum = showAlbumCol,
-                                        showAddedAt = showAddedAtCol,
-                                        showSource = showSourceCol,
+                                        showAlbum = responsiveCols.showAlbum,
+                                        showAddedAt = responsiveCols.showAddedAt,
+                                        showSource = responsiveCols.showSource,
                                         sortState = sortState,
                                         onSortColumn = { col -> sortState = sortState.toggle(col) },
                                     )
-                                    HorizontalDivider(color = palette.separator)
+                                    HorizontalDivider(color = Color.White.copy(alpha = 0.07f), thickness = 1.dp)
                                 }
                             }
                         }
@@ -431,9 +454,9 @@ fun DesktopContextDetailPage(
                                     allTracks = displayedTracks,
                                     contextUri = currentPage.uri,
                                     customOrder = customOrder,
-                                    showAlbum = showAlbumCol,
-                                    showAddedAt = showAddedAtCol,
-                                    showSource = showSourceCol,
+                                    showAlbum = responsiveCols.showAlbum,
+                                    showAddedAt = responsiveCols.showAddedAt,
+                                    showSource = responsiveCols.showSource,
                                     editablePlaylistUri = if (currentPage.editable) currentPage.uri else null,
                                     trackUid = uidByTrackUri[track.uri],
                                     playbackCurrent = playback.currentTrack,
@@ -516,7 +539,14 @@ fun DesktopContextDetailPage(
 
                 VerticalScrollbar(
                     adapter = rememberScrollbarAdapter(listState),
-                    style = desktopScrollbarStyle(palette),
+                    style = ScrollbarStyle(
+                        minimalHeight = 32.dp,
+                        thickness = 5.dp,
+                        shape = CircleShape,
+                        hoverDurationMillis = 180,
+                        unhoverColor = Color.White.copy(alpha = 0.22f),
+                        hoverColor = Color.White.copy(alpha = 0.50f),
+                    ),
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .fillMaxHeight()
@@ -524,77 +554,10 @@ fun DesktopContextDetailPage(
                             top = overlayInsets.calculateTopPadding(),
                             bottom = overlayInsets.calculateBottomPadding(),
                             end = 3.dp + endInset,
-                        ),
+                        )
+                        .graphicsLayer { alpha = scrollbarAlpha },
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun ContextDetailTrackItem(
-    index: Int,
-    track: DesktopAudioTrack,
-    allTracks: List<DesktopAudioTrack>,
-    contextUri: String,
-    customOrder: Boolean,
-    showAlbum: Boolean,
-    showAddedAt: Boolean,
-    showSource: Boolean,
-    editablePlaylistUri: String?,
-    trackUid: String?,
-    playbackCurrent: DesktopAudioTrack?,
-    playbackPlaying: Boolean,
-    isLiked: Boolean,
-    downloadItem: DesktopDownloadItem?,
-    audioSources: List<Pair<String, String>>,
-    services: DesktopAppServices,
-    navigator: DesktopNavigator,
-    onLikeChanged: (Boolean) -> Unit,
-    onRemoved: () -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    val isCurrent = playbackCurrent?.let { it.uri == track.uri || (it.id.isNotBlank() && it.id == track.id) } == true
-    val removeAction: (() -> Unit)? = if (editablePlaylistUri != null && trackUid != null) {
-        {
-            scope.launch {
-                runTrackAction(navigator, "Could not remove track from playlist") {
-                    services.library.removeTrackFromPlaylist(editablePlaylistUri, trackUid)
-                    navigator.showStatus("Removed \"${track.title}\" from playlist")
-                    onRemoved()
-                }
-            }
-        }
-    } else {
-        null
-    }
-    Box(modifier = Modifier.padding(start = 26.dp, end = 32.dp)) {
-        DesktopTrackRow(
-            index = index,
-            track = track,
-            services = services,
-            navigator = navigator,
-            isCurrentTrack = isCurrent,
-            isPlaying = isCurrent && playbackPlaying,
-            isLiked = isLiked,
-            downloadItem = downloadItem,
-            audioSources = audioSources,
-            showAlbum = showAlbum,
-            showAddedAt = showAddedAt,
-            showSource = showSource,
-            onPlay = {
-                scope.launch {
-                    if (isCurrent) {
-                        services.playback.togglePlayPause()
-                    } else if (contextUri.startsWith("spotify:") && !contextUri.startsWith("spotify:user:")) {
-                        services.playback.playContext(contextUri, track.uri, if (customOrder) allTracks.map { it.uri } else null)
-                    } else {
-                        services.playback.play(track, allTracks)
-                    }
-                }
-            },
-            onToggleLike = { scope.launch { runTrackAction(navigator, "Failed to update like") { services.library.toggleLike(track) }?.let(onLikeChanged) } },
-            onRemoveFromPlaylist = removeAction,
-        )
     }
 }

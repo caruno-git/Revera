@@ -224,8 +224,8 @@ internal fun DesktopSweptLyricRow(
     )
 
     val mainStyle = TextStyle(
-        fontSize = if (largeTypography) 26.sp else 17.sp,
-        lineHeight = if (largeTypography) 36.sp else 25.sp,
+        fontSize = if (largeTypography) 28.sp else 17.sp,
+        lineHeight = if (largeTypography) 38.sp else 25.sp,
         fontWeight = FontWeight.Bold,
         textAlign = textAlign,
     )
@@ -307,9 +307,12 @@ internal fun DesktopSweptLyricRow(
             )
         }
         val translation = translatedLine?.takeIf { it.isNotBlank() } ?: line.translation
-        if (showTranslation && !translation.isNullOrBlank()) {
+        val distinctTranslation = translation?.trim()?.takeIf {
+            it.isNotEmpty() && !it.equals(sweptModel.displayText.trim(), ignoreCase = true)
+        }
+        if (showTranslation && distinctTranslation != null) {
             Text(
-                text = translation,
+                text = distinctTranslation,
                 color = palette.textSecondary.copy(alpha = if (isActive) 0.88f else 0.62f),
                 fontSize = if (largeTypography) 16.sp else 12.sp,
                 fontWeight = FontWeight.Normal,

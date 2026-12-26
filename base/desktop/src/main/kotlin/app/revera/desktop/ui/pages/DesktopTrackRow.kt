@@ -83,9 +83,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private val TrackRowShape = RoundedCornerShape(4.dp)
-private val TrackRowArtworkShape = RoundedCornerShape(4.dp)
-private val TrackOverflowMenuShape = RoundedCornerShape(6.dp)
+private val TrackRowShape = RoundedCornerShape(8.dp)
+private val TrackRowArtworkShape = RoundedCornerShape(6.dp)
+private val TrackOverflowMenuShape = RoundedCornerShape(10.dp)
 private val TrackRowHoverFill = Color.White.copy(alpha = 0.08f)
 private val TrackRowFocusBorder = Color.White.copy(alpha = 0.45f)
 private val TrackHeartHoverFill = Color.White.copy(alpha = 0.10f)
@@ -247,7 +247,7 @@ fun DesktopTrackRow(
 
     val rowBackground = when {
         revealActions -> TrackRowHoverFill
-        isCurrentTrack -> palette.accent.copy(alpha = 0.10f)
+        isCurrentTrack -> palette.accent.copy(alpha = 0.14f)
         else -> Color.Transparent
     }
 
@@ -265,27 +265,27 @@ fun DesktopTrackRow(
                 .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(interactionSource = interaction, indication = null, onClick = onPlay)
-                .padding(horizontal = 12.dp, vertical = 7.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(modifier = Modifier.width(38.dp), contentAlignment = Alignment.CenterStart) {
+            Box(modifier = Modifier.width(34.dp), contentAlignment = Alignment.Center) {
                 when {
                     hovered && isPlaying -> Icon(DesktopReveraIcons.Pause, strings.t("hero.pause"), tint = palette.accent, modifier = Modifier.size(18.dp))
                     hovered -> Icon(DesktopReveraIcons.Play, strings.t("hero.play"), tint = palette.textPrimary, modifier = Modifier.size(18.dp))
                     isCurrentTrack -> ReveraNowPlayingBars(playing = isPlaying, color = palette.accent, modifier = Modifier.size(16.dp))
-                    else -> Text(index.toString(), color = palette.textSecondary, fontSize = 13.sp)
+                    else -> Text(index.toString(), color = palette.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
             }
             Spacer(Modifier.width(8.dp))
-            Row(modifier = Modifier.weight(2.4f), verticalAlignment = Alignment.CenterVertically) {
-                DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(40.dp), TrackRowArtworkShape, MediaKind.TRACK, maxDimensionPx = 96)
-                Spacer(Modifier.width(11.dp))
+            Row(modifier = Modifier.weight(2.6f), verticalAlignment = Alignment.CenterVertically) {
+                DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(42.dp), TrackRowArtworkShape, MediaKind.TRACK, maxDimensionPx = 96)
+                Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = track.title.ifBlank { strings.t("hero.untitled") },
                         color = if (isCurrentTrack) palette.accent else palette.textPrimary,
                         fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = if (isCurrentTrack) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -300,7 +300,7 @@ fun DesktopTrackRow(
             }
             if (showAlbum) {
                 Spacer(Modifier.width(12.dp))
-                Box(modifier = Modifier.weight(1.4f), contentAlignment = Alignment.CenterStart) {
+                Box(modifier = Modifier.weight(1.45f), contentAlignment = Alignment.CenterStart) {
                     TrackRowLinkText(
                         text = track.album,
                         enabled = track.album.isNotBlank(),
@@ -311,13 +311,13 @@ fun DesktopTrackRow(
             }
             if (showAddedAt) {
                 Spacer(Modifier.width(12.dp))
-                Box(modifier = Modifier.width(120.dp), contentAlignment = Alignment.CenterStart) {
+                Box(modifier = Modifier.width(116.dp), contentAlignment = Alignment.CenterStart) {
                     Text(addedAtText, color = palette.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (showSource) {
                 Spacer(Modifier.width(12.dp))
-                Box(modifier = Modifier.width(142.dp)) {
+                Box(modifier = Modifier.width(136.dp)) {
                     Text(qualityBadgeText, color = palette.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -327,10 +327,10 @@ fun DesktopTrackRow(
                 color = palette.textSecondary,
                 fontSize = 12.sp,
                 textAlign = TextAlign.End,
-                modifier = Modifier.width(62.dp),
+                modifier = Modifier.width(54.dp),
             )
-            Spacer(Modifier.width(10.dp))
-            Row(modifier = Modifier.width(128.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.width(8.dp))
+            Row(modifier = Modifier.width(120.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                 if (isLiked || revealActions) {
                     TrackHeartButton(isLiked = isLiked, onToggleLike = onToggleLike)
                 } else {
