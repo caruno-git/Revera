@@ -210,8 +210,8 @@ internal class DirectSpotifyServiceRouter(
         }
         "getPublishedState" -> {
             val id = uriId(args.firstOrNull()?.prim?.contentOrNull.orEmpty())
-            val obj = requireHttp().getJson("$WEB_API/playlists/$id?fields=public") as? JsonObject
-            JsonPrimitive(obj?.get("public")?.prim?.booleanOrNull == true)
+            val obj = runCatching { requireHttp().getJson("$WEB_API/playlists/$id?fields=public") as? JsonObject }.getOrNull()
+            JsonPrimitive(obj?.get("public")?.prim?.booleanOrNull ?: true)
         }
         "setPublishedState" -> {
             val id = uriId(args.firstOrNull()?.prim?.contentOrNull.orEmpty())
@@ -336,9 +336,11 @@ internal class DirectSpotifyServiceRouter(
                         ?: (parseJson(text) as? JsonObject)?.str("permissionLevel")
                     if (!level.isNullOrBlank()) return JsonPrimitive(level)
                 }
-                val meta = requireHttp().getJson("$WEB_API/playlists/$id?fields=public,collaborative") as? JsonObject
+                val meta = runCatching {
+                    requireHttp().getJson("$WEB_API/playlists/$id?fields=public,collaborative") as? JsonObject
+                }.getOrNull()
                 val collab = meta?.get("collaborative")?.prim?.booleanOrNull == true
-                val pub = meta?.get("public")?.prim?.booleanOrNull == true
+                val pub = meta?.get("public")?.prim?.booleanOrNull ?: true
                 JsonPrimitive(when { collab -> "CONTRIBUTOR"; pub -> "VIEWER"; else -> "BLOCKED" })
             }
             "setBasePermission" -> {
