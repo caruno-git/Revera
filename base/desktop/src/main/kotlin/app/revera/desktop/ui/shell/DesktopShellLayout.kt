@@ -343,7 +343,7 @@ fun DesktopAppShell(
                                                 liteGpuMode = palette.liteGpuMode,
                                             ),
                                     ) {
-                                        DesktopSidebar(services, navigator, onOpenWelcome, expandedWidthDp = liveSidebarWidthDp.dp)
+                                        DesktopSidebar(services, navigator, expandedWidthDp = liveSidebarWidthDp.dp)
                                     }
                                     DesktopResizeHandle(
                                         enabled = !settings.sidebarCollapsed,
@@ -432,7 +432,7 @@ fun DesktopAppShell(
                                         .background(cardBg)
                                         .border(1.dp, cardBorder, ClassicCardShape),
                                 ) {
-                                    DesktopSidebar(services, navigator, onOpenWelcome, expandedWidthDp = liveSidebarWidthDp.dp)
+                                    DesktopSidebar(services, navigator, expandedWidthDp = liveSidebarWidthDp.dp)
                                 }
 
                                 DesktopResizeHandle(

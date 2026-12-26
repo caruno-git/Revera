@@ -13,7 +13,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.PaintingStyle
@@ -54,7 +53,8 @@ import kotlin.math.ceil
 
 private const val HIGHLIGHT_WIDTH_DP = 0.80f
 private const val HIGHLIGHT_BLUR_DP = 0.40f
-private const val HIGHLIGHT_ALPHA = 0.88f
+private const val HIGHLIGHT_ALPHA = 0.38f
+private const val GLASS_REFRESH_MIN_INTERVAL_NANOS = 50_000_000L
 
 val LocalDesktopBackdrop = compositionLocalOf<DesktopLayerBackdrop?> { null }
 val LocalDesktopOverlayInsets = compositionLocalOf { PaddingValues(0.dp) }
@@ -199,6 +199,7 @@ private class DesktopBackdropSourceNode(
 ) : DrawModifierNode, GlobalPositionAwareModifierNode, Modifier.Node() {
     private val source = DesktopLayerBackdrop.Source()
     private val pendingNotify = AtomicBoolean(false)
+    private var lastSignalNanos = Long.MIN_VALUE
     private var lastPosInWindow = Offset.Unspecified
     private var lastSize = IntSize.Zero
 
@@ -258,8 +259,20 @@ private class DesktopBackdropSourceNode(
         if (!isAttached || !pendingNotify.compareAndSet(false, true)) return
         coroutineScope.launch {
             try {
-                withFrameNanos { }
-                if (isAttached) backdrop.signalChange()
+                var now = withFrameNanos { it }
+                // Frame-clock coalescing caps frosted backdrop re-blur to ~20 Hz during continuous
+                // scroll/animations while keeping idle-to-active transitions immediate (next frame).
+                while (
+                    isAttached &&
+                    lastSignalNanos != Long.MIN_VALUE &&
+                    now - lastSignalNanos < GLASS_REFRESH_MIN_INTERVAL_NANOS
+                ) {
+                    now = withFrameNanos { it }
+                }
+                if (isAttached) {
+                    lastSignalNanos = now
+                    backdrop.signalChange()
+                }
             } finally {
                 pendingNotify.set(false)
             }
@@ -290,7 +303,6 @@ internal fun Modifier.desktopBackdropGlass(
     .graphicsLayer {
         clip = true
         this.shape = shape
-        compositingStrategy = CompositingStrategy.Offscreen
         scaleX = pressScale
         scaleY = pressScale
     }
@@ -436,7 +448,8 @@ internal class DesktopBackdropGlassNode(
             val scaledSize = Size(scaledW.toFloat(), scaledH.toFloat())
             val minDp = size.minDimension / density
             val depth = ((minDp - THIN_SURFACE_DP) / (LARGE_SURFACE_DP - THIN_SURFACE_DP)).coerceIn(0f, 1f)
-            val blurSigma = lerpGlassFloat(18f, 30f, depth) * density * scaleFactor
+            // Quarter-res backdrop + bilinear upscale already softens edges; 11..16dp sigma matches iOS frosted glass cheaply.
+            val blurSigma = lerpGlassFloat(11f, 16f, depth) * density * scaleFactor
 
             if (lastEffectSize != scaledSize || lastEffectDensity != density ||
                 lastEffectRefraction != refraction || lastEffectShape != shape || lastEffectDir != layoutDirection
@@ -446,8 +459,9 @@ internal class DesktopBackdropGlassNode(
                 lastEffectRefraction = refraction
                 lastEffectShape = shape
                 lastEffectDir = layoutDirection
+                // Matte frosted material only: refraction warped content at panel edges.
                 cachedComposeEffect = DesktopLiquidGlassShaders.buildGlassImageFilter(
-                    this, shape, scaledSize, blurSigma, depth, minDp, scaleFactor, refraction,
+                    this, shape, scaledSize, blurSigma, depth, minDp, scaleFactor, refraction = false,
                 )?.asComposeRenderEffect()
             }
             layer.renderEffect = cachedComposeEffect

@@ -69,12 +69,7 @@ class DesktopLibraryStoreImpl(
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) : DesktopLibraryStore {
 
-    private data class SessionToken(
-        val spotify: SpotifyApi?,
-        val ytm: YtmAccount?,
-        val ytmSignedIn: Boolean,
-        val authState: DesktopAuthState,
-    )
+    private data class SessionToken(val spotify: SpotifyApi?, val ytm: YtmAccount?, val ytmSignedIn: Boolean, val authState: DesktopAuthState)
 
     private val json = Json { prettyPrint = true; ignoreUnknownKeys = true; encodeDefaults = true }
     private val catalogChain = ProviderChain(
@@ -151,10 +146,8 @@ class DesktopLibraryStoreImpl(
     }
 
     override suspend fun selectHomeFacet(facet: String) {
-        val next = DesktopLibraryExtras.resolveNextHomeFacet(activeHomeFacet, facet, _homeFeed.value.chips)
-        activeHomeFacet = next
-        _homeFeed.value = _homeFeed.value.copy(activeFacet = next)
-        refreshHome(force = true)
+        activeHomeFacet = DesktopLibraryExtras.resolveNextHomeFacet(activeHomeFacet, facet, _homeFeed.value.chips)
+        _homeFeed.value = _homeFeed.value.copy(activeFacet = activeHomeFacet); refreshHome(force = true)
     }
 
     override suspend fun refreshLibrary(force: Boolean) {
@@ -200,7 +193,7 @@ class DesktopLibraryStoreImpl(
             val hasHttp = !s.imageUrl.isNullOrBlank() && (s.imageUrl.startsWith("http://") || s.imageUrl.startsWith("https://"))
             if (!cov.isNullOrBlank() && !hasHttp) s.copy(imageUrl = cov) else s
         }
-        val tracks = likedD.await().map { it.track.toAudioTrack(DesktopTrackSource.SPOTIFY_WEB) }
+        val tracks = likedD.await().map { it.track.toAudioTrack(DesktopTrackSource.SPOTIFY_WEB).copy(addedAt = it.addedAt) }
         _likedTracks.value = tracks; tracks.forEach { likedCache.put(canonicalUri(it.uri), true) }
         _savedAlbums.value = albumsD.await(); _savedArtists.value = artistsD.await(); _savedPodcasts.value = podcastsD.await()
     }
@@ -336,17 +329,13 @@ class DesktopLibraryStoreImpl(
     }
 
     override suspend fun addLocalFolder(path: String) {
-        val trimmed = path.trim()
-        if (trimmed.isEmpty()) return
-        settingsStore.update { cur ->
-            if (trimmed in cur.localMusicDirectories) cur else cur.copy(localMusicDirectories = cur.localMusicDirectories + trimmed)
-        }
+        val trimmed = path.trim(); if (trimmed.isEmpty()) return
+        settingsStore.update { cur -> if (trimmed in cur.localMusicDirectories) cur else cur.copy(localMusicDirectories = cur.localMusicDirectories + trimmed) }
         scanLocalFolders()
     }
 
     override suspend fun removeLocalFolder(path: String) {
-        settingsStore.update { cur -> cur.copy(localMusicDirectories = cur.localMusicDirectories.filterNot { it == path }) }
-        scanLocalFolders()
+        settingsStore.update { cur -> cur.copy(localMusicDirectories = cur.localMusicDirectories.filterNot { it == path }) }; scanLocalFolders()
     }
 
     override suspend fun refreshCategories() {
@@ -355,14 +344,10 @@ class DesktopLibraryStoreImpl(
     }
 
     override suspend fun loadCategory(uri: Uri, title: String): DesktopContextPage {
-        val spotify = readySpotify()
-            ?: return DesktopContextPage(uri, MediaKind.PLAYLIST, title, error = "Sign in to Spotify to browse categories")
-        return try {
-            DesktopLibraryMappers.mapCategoryPage(spotify.home.category(uri), title, settingsStore.current())
-        } catch (e: CancellationException) { throw e } catch (e: Exception) {
-            logger.warn(TAG, "Category load failed for $uri: ${e.message}", e)
-            DesktopContextPage(uri, MediaKind.PLAYLIST, title, error = e.message ?: "Could not load category")
-        }
+        val spotify = readySpotify() ?: return DesktopContextPage(uri, MediaKind.PLAYLIST, title, error = "Sign in to Spotify to browse categories")
+        return try { DesktopLibraryMappers.mapCategoryPage(spotify.home.category(uri), title, settingsStore.current()) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { logger.warn(TAG, "Category load failed for $uri: ${e.message}", e); DesktopContextPage(uri, MediaKind.PLAYLIST, title, error = e.message ?: "Could not load category") }
     }
 
     override suspend fun refreshWhatsNew(filter: DesktopWhatsNewFilter) {
@@ -406,9 +391,7 @@ class DesktopLibraryStoreImpl(
 
     override suspend fun refreshRecentSearches() {
         val spotify = readySpotify() ?: run { _recentSearchItems.value = emptyList(); return }
-        _recentSearchItems.value = guarded("Load recent searches", _recentSearchItems.value) {
-            spotify.search.recent().map { it.toMediaItem(DesktopTrackSource.SPOTIFY_WEB) }
-        }
+        _recentSearchItems.value = guarded("Load recent searches", _recentSearchItems.value) { spotify.search.recent().map { it.toMediaItem(DesktopTrackSource.SPOTIFY_WEB) } }
     }
 
     override suspend fun clearRecentSearches() {
@@ -441,86 +424,98 @@ class DesktopLibraryStoreImpl(
 
     override suspend fun createPlaylist(name: String): Uri? {
         ensureSessionCoherence()
-        val trimmed = name.trim()
-        val spotify = readySpotify() ?: return null
+        val trimmed = name.trim(); val spotify = readySpotify() ?: return null
         if (trimmed.isEmpty()) return null
         return guarded("createPlaylist", null) {
             val uri = spotify.playlists.create(trimmed)
             val createdKey = normalizeContextUri(uri)
             likedCache.put(createdKey, true); contextCache.invalidate(createdKey)
-            val pinned = settingsStore.current().pinnedPlaylistUris.toSet()
-            _playlists.value = spotify.playlists.mine(forceRefresh = true).map { it.toSummary(it.uri in pinned) }
+            refreshMyPlaylists(spotify)
             uri
         }
     }
 
     override suspend fun renamePlaylist(uri: Uri, name: String) {
-        ensureSessionCoherence()
-        val trimmed = name.trim()
-        val spotify = readySpotify() ?: return
-        if (trimmed.isEmpty() || !uri.startsWith("spotify:")) return
-        val key = normalizeContextUri(uri)
-        guardedAction("renamePlaylist") {
-            spotify.playlists.rename(key, trimmed)
-            _playlists.value = _playlists.value.map { if (matchesPlaylist(it.uri, uri, key)) it.copy(name = trimmed) else it }
-            contextCache.invalidate(key)
+        val trimmed = name.trim(); if (trimmed.isEmpty()) return
+        mutateSpotifyPlaylist("renamePlaylist", uri) { sp, key ->
+            sp.playlists.rename(key, trimmed)
+            updateCachedPlaylist(uri, key) { it.copy(name = trimmed) }
         }
     }
 
-    override suspend fun deletePlaylist(uri: Uri) {
-        ensureSessionCoherence()
-        val spotify = readySpotify() ?: return
-        if (!uri.startsWith("spotify:")) return
-        val key = normalizeContextUri(uri)
-        guardedAction("deletePlaylist") {
-            spotify.playlists.delete(key)
-            _playlists.value = _playlists.value.filterNot { matchesPlaylist(it.uri, uri, key) }
-            if (settingsStore.current().pinnedPlaylistUris.any { matchesPlaylist(it, uri, key) }) {
-                settingsStore.update { cur -> cur.copy(pinnedPlaylistUris = cur.pinnedPlaylistUris.filterNot { matchesPlaylist(it, uri, key) }) }
-            }
-            contextCache.invalidate(key); likedCache.invalidate(key)
+    override suspend fun updatePlaylistDetails(uri: Uri, name: String, description: String) {
+        val cleanName = name.trim(); val cleanDesc = description.trim()
+        mutateSpotifyPlaylist("updatePlaylistDetails", uri) { sp, key ->
+            DesktopPlaylistMutations.updateDetails(sp, key, cleanName, cleanDesc)
+            updateCachedPlaylist(uri, key) { it.copy(name = cleanName.ifEmpty { it.name }, description = cleanDesc.ifBlank { null }) }
         }
+    }
+
+    override suspend fun setPlaylistPublic(uri: Uri, isPublic: Boolean) =
+        mutateSpotifyPlaylist("setPlaylistPublic", uri) { sp, key -> DesktopPlaylistMutations.setPublic(sp, key, isPublic) }
+
+    override suspend fun setPlaylistPublished(uri: Uri, published: Boolean) =
+        mutateSpotifyPlaylist("setPlaylistPublished", uri) { sp, key -> DesktopPlaylistMutations.setPublished(sp, key, published) }
+
+    override suspend fun createPlaylistInviteLink(uri: Uri): String? {
+        ensureSessionCoherence(); val sp = readySpotify() ?: return null
+        return if (uri.startsWith("spotify:")) guarded("createPlaylistInviteLink", null) {
+            DesktopPlaylistMutations.createInviteLink(sp, normalizeContextUri(uri))
+        } else null
+    }
+
+    override suspend fun deletePlaylist(uri: Uri) = mutateSpotifyPlaylist("deletePlaylist", uri) { sp, key ->
+        sp.playlists.delete(key)
+        _playlists.value = _playlists.value.filterNot { matchesPlaylist(it.uri, uri, key) }
+        if (settingsStore.current().pinnedPlaylistUris.any { matchesPlaylist(it, uri, key) }) {
+            settingsStore.update { cur -> cur.copy(pinnedPlaylistUris = cur.pinnedPlaylistUris.filterNot { matchesPlaylist(it, uri, key) }) }
+        }
+        likedCache.invalidate(key)
     }
 
     override suspend fun addTrackToPlaylist(playlistUri: Uri, trackUri: Uri) {
-        ensureSessionCoherence()
-        val spotify = readySpotify() ?: return
-        if (!playlistUri.startsWith("spotify:") || trackUri.isBlank()) return
-        val key = normalizeContextUri(playlistUri)
-        guardedAction("addTrackToPlaylist") {
-            spotify.playlists.addTracks(key, listOf(trackUri))
-            _playlists.value = _playlists.value.map { if (matchesPlaylist(it.uri, playlistUri, key)) it.copy(trackCount = it.trackCount + 1) else it }
-            contextCache.invalidate(key)
+        if (trackUri.isBlank()) return
+        mutateSpotifyPlaylist("addTrackToPlaylist", playlistUri) { sp, key ->
+            sp.playlists.addTracks(key, listOf(trackUri))
+            updateCachedPlaylist(playlistUri, key) { it.copy(trackCount = it.trackCount + 1) }
         }
     }
 
     override suspend fun removeTrackFromPlaylist(playlistUri: Uri, trackUid: String) {
-        ensureSessionCoherence()
-        val spotify = readySpotify() ?: return
-        if (!playlistUri.startsWith("spotify:") || trackUid.isBlank()) return
-        val key = normalizeContextUri(playlistUri)
-        guardedAction("removeTrackFromPlaylist") {
-            spotify.playlists.removeTracks(key, listOf(trackUid))
-            _playlists.value = _playlists.value.map { if (matchesPlaylist(it.uri, playlistUri, key)) it.copy(trackCount = (it.trackCount - 1).coerceAtLeast(0)) else it }
-            contextCache.invalidate(key)
+        if (trackUid.isBlank()) return
+        mutateSpotifyPlaylist("removeTrackFromPlaylist", playlistUri) { sp, key ->
+            sp.playlists.removeTracks(key, listOf(trackUid))
+            updateCachedPlaylist(playlistUri, key) { it.copy(trackCount = (it.trackCount - 1).coerceAtLeast(0)) }
+        }
+    }
+
+    private suspend fun mutateSpotifyPlaylist(op: String, uri: Uri, block: suspend (SpotifyApi, Uri) -> Unit) {
+        ensureSessionCoherence(); val sp = readySpotify() ?: return
+        if (!uri.startsWith("spotify:")) return
+        val key = normalizeContextUri(uri)
+        guardedAction(op) { block(sp, key); contextCache.invalidate(key) }
+    }
+
+    private fun updateCachedPlaylist(uri: Uri, key: Uri, transform: (DesktopPlaylistSummary) -> DesktopPlaylistSummary) {
+        _playlists.value = _playlists.value.map { if (matchesPlaylist(it.uri, uri, key)) transform(it) else it }
+    }
+
+    private suspend fun refreshMyPlaylists(spotify: SpotifyApi) {
+        val pinned = settingsStore.current().pinnedPlaylistUris.toSet()
+        guarded("Refresh playlists", null) { spotify.playlists.mine(forceRefresh = true) }?.let { mine ->
+            _playlists.value = mine.map { it.toSummary(it.uri in pinned) }
         }
     }
 
     override suspend fun toggleFollowContext(uri: Uri, kind: MediaKind): Boolean {
-        ensureSessionCoherence()
-        val spotify = readySpotify() ?: return false
+        ensureSessionCoherence(); val spotify = readySpotify() ?: return false
         if (!uri.startsWith("spotify:")) return false
         val key = normalizeContextUri(uri)
         return guarded("toggleFollowContext", false) {
             val followed = DesktopLibraryExtras.toggleSpotifyFollowContext(spotify, key, kind) { checkSpotifySavedCached(spotify, it) }
             likedCache.put(key, followed); contextCache.invalidate(key)
             if (key.startsWith("spotify:track:")) contextCache.invalidate(LIKED_SONGS_URI)
-            if (kind == MediaKind.PLAYLIST || key.contains(":playlist:")) {
-                val pinned = settingsStore.current().pinnedPlaylistUris.toSet()
-                guarded("Refresh playlists", null) { spotify.playlists.mine(forceRefresh = true) }?.let { mine ->
-                    _playlists.value = mine.map { it.toSummary(it.uri in pinned) }
-                }
-            }
+            if (kind == MediaKind.PLAYLIST || key.contains(":playlist:")) refreshMyPlaylists(spotify)
             followed
         }
     }

@@ -3,7 +3,6 @@ package app.revera.desktop.ui.shell
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -69,10 +68,8 @@ fun DesktopTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (!palette.isImmersive) {
-            TopBarBrandButton(onClick = { navigator.navigate(DesktopRoute.Home) })
-            Spacer(Modifier.width(4.dp))
-        }
+        TopBarBrandButton(onClick = { navigator.navigate(DesktopRoute.Home) })
+        Spacer(Modifier.width(4.dp))
 
         TopBarHistoryButton(
             icon = DesktopReveraIcons.Back,
@@ -87,47 +84,28 @@ fun DesktopTopBar(
             onClick = { navigator.forward() },
         )
 
-        if (!palette.isImmersive) {
-            Row(
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                TopBarHomePillButton(
-                    tooltip = strings.t("topbar.home"),
-                    active = currentRoute is DesktopRoute.Home,
-                    onClick = { navigator.navigate(DesktopRoute.Home) },
-                )
-                Spacer(Modifier.width(8.dp))
-                TopBarSearchInput(
-                    query = draftQuery,
-                    focused = searchFocused,
-                    onFocusedChange = { searchFocused = it },
-                    onQueryChange = onQueryChange,
-                    onSubmit = submitSearch,
-                    onClear = { navigator.updateSearchQuery("") },
-                    classicPill = true,
-                    onBrowseClick = { navigator.navigate(DesktopRoute.Search("")) },
-                    modifier = Modifier.widthIn(min = 240.dp, max = 460.dp).weight(1f, fill = false),
-                )
-            }
-        } else {
-            Box(
-                modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                TopBarSearchInput(
-                    query = draftQuery,
-                    focused = searchFocused,
-                    onFocusedChange = { searchFocused = it },
-                    onQueryChange = onQueryChange,
-                    onSubmit = submitSearch,
-                    onClear = { navigator.updateSearchQuery("") },
-                    classicPill = false,
-                    onBrowseClick = null,
-                    modifier = Modifier.fillMaxWidth().widthIn(min = 180.dp, max = 440.dp),
-                )
-            }
+        Row(
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            TopBarHomePillButton(
+                tooltip = strings.t("topbar.home"),
+                active = currentRoute is DesktopRoute.Home,
+                onClick = { navigator.navigate(DesktopRoute.Home) },
+            )
+            Spacer(Modifier.width(8.dp))
+            TopBarSearchInput(
+                query = draftQuery,
+                focused = searchFocused,
+                onFocusedChange = { searchFocused = it },
+                onQueryChange = onQueryChange,
+                onSubmit = submitSearch,
+                onClear = { navigator.updateSearchQuery("") },
+                classicPill = true,
+                onBrowseClick = { navigator.navigate(DesktopRoute.Search("")) },
+                modifier = Modifier.widthIn(min = 240.dp, max = 460.dp).weight(1f, fill = false),
+            )
         }
 
         if (settings.showTopBarUpdates) {
@@ -152,24 +130,22 @@ fun DesktopTopBar(
                 onClick = { navigator.toggleRightPanel(DesktopRightPanel.FRIENDS) },
             )
         }
-        if (!palette.isImmersive) {
-            TopBarActionButton(
-                tooltip = strings.t("topbar.settings"),
-                icon = DesktopReveraIcons.Settings,
-                active = currentRoute is DesktopRoute.Settings,
-                onClick = { navigator.navigate(DesktopRoute.Settings) },
-            )
-            val summary = remember(authState, accountMode, settings.onboardingCompleted, palette, strings) {
-                resolveAccountSummary(authState, accountMode, settings.onboardingCompleted, palette, strings)
-            }
-            val avatarBitmap = rememberDesktopArtwork(coverUrl = summary.avatarUrl, services = services)
-            TopBarAccountAvatarButton(
-                tooltip = "${summary.title} · ${summary.subtitle}",
-                avatarBitmap = avatarBitmap,
-                initial = summary.initial,
-                statusColor = summary.statusColor,
-                onClick = onOpenAccountSwitcher,
-            )
+        TopBarActionButton(
+            tooltip = strings.t("topbar.settings"),
+            icon = DesktopReveraIcons.Settings,
+            active = currentRoute is DesktopRoute.Settings,
+            onClick = { navigator.navigate(DesktopRoute.Settings) },
+        )
+        val summary = remember(authState, accountMode, settings.onboardingCompleted, palette, strings) {
+            resolveAccountSummary(authState, accountMode, settings.onboardingCompleted, palette, strings)
         }
+        val avatarBitmap = rememberDesktopArtwork(coverUrl = summary.avatarUrl, services = services)
+        TopBarAccountAvatarButton(
+            tooltip = "${summary.title} · ${summary.subtitle}",
+            avatarBitmap = avatarBitmap,
+            initial = summary.initial,
+            statusColor = summary.statusColor,
+            onClick = onOpenAccountSwitcher,
+        )
     }
 }

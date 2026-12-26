@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -65,6 +66,7 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopDownloadItem
 import app.revera.desktop.contracts.DesktopDownloadState
+import app.revera.desktop.runtime.buildDesktopShareUrl
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
@@ -102,6 +104,7 @@ fun DesktopTrackRow(
     onToggleLike: () -> Unit,
     modifier: Modifier = Modifier,
     showAlbum: Boolean = true,
+    showAddedAt: Boolean = false,
     showSource: Boolean = true,
     onOpenAlbum: ((DesktopAudioTrack) -> Unit)? = null,
     onOpenArtist: ((DesktopAudioTrack) -> Unit)? = null,
@@ -199,36 +202,31 @@ fun DesktopTrackRow(
         }
     }
     val addToPlaylistAction = remember(navigator, track) { { navigator.openAddToPlaylist(track) } }
+    val canShareTrack = remember(track.uri) { buildDesktopShareUrl(track.uri) != null }
+    val shareTrackAction = remember(navigator, track.uri, strings) { { shareDesktopUri(track.uri, navigator, strings) } }
 
     val canOpenAlbum = track.album.isNotBlank() || !track.albumUri.isNullOrBlank()
     val canOpenArtist = track.artist.isNotBlank() || !track.primaryArtistUri.isNullOrBlank()
     val hasRemoveAction = onRemoveFromPlaylist != null
     val contextItems = remember(
         track.uri, isPlaying, isLiked, revealPath, audioSources,
-        canOpenAlbum, canOpenArtist, hasRemoveAction, strings,
+        canOpenAlbum, canOpenArtist, canShareTrack, hasRemoveAction, strings,
     ) {
         buildList {
             add(ContextMenuItem(if (isPlaying) strings.t("hero.pause") else strings.t("hero.play")) { latestOnPlay() })
             add(ContextMenuItem(strings.t("row.play_next")) { enqueueTrack(true) })
             add(ContextMenuItem(strings.t("row.add_to_queue")) { enqueueTrack(false) })
             add(ContextMenuItem(strings.t("row.add_to_playlist"), addToPlaylistAction))
-            if (hasRemoveAction) {
-                add(ContextMenuItem(strings.t("row.remove_from_playlist")) { latestOnRemove?.invoke() })
-            }
+            if (hasRemoveAction) add(ContextMenuItem(strings.t("row.remove_from_playlist")) { latestOnRemove?.invoke() })
             add(ContextMenuItem(if (isLiked) strings.t("player.unlike") else strings.t("player.like")) { latestOnToggleLike() })
+            if (canShareTrack) add(ContextMenuItem(strings.t("row.share"), shareTrackAction))
             add(ContextMenuItem(strings.t("row.start_radio"), startRadioAction))
             add(ContextMenuItem(strings.t("row.view_credits")) { navigator.openTrackCredits(track.uri, track.title) })
             add(ContextMenuItem(strings.t("row.download"), downloadTrack))
             for ((extId, extName) in audioSources) {
-                add(
-                    ContextMenuItem("${strings.t("hero.play")} ($extName)") {
-                        scope.launch {
-                            runTrackAction(navigator, "Failed to start playback with $extName") {
-                                services.playback.playWithSource(track, extId)
-                            }
-                        }
-                    },
-                )
+                add(ContextMenuItem("${strings.t("hero.play")} ($extName)") {
+                    scope.launch { runTrackAction(navigator, "Failed to start playback with $extName") { services.playback.playWithSource(track, extId) } }
+                })
             }
             if (canOpenAlbum) add(ContextMenuItem(strings.t("row.open_album"), openAlbumAction))
             if (canOpenArtist) add(ContextMenuItem(strings.t("row.open_artist"), openArtistAction))
@@ -237,6 +235,7 @@ fun DesktopTrackRow(
     }
     val contextItemsProvider = remember(contextItems) { { contextItems } }
     val qualityBadgeText = remember(track) { track.qualityBadge() }
+    val addedAtText = remember(track.addedAt, strings) { if (showAddedAt) strings.formatAddedAt(track.addedAt) else "" }
     val durationText = remember(track.durationMs) { if (track.durationMs > 0L) formatDurationMs(track.durationMs) else "" }
 
     val rowBackground = when {
@@ -301,6 +300,12 @@ fun DesktopTrackRow(
                         fontSize = 13.sp,
                         onClick = openAlbumAction,
                     )
+                }
+            }
+            if (showAddedAt) {
+                Spacer(Modifier.width(12.dp))
+                Box(modifier = Modifier.width(120.dp), contentAlignment = Alignment.CenterStart) {
+                    Text(addedAtText, color = palette.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (showSource) {
@@ -372,6 +377,7 @@ fun DesktopTrackRow(
                             onDownload = { menuExpanded = false; downloadTrack() },
                             onOpenAlbum = { menuExpanded = false; openAlbumAction() },
                             onOpenArtist = { menuExpanded = false; openArtistAction() },
+                            onShare = if (canShareTrack) ({ menuExpanded = false; shareTrackAction() }) else null,
                             onReveal = { menuExpanded = false; revealFileAction() },
                         )
                     }
@@ -490,62 +496,23 @@ private fun TrackOverflowMenu(
     onDownload: () -> Unit,
     onOpenAlbum: () -> Unit,
     onOpenArtist: () -> Unit,
+    onShare: (() -> Unit)?,
     onReveal: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
     val strings = LocalReveraStrings.current
     val itemColors = MenuDefaults.itemColors(textColor = palette.textPrimary, leadingIconColor = palette.textSecondary)
 
-    DropdownMenu(
-        expanded = expanded,
-        onDismissRequest = onDismiss,
-        containerColor = palette.surfaceRaised,
-        shape = TrackOverflowMenuShape,
-    ) {
-        DropdownMenuItem(
-            text = { Text(strings.t("row.play_next"), fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(17.dp)) },
-            colors = itemColors,
-            onClick = onPlayNext,
-        )
-        DropdownMenuItem(
-            text = { Text(strings.t("row.add_to_queue"), fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(17.dp)) },
-            colors = itemColors,
-            onClick = onAddToQueue,
-        )
-        DropdownMenuItem(
-            text = { Text(strings.t("row.add_to_playlist"), fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(17.dp)) },
-            colors = itemColors,
-            onClick = onAddToPlaylist,
-        )
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = palette.surfaceRaised, shape = TrackOverflowMenuShape) {
+        DropdownMenuItem(text = { Text(strings.t("row.play_next"), fontSize = 13.sp) }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onPlayNext)
+        DropdownMenuItem(text = { Text(strings.t("row.add_to_queue"), fontSize = 13.sp) }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onAddToQueue)
+        DropdownMenuItem(text = { Text(strings.t("row.add_to_playlist"), fontSize = 13.sp) }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onAddToPlaylist)
         if (hasRemoveFromPlaylist) {
-            DropdownMenuItem(
-                text = { Text(strings.t("row.remove_from_playlist"), fontSize = 13.sp, color = palette.destructive) },
-                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = palette.destructive, modifier = Modifier.size(17.dp)) },
-                colors = itemColors,
-                onClick = onRemoveFromPlaylist,
-            )
+            DropdownMenuItem(text = { Text(strings.t("row.remove_from_playlist"), fontSize = 13.sp, color = palette.destructive) }, leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = palette.destructive, modifier = Modifier.size(17.dp)) }, colors = itemColors, onClick = onRemoveFromPlaylist)
         }
-        DropdownMenuItem(
-            text = { Text(strings.t("row.start_radio"), fontSize = 13.sp) },
-            leadingIcon = { Icon(DesktopReveraIcons.Radio, null, Modifier.size(17.dp)) },
-            colors = itemColors,
-            onClick = onStartRadio,
-        )
-        DropdownMenuItem(
-            text = { Text(strings.t("row.view_credits"), fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Rounded.Info, null, Modifier.size(17.dp)) },
-            colors = itemColors,
-            onClick = onViewCredits,
-        )
-        DropdownMenuItem(
-            text = { Text(if (showSourcePicker) strings.t("row.hide_audio_source") else strings.t("row.audio_source"), fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Rounded.Tune, null, Modifier.size(17.dp)) },
-            colors = itemColors,
-            onClick = onToggleSourcePicker,
-        )
+        DropdownMenuItem(text = { Text(strings.t("row.start_radio"), fontSize = 13.sp) }, leadingIcon = { Icon(DesktopReveraIcons.Radio, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onStartRadio)
+        DropdownMenuItem(text = { Text(strings.t("row.view_credits"), fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Rounded.Info, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onViewCredits)
+        DropdownMenuItem(text = { Text(if (showSourcePicker) strings.t("row.hide_audio_source") else strings.t("row.audio_source"), fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Rounded.Tune, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onToggleSourcePicker)
         if (showSourcePicker) {
             DropdownMenuItem(text = { Text("  ${strings.t("row.default_source")}", fontSize = 12.sp, color = palette.textSecondary) }, colors = itemColors, onClick = { onPlayWithSource(null) })
             for ((extId, extName) in audioSources) {
@@ -553,12 +520,10 @@ private fun TrackOverflowMenu(
             }
         }
         HorizontalDivider(color = palette.separator)
-        DropdownMenuItem(
-            text = { Text(strings.t("row.download"), fontSize = 13.sp) },
-            leadingIcon = { Icon(DesktopReveraIcons.Downloads, null, Modifier.size(17.dp)) },
-            colors = itemColors,
-            onClick = onDownload,
-        )
+        DropdownMenuItem(text = { Text(strings.t("row.download"), fontSize = 13.sp) }, leadingIcon = { Icon(DesktopReveraIcons.Downloads, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onDownload)
+        if (onShare != null) {
+            DropdownMenuItem(text = { Text(strings.t("row.share"), fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Rounded.Share, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onShare)
+        }
         if (track.album.isNotBlank() || !track.albumUri.isNullOrBlank()) {
             DropdownMenuItem(text = { Text(strings.t("row.open_album"), fontSize = 13.sp) }, leadingIcon = { Icon(DesktopReveraIcons.Albums, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onOpenAlbum)
         }

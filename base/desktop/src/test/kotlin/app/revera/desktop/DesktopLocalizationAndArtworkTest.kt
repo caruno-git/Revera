@@ -4,9 +4,15 @@ package app.revera.desktop
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import app.revera.desktop.contracts.DesktopAudioTrack
+import app.revera.desktop.contracts.DesktopTrackSource
 import app.revera.desktop.ui.ByteBoundedBitmapLruCache
 import app.revera.desktop.ui.DesktopArtworkLoader
 import app.revera.desktop.ui.DesktopStringsLoader
+import app.revera.desktop.ui.pages.DesktopTrackSortColumn
+import app.revera.desktop.ui.pages.DesktopTrackSortState
+import app.revera.desktop.ui.pages.hasMeaningfulAddedAtColumn
+import app.revera.desktop.ui.pages.sortDesktopTracks
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +34,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.nio.file.Path
+import java.time.LocalDate
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -68,6 +75,45 @@ class DesktopLocalizationAndArtworkTest {
         assertTrue(ruFormatted.contains("2026"), "Expected year in formatted RU date: $ruFormatted")
         assertFalse(ruFormatted.contains("T00:00:00Z"), "Raw ISO suffix leaked in RU date: $ruFormatted")
         assertEquals("2024", en.formatReleaseDate("2024"))
+    }
+
+    @Test
+    fun formatAddedAtFormatsRelativeAndCalendarDatesAndSortsByAddedAt() {
+        val en = DesktopStringsLoader.resolve("en")
+        val ru = DesktopStringsLoader.resolve("ru")
+        val today = LocalDate.of(2026, 12, 26)
+
+        assertEquals(en.t("date.today"), en.formatAddedAt("2026-12-26T10:15:00Z", today))
+        assertEquals(ru.t("date.today"), ru.formatAddedAt("2026-12-26", today))
+        assertEquals(en.t("date.yesterday"), en.formatAddedAt("2026-12-25", today))
+        assertEquals(ru.t("date.yesterday"), ru.formatAddedAt("2026-12-25", today))
+        assertEquals(en.tf("date.days_ago", 4L), en.formatAddedAt("2026-12-22", today))
+        assertEquals(ru.tf("date.days_ago", 4L), ru.formatAddedAt("2026-12-22", today))
+        val olderEn = en.formatAddedAt("2026-11-10T08:00:00Z", today)
+        assertTrue(olderEn.contains("2026"), "Expected year in older formatted date: $olderEn")
+        assertFalse(olderEn.contains("T08:00:00Z"), "Raw ISO suffix leaked: $olderEn")
+        assertEquals("", en.formatAddedAt(null, today))
+        assertEquals("", en.formatAddedAt("   ", today))
+
+        val t1 = DesktopAudioTrack(
+            id = "1", uri = "spotify:track:1", title = "Alpha", artist = "A", album = "Al",
+            durationMs = 100_000L, source = DesktopTrackSource.SPOTIFY_WEB, addedAt = "2026-12-20T09:00:00Z",
+        )
+        val t2 = DesktopAudioTrack(
+            id = "2", uri = "spotify:track:2", title = "Beta", artist = "B", album = "Al",
+            durationMs = 120_000L, source = DesktopTrackSource.SPOTIFY_WEB, addedAt = "2026-12-26T09:00:00Z",
+        )
+        val t3 = DesktopAudioTrack(
+            id = "3", uri = "spotify:track:3", title = "Gamma", artist = "C", album = "Al",
+            durationMs = 140_000L, source = DesktopTrackSource.SPOTIFY_WEB, addedAt = "2026-12-23T09:00:00Z",
+        )
+        assertTrue(hasMeaningfulAddedAtColumn(listOf(t1, t2)))
+        assertFalse(hasMeaningfulAddedAtColumn(listOf(t1.copy(addedAt = null))))
+
+        val asc = sortDesktopTracks(listOf(t2, t3, t1), DesktopTrackSortState(DesktopTrackSortColumn.ADDED_AT, ascending = true))
+        assertEquals(listOf("1", "3", "2"), asc.map { it.id })
+        val desc = sortDesktopTracks(listOf(t1, t3, t2), DesktopTrackSortState(DesktopTrackSortColumn.ADDED_AT, ascending = false))
+        assertEquals(listOf("2", "3", "1"), desc.map { it.id })
     }
 
     @Test

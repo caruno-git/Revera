@@ -494,7 +494,7 @@ private fun LikedSongsView(
                 }
             }
         }
-        DesktopTrackTable(tracks = tracks, services = services, navigator = navigator, modifier = Modifier.weight(1f))
+        DesktopTrackTable(tracks = tracks, services = services, navigator = navigator, showAddedAt = true, modifier = Modifier.weight(1f))
     }
 }
 

@@ -20,14 +20,15 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-internal const val DESKTOP_GLASS_SCALE = 0.5f
+// Frosted glass is heavily blurred, so a quarter-resolution backdrop is visually identical and ~4x cheaper.
+internal const val DESKTOP_GLASS_SCALE = 0.25f
 internal const val THIN_SURFACE_DP = 56f
 internal const val LARGE_SURFACE_DP = 200f
 internal const val SHADER_CACHE_MAX_ENTRIES = 32
 internal const val INLINE_BLUR_MAX_DEPTH = 0f
 internal const val INLINE_BLUR_SPREAD = 0.85f
 private const val GLASS_BRIGHTNESS = -0.06f
-private const val GLASS_SATURATION = 1.25f
+private const val GLASS_SATURATION = 1.55f
 private const val HIGHLIGHT_ANGLE_DEG = 45f
 private const val HIGHLIGHT_FALLOFF = 1.15f
 private val HIGHLIGHT_LIGHT_NORMAL_X: Float = cos(HIGHLIGHT_ANGLE_DEG * (PI / 180.0)).toFloat()

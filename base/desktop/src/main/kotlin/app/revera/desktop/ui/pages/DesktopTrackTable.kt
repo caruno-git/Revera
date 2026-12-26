@@ -85,6 +85,7 @@ enum class DesktopTrackSortColumn {
     TITLE,
     ARTIST,
     ALBUM,
+    ADDED_AT,
     QUALITY,
     DURATION,
 }
@@ -120,6 +121,10 @@ fun sortDesktopTracks(
             { it.album.lowercase(Locale.ROOT) },
             { it.title.lowercase(Locale.ROOT) },
         )
+        DesktopTrackSortColumn.ADDED_AT -> compareBy<DesktopAudioTrack>(
+            { it.addedAt.orEmpty() },
+            { it.title.lowercase(Locale.ROOT) },
+        )
         DesktopTrackSortColumn.QUALITY -> compareBy<DesktopAudioTrack>(
             { it.qualityBadge().lowercase(Locale.ROOT) },
             { it.title.lowercase(Locale.ROOT) },
@@ -131,6 +136,9 @@ fun sortDesktopTracks(
 
 internal fun hasMeaningfulAlbumColumn(tracks: List<DesktopAudioTrack>): Boolean =
     tracks.any { it.album.isNotBlank() }
+
+internal fun hasMeaningfulAddedAtColumn(tracks: List<DesktopAudioTrack>): Boolean =
+    tracks.any { !it.addedAt.isNullOrBlank() }
 
 internal fun hasMeaningfulQualityColumn(tracks: List<DesktopAudioTrack>): Boolean {
     if (tracks.isEmpty()) return false
@@ -154,6 +162,7 @@ fun DesktopTrackTable(
     navigator: DesktopNavigator,
     modifier: Modifier = Modifier,
     showAlbum: Boolean = true,
+    showAddedAt: Boolean = false,
     showSource: Boolean = true,
     sortable: Boolean = true,
     onPlayTrack: ((DesktopAudioTrack, List<DesktopAudioTrack>) -> Unit)? = null,
@@ -174,6 +183,7 @@ fun DesktopTrackTable(
     var sortState by remember { mutableStateOf(DesktopTrackSortState()) }
     val sortedTracks = remember(tracks, sortState) { sortDesktopTracks(tracks, sortState) }
     val effectiveShowAlbum = remember(showAlbum, tracks) { showAlbum && hasMeaningfulAlbumColumn(tracks) }
+    val effectiveShowAddedAt = remember(showAddedAt, tracks) { showAddedAt && hasMeaningfulAddedAtColumn(tracks) }
     val effectiveShowSource = remember(showSource, tracks) { showSource && hasMeaningfulQualityColumn(tracks) }
     val likedBase = remember(likedTracks) { likedTracks.mapTo(HashSet()) { it.uri } }
     val likedOverrides = remember { mutableStateMapOf<String, Boolean>() }
@@ -201,6 +211,7 @@ fun DesktopTrackTable(
     Column(modifier = modifier.fillMaxSize()) {
         DesktopTrackTableHeader(
             showAlbum = effectiveShowAlbum,
+            showAddedAt = effectiveShowAddedAt,
             showSource = effectiveShowSource,
             sortState = if (sortable) sortState else null,
             onSortColumn = onSortColumn,
@@ -232,6 +243,7 @@ fun DesktopTrackTable(
                         downloadItem = dlItem,
                         audioSources = audioSources,
                         showAlbum = effectiveShowAlbum,
+                        showAddedAt = effectiveShowAddedAt,
                         showSource = effectiveShowSource,
                         onPlay = {
                             if (isCurrent) {
@@ -269,6 +281,7 @@ fun DesktopTrackTable(
 @Composable
 fun DesktopTrackTableHeader(
     showAlbum: Boolean = true,
+    showAddedAt: Boolean = false,
     showSource: Boolean = true,
     sortState: DesktopTrackSortState? = null,
     onSortColumn: ((DesktopTrackSortColumn) -> Unit)? = null,
@@ -305,6 +318,16 @@ fun DesktopTrackTableHeader(
                 sortState = sortState,
                 onSort = onSortColumn,
                 modifier = Modifier.weight(1.4f),
+            )
+        }
+        if (showAddedAt) {
+            Spacer(Modifier.width(12.dp))
+            SortHeaderCell(
+                label = strings.t("table.date_added"),
+                column = DesktopTrackSortColumn.ADDED_AT,
+                sortState = sortState,
+                onSort = onSortColumn,
+                modifier = Modifier.width(120.dp),
             )
         }
         if (showSource) {

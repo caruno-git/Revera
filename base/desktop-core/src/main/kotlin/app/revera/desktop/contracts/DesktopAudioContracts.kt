@@ -41,6 +41,7 @@ data class DesktopAudioTrack(
     val isLive: Boolean = false,
     val isSpeech: Boolean = false,
     val isrc: String? = null,
+    val addedAt: String? = null,
 ) {
     fun qualityBadge(): String {
         val parts = buildList {
