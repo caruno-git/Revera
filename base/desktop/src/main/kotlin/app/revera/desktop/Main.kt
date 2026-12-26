@@ -2,6 +2,7 @@
 package app.revera.desktop
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -9,7 +10,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.painter.BitmapPainter
@@ -27,7 +27,6 @@ import androidx.compose.ui.window.rememberWindowState
 import app.revera.desktop.audio.NativeDesktopDecoder
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopThemeMode
-import app.revera.desktop.contracts.DesktopWindowBounds
 import app.revera.desktop.os.DesktopPlatformPaths
 import app.revera.desktop.os.DesktopSingleInstanceLock
 import app.revera.desktop.os.MIN_DESKTOP_WINDOW_HEIGHT
@@ -38,11 +37,8 @@ import app.revera.desktop.runtime.DesktopAppRuntime
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.look.LocalDesktopWindowVisible
 import app.revera.desktop.ui.shell.handleDesktopKeyEvent
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -53,15 +49,20 @@ import java.awt.Dimension
 import java.awt.GraphicsEnvironment
 import java.awt.RenderingHints
 import java.awt.Toolkit
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.geom.Path2D
 import java.awt.image.BufferedImage
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicReference
 import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
+import javax.swing.Timer
 import javax.swing.text.JTextComponent
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
-@OptIn(FlowPreview::class, ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class)
 fun main() {
     System.setProperty("apple.awt.application.appearance", "NSAppearanceNameDarkAqua")
     val platform = DesktopPlatformPaths.detectPlatform()
@@ -169,35 +170,6 @@ fun main() {
             }
         }
 
-        LaunchedEffect(windowState, windowVisible, windowState.isMinimized) {
-            if (!windowVisible || windowState.isMinimized) return@LaunchedEffect
-            snapshotFlow {
-                val pos = windowState.position
-                val absX = if (pos is WindowPosition.Absolute) pos.x.value.toInt() else null
-                val absY = if (pos is WindowPosition.Absolute) pos.y.value.toInt() else null
-                DesktopWindowBounds(
-                    x = absX,
-                    y = absY,
-                    width = windowState.size.width.value.toInt().coerceAtLeast(MIN_DESKTOP_WINDOW_WIDTH),
-                    height = windowState.size.height.value.toInt().coerceAtLeast(MIN_DESKTOP_WINDOW_HEIGHT),
-                    maximized = windowState.placement == WindowPlacement.Maximized,
-                )
-            }
-                .distinctUntilChanged()
-                .debounce(400L)
-                .collect { bounds ->
-                    try {
-                        services.settings.update { current ->
-                            if (current.windowBounds == bounds) current else current.copy(windowBounds = bounds)
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        services.logger.warn("WindowBounds", "Failed to save window geometry: ${e.message}")
-                    }
-                }
-        }
-
         LaunchedEffect(windowState.isMinimized, settings.minimizeToTray) {
             if (windowState.isMinimized && settings.minimizeToTray && services.os.traySupported) {
                 windowVisible = false
@@ -239,8 +211,101 @@ fun main() {
             ) {
                 LaunchedEffect(window) {
                     activeWindowRef.set(window)
-                    window.minimumSize = Dimension(MIN_DESKTOP_WINDOW_WIDTH, MIN_DESKTOP_WINDOW_HEIGHT)
+                    window.minimumSize = Dimension(
+                        minOf(720, MIN_DESKTOP_WINDOW_WIDTH),
+                        minOf(460, MIN_DESKTOP_WINDOW_HEIGHT),
+                    )
                     window.background = AwtColor(0, 0, 0)
+                }
+
+                DisposableEffect(window, activelyVisible) {
+                    if (!activelyVisible) {
+                        onDispose {}
+                    } else {
+                        val dragSamples = ArrayDeque<WindowDragSample>()
+                        val recentProgrammatic = ArrayDeque<Triple<Int, Int, Long>>()
+                        var flingState: WindowBounceState? = null
+                        var lastTickNanos = System.nanoTime()
+                        val ignoreUntilNanos = System.nanoTime() + 450_000_000L
+
+                        val moveListener = object : ComponentAdapter() {
+                            override fun componentMoved(e: ComponentEvent) {
+                                val now = System.nanoTime()
+                                if (now < ignoreUntilNanos) return
+                                if (windowState.placement != WindowPlacement.Floating) {
+                                    dragSamples.clear()
+                                    flingState = null
+                                    return
+                                }
+                                val x = window.x
+                                val y = window.y
+                                val cutoff = now - 180_000_000L
+                                while (recentProgrammatic.isNotEmpty() && recentProgrammatic.first().third < cutoff) {
+                                    recentProgrammatic.removeFirst()
+                                }
+                                val isOwnEcho = recentProgrammatic.any { abs(it.first - x) <= 5 && abs(it.second - y) <= 5 }
+                                if (isOwnEcho) return
+
+                                flingState = null
+                                dragSamples.addLast(WindowDragSample(x, y, window.width, window.height, now))
+                                while (dragSamples.size > 24) {
+                                    dragSamples.removeFirst()
+                                }
+                            }
+
+                            override fun componentResized(e: ComponentEvent) {
+                                dragSamples.clear()
+                                flingState = null
+                            }
+                        }
+
+                        window.addComponentListener(moveListener)
+                        val timer = Timer(16) {
+                            if (!window.isShowing || !window.isDisplayable) return@Timer
+                            if (windowState.placement != WindowPlacement.Floating) {
+                                dragSamples.clear()
+                                flingState = null
+                                return@Timer
+                            }
+                            val now = System.nanoTime()
+                            val active = flingState
+                            if (active == null) {
+                                if (dragSamples.isNotEmpty() &&
+                                    now - dragSamples.last().timeNanos >= DesktopWindowBouncePhysics.RELEASE_SILENCE_NANOS
+                                ) {
+                                    val candidate = DesktopWindowBouncePhysics.evaluateThrow(
+                                        samples = dragSamples.toList(),
+                                        bounds = readUsableBounceBounds(window),
+                                    )
+                                    dragSamples.clear()
+                                    if (candidate != null) {
+                                        flingState = candidate
+                                        lastTickNanos = now
+                                    }
+                                }
+                                return@Timer
+                            }
+
+                            val dtSec = (now - lastTickNanos) / 1_000_000_000.0
+                            lastTickNanos = now
+                            val bounds = readUsableBounceBounds(window)
+                            val next = DesktopWindowBouncePhysics.step(active, bounds, dtSec)
+                            val nx = next.x.roundToInt()
+                            val ny = next.y.roundToInt()
+                            recentProgrammatic.addLast(Triple(nx, ny, now))
+                            while (recentProgrammatic.size > 16) {
+                                recentProgrammatic.removeFirst()
+                            }
+                            window.setLocation(nx, ny)
+                            flingState = if (next.settled) null else next
+                        }
+                        timer.isRepeats = true
+                        timer.start()
+                        onDispose {
+                            timer.stop()
+                            window.removeComponentListener(moveListener)
+                        }
+                    }
                 }
 
                 LaunchedEffect(window, windowVisible, settings.themeMode, settings.accentArgb) {
@@ -312,6 +377,23 @@ private fun readPrimaryScreenSize(): Pair<Int, Int> {
         val dim = Toolkit.getDefaultToolkit().screenSize
         dim.width to dim.height
     }.getOrDefault(1920 to 1080)
+}
+
+private fun readUsableBounceBounds(window: java.awt.Window): WindowBounceBounds {
+    val gc = window.graphicsConfiguration
+    val screenRect = gc?.bounds ?: java.awt.Rectangle(0, 0, 1920, 1080)
+    val insets = if (gc != null) {
+        runCatching { Toolkit.getDefaultToolkit().getScreenInsets(gc) }.getOrNull()
+    } else {
+        null
+    }
+    val minX = (screenRect.x + (insets?.left ?: 0)).toDouble()
+    val minY = (screenRect.y + (insets?.top ?: 0)).toDouble()
+    val usableW = (screenRect.width - (insets?.left ?: 0) - (insets?.right ?: 0)).coerceAtLeast(1)
+    val usableH = (screenRect.height - (insets?.top ?: 0) - (insets?.bottom ?: 0)).coerceAtLeast(1)
+    val maxX = (minX + usableW - window.width.coerceAtLeast(1)).coerceAtLeast(minX)
+    val maxY = (minY + usableH - window.height.coerceAtLeast(1)).coerceAtLeast(minY)
+    return WindowBounceBounds(minX = minX, minY = minY, maxX = maxX, maxY = maxY)
 }
 
 private fun titleBarColorsFor(
