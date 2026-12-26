@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -310,6 +312,94 @@ class DesktopLyricsTranslationAndProviderTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun slangNormalizerRewritesEnglishSlangAndLeavesNonEnglishUntouched() {
+        val englishSlang = listOf(
+            "No cap I'm finna pull up on shawty rn",
+            "Deadass bro don't kill my drip",
+            "She ghosted me, now I'm in my feelings rent free",
+        )
+        val normalized = DesktopLyricsSlangNormalizer.normalizeBatch(englishSlang, "ru")
+        assertEquals(3, normalized.size)
+        assertTrue(normalized[0].contains("honestly", ignoreCase = true))
+        assertTrue(normalized[0].contains("about to", ignoreCase = true))
+        assertTrue(normalized[0].contains("come see", ignoreCase = true))
+        assertTrue(normalized[0].contains("girl", ignoreCase = true))
+        assertTrue(normalized[0].contains("right now", ignoreCase = true))
+        assertTrue(normalized[1].contains("seriously", ignoreCase = true))
+        assertTrue(normalized[1].contains("ruin my style", ignoreCase = true))
+        assertTrue(normalized[2].contains("completely ignored", ignoreCase = true))
+        assertTrue(normalized[2].contains("feeling emotional", ignoreCase = true))
+        assertTrue(normalized[2].contains("constantly", ignoreCase = true))
+
+        // Target language English skips normalization.
+        assertEquals(englishSlang, DesktopLyricsSlangNormalizer.normalizeBatch(englishSlang, "en-US"))
+
+        // Non-English lyrics must stay completely untouched.
+        val frenchLines = listOf("Je ne veux pas partir ce soir", "Sous les lumi\u00E8res de Paris")
+        assertEquals(frenchLines, DesktopLyricsSlangNormalizer.normalizeBatch(frenchLines, "ru"))
+
+        val russianLines = listOf(
+            "\u041D\u043E\u0447\u044C \u0443\u043B\u0438\u0446\u0430 \u0444\u043E\u043D\u0430\u0440\u044C \u0430\u043F\u0442\u0435\u043A\u0430",
+            "\u0411\u0435\u0441\u0441\u043C\u044B\u0441\u043B\u0435\u043D\u043D\u044B\u0439 \u0438 \u0442\u0443\u0441\u043A\u043B\u044B\u0439 \u0441\u0432\u0435\u0442",
+        )
+        assertEquals(russianLines, DesktopLyricsSlangNormalizer.normalizeBatch(russianLines, "es"))
+    }
+
+    @Test
+    fun yandexTranslateParserHandlesValidAndMalformedResponsesAndAppliesSlangNormalization() {
+        val validJson = """{"code":200,"lang":"en-ru","text":["\u041F\u0440\u0438\u0432\u0435\u0442","\u041F\u043E\u043A\u0430"]}"""
+        val parsed = DesktopLyricTranslate.parseYandexTranslateResponse(validJson, expectedCount = 2)
+        assertNotNull(parsed)
+        assertEquals("en", parsed?.sourceLanguage)
+        assertEquals(listOf("\u041F\u0440\u0438\u0432\u0435\u0442", "\u041F\u043E\u043A\u0430"), parsed?.lines)
+
+        assertNull(DesktopLyricTranslate.parseYandexTranslateResponse(validJson, expectedCount = 3))
+        assertNull(DesktopLyricTranslate.parseYandexTranslateResponse("""{"code":200,"text":[""]}""", expectedCount = 1))
+        assertNull(DesktopLyricTranslate.parseYandexTranslateResponse("not json", expectedCount = 1))
+
+        val seenInput = ArrayList<String>()
+        val result = DesktopLyricTranslate.translateLines(
+            lines = listOf("No cap I'm tryna keep it 100", "You know I'm locked in rn"),
+            targetLang = "ru",
+        ) { query, _ ->
+            seenInput.add(query)
+            DesktopLyricTranslate.Response(
+                text = query.split("\n").joinToString("\n") { "RU:$it" },
+                sourceLanguage = "en",
+            )
+        }
+        assertNotNull(result)
+        assertEquals(1, seenInput.size)
+        assertTrue(seenInput[0].contains("honestly", ignoreCase = true))
+        assertTrue(seenInput[0].contains("trying to", ignoreCase = true))
+        assertTrue(seenInput[0].contains("fully focused", ignoreCase = true))
+        assertTrue(seenInput[0].contains("right now", ignoreCase = true))
+    }
+
+    @Test
+    fun lyricsPlusParserDemotesUnsyncedZeroTimestampAppleLyricsToPlain() {
+        val raw = """
+            {
+              "type": "None",
+              "metadata": { "source": "Apple", "language": "en" },
+              "lyrics": [
+                { "time": 0, "duration": 0, "text": "First unsynced line", "syllabus": [] },
+                { "time": 0, "duration": 0, "text": "Second unsynced line", "syllabus": [] },
+                { "time": 0, "duration": 0, "text": "Last unsynced line", "syllabus": [] }
+              ]
+            }
+        """.trimIndent()
+        val obj = Json.parseToJsonElement(raw) as JsonObject
+        val parsed = DesktopLyricsParsers.parseLyricsPlus(obj, trackKey = "tr-unsynced")
+        assertNotNull(parsed)
+        val lyrics = requireNotNull(parsed)
+        assertFalse(lyrics.synced, "All-zero timestamp Apple Music LyricsPlus payload must not be marked synced")
+        assertFalse(lyrics.wordSynced)
+        assertEquals(3, lyrics.lines.size)
+        assertEquals("Apple Music · LyricsPlus", lyrics.provider)
     }
 
     private suspend fun waitUntil(timeoutMs: Long = 2_000L, predicate: () -> Boolean) {

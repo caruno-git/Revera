@@ -131,7 +131,15 @@ class CdpPageHost private constructor(
         private val defaultHttp = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
 
         /** Attaches to the tab of [origin] in the Chrome listening on [cdpUrl] (opens [startUrl] in a new one when there is none). */
-        suspend fun connect(origin: String, startUrl: String, sessionUrls: List<String>, cdpUrl: String = "http://localhost:9222", http: OkHttpClient = defaultHttp): CdpPageHost {
+        suspend fun connect(
+            origin: String,
+            startUrl: String,
+            sessionUrls: List<String>,
+            cdpUrl: String = "http://localhost:9222",
+            http: OkHttpClient = defaultHttp,
+            documentStartScript: String? = null,
+            blockedUrlPatterns: List<String> = emptyList(),
+        ): CdpPageHost {
             val targets = withContext(Dispatchers.IO) { http.newCall(Request.Builder().url("$cdpUrl/json/list").build()).execute().use { it.body.string() } }
             val page = json.parseToJsonElement(targets).jsonArray.map { it.jsonObject }.firstOrNull {
                 it["type"]?.jsonPrimitive?.content == "page" && it["url"]!!.jsonPrimitive.content.startsWith(origin)
@@ -143,12 +151,44 @@ class CdpPageHost private constructor(
             listener.opened.await()
             val host = CdpPageHost(socket, listener, sessionUrls)
             coroutineScope {
-                listOf(
+                val jobs = mutableListOf(
                     async { host.send("Runtime.enable", EMPTY_OBJECT) },
                     async { host.send("Page.enable", EMPTY_OBJECT) },
                     async { host.send("Network.enable", EMPTY_OBJECT) },
                     async { host.send("Runtime.addBinding", buildJsonObject { put("name", BINDING) }) },
-                ).awaitAll()
+                )
+                if (!documentStartScript.isNullOrBlank()) {
+                    jobs += async {
+                        host.send(
+                            "Page.addScriptToEvaluateOnNewDocument",
+                            buildJsonObject { put("source", documentStartScript) },
+                        )
+                    }
+                    jobs += async {
+                        host.send(
+                            "Runtime.evaluate",
+                            buildJsonObject {
+                                put("expression", documentStartScript)
+                                put("awaitPromise", false)
+                            },
+                        )
+                    }
+                }
+                if (blockedUrlPatterns.isNotEmpty()) {
+                    jobs += async {
+                        runCatching {
+                            host.send(
+                                "Network.setBlockedURLs",
+                                buildJsonObject {
+                                    put("urls", buildJsonArray {
+                                        blockedUrlPatterns.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                                    })
+                                },
+                            )
+                        }.getOrDefault(EMPTY_OBJECT)
+                    }
+                }
+                jobs.awaitAll()
             }
             return host
         }

@@ -2,8 +2,12 @@
 package app.revera.desktop.audio
 
 import app.revera.desktop.contracts.DesktopAudioTrack
+import app.revera.desktop.contracts.DesktopDebugCacheState
+import app.revera.desktop.contracts.DesktopDebugEventKind
+import app.revera.desktop.contracts.DesktopDebugEventStatus
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopSettingsStore
+import app.revera.desktop.runtime.DesktopDebugMonitorImpl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -38,6 +42,7 @@ class DesktopQueuePrefetcher(
     private val defaultTtlMs: Long = DEFAULT_TTL_MS,
     private val failureCooldownMs: Long = DEFAULT_FAILURE_COOLDOWN_MS,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val debugMonitor: DesktopDebugMonitorImpl? = null,
 ) : Closeable {
     private val cache = ConcurrentHashMap<String, PrefetchedTrack>()
     private val activeJobs = ConcurrentHashMap<String, Job>()
@@ -86,9 +91,31 @@ class DesktopQueuePrefetcher(
                     null
                 } else {
                     val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                        val startedNs = System.nanoTime()
+                        val debugEventId = debugMonitor?.beginEvent(
+                            kind = DesktopDebugEventKind.CACHE,
+                            source = sourceKey,
+                            summary = "Prefetch '${track.title}'",
+                            detail = track.artist,
+                        ) ?: DesktopDebugMonitorImpl.DISABLED_ID
+                        debugMonitor?.updateCacheItem(
+                            trackId = track.id,
+                            title = track.title,
+                            artist = track.artist,
+                            source = sourceKey,
+                            state = DesktopDebugCacheState.RESOLVING,
+                        )
                         try {
                             val resolved = streamResolver(track, true)
                             if (!isActive) throw CancellationException("Prefetch superseded")
+                            val resolvedSource = sourceKeyFor(resolved)
+                            debugMonitor?.updateCacheItem(
+                                trackId = track.id,
+                                title = resolved.title,
+                                artist = resolved.artist,
+                                source = resolvedSource,
+                                state = DesktopDebugCacheState.CACHING,
+                            )
                             val ttlMs = extractTtlMs(resolved) ?: defaultTtlMs
                             val resolvedAt = nowMs()
                             val cachedFile = if (resolved.localPath.isNullOrBlank()) {
@@ -98,19 +125,75 @@ class DesktopQueuePrefetcher(
                             }
                             if (!isActive) throw CancellationException("Prefetch superseded")
                             sourceCooldownUntil.remove(sourceKey)
+                            val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                            val fileBytes = cachedFile?.takeIf { it.isFile }?.length()
                             cache[track.id] = PrefetchedTrack(
                                 track = resolved,
                                 cachedFile = cachedFile,
                                 resolvedAtMs = resolvedAt,
                                 expiresAtMs = resolvedAt + ttlMs.coerceAtLeast(1L),
                             )
+                            debugMonitor?.updateCacheItem(
+                                trackId = track.id,
+                                title = resolved.title,
+                                artist = resolved.artist,
+                                source = resolvedSource,
+                                state = DesktopDebugCacheState.CACHED,
+                                durationMs = elapsedMs,
+                                bytes = fileBytes,
+                                note = if (cachedFile != null) "disk cache" else "resolved url",
+                            )
+                            debugMonitor?.finishEvent(
+                                id = debugEventId,
+                                status = DesktopDebugEventStatus.OK,
+                                detail = if (cachedFile != null) "cached to disk ($resolvedSource)" else "resolved ($resolvedSource)",
+                                durationMs = elapsedMs,
+                                bytes = fileBytes,
+                            )
                         } catch (e: CancellationException) {
+                            val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                            debugMonitor?.updateCacheItem(
+                                trackId = track.id,
+                                title = track.title,
+                                artist = track.artist,
+                                source = sourceKey,
+                                state = DesktopDebugCacheState.CANCELLED,
+                                durationMs = elapsedMs,
+                            )
+                            debugMonitor?.finishEvent(
+                                id = debugEventId,
+                                status = DesktopDebugEventStatus.CANCELLED,
+                                detail = e.message ?: "cancelled",
+                                durationMs = elapsedMs,
+                            )
                             throw e
                         } catch (e: Exception) {
+                            val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
                             if (!isActive) {
+                                debugMonitor?.finishEvent(
+                                    id = debugEventId,
+                                    status = DesktopDebugEventStatus.CANCELLED,
+                                    detail = "cancelled during I/O",
+                                    durationMs = elapsedMs,
+                                )
                                 throw CancellationException("Prefetch cancelled during I/O", e)
                             }
                             sourceCooldownUntil[sourceKey] = nowMs() + failureCooldownMs
+                            debugMonitor?.updateCacheItem(
+                                trackId = track.id,
+                                title = track.title,
+                                artist = track.artist,
+                                source = sourceKey,
+                                state = DesktopDebugCacheState.FAILED,
+                                durationMs = elapsedMs,
+                                note = e.message ?: e.javaClass.simpleName,
+                            )
+                            debugMonitor?.finishEvent(
+                                id = debugEventId,
+                                status = DesktopDebugEventStatus.ERROR,
+                                detail = e.message ?: e.javaClass.simpleName,
+                                durationMs = elapsedMs,
+                            )
                             logger.warn(TAG, "Prefetch failed for '${track.title}' ($sourceKey): ${e.message}")
                         } finally {
                             val selfJob = coroutineContext[Job]

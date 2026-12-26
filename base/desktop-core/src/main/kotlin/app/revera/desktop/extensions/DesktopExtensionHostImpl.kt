@@ -25,6 +25,7 @@ import app.revera.desktop.contracts.DesktopExtensionRecord
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.contracts.DesktopSettingsStore
+import app.revera.desktop.runtime.DesktopDebugMonitorImpl
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -64,6 +65,7 @@ class DesktopExtensionHostImpl(
     httpClient: OkHttpClient = SafeNet.client,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val loadBuiltins: Boolean = true,
+    debugMonitor: DesktopDebugMonitorImpl? = null,
 ) : DesktopExtensionHost {
 
     private data class ProvidedSnapshot(
@@ -96,6 +98,7 @@ class DesktopExtensionHostImpl(
         onLog = store::recordLog,
         onScriptFailure = ::handleScriptFailure,
         onFaultDisable = ::disableWithReason,
+        debugMonitor = debugMonitor,
     )
 
     override val extensions: StateFlow<List<DesktopExtensionRecord>> = store.extensions
@@ -116,6 +119,7 @@ class DesktopExtensionHostImpl(
         rawGrantsLookup = { id -> store.registry.find(id)?.rawGrants.orEmpty() },
         extensionNameLookup = ::extensionName,
         logSink = store::recordLog,
+        debugMonitor = debugMonitor,
     )
 
     override suspend fun initialize() = withContext(dispatcher) {

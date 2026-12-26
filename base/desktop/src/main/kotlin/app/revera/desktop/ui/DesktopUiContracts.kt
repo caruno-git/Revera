@@ -27,6 +27,7 @@ enum class DesktopRightPanel(val label: String) {
     STATS("Stats for Nerds"),
     DEVICES("Devices & Jam"),
     FRIENDS("Friend Activity"),
+    DEBUG("Debug Inspector"),
 }
 
 sealed interface DesktopRoute {

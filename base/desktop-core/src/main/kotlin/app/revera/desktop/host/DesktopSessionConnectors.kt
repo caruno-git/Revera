@@ -2,15 +2,22 @@
 package app.revera.desktop.host
 
 import app.myspoti.api.best
+import app.myspoti.host.cdp.CdpAdBlock
 import app.myspoti.host.cdp.CdpHost
 import app.myspoti.host.cdp.CdpPageHost
 import app.myspoti.pass.PassCookie
+import app.myspoti.spotify.AccountPlan
 import app.myspoti.spotify.SpotifyApi
+import app.myspoti.spotify.bridge.AdBlock
 import app.myspoti.ytmusic.Ytm
 import app.myspoti.ytmusic.YtmAccount
+import app.myspoti.ytmusic.YtmAdBlock
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAuthState
+import app.revera.desktop.contracts.DesktopDebugEventKind
+import app.revera.desktop.contracts.DesktopDebugEventStatus
 import app.revera.desktop.contracts.DesktopLogger
+import app.revera.desktop.runtime.DesktopDebugMonitorImpl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
@@ -81,6 +88,8 @@ internal interface DesktopCdpConnector {
 
 internal class DefaultDesktopCdpConnector(
     private val logger: DesktopLogger? = null,
+    private val adBlockEnabledProvider: () -> Boolean = { true },
+    private val debugMonitor: DesktopDebugMonitorImpl? = null,
 ) : DesktopCdpConnector {
     override suspend fun connectSpotify(
         cdpUrl: String,
@@ -89,12 +98,25 @@ internal class DefaultDesktopCdpConnector(
     ): SpotifyCdpSession {
         val apiJob = SupervisorJob(parentScope.coroutineContext[Job])
         val apiScope = CoroutineScope(parentScope.coroutineContext + apiJob)
-        val host = CdpHost.connect(cdpUrl, httpClient)
+        AdBlock.setActive(adBlockEnabledProvider() && !AccountPlan.isPremium)
+        val host = CdpHost.connect(
+            cdpUrl = cdpUrl,
+            http = httpClient,
+            onAdBlocked = { url ->
+                debugMonitor?.recordEvent(
+                    kind = DesktopDebugEventKind.ADBLOCK,
+                    status = DesktopDebugEventStatus.OK,
+                    source = "SpotifyAdBlock",
+                    summary = "Blocked ${DesktopDebugMonitorImpl.sanitizeUrl(url)}",
+                    detail = "BlockedByClient",
+                )
+            },
+        )
         val api = SpotifyApi(host, apiScope, httpClient)
         logger?.let { log ->
             api.bridge.logger = { message -> log.debug("SpotifyBridge", message) }
         }
-        return RealSpotifyCdpSession(host, api, apiJob)
+        return RealSpotifyCdpSession(host, api, apiJob, adBlockEnabledProvider)
     }
 
     override suspend fun connectYouTubeMusic(
@@ -104,12 +126,15 @@ internal class DefaultDesktopCdpConnector(
     ): YtmCdpSession {
         val apiJob = SupervisorJob(parentScope.coroutineContext[Job])
         val apiScope = CoroutineScope(parentScope.coroutineContext + apiJob)
+        val adBlockOn = adBlockEnabledProvider()
         val host = CdpPageHost.connect(
             origin = Ytm.ORIGIN,
             startUrl = Ytm.HOME_URL,
             sessionUrls = Ytm.SESSION_URLS,
             cdpUrl = cdpUrl,
             http = httpClient,
+            documentStartScript = if (adBlockOn) YtmAdBlock.SCRIPT else null,
+            blockedUrlPatterns = if (adBlockOn) CdpAdBlock.YTM_AD_BLOCKED_URLS else emptyList(),
         )
         val account = YtmAccount(host, host, httpClient, apiScope)
         return RealYtmCdpSession(host, account, apiJob)
@@ -120,6 +145,7 @@ private class RealSpotifyCdpSession(
     override val cdpHost: CdpHost,
     override val api: SpotifyApi,
     private val apiJob: CompletableJob,
+    private val adBlockEnabledProvider: () -> Boolean,
 ) : SpotifyCdpSession {
     init {
         api.player.reloadHost = { cdpHost.reload() }
@@ -156,6 +182,10 @@ private class RealSpotifyCdpSession(
 
     override suspend fun fetchConnectedProfile(): DesktopAuthState.Connected {
         val account = api.users.me()
+        AccountPlan.set(account.premium)
+        val shouldBlock = adBlockEnabledProvider() && !account.premium
+        AdBlock.setActive(shouldBlock)
+        runCatching { cdpHost.setAdBlockEnabled(shouldBlock) }
         val displayName = account.name.trim()
             .ifEmpty { account.username.trim() }
             .ifEmpty { DEFAULT_SPOTIFY_NAME }

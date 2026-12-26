@@ -149,6 +149,8 @@ data class DesktopSettings(
     val showSidebarLiveRadio: Boolean = false,
     val showSidebarRecents: Boolean = true,
     val showSidebarRecap: Boolean = false,
+    val adBlockEnabled: Boolean = true,
+    val debugModeEnabled: Boolean = false,
 )
 
 interface DesktopSettingsStore {

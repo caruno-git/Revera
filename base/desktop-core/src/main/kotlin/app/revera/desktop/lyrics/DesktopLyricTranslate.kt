@@ -5,8 +5,10 @@ import app.myspoti.extensions.SafeNet
 import app.revera.desktop.contracts.DesktopLyrics
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
@@ -17,9 +19,11 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * Translates lyric lines in bounded batches through Google's public translate endpoint,
- * matching mobile Revera's [com.music.spotui.data.api.LyricTranslate] behavior with
- * chunking for long tracks and an in-memory LRU cache.
+ * Neural lyric line translator combining:
+ * 1. Slang & music idiom normalization ([DesktopLyricsSlangNormalizer]) for English rap/pop lyrics
+ * 2. Yandex Neural Translate API (array-preserving batch POST, preferred for Russian/Slavic/CIS/European)
+ * 3. Google Translate fallback with bounded chunking & recursive split recovery
+ * 4. In-memory LRU cache (100 entries) keyed by track + provider + target language.
  */
 object DesktopLyricTranslate {
     private const val MAX_RESPONSE_BYTES = 1024 * 1024
@@ -28,6 +32,12 @@ object DesktopLyricTranslate {
     private val CYRILLIC = Regex("\\p{IsCyrillic}")
     private val NON_CYRILLIC = Regex("[^\\p{IsCyrillic}]+")
     private val JSON = Json { ignoreUnknownKeys = true }
+
+    // Languages where Yandex Neural MT gives notably stronger idiomatic/slang results and supports exact tags.
+    private val YANDEX_PREFERRED_TAGS = setOf(
+        "ru", "uk", "be", "bg", "sr", "hr", "bs", "sl", "sk", "cs", "pl",
+        "az", "tr", "de", "fr", "es", "it", "pt", "nl", "sv", "da", "fi", "no", "el", "ro", "hu", "lt", "lv", "et",
+    )
 
     data class Result(
         val lines: List<String>,
@@ -104,17 +114,30 @@ object DesktopLyricTranslate {
     }
 
     fun translateLines(lines: List<String>, targetLang: String): Result? =
-        translateLines(lines, targetLang, ::translateText)
+        translateLinesWithProvider(
+            lines = lines,
+            targetLang = targetLang,
+            batchProvider = ::translateBatchViaNetwork,
+        )
 
     internal fun translateLines(
         lines: List<String>,
         targetLang: String,
         request: (String, String) -> Response?,
+    ): Result? = translateLinesWithProvider(
+        lines = lines,
+        targetLang = targetLang,
+        batchProvider = { chunk, lang -> translateChunkWithFallback(chunk, lang, request) },
+    )
+
+    private fun translateLinesWithProvider(
+        lines: List<String>,
+        targetLang: String,
+        batchProvider: (List<String>, String) -> Result?,
     ): Result? {
         if (lines.isEmpty()) return Result(emptyList(), null)
 
-        // Google auto-detect can classify a Russian+English song as Russian and echo English verses.
-        // Preserve Cyrillic spans locally and translate non-Cyrillic spans in batches.
+        // Preserve Cyrillic spans locally in mixed RU+EN songs and translate non-Cyrillic spans in batches.
         if (translatorTag(targetLang) == "ru" && lines.any { CYRILLIC.containsMatchIn(it) }) {
             val spans = lines.map { line ->
                 NON_CYRILLIC.findAll(line).mapNotNull { match ->
@@ -125,7 +148,8 @@ object DesktopLyricTranslate {
             }
             val fragments = lines.indices.flatMap { i -> spans[i].map { lines[i].substring(it) } }.distinct()
             if (fragments.isEmpty()) return Result(lines, "ru")
-            val batchResult = translateBatchList(fragments, targetLang, request) ?: return null
+            val prepared = DesktopLyricsSlangNormalizer.normalizeBatch(fragments, targetLang)
+            val batchResult = translateChunked(prepared, targetLang, batchProvider) ?: return null
             val byFragment = fragments.zip(batchResult.lines).toMap()
             return Result(
                 lines = lines.mapIndexed { i, line ->
@@ -141,8 +165,9 @@ object DesktopLyricTranslate {
 
         val indices = lines.indices.filter { isTranslatableLine(lines[it]) }
         if (indices.isEmpty()) return Result(lines.map { "" }, null)
-        val nonBlank = indices.map { lines[it].trim() }
-        val batchResult = translateBatchList(nonBlank, targetLang, request) ?: return null
+        val rawNonBlank = indices.map { lines[it].trim() }
+        val prepared = DesktopLyricsSlangNormalizer.normalizeBatch(rawNonBlank, targetLang)
+        val batchResult = translateChunked(prepared, targetLang, batchProvider) ?: return null
         val out = MutableList(lines.size) { "" }
         indices.forEachIndexed { j, lineIdx ->
             out[lineIdx] = batchResult.lines[j]
@@ -162,23 +187,63 @@ object DesktopLyricTranslate {
         return trimmed.isNotEmpty() && trimmed != "\u266A"
     }
 
-    private fun translateBatchList(
+    private fun translateChunked(
         items: List<String>,
         targetLang: String,
-        request: (String, String) -> Response?,
+        batchProvider: (List<String>, String) -> Result?,
     ): Result? {
         if (items.isEmpty()) return Result(emptyList(), null)
         val chunks = chunkByCharLimit(items, MAX_CHUNK_CHARS)
         val combined = ArrayList<String>(items.size)
         var detectedSource: String? = null
         for (chunk in chunks) {
-            val chunkRes = translateChunkWithFallback(chunk, targetLang, request) ?: return null
+            val chunkRes = batchProvider(chunk, targetLang) ?: return null
+            if (chunkRes.lines.size != chunk.size) return null
             if (detectedSource == null && !chunkRes.sourceLanguage.isNullOrBlank()) {
                 detectedSource = chunkRes.sourceLanguage
             }
             combined.addAll(chunkRes.lines)
         }
         return Result(combined, detectedSource)
+    }
+
+    private fun translateBatchViaNetwork(chunk: List<String>, targetLang: String): Result? {
+        val tag = translatorTag(targetLang)
+        val yandexTag = tag.substringBefore('-').lowercase(Locale.ROOT)
+        if (yandexTag in YANDEX_PREFERRED_TAGS) {
+            translateChunkViaYandex(chunk, yandexTag)?.let { return it }
+        }
+        return translateChunkWithFallback(chunk, targetLang, ::translateTextGoogle)
+    }
+
+    private fun translateChunkViaYandex(chunk: List<String>, targetLang: String): Result? = runCatching {
+        val form = FormBody.Builder()
+            .add("srv", "browser_video_translation")
+            .add("lang", targetLang)
+        for (line in chunk) {
+            form.add("text", line)
+        }
+        val req = Request.Builder()
+            .url("https://translate.yandex.net/api/v1/tr.json/translate")
+            .header("User-Agent", "Mozilla/5.0")
+            .post(form.build())
+            .build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val body = readBoundedBody(resp.body) ?: return null
+            parseYandexTranslateResponse(body, chunk.size)
+        }
+    }.getOrNull()
+
+    internal fun parseYandexTranslateResponse(responseBody: String, expectedCount: Int): Result? {
+        val root = runCatching { JSON.parseToJsonElement(responseBody) as? JsonObject }.getOrNull() ?: return null
+        val arr = root["text"] as? JsonArray ?: return null
+        if (arr.size != expectedCount) return null
+        val translated = arr.map { elem -> (elem as? JsonPrimitive)?.contentOrNull?.trim().orEmpty() }
+        if (translated.any { it.isBlank() }) return null
+        val langPair = (root["lang"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val sourceLang = langPair.substringBefore('-', "").takeIf { it.isNotBlank() }
+        return Result(translated, sourceLang)
     }
 
     private fun translateChunkWithFallback(
@@ -219,7 +284,7 @@ object DesktopLyricTranslate {
         return chunks
     }
 
-    private fun translateText(text: String, targetLang: String): Response? = runCatching {
+    private fun translateTextGoogle(text: String, targetLang: String): Response? = runCatching {
         val q = URLEncoder.encode(text, Charsets.UTF_8)
         val tl = URLEncoder.encode(translatorTag(targetLang), Charsets.UTF_8)
         val req = Request.Builder()
@@ -228,23 +293,27 @@ object DesktopLyricTranslate {
             .build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return null
-            val body = resp.body
-            if (body.contentLength() > MAX_RESPONSE_BYTES) throw IOException("Translate response too large")
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(8_192)
-            var total = 0
-            body.byteStream().use { input ->
-                while (true) {
-                    val read = input.read(buf)
-                    if (read < 0) break
-                    total += read
-                    if (total > MAX_RESPONSE_BYTES) throw IOException("Translate response too large")
-                    out.write(buf, 0, read)
-                }
-            }
-            parseGoogleTranslateResponse(out.toByteArray().decodeToString())
+            val body = readBoundedBody(resp.body) ?: return null
+            parseGoogleTranslateResponse(body)
         }
     }.getOrNull()
+
+    private fun readBoundedBody(body: okhttp3.ResponseBody): String? {
+        if (body.contentLength() > MAX_RESPONSE_BYTES) throw IOException("Translate response too large")
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8_192)
+        var total = 0
+        body.byteStream().use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > MAX_RESPONSE_BYTES) throw IOException("Translate response too large")
+                out.write(buf, 0, read)
+            }
+        }
+        return out.toByteArray().decodeToString()
+    }
 
     internal fun parseGoogleTranslateResponse(responseBody: String): Response? {
         val root = runCatching { JSON.parseToJsonElement(responseBody) as? JsonArray }.getOrNull() ?: return null

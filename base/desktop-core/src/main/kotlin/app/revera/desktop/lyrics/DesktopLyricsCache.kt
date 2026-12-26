@@ -232,6 +232,11 @@ internal class DesktopLyricsCache(
                 file.delete()
                 return null
             }
+            // Invalidate legacy bogus cache entries where unsynced (all-zero timestamp) lyrics were marked synced.
+            if (envelope.lyrics.synced && !hasRealSyncTimestamps(envelope.lyrics.lines)) {
+                file.delete()
+                return null
+            }
             file.setLastModified(clock())
             envelope.lyrics
         }.getOrNull()
@@ -310,12 +315,19 @@ internal fun mapExtensionLyricsResult(
     result: LyricsResult,
     trustedColors: Boolean,
 ): DesktopLyrics {
+    val actuallySynced = result.synced && (
+        result.lines.size <= 1 || result.lines.any { line ->
+            line.startMs > 0L ||
+                (line.endMs ?: 0L) > 0L ||
+                line.words.orEmpty().any { it.startMs > 0L }
+        }
+    )
     val lines = result.lines.map { line ->
         DesktopLyricLine(
-            startMs = if (result.synced) line.startMs else 0L,
-            endMs = if (result.synced) line.endMs else null,
+            startMs = if (actuallySynced) line.startMs else 0L,
+            endMs = if (actuallySynced) line.endMs else null,
             text = line.text,
-            words = if (result.synced) {
+            words = if (actuallySynced) {
                 line.words.orEmpty().map { w -> DesktopLyricWord(w.startMs, w.endMs, w.text) }
             } else {
                 emptyList()
@@ -329,14 +341,19 @@ internal fun mapExtensionLyricsResult(
     return DesktopLyrics(
         trackKey = trackKey,
         provider = result.provider,
-        synced = result.synced,
-        wordSynced = result.synced && lines.any { it.words.isNotEmpty() },
+        synced = actuallySynced,
+        wordSynced = actuallySynced && lines.any { it.words.isNotEmpty() },
         lines = lines,
         language = result.language,
         translationLanguage = result.translationLanguage,
         colors = result.colors?.takeIf { trustedColors && it.size == 3 },
     )
 }
+
+private fun hasRealSyncTimestamps(lines: List<DesktopLyricLine>): Boolean =
+    lines.size <= 1 || lines.any { line ->
+        line.startMs > 0L || (line.endMs != null && line.endMs > 0L) || line.words.any { it.startMs > 0L }
+    }
 
 internal fun toExtensionTrackInfo(track: DesktopAudioTrack): TrackInfo = TrackInfo(
     id = track.id,

@@ -2,6 +2,7 @@
 package app.revera.desktop.ui.player
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
@@ -25,7 +26,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -64,11 +65,7 @@ import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopGlassTabRow
 import app.revera.desktop.ui.look.DesktopMeshGradient
 import app.revera.desktop.ui.look.DesktopReveraIcons
-import app.revera.desktop.ui.look.LocalDesktopBackdrop
 import app.revera.desktop.ui.look.ReveraAnimatedArtwork
-import app.revera.desktop.ui.look.desktopBackdropSource
-import app.revera.desktop.ui.look.rememberDesktopLayerBackdrop
-import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -138,7 +135,6 @@ fun DesktopImmersivePlayer(
         }
     }
 
-    val meshBackdrop = rememberDesktopLayerBackdrop()
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -154,25 +150,18 @@ fun DesktopImmersivePlayer(
             },
     ) {
         // Layered cinematic Fullscreen backdrop (blurred artwork + normalized mesh + vignette + grain).
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .desktopBackdropSource(backdrop = meshBackdrop, clearColor = Color.Black),
-        ) {
-            DesktopMeshGradient(
-                colors = meshColors,
-                artwork = coverBitmap,
-                modifier = Modifier.fillMaxSize(),
-                trackKey = track?.id,
-                liteGpuMode = liteGpu,
-                continuous = false,
-                blurRadius = 74.dp,
-                scrimAlpha = 0.42f,
-            )
-        }
+        DesktopMeshGradient(
+            colors = meshColors,
+            artwork = coverBitmap,
+            modifier = Modifier.fillMaxSize(),
+            trackKey = track?.id,
+            liteGpuMode = liteGpu,
+            continuous = false,
+            blurRadius = 74.dp,
+            scrimAlpha = 0.42f,
+        )
 
-        CompositionLocalProvider(LocalDesktopBackdrop provides meshBackdrop) {
-            Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
             ImmersiveTopBar(
                 qualityLabel = qualityPillLabel,
                 isLive = track?.isLive == true,
@@ -492,17 +481,21 @@ fun DesktopImmersivePlayer(
                     }
                 }
 
+                // Smoked translucent stage directly over the already-blurred mesh so track color crossfades stay live and never stall.
                 Box(
                     modifier = Modifier
                         .weight(if (isUltrawide) 0.58f else 0.56f)
                         .fillMaxHeight()
-                        .reveraLiquidGlass(
+                        .clip(ImmersiveStageShape)
+                        .background(Color(0x6E0B0B10), ImmersiveStageShape)
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.verticalGradient(
+                                0f to Color.White.copy(alpha = 0.20f),
+                                0.5f to Color.White.copy(alpha = 0.08f),
+                                1f to Color.White.copy(alpha = 0.14f),
+                            ),
                             shape = ImmersiveStageShape,
-                            tint = Color(0xA60B0B10),
-                            elevated = true,
-                            refraction = true,
-                            rim = true,
-                            liteGpuMode = liteGpu,
                         ),
                 ) {
                     val fill = Modifier.fillMaxSize()
@@ -516,7 +509,6 @@ fun DesktopImmersivePlayer(
                 }
                 }
             }
-        }
         }
     }
 }

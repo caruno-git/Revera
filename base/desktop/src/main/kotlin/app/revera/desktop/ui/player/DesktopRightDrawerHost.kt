@@ -57,6 +57,12 @@ fun DesktopRightPanelContent(
             modifier = modifier,
         )
 
+        DesktopRightPanel.DEBUG -> DesktopDebugPanel(
+            services = services,
+            navigator = navigator,
+            modifier = modifier,
+        )
+
         DesktopRightPanel.NONE -> Unit
     }
 }

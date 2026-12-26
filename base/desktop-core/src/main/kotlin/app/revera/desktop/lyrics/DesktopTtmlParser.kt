@@ -94,12 +94,15 @@ internal object DesktopTtmlParser {
 
         walkBody(bodyElement)
         if (lines.isEmpty()) return null
+        val synced = lines.size <= 1 || lines.any { line ->
+            line.startMs > 0L || (line.endMs != null && line.endMs > 0L) || line.words.any { it.startMs > 0L }
+        }
         val hasTranslation = lines.any { it.translation != null }
         return DesktopLyrics(
             trackKey = trackKey,
             provider = "TTML",
-            synced = true,
-            wordSynced = lines.any { it.words.isNotEmpty() },
+            synced = synced,
+            wordSynced = synced && lines.any { it.words.isNotEmpty() },
             lines = lines,
             translationLanguage = if (hasTranslation) translationLanguage else null,
         )

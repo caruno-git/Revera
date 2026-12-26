@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.DropdownMenu
@@ -154,6 +155,14 @@ fun DesktopTopBar(
                 icon = DesktopReveraIcons.Friends,
                 active = activePanel == DesktopRightPanel.FRIENDS,
                 onClick = { navigator.toggleRightPanel(DesktopRightPanel.FRIENDS) },
+            )
+        }
+        if (settings.debugModeEnabled) {
+            TopBarActionButton(
+                tooltip = "Debug Inspector",
+                icon = Icons.Rounded.BugReport,
+                active = activePanel == DesktopRightPanel.DEBUG,
+                onClick = { navigator.toggleRightPanel(DesktopRightPanel.DEBUG) },
             )
         }
         TopBarActionButton(

@@ -14,6 +14,7 @@ import app.revera.desktop.contracts.DesktopListenSyncSnapshot
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.contracts.DesktopSettingsStore
+import app.revera.desktop.runtime.DesktopDebugMonitorImpl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -59,16 +60,12 @@ class DesktopAuthSessionManager internal constructor(
         httpClient: OkHttpClient = createDefaultHttpClient(),
         browserDiscovery: BrowserDiscovery = BrowserDiscovery(),
         onPassExtension: suspend (String, ByteArray) -> Unit = { _, _ -> },
+        debugMonitor: DesktopDebugMonitorImpl? = null,
     ) : this(
-        paths = paths,
-        settingsStore = settingsStore,
-        logger = logger,
-        scope = scope,
-        httpClient = httpClient,
-        browserDiscovery = browserDiscovery,
-        onPassExtension = onPassExtension,
+        paths = paths, settingsStore = settingsStore, logger = logger, scope = scope,
+        httpClient = httpClient, browserDiscovery = browserDiscovery, onPassExtension = onPassExtension,
         browserLauncher = DesktopBrowserLauncher(httpClient, logger),
-        cdpConnector = DefaultDesktopCdpConnector(logger),
+        cdpConnector = DefaultDesktopCdpConnector(logger, { settingsStore.current().adBlockEnabled }, debugMonitor),
         passHostAddressProvider = { PassInvite.localAddress() },
     )
 
@@ -584,6 +581,8 @@ class DesktopAuthSessionManager internal constructor(
         idleTrimJob?.cancel(); idleTrimJob = null
         if (cancelHandoff) { handoffJob?.cancel(); handoffJob = null }
     }
+
+    internal fun activeSpotifyCdpHost(): app.myspoti.host.cdp.CdpHost? = activeSpotify?.cdpHost
 
     override suspend fun applySpotifyPlaybackRate(speed: Float, preservesPitch: Boolean) {
         activeSpotify?.cdpHost?.setPlaybackRate(speed, preservesPitch)

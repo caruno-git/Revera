@@ -17,6 +17,8 @@ import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Minimize
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -40,6 +42,7 @@ import app.revera.desktop.host.DesktopBrowserSessionHelper
 import app.revera.desktop.os.DesktopUpdateCheckResult
 import app.revera.desktop.os.DesktopUpdateChecker
 import app.revera.desktop.ui.DesktopNavigator
+import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
@@ -186,6 +189,51 @@ internal fun AppSystemSettingsSection(
         }
 
         if (showDiagnostics) {
+            SettingsGroup(
+                title = "Ad Blocking & Developer Tools",
+                footer = "Debug mode has zero runtime overhead while disabled.",
+            ) {
+                SettingsToggleRow(
+                    title = "Ad Blocker (uBlock Origin rules)",
+                    description = "Block Spotify and YouTube Music audio/display ads and ad trackers on free accounts.",
+                    icon = Icons.Rounded.Shield,
+                    iconTint = Color(0xFF22C55E),
+                    checked = settings.adBlockEnabled,
+                    onCheckedChange = { enabled ->
+                        scope.launch { services.settings.update { it.copy(adBlockEnabled = enabled) } }
+                    },
+                )
+                SettingsRowDivider()
+                SettingsToggleRow(
+                    title = "Enhanced Debug Mode",
+                    description = "Show live song caching, outgoing requests, extension hooks, and millisecond response timers.",
+                    icon = Icons.Rounded.BugReport,
+                    iconTint = Color(0xFFF59E0B),
+                    checked = settings.debugModeEnabled,
+                    onCheckedChange = { enabled ->
+                        scope.launch { services.settings.update { it.copy(debugModeEnabled = enabled) } }
+                        if (!enabled && navigator.rightPanel.value == DesktopRightPanel.DEBUG) {
+                            navigator.closeRightPanel()
+                        }
+                    },
+                )
+                if (settings.debugModeEnabled) {
+                    SettingsRowDivider()
+                    SettingsActionRow(
+                        title = "Debug Inspector",
+                        description = "Open the live cache, HTTP request, and response timer side panel.",
+                        icon = Icons.Rounded.Terminal,
+                        iconTint = Color(0xFF38BDF8),
+                    ) {
+                        DesktopSecondaryButton(
+                            label = "Open Inspector",
+                            icon = Icons.Rounded.BugReport,
+                            onClick = { navigator.openRightPanel(DesktopRightPanel.DEBUG) },
+                        )
+                    }
+                }
+            }
+
             CollapsibleAdvancedSection(
                 title = "Advanced & Diagnostics",
                 subtitle = "Export redacted system info and inspect logs (${logEntries.size} buffered)",

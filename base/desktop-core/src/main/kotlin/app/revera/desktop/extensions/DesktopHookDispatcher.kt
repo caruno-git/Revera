@@ -10,9 +10,17 @@ import app.myspoti.extensions.Hook
 import app.myspoti.extensions.Outcome
 import app.myspoti.extensions.SourceCooldown
 import app.myspoti.extensions.StatusBook
+import app.revera.desktop.contracts.DesktopDebugEventKind
+import app.revera.desktop.contracts.DesktopDebugEventStatus
+import app.revera.desktop.runtime.DesktopDebugMonitorImpl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.runInterruptible
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -24,6 +32,7 @@ internal class DesktopHookDispatcher(
     private val onLog: (String, String) -> Unit,
     private val onScriptFailure: (String, String) -> Unit,
     private val onFaultDisable: (String, String) -> Unit,
+    private val debugMonitor: DesktopDebugMonitorImpl? = null,
 ) {
     private val failureCounter = DesktopFailureCounter(limit = 3)
     private val cooldown = SourceCooldown()
@@ -38,15 +47,38 @@ internal class DesktopHookDispatcher(
         timeoutMs: Long,
         parse: (String) -> T?,
     ): T? {
-        val startedMs = System.currentTimeMillis()
+        val startedNs = System.nanoTime()
+        val debugId = debugMonitor?.beginEvent(
+            kind = DesktopDebugEventKind.HOOK,
+            source = runtime.manifest.name.ifBlank { extensionId },
+            summary = "${hook.key}${extractInputHint(input)}",
+            detail = extensionId,
+        ) ?: DesktopDebugMonitorImpl.DISABLED_ID
         val (value, outcome) = try {
             runInterruptible(dispatcher) { callSynchronously(extensionId, runtime, hook, input, timeoutMs, parse) }
         } catch (e: CancellationException) {
+            debugMonitor?.finishEvent(
+                id = debugId,
+                status = DesktopDebugEventStatus.CANCELLED,
+                detail = "cancelled",
+                durationMs = (System.nanoTime() - startedNs) / 1_000_000L,
+            )
             throw e
         } catch (e: Exception) {
             null to Outcome.Bug(e.message ?: e.javaClass.simpleName)
         }
-        val elapsedMs = System.currentTimeMillis() - startedMs
+        val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+        val debugStatus = when (outcome) {
+            Outcome.Found -> DesktopDebugEventStatus.OK
+            Outcome.NotFound, is Outcome.Skipped -> DesktopDebugEventStatus.CANCELLED
+            else -> DesktopDebugEventStatus.ERROR
+        }
+        debugMonitor?.finishEvent(
+            id = debugId,
+            status = debugStatus,
+            detail = outcome.describe(),
+            durationMs = elapsedMs,
+        )
         if (hook in Outcome.HOOKS) {
             outcomesById[extensionId] = outcome
             onLog(extensionId, "${hook.key}: ${outcome.describe()} ($elapsedMs ms)")
@@ -121,5 +153,18 @@ internal class DesktopHookDispatcher(
     } catch (_: InterruptedException) {
         Thread.currentThread().interrupt()
         null to Outcome.Network("interrupted")
+    }
+
+    private fun extractInputHint(input: String): String {
+        val obj = runCatching { JSON.parseToJsonElement(input) as? JsonObject }.getOrNull() ?: return ""
+        val track = obj["track"] as? JsonObject ?: obj
+        val title = (track["title"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val ahead = (obj["ahead"] as? JsonPrimitive)?.booleanOrNull
+        val aheadSuffix = if (ahead == true) " (prefetch)" else ""
+        return if (title.isNotEmpty()) " '$title'$aheadSuffix" else aheadSuffix
+    }
+
+    companion object {
+        private val JSON = Json { ignoreUnknownKeys = true }
     }
 }

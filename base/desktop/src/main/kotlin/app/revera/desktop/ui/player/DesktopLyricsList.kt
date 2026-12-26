@@ -81,9 +81,12 @@ internal fun LyricsSyncedList(
     val s = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    val activeLineIndex by remember(lyrics, positionMsProvider) {
+    val hasRealSync = remember(lyrics) {
+        lyrics.synced && (lyrics.lines.size <= 1 || lyrics.lines.any { it.startMs > 0L })
+    }
+    val activeLineIndex by remember(lyrics, hasRealSync, positionMsProvider) {
         derivedStateOf {
-            if (lyrics.synced) findActiveLyricLineIndex(lyrics.lines, positionMsProvider()) else -1
+            if (hasRealSync) findActiveLyricLineIndex(lyrics.lines, positionMsProvider()) else -1
         }
     }
 
@@ -100,8 +103,8 @@ internal fun LyricsSyncedList(
             }
     }
 
-    LaunchedEffect(activeLineIndex, userScrolledAway, lyrics.trackKey) {
-        if (!lyrics.synced || activeLineIndex < 0 || userScrolledAway) return@LaunchedEffect
+    LaunchedEffect(activeLineIndex, userScrolledAway, lyrics.trackKey, hasRealSync) {
+        if (!hasRealSync || activeLineIndex < 0 || userScrolledAway) return@LaunchedEffect
         val viewport = listState.layoutInfo.viewportEndOffset - listState.layoutInfo.viewportStartOffset
         val targetOffset = if (viewport > 0) -(viewport / 3) else -140
         isProgrammaticScroll = true
@@ -151,22 +154,22 @@ internal fun LyricsSyncedList(
                 contentType = { "lyric-line" },
             ) { idx ->
                 val line = lyrics.lines[idx]
-                val isActive = lyrics.synced && idx == activeLineIndex
-                val distance = if (lyrics.synced && activeLineIndex >= 0) abs(idx - activeLineIndex) else 0
+                val isActive = hasRealSync && idx == activeLineIndex
+                val distance = if (hasRealSync && activeLineIndex >= 0) abs(idx - activeLineIndex) else 0
                 DesktopSweptLyricRow(
                     line = line,
                     translatedLine = translatedLines?.getOrNull(idx),
                     positionMs = 0L,
                     positionMsProvider = positionMsProvider,
                     distance = distance,
-                    synced = lyrics.synced,
-                    wordSynced = lyrics.wordSynced && wordSyncEnabled,
+                    synced = hasRealSync,
+                    wordSynced = hasRealSync && lyrics.wordSynced && wordSyncEnabled,
                     isActive = isActive,
                     showTranslation = showTranslation,
                     showRomanization = showRomanization,
                     largeTypography = largeTypography,
                     liteGpuMode = palette.liteGpuMode,
-                    onClick = if (lyrics.synced) {
+                    onClick = if (hasRealSync) {
                         {
                             userScrolledAway = false
                             onSeekTo(line.startMs)
@@ -190,7 +193,7 @@ internal fun LyricsSyncedList(
                 .padding(vertical = 8.dp, horizontal = 2.dp),
         )
 
-        if (userScrolledAway && lyrics.synced && activeLineIndex >= 0) {
+        if (userScrolledAway && hasRealSync && activeLineIndex >= 0) {
             val pillShape = RoundedCornerShape(8.dp)
             Surface(
                 color = if (largeTypography || palette.isImmersive) {

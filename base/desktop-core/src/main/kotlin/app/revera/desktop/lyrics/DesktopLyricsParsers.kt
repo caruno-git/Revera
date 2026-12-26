@@ -237,16 +237,28 @@ object DesktopLyricsParsers {
             )
         }
         if (lines.isEmpty()) return null
+        val lyricsType = str(obj["type"]).orEmpty()
+        val hasTimestamps = lines.any { line ->
+            line.startMs > 0L || (line.endMs != null && line.endMs > 0L) || line.words.any { it.startMs > 0L }
+        }
+        val synced = !lyricsType.equals("None", ignoreCase = true) &&
+            !lyricsType.equals("Unsynced", ignoreCase = true) &&
+            hasTimestamps
+        val finalLines = if (synced) {
+            lines
+        } else {
+            lines.map { it.copy(startMs = 0L, endMs = null, words = emptyList()) }
+        }
         val source = meta?.let { str(it["source"]) }.orEmpty()
         val provider = if (source.contains("apple", ignoreCase = true)) "Apple Music · LyricsPlus" else "LyricsPlus"
         return DesktopLyrics(
             trackKey = trackKey,
             provider = provider,
-            synced = true,
-            wordSynced = lines.any { it.words.isNotEmpty() },
-            lines = lines,
+            synced = synced,
+            wordSynced = synced && finalLines.any { it.words.isNotEmpty() },
+            lines = finalLines,
             language = meta?.let { str(it["language"]) }?.takeIf { it.isNotBlank() },
-            translationLanguage = translationLanguage.takeIf { lines.any { l -> l.translation != null } },
+            translationLanguage = translationLanguage.takeIf { finalLines.any { l -> l.translation != null } },
         )
     }
 

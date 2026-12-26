@@ -1,0 +1,69 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+package app.myspoti.host.cdp
+
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class CdpAdBlockTest {
+
+    @Test
+    fun blocksSpotifyAdHostsSubdomainsAndAdApiPaths() {
+        val blockedSamples = listOf(
+            "https://pubads.g.doubleclick.net/gampad/ads?sz=640x480",
+            "https://s0.2mdn.net/ads/richmedia/studio/creative.js",
+            "https://adstudio-assets.scdn.co/audio/promo-spot.mp3",
+            "https://audio-fa.scdn.co/mp3-ad/1234567890abcdef.mp3",
+            "https://adeventtracker.spotify.com/v1/event",
+            "https://gae2-spclient.spotify.com/ads/v1/slots/audio",
+            "https://spclient.wg.spotify.com/sponsorships/v1/active",
+            "https://spclient.wg.spotify.com/ad-logic/v2/ads?market=US",
+            "https://spclient.wg.spotify.com/ad-logic/flashcards?limit=1",
+            "https://spclient.wg.spotify.com/audio-ads/v1/next",
+            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+        )
+        for (url in blockedSamples) {
+            assertTrue(
+                CdpAdBlock.isBlockedSpotifyAdUrl(url, blocking = true),
+                "Expected Spotify ad URL to be blocked: $url",
+            )
+            assertFalse(
+                CdpAdBlock.isBlockedSpotifyAdUrl(url, blocking = false),
+                "Expected URL NOT to be blocked when ad-block is disabled: $url",
+            )
+        }
+    }
+
+    @Test
+    fun neverBlocksEssentialSpotifyPlaybackDrmOrAuthUrls() {
+        val allowedSamples = listOf(
+            "https://open.spotify.com/",
+            "https://open.spotifycdn.com/cdn/build/web-player/web-player.12345.js",
+            "https://gae2-spclient.spotify.com/widevine-license/v1/audio/license",
+            "https://gae2-spclient.spotify.com/track-playback/v1/devices",
+            "https://gae2-spclient.spotify.com/connect-state/v1/devices/hobs_123",
+            "https://audio-akp-quic-spotify-com.akamaized.net/audio/abcdef0123456789",
+            "https://i.scdn.co/image/ab67616d0000b2731234567890abcdef",
+            "https://accounts.spotify.com/authorize?client_id=test",
+        )
+        for (url in allowedSamples) {
+            assertFalse(
+                CdpAdBlock.isBlockedSpotifyAdUrl(url, blocking = true),
+                "Expected essential Spotify URL to remain allowed: $url",
+            )
+        }
+    }
+
+    @Test
+    fun ruleListsAndDocumentStartScriptContainExpectedGuards() {
+        assertTrue(CdpAdBlock.SPOTIFY_AD_BLOCKED_URLS.contains("*://*.doubleclick.net/*"))
+        assertTrue(CdpAdBlock.SPOTIFY_AD_BLOCKED_URLS.contains("*://*.spotify.com/ads/*"))
+        assertTrue(CdpAdBlock.YTM_AD_BLOCKED_URLS.any { it.contains("youtube.com/pagead") })
+        assertTrue(CdpAdBlock.YTM_AD_BLOCKED_URLS.any { it.contains("doubleclick.net") })
+
+        val script = CdpAdBlock.SPOTIFY_DOCUMENT_START_SCRIPT
+        assertTrue(script.contains("state_machine"))
+        assertTrue(script.contains("window.__reveraSetAdBlockEnabled"))
+        assertTrue(script.contains("window.__reveraSetAdMuted"))
+    }
+}

@@ -142,6 +142,11 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         send("Page.reload", EMPTY_OBJECT)
     }
 
+    @Volatile
+    private var lowPowerEnabled: Boolean = false
+    @Volatile
+    private var adBlockEnabled: Boolean = AdBlock.active.value
+
     /**
      * Toggles low-power resource mode on the attached hidden Chromium tab:
      * blocks visual-only artwork/canvas/font CDNs natively inside Chromium's NetworkService,
@@ -149,7 +154,46 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
      * Never blocks audio streams, EME/Widevine licenses, API/GraphQL, scripts, or auth.
      */
     suspend fun setLowPowerMode(enabled: Boolean) {
-        val blocked = if (enabled) LOW_POWER_BLOCKED_URLS else emptyList()
+        lowPowerEnabled = enabled
+        applyBlockedUrls()
+        try {
+            evaluate("window.__reveraSetLowPower && window.__reveraSetLowPower(${if (enabled) "true" else "false"})")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Ignore transient navigation evaluation failures.
+        }
+    }
+
+    /** Enables or disables Spotify Web Player ad blocking (network + in-page state-machine rewrite). */
+    suspend fun setAdBlockEnabled(enabled: Boolean) {
+        adBlockEnabled = enabled
+        applyBlockedUrls()
+        try {
+            evaluate("window.__reveraSetAdBlockEnabled && window.__reveraSetAdBlockEnabled(${if (enabled) "true" else "false"})")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Ignore transient navigation evaluation failures.
+        }
+    }
+
+    /** Emergency mute guard for hidden Chromium media elements if an ad slips through server-side. */
+    suspend fun setAdMuted(muted: Boolean) {
+        try {
+            evaluate("window.__reveraSetAdMuted && window.__reveraSetAdMuted(${if (muted) "true" else "false"})")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Ignore transient navigation evaluation failures.
+        }
+    }
+
+    private suspend fun applyBlockedUrls() {
+        val blocked = buildList {
+            if (lowPowerEnabled) addAll(LOW_POWER_BLOCKED_URLS)
+            if (adBlockEnabled) addAll(CdpAdBlock.SPOTIFY_AD_BLOCKED_URLS)
+        }.distinct()
         try {
             send("Network.enable", EMPTY_OBJECT)
             send(
@@ -162,13 +206,6 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             throw e
         } catch (_: Exception) {
             // Older Chromium targets without Network.setBlockedURLs continue normally.
-        }
-        try {
-            evaluate("window.__reveraSetLowPower && window.__reveraSetLowPower(${if (enabled) "true" else "false"})")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // Ignore transient navigation evaluation failures.
         }
     }
 
@@ -224,7 +261,9 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
 
     private suspend fun send(method: String, params: JsonObject): JsonObject = listener.send(socket, method, params)
 
-    internal class Listener : WebSocketListener() {
+    internal class Listener(
+        private val onAdBlocked: ((String) -> Unit)? = null,
+    ) : WebSocketListener() {
         val messages = MutableSharedFlow<String>(
             extraBufferCapacity = 256,
             onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -267,7 +306,8 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                     val quotedId = json.encodeToString(String.serializer(), requestId)
                     // The device registration goes through as the Web Player sends it (see
                     // DeviceRegistration.withDeviceName): the desktop host keeps the browser's own name.
-                    val reply = if (AdBlock.isBlocked(url)) {
+                    val reply = if (CdpAdBlock.isBlockedSpotifyAdUrl(url)) {
+                        onAdBlocked?.invoke(url)
                         """{"id":${ids.incrementAndGet()},"method":"Fetch.failRequest","params":{"requestId":$quotedId,"errorReason":"BlockedByClient"}}"""
                     } else {
                         """{"id":${ids.incrementAndGet()},"method":"Fetch.continueRequest","params":{"requestId":$quotedId}}"""
@@ -419,7 +459,11 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         }
 
         /** Attaches to the Web Player tab of the Chrome listening on [cdpUrl]. */
-        suspend fun connect(cdpUrl: String = "http://localhost:9222", http: OkHttpClient = defaultHttp): CdpHost {
+        suspend fun connect(
+            cdpUrl: String = "http://localhost:9222",
+            http: OkHttpClient = defaultHttp,
+            onAdBlocked: ((String) -> Unit)? = null,
+        ): CdpHost {
             val targets = withContext(Dispatchers.IO) {
                 http.newCall(Request.Builder().url("$cdpUrl/json/list").build()).execute().use { it.body.string() }
             }
@@ -431,10 +475,17 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             }
             val currentUrl = page["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val wsUrl = page["webSocketDebuggerUrl"]!!.jsonPrimitive.content
-            val listener = Listener()
+            val listener = Listener(onAdBlocked = onAdBlocked)
             val socket = http.newWebSocket(Request.Builder().url(wsUrl).build(), listener)
             listener.opened.await()
             val host = CdpHost(socket, listener)
+            val combinedDocumentScript = buildString {
+                append(CdpEmeAudioSync.DOCUMENT_START_SCRIPT)
+                append('\n')
+                append(CdpEmeAudioSync.LOW_POWER_SCRIPT)
+                append('\n')
+                append(CdpAdBlock.SPOTIFY_DOCUMENT_START_SCRIPT)
+            }
             coroutineScope {
                 listOf(
                     async { host.send("Inspector.enable", EMPTY_OBJECT) },
@@ -445,7 +496,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                         host.send(
                             "Page.addScriptToEvaluateOnNewDocument",
                             buildJsonObject {
-                                put("source", CdpEmeAudioSync.DOCUMENT_START_SCRIPT + "\n" + CdpEmeAudioSync.LOW_POWER_SCRIPT)
+                                put("source", combinedDocumentScript)
                             },
                         )
                     },
@@ -453,7 +504,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                         host.send(
                             "Runtime.evaluate",
                             buildJsonObject {
-                                put("expression", CdpEmeAudioSync.DOCUMENT_START_SCRIPT + "\n" + CdpEmeAudioSync.LOW_POWER_SCRIPT)
+                                put("expression", combinedDocumentScript)
                                 put("awaitPromise", false)
                             },
                         )
@@ -461,13 +512,16 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                     async {
                         host.send("Fetch.enable", buildJsonObject {
                             put("patterns", buildJsonArray {
-                                AdBlock.hosts.forEach { h -> add(buildJsonObject { put("urlPattern", "*://$h/*") }) }
+                                CdpAdBlock.SPOTIFY_AD_BLOCKED_URLS.forEach { pattern ->
+                                    add(buildJsonObject { put("urlPattern", pattern) })
+                                }
                                 add(buildJsonObject { put("urlPattern", "*/track-playback/v1/devices") })
                             })
                         })
                     },
                 ).awaitAll()
             }
+            host.setAdBlockEnabled(AdBlock.active.value)
             if (currentUrl.isBlank() || currentUrl == "about:blank" || currentUrl.startsWith("chrome://newtab")) {
                 host.navigate("https://open.spotify.com/")
             }

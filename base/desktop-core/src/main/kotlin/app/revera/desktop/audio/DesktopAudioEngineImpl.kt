@@ -5,11 +5,14 @@ import app.myspoti.api.Repeat
 import app.revera.desktop.contracts.DesktopAudioEngine
 import app.revera.desktop.contracts.DesktopAudioStats
 import app.revera.desktop.contracts.DesktopAudioTrack
+import app.revera.desktop.contracts.DesktopDebugEventKind
+import app.revera.desktop.contracts.DesktopDebugEventStatus
 import app.revera.desktop.contracts.DesktopDspConfig
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.contracts.DesktopSettingsStore
+import app.revera.desktop.runtime.DesktopDebugMonitorImpl
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -40,6 +43,7 @@ class DesktopAudioEngineImpl(
     httpClient: OkHttpClient,
     private val streamResolver: suspend (DesktopAudioTrack, Boolean) -> DesktopAudioTrack = { track, _ -> track },
     private val sinkFactory: (Int, Int) -> AudioOutputSink = { sr, ch -> JavaSoundAudioSink(sr, ch) },
+    private val debugMonitor: DesktopDebugMonitorImpl? = null,
 ) : DesktopAudioEngine {
     private val engineJob = SupervisorJob(scope.coroutineContext[Job])
     private val engineScope = CoroutineScope(scope.coroutineContext + engineJob)
@@ -51,6 +55,7 @@ class DesktopAudioEngineImpl(
         streamResolver = streamResolver,
         logger = logger,
         scope = engineScope,
+        debugMonitor = debugMonitor,
     )
     private val dspChain = DesktopDspChain()
     private val crossfadeMixer = DesktopCrossfadeMixer()
@@ -111,9 +116,31 @@ class DesktopAudioEngineImpl(
         }
 
         override suspend fun openDeck(queueIndex: Int, track: DesktopAudioTrack): OpenPlaybackDeck {
+            val openStartNs = System.nanoTime()
             val prefetched = prefetcher.consume(track.id)
+            if (prefetched != null) {
+                debugMonitor?.recordEvent(
+                    kind = DesktopDebugEventKind.CACHE,
+                    status = DesktopDebugEventStatus.CACHE_HIT,
+                    source = prefetched.track.sourceExtensionId ?: prefetched.track.source.name,
+                    summary = "Prefetch hit '${track.title}'",
+                    detail = track.artist,
+                    durationMs = 0L,
+                    bytes = prefetched.cachedFile?.takeIf { it.isFile }?.length(),
+                )
+            }
             val resolved = prefetched?.track ?: streamResolver(track, false)
             val decoder = streamSource.openCancellable(resolved, cachedFile = prefetched?.cachedFile)
+            if (prefetched == null) {
+                debugMonitor?.recordEvent(
+                    kind = DesktopDebugEventKind.CACHE,
+                    status = DesktopDebugEventStatus.OK,
+                    source = resolved.sourceExtensionId ?: resolved.source.name,
+                    summary = "Opened stream '${track.title}'",
+                    detail = "${resolved.codec ?: decoder.info.codec} · ${track.artist}",
+                    durationMs = (System.nanoTime() - openStartNs) / 1_000_000L,
+                )
+            }
             val enriched = resolved.copy(
                 durationMs = if (decoder.info.durationMs > 0L) decoder.info.durationMs else resolved.durationMs,
                 codec = resolved.codec ?: decoder.info.codec,

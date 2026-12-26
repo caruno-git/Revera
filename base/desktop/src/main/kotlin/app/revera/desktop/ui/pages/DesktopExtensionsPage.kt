@@ -52,6 +52,7 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopExtensionRecord
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.player.DesktopDebugConsoleContent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -61,6 +62,7 @@ private enum class ExtensionsTab(val label: String) {
     INSTALLED("Installed"),
     SOURCE_ORDER("Source Order"),
     LOGS("Logs"),
+    DEBUG("Debug"),
 }
 
 @Composable
@@ -74,6 +76,7 @@ fun DesktopExtensionsPage(
 
     val extensions by services.extensions.extensions.collectAsState()
     val logs by services.extensions.logs.collectAsState()
+    val debugEvents by services.debug.events.collectAsState()
     val ready by services.extensions.ready.collectAsState()
     val settings by services.settings.settings.collectAsState()
 
@@ -184,6 +187,7 @@ fun DesktopExtensionsPage(
                     ExtensionsTab.INSTALLED -> extensions.size
                     ExtensionsTab.SOURCE_ORDER -> null
                     ExtensionsTab.LOGS -> logs.size
+                    ExtensionsTab.DEBUG -> debugEvents.size.takeIf { it > 0 }
                 }
                 DesktopFilterChip(
                     label = tab.label,
@@ -262,6 +266,13 @@ fun DesktopExtensionsPage(
                             else "Cleared logs for ${nameById[targetId] ?: targetId}",
                         )
                     },
+                )
+
+                ExtensionsTab.DEBUG -> DesktopDebugConsoleContent(
+                    services = services,
+                    navigator = navigator,
+                    compact = false,
+                    modifier = Modifier.fillMaxSize().padding(end = 12.dp, bottom = 16.dp),
                 )
             }
         }

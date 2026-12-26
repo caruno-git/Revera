@@ -16,8 +16,11 @@ import app.myspoti.extensions.Storage
 import app.myspoti.extensions.TrackInfo
 import app.myspoti.spotify.SpotifyApi
 import app.myspoti.spotify.gql.isMutation as isGqlMutation
+import app.revera.desktop.contracts.DesktopDebugEventKind
+import app.revera.desktop.contracts.DesktopDebugEventStatus
 import app.revera.desktop.contracts.DesktopSettingsStore
 import app.revera.desktop.lyrics.DesktopLyricsCodec
+import app.revera.desktop.runtime.DesktopDebugMonitorImpl
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
@@ -40,6 +43,7 @@ internal class DesktopSandboxHostAdapter(
     private val rawGrantsLookup: (String) -> List<RawGrant>,
     private val extensionNameLookup: (String) -> String?,
     private val logSink: (String, String) -> Unit,
+    private val debugMonitor: DesktopDebugMonitorImpl? = null,
 ) : Host {
 
     @Volatile
@@ -59,13 +63,47 @@ internal class DesktopSandboxHostAdapter(
         } else {
             userAgent(extensionId)
         }
-        val response = BasicHttp.send(request, userAgent, httpClient)
-        if (DesktopBuiltinExtensions.contains(extensionId) &&
-            response.body.toByteArray(Charsets.UTF_8).size > MAX_BUILTIN_BODY_BYTES
-        ) {
-            throw IOException("Lyrics response exceeds 2 MiB")
+        val extLabel = extensionNameLookup(extensionId) ?: extensionId
+        val sanitizedUrl = DesktopDebugMonitorImpl.sanitizeUrl(request.url)
+        val eventId = debugMonitor?.beginEvent(
+            kind = DesktopDebugEventKind.HTTP,
+            source = extLabel,
+            summary = "${request.method.uppercase(Locale.ROOT)} $sanitizedUrl",
+            detail = extensionId,
+        ) ?: DesktopDebugMonitorImpl.DISABLED_ID
+        val startNs = System.nanoTime()
+        return try {
+            val response = BasicHttp.send(request, userAgent, httpClient)
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            val byteSize = response.body.toByteArray(Charsets.UTF_8).size
+            if (DesktopBuiltinExtensions.contains(extensionId) && byteSize > MAX_BUILTIN_BODY_BYTES) {
+                debugMonitor?.finishEvent(
+                    id = eventId,
+                    status = DesktopDebugEventStatus.ERROR,
+                    detail = "HTTP ${response.status} (> 2 MiB limit)",
+                    durationMs = elapsedMs,
+                    bytes = byteSize.toLong(),
+                )
+                throw IOException("Lyrics response exceeds 2 MiB")
+            }
+            debugMonitor?.finishEvent(
+                id = eventId,
+                status = if (response.status in 200..399) DesktopDebugEventStatus.OK else DesktopDebugEventStatus.ERROR,
+                detail = "HTTP ${response.status}",
+                durationMs = elapsedMs,
+                bytes = byteSize.toLong(),
+            )
+            response
+        } catch (e: Exception) {
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            debugMonitor?.finishEvent(
+                id = eventId,
+                status = DesktopDebugEventStatus.ERROR,
+                detail = e.message ?: e.javaClass.simpleName,
+                durationMs = elapsedMs,
+            )
+            throw e
         }
-        return response
     }
 
     override fun log(extensionId: String, message: String) {

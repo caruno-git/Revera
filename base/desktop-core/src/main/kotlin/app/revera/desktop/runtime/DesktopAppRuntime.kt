@@ -26,6 +26,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -41,6 +43,7 @@ class DesktopAppRuntime private constructor(
     private val scope: CoroutineScope,
     private val audioEngine: DesktopAudioEngineImpl,
     private val playbackController: DesktopPlaybackControllerImpl,
+    private val adBlockCoordinator: DesktopAdBlockCoordinator,
 ) : Closeable {
     private val started = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -52,6 +55,7 @@ class DesktopAppRuntime private constructor(
     fun start(onShowWindow: () -> Unit, onQuit: () -> Unit) {
         if (closed.get() || !started.compareAndSet(false, true)) return
         services.os.start(onShowWindow = onShowWindow, onQuit = onQuit)
+        adBlockCoordinator.start()
         observeSessionConnections()
         scope.launch {
             try {
@@ -182,6 +186,7 @@ class DesktopAppRuntime private constructor(
                 services.logger.debug(TAG, "Unable to remove JVM shutdown hook: ${e.message}")
             }
         }
+        runCatching { adBlockCoordinator.close() }
         runCatching { playbackController.close() }
         runCatching { audioEngine.close() }
         runCatching { services.downloads.close() }
@@ -229,6 +234,13 @@ class DesktopAppRuntime private constructor(
 
             var authRef: DesktopAuthSessionManager? = null
             var playbackRef: DesktopPlaybackControllerImpl? = null
+            val debugMonitor = DesktopDebugMonitorImpl(initialEnabled = settingsStore.current().debugModeEnabled)
+            scope.launch {
+                settingsStore.settings
+                    .map { it.debugModeEnabled }
+                    .distinctUntilChanged()
+                    .collect { debugMonitor.setEnabled(it) }
+            }
 
             val extensions = DesktopExtensionHostImpl(
                 paths = paths,
@@ -266,6 +278,7 @@ class DesktopAppRuntime private constructor(
                     os.showNotification(extId, text)
                 },
                 logger = logger,
+                debugMonitor = debugMonitor,
             )
 
             val auth = DesktopAuthSessionManager(
@@ -277,6 +290,7 @@ class DesktopAppRuntime private constructor(
                 onPassExtension = { _, zipBytes ->
                     runCatching { extensions.installBytes(zipBytes, source = "pass", grantAll = true) }
                 },
+                debugMonitor = debugMonitor,
             )
             authRef = auth
 
@@ -312,6 +326,7 @@ class DesktopAppRuntime private constructor(
                 streamResolver = { track, ahead ->
                     playbackRef?.resolveStreamForEngine(track, ahead) ?: track
                 },
+                debugMonitor = debugMonitor,
             )
 
             val playbackController = DesktopPlaybackControllerImpl(
@@ -327,6 +342,15 @@ class DesktopAppRuntime private constructor(
                 scope = scope,
             )
             playbackRef = playbackController
+
+            val adBlockCoordinator = DesktopAdBlockCoordinator(
+                settingsStore = settingsStore,
+                auth = auth,
+                cdpHostProvider = { auth.activeSpotifyCdpHost() },
+                debugMonitor = debugMonitor,
+                logger = logger,
+                scope = scope,
+            )
 
             val radioService = DesktopRadioServiceImpl(
                 paths = paths,
@@ -347,8 +371,9 @@ class DesktopAppRuntime private constructor(
                 logger = logger,
                 autoEqCatalog = { AutoEqCatalogLoader.loadCatalog() },
                 radio = radioService,
+                debug = debugMonitor,
             )
-            val runtime = DesktopAppRuntime(services, scope, audioEngine, playbackController)
+            val runtime = DesktopAppRuntime(services, scope, audioEngine, playbackController, adBlockCoordinator)
             runtime.registerShutdownHook()
             return runtime
         }

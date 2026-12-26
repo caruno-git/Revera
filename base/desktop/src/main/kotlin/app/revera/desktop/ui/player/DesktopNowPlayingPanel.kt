@@ -65,6 +65,7 @@ import app.myspoti.api.MediaKind
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopContextPage
+import app.revera.desktop.runtime.buildDesktopShareUrl
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.DesktopRoute
@@ -213,6 +214,18 @@ fun DesktopNowPlayingPanel(
                             }
                         },
                         onAddToPlaylist = { navigator.openAddToPlaylist(track) },
+                        onShare = {
+                            val shareTarget = buildDesktopShareUrl(track.uri)
+                                ?: listOf(track.title, track.artist)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" - ")
+                                    .ifBlank { track.uri }
+                            if (copyPlayerTextToClipboard(shareTarget)) {
+                                navigator.showStatus(s.t("hero.link_copied"))
+                            } else {
+                                navigator.showStatus(shareTarget)
+                            }
+                        },
                     )
 
                     if (artistUri != null || track.artist.isNotBlank()) {
@@ -257,6 +270,7 @@ fun DesktopNowPlayingPanel(
 private fun NowPlayingTrackMetaRow(
     track: DesktopAudioTrack, isLiked: Boolean, onOpenAlbum: (() -> Unit)?,
     onOpenArtist: (() -> Unit)?, onToggleLike: () -> Unit, onAddToPlaylist: () -> Unit,
+    onShare: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
@@ -284,6 +298,7 @@ private fun NowPlayingTrackMetaRow(
                 onClick = onToggleLike, active = isLiked, size = 32.dp, iconSize = 19.dp,
             )
             DesktopIconButton(Icons.AutoMirrored.Rounded.PlaylistAdd, s.t("player.add_to_playlist"), onAddToPlaylist, size = 32.dp, iconSize = 19.dp)
+            DesktopIconButton(DesktopReveraIcons.Share, s.t("hero.share"), onShare, size = 32.dp, iconSize = 18.dp)
         }
     }
 }

@@ -132,7 +132,11 @@ private fun matchSettingsQuery(rawQuery: String): SettingsSearchMatches {
         localFolders = has("local", "folder", "directory", "scan", "music", "library", "files"),
         extensions = has("extension", "extensions", "plugin", "provider", "source", "audio source", "zip"),
         integration = has("tray", "close", "minimize", "media", "smtc", "mpris", "keys", "os", "system", "desktop", "update", "updates", "version", "release"),
-        diagnostics = has("diagnostic", "log", "export", "report", "debug", "bug", "advanced"),
+        diagnostics = has(
+            "diagnostic", "log", "export", "report", "debug", "bug", "advanced",
+            "adblock", "ads", "ublock", "advert", "tracker", "cache", "timer",
+            "latency", "http", "hook", "inspector", "developer",
+        ),
     )
 }
 
