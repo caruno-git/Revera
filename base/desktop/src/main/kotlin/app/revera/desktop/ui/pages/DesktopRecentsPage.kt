@@ -1,0 +1,354 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+package app.revera.desktop.ui.pages
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ContextMenuArea
+import androidx.compose.foundation.ContextMenuItem
+import androidx.compose.foundation.VerticalScrollbar
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.myspoti.api.MediaKind
+import app.revera.desktop.contracts.DesktopAppServices
+import app.revera.desktop.contracts.DesktopAudioTrack
+import app.revera.desktop.contracts.DesktopRecentEntry
+import app.revera.desktop.ui.DesktopNavigator
+import app.revera.desktop.ui.DesktopRoute
+import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.formatDurationMs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private val RECENTS_DAY_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.ROOT)
+private val RECENTS_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+
+@Composable
+fun DesktopRecentsPage(
+    services: DesktopAppServices,
+    navigator: DesktopNavigator,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalReveraPalette.current
+    val scope = rememberCoroutineScope()
+    val snapshot by services.library.recents.collectAsState()
+    val playback by services.playback.playback.collectAsState()
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(Unit) {
+        try {
+            services.library.refreshRecents()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Errors surface via snapshot.error.
+        }
+    }
+
+    val refreshAction: () -> Unit = {
+        scope.launch {
+            try {
+                services.library.refreshRecents()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                navigator.showStatus(e.message ?: "Could not refresh recents")
+            }
+        }
+    }
+
+    val groupedEntries = remember(snapshot.entries) {
+        val grouped = LinkedHashMap<String, MutableList<DesktopRecentEntry>>()
+        for (entry in snapshot.entries) {
+            val bucket = recentDateBucket(entry.playedAtMs)
+            grouped.getOrPut(bucket) { mutableListOf() }.add(entry)
+        }
+        grouped.entries.map { it.key to it.value.toList() }
+    }
+
+    val playEntry: (DesktopRecentEntry) -> Unit = { entry ->
+        scope.launch {
+            runTrackAction(navigator, "Could not start playback") {
+                val isCurrent = playback.currentTrack?.uri == entry.uri
+                if (isCurrent) {
+                    services.playback.togglePlayPause()
+                } else if (entry.kind == MediaKind.TRACK || entry.kind == MediaKind.EPISODE) {
+                    val track = DesktopAudioTrack(
+                        id = entry.uri.substringAfterLast(':').ifBlank { entry.uri },
+                        uri = entry.uri,
+                        title = entry.title,
+                        artist = entry.subtitle,
+                        durationMs = entry.durationMs,
+                        coverUrl = entry.imageUrl,
+                        source = entry.source,
+                        isSpeech = entry.kind == MediaKind.EPISODE,
+                    )
+                    services.playback.play(track)
+                } else {
+                    services.playback.playContext(entry.uri)
+                }
+            }
+        }
+    }
+
+    val openEntry: (DesktopRecentEntry) -> Unit = { entry ->
+        if (entry.kind == MediaKind.TRACK || entry.kind == MediaKind.EPISODE) {
+            playEntry(entry)
+        } else {
+            navigator.navigate(DesktopRoute.ContextDetail(uri = entry.uri, kind = entry.kind, titleHint = entry.title))
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(palette.pageFill)
+            .padding(start = 26.dp, end = 20.dp, top = 22.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Recently Played", color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                Spacer(Modifier.height(2.dp))
+                Text("Your playback history across tracks, albums, playlists, and radio.", color = palette.textSecondary, fontSize = 13.sp)
+            }
+            DesktopIconButton(
+                icon = Icons.Rounded.Refresh,
+                contentDescription = "Refresh recently played",
+                enabled = !snapshot.loading,
+                onClick = refreshAction,
+                size = 38.dp,
+                iconSize = 20.dp,
+            )
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                snapshot.loading && snapshot.entries.isEmpty() -> DesktopLoadingState(
+                    label = "Loading listening history...",
+                    detail = "Fetching recently played items",
+                )
+
+                snapshot.error != null && snapshot.entries.isEmpty() -> DesktopErrorState(
+                    title = "Could not load recently played",
+                    message = snapshot.error.orEmpty(),
+                    onRetry = refreshAction,
+                )
+
+                snapshot.entries.isEmpty() -> DesktopEmptyState(
+                    title = "No recently played history yet",
+                    detail = "Play tracks, albums, playlists, or live radio stations and they will appear here grouped by day.",
+                    actionLabel = "Explore Home",
+                    onAction = { navigator.navigate(DesktopRoute.Home) },
+                    icon = Icons.Rounded.History,
+                )
+
+                else -> {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(end = 14.dp, bottom = 32.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        groupedEntries.forEachIndexed { groupIdx, (dateLabel, entries) ->
+                            item(key = "rec-hdr:$dateLabel") {
+                                Text(
+                                    text = dateLabel,
+                                    color = palette.textPrimary,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(top = if (groupIdx > 0) 16.dp else 0.dp, bottom = 6.dp),
+                                )
+                            }
+                            itemsIndexed(
+                                items = entries,
+                                key = { idx, item -> "rec:$dateLabel:${item.uri}:${item.playedAtMs}:$idx" },
+                            ) { _, entry ->
+                                val isCurrent = playback.currentTrack?.uri == entry.uri
+                                RecentEntryRow(
+                                    entry = entry,
+                                    services = services,
+                                    isCurrent = isCurrent,
+                                    isPlaying = isCurrent && playback.isPlaying,
+                                    onOpen = { openEntry(entry) },
+                                    onPlay = { playEntry(entry) },
+                                )
+                            }
+                        }
+                    }
+                    VerticalScrollbar(
+                        adapter = rememberScrollbarAdapter(listState),
+                        style = desktopScrollbarStyle(palette),
+                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentEntryRow(
+    entry: DesktopRecentEntry,
+    services: DesktopAppServices,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    onOpen: () -> Unit,
+    onPlay: () -> Unit,
+) {
+    val palette = LocalReveraPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val bg by animateColorAsState(
+        targetValue = when {
+            hovered -> palette.surfaceHover
+            isCurrent -> palette.accent.copy(alpha = 0.12f)
+            palette.isImmersive -> palette.glassFill.copy(alpha = 0.42f)
+            else -> palette.surface
+        },
+        animationSpec = tween(150),
+        label = "recentRowBg",
+    )
+    val artShape = if (entry.kind == MediaKind.ARTIST) CircleShape else RoundedCornerShape(4.dp)
+    val typeBadge = entry.typeLabel?.takeIf { it.isNotBlank() } ?: mediaKindLabel(entry.kind)
+    val timeLabel = remember(entry.playedAtMs) {
+        if (entry.playedAtMs <= 0L) "" else Instant.ofEpochMilli(entry.playedAtMs).atZone(ZoneId.systemDefault()).format(RECENTS_TIME_FMT)
+    }
+    val contextItems = remember(entry.uri, isPlaying) {
+        buildList {
+            add(ContextMenuItem(if (isPlaying) "Pause" else "Play") { onPlay() })
+            if (entry.kind != MediaKind.TRACK && entry.kind != MediaKind.EPISODE) {
+                add(ContextMenuItem("Open ${mediaKindLabel(entry.kind)}") { onOpen() })
+            }
+            add(ContextMenuItem("Copy URI") { copyToDesktopClipboard(entry.uri) })
+        }
+    }
+
+    ContextMenuArea(items = { contextItems }) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .background(bg)
+                .hoverable(interaction)
+                .clickable(onClick = onOpen)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (entry.uri == LIKED_SONGS_URI) {
+                DesktopLikedSongsCover(size = 48.dp, shape = artShape)
+            } else {
+                DesktopArtworkBox(entry.imageUrl, null, services, entry.title, Modifier.size(48.dp), artShape)
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = entry.title.ifBlank { "Untitled" },
+                    color = if (isCurrent) palette.accent else palette.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (entry.subtitle.isNotBlank()) {
+                    Text(entry.subtitle, color = palette.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                DesktopStatusTag(typeBadge, palette.textSecondary)
+                entry.groupCount?.takeIf { it > 1 }?.let { count ->
+                    DesktopStatusTag("$count plays", palette.accent)
+                }
+                if (entry.durationMs > 0L) {
+                    Text(formatDurationMs(entry.durationMs), color = palette.textSecondary, fontSize = 12.sp)
+                }
+                if (timeLabel.isNotBlank()) {
+                    Text(timeLabel, color = palette.textMuted, fontSize = 12.sp)
+                }
+                Surface(
+                    onClick = onPlay,
+                    shape = CircleShape,
+                    color = if (hovered || isPlaying) palette.accent else Color.White.copy(alpha = 0.10f),
+                    contentColor = if (hovered || isPlaying) Color.Black else palette.textPrimary,
+                    modifier = Modifier.size(36.dp).pointerHoverIcon(PointerIcon.Hand),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun recentDateBucket(playedAtMs: Long): String {
+    if (playedAtMs <= 0L) return "Recent"
+    val date = Instant.ofEpochMilli(playedAtMs).atZone(ZoneId.systemDefault()).toLocalDate()
+    val today = LocalDate.now()
+    return when (date) {
+        today -> "Today"
+        today.minusDays(1) -> "Yesterday"
+        else -> date.format(RECENTS_DAY_FMT)
+    }
+}

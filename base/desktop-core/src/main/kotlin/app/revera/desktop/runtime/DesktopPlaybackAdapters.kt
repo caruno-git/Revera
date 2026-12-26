@@ -1,0 +1,217 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+package app.revera.desktop.runtime
+
+import app.myspoti.api.NowPlaying
+import app.myspoti.api.Repeat
+import app.myspoti.api.Uri
+import app.myspoti.api.sync.ListenSyncHost
+import app.myspoti.api.sync.LocalNow
+import app.myspoti.api.sync.SyncTrack
+import app.myspoti.extensions.TrackInfo
+import app.revera.desktop.audio.DesktopAudioEngineImpl
+import app.revera.desktop.contracts.DesktopAudioTrack
+import app.revera.desktop.contracts.DesktopDownloadManager
+import app.revera.desktop.contracts.DesktopDspConfig
+import app.revera.desktop.contracts.DesktopDspSettings
+import app.revera.desktop.contracts.DesktopExtensionHost
+import app.revera.desktop.contracts.DesktopLogger
+import app.revera.desktop.contracts.DesktopMediaMetadata
+import app.revera.desktop.contracts.DesktopPlaybackState
+import app.revera.desktop.contracts.DesktopSettingsStore
+import app.revera.desktop.contracts.DesktopTrackSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal object DesktopPlaybackAdapters {
+    fun toLocalNow(state: DesktopPlaybackState, speed: Float): LocalNow? {
+        val current = state.currentTrack ?: return null
+        if (current.source != DesktopTrackSource.EXTENSION) return null
+        return LocalNow(
+            track = toSyncTrack(current),
+            live = true,
+            playing = state.isPlaying,
+            positionMs = state.positionMs,
+            durationMs = state.durationMs,
+            buffering = state.isBuffering,
+            audible = state.isPlaying && !state.muted,
+            rate = speed,
+            repeatsCurrent = state.repeat == Repeat.TRACK,
+        )
+    }
+
+    fun toSyncTrack(track: DesktopAudioTrack): SyncTrack {
+        val ids = buildMap {
+            if (track.uri.startsWith("spotify:track:")) {
+                put("spotify", track.uri.removePrefix("spotify:track:"))
+            } else if (track.uri.startsWith("ytmusic:track:")) {
+                put("ytmusic", track.uri.removePrefix("ytmusic:track:"))
+            }
+        }
+        return SyncTrack(
+            ids = ids,
+            isrc = track.isrc,
+            title = track.title,
+            artists = track.artists.ifEmpty { listOfNotNull(track.artist.takeIf { it.isNotBlank() }) },
+            durationMs = track.durationMs,
+        )
+    }
+
+    fun toOsMediaMetadata(state: DesktopPlaybackState, usingRemoteSpotify: Boolean): DesktopMediaMetadata? {
+        val track = state.currentTrack ?: return null
+        val isSpotify = usingRemoteSpotify || track.source == DesktopTrackSource.SPOTIFY_WEB
+        return DesktopMediaMetadata(
+            trackId = track.id,
+            title = track.title,
+            artist = track.artist,
+            album = track.album,
+            coverUrl = track.coverUrl,
+            coverLocalPath = track.localPath,
+            durationMs = state.durationMs,
+            positionMs = state.positionMs,
+            isPlaying = state.isPlaying,
+            canNext = state.queue.size > 1 || state.repeat != Repeat.OFF || isSpotify,
+            canPrevious = state.queue.size > 1 || state.positionMs > 0L || state.repeat != Repeat.OFF || isSpotify,
+        )
+    }
+
+    fun toPersistedSettings(config: DesktopDspConfig, previous: DesktopDspSettings): DesktopDspSettings =
+        previous.copy(
+            eqEnabled = config.eqEnabled,
+            eqPresetName = config.eqPreset.name,
+            customBandGainsDb = if (config.eqPreset.name == "CUSTOM") config.bandGainsDb else previous.customBandGainsDb,
+            customPreampDb = if (config.eqPreset.name == "CUSTOM") config.preampDb else previous.customPreampDb,
+            autoEqEnabled = config.autoEqEnabled,
+            autoEqName = config.autoEqName,
+            autoEqGainsDb = if (config.autoEqEnabled) config.bandGainsDb else previous.autoEqGainsDb,
+            autoEqPreampDb = if (config.autoEqEnabled) config.preampDb else previous.autoEqPreampDb,
+            autoEqFixedBands = config.fixedBands,
+            spatialEnabled = config.spatialEnabled,
+            spatialWidth = config.spatialWidth,
+            reverbEnabled = config.reverbEnabled,
+            reverbPresetName = config.reverbPreset.name,
+            reverbMix = config.reverbMix,
+            reverbRoomSize = config.reverbRoomSize,
+            reverbDamping = config.reverbDamping,
+            speed = config.speed,
+            pitch = config.pitch,
+            linkPitchToSpeed = config.linkPitchToSpeed,
+            normalizeVolume = config.normalizeVolume,
+            normalizeTargetLufs = config.normalizeTargetLufs,
+            crossfadeSeconds = config.crossfadeSeconds,
+            autoMixEnabled = config.autoMixEnabled,
+            bitPerfectBypass = config.bitPerfectBypass,
+        )
+
+    fun createListenSyncHost(
+        scope: CoroutineScope,
+        audioEngine: DesktopAudioEngineImpl,
+        settingsStore: DesktopSettingsStore,
+        logger: DesktopLogger,
+        tag: String,
+        playbackProvider: () -> DesktopPlaybackState,
+        usingRemoteSpotify: () -> Boolean,
+        routingToExtension: () -> Boolean,
+        onPlayRemotePick: suspend (DesktopAudioTrack, Long) -> Unit,
+    ): ListenSyncHost = object : ListenSyncHost {
+        override fun local(): LocalNow? = toLocalNow(playbackProvider(), audioEngine.dspConfig.value.speed)
+
+        override fun queued(): List<SyncTrack> {
+            val state = playbackProvider()
+            if (state.queueIndex < 0 || state.queueIndex + 1 >= state.queue.size) return emptyList()
+            return state.queue.drop(state.queueIndex + 1).map(::toSyncTrack)
+        }
+
+        override val localActive: Boolean get() = !usingRemoteSpotify() && playbackProvider().currentTrack != null
+        override val routing: Boolean get() = routingToExtension()
+        override val enabled: Boolean get() = settingsStore.current().listenSyncEnabled
+        override val dataSaver: Boolean get() = settingsStore.current().dataSaverEnabled
+        override val engineIntended: Boolean get() = usingRemoteSpotify()
+        override fun pause() { scope.launch { audioEngine.pause() } }
+        override fun resume() { scope.launch { audioEngine.resume() } }
+        override fun seekTo(ms: Long) { scope.launch { audioEngine.seekTo(ms) } }
+        override fun next() { scope.launch { audioEngine.next() } }
+        override fun previous() { scope.launch { audioEngine.previous() } }
+        override fun stop() { scope.launch { audioEngine.pause() } }
+        override fun playHereAgain() { scope.launch { audioEngine.resume() } }
+        override fun syncRunning(on: Boolean) { logger.debug(tag, "Listen sync active=$on") }
+        override fun log(line: String) { logger.debug(tag, "ListenSync: $line") }
+        override fun playRemotePick(item: NowPlaying, contextUri: Uri?, positionMs: Long) {
+            scope.launch {
+                val track = DesktopAudioTrack(
+                    id = item.uri.substringAfterLast(':'),
+                    uri = item.uri,
+                    title = item.name,
+                    artist = item.artists.joinToString(", ") { it.name },
+                    artists = item.artists.map { it.name },
+                    primaryArtistUri = item.artists.firstOrNull()?.uri?.takeIf { it.isNotBlank() },
+                    album = item.album?.name.orEmpty(),
+                    albumUri = item.album?.uri?.takeIf { it.isNotBlank() },
+                    durationMs = item.durationMs,
+                    coverUrl = item.imageUrl,
+                    source = DesktopTrackSource.EXTENSION,
+                )
+                onPlayRemotePick(track, positionMs)
+            }
+        }
+    }
+
+    fun enrichTrackWithDownload(
+        track: DesktopAudioTrack,
+        downloads: DesktopDownloadManager,
+    ): DesktopAudioTrack {
+        if (!track.localPath.isNullOrBlank()) return track
+        val offline = downloads.downloadedTrack(track.id) ?: return track
+        val path = offline.outputPath?.takeIf { it.isNotBlank() } ?: return track
+        return track.copy(source = DesktopTrackSource.DOWNLOAD, localPath = path)
+    }
+
+    suspend fun resolveStreamForEngine(
+        track: DesktopAudioTrack,
+        ahead: Boolean,
+        downloads: DesktopDownloadManager,
+        settingsStore: DesktopSettingsStore,
+        extensions: DesktopExtensionHost,
+        routingToExtension: AtomicBoolean,
+    ): DesktopAudioTrack {
+        val downloaded = enrichTrackWithDownload(track, downloads)
+        if (!downloaded.localPath.isNullOrBlank() ||
+            !downloaded.streamUrl.isNullOrBlank() ||
+            !downloaded.dashManifest.isNullOrBlank()
+        ) {
+            return downloaded
+        }
+        val preferredExt = track.sourceExtensionId
+            ?: settingsStore.current().perTrackSourceOverrides[track.id]
+        val trackInfo = TrackInfo(
+            id = track.id,
+            uri = track.uri,
+            title = track.title,
+            artist = track.artist,
+            artists = track.artists,
+            album = track.album,
+            durationMs = track.durationMs,
+            isrc = track.isrc,
+            cover = track.coverUrl,
+        )
+        routingToExtension.set(true)
+        return try {
+            val stream = extensions.resolveAudio(trackInfo, ahead = ahead, preferredExtensionId = preferredExt)
+                ?: return downloaded
+            downloaded.copy(
+                source = DesktopTrackSource.EXTENSION,
+                sourceExtensionId = stream.providerId ?: preferredExt,
+                streamUrl = stream.url.ifBlank { null },
+                streamHeaders = stream.headers,
+                dashManifest = stream.manifest,
+                mimeType = stream.mimeType,
+                codec = stream.codec ?: downloaded.codec,
+                sampleRateHz = stream.sampleRate ?: downloaded.sampleRateHz,
+                bitDepth = stream.bitDepth ?: downloaded.bitDepth,
+                durationMs = stream.durationMs ?: downloaded.durationMs,
+            )
+        } finally {
+            routingToExtension.set(false)
+        }
+    }
+}

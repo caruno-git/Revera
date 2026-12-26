@@ -1,4 +1,8 @@
 pub mod dash_flac;
+#[cfg(not(target_os = "android"))]
+pub mod desktop_decoder;
+#[cfg(not(target_os = "android"))]
+pub mod desktop_window;
 pub mod dsp;
 pub mod safe_net;
 
@@ -259,6 +263,225 @@ pub extern "system" fn Java_app_myspoti_extensions_SafeNet_isPrivateAddressNativ
         }
     }))
     .unwrap_or(-1)
+}
+
+#[cfg(not(target_os = "android"))]
+mod desktop_jni {
+    use super::desktop_decoder;
+    use super::desktop_window;
+    use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JString};
+    use jni::sys::{jboolean, jint, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
+    use jni::JNIEnv;
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_audio_NativeDesktopDecoder_openFileNative(
+        mut env: JNIEnv,
+        _this: JObject,
+        path: JString,
+    ) -> jlong {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if path.is_null() {
+                return -1;
+            }
+            let Ok(path_str) = env.get_string(&path) else {
+                return -1;
+            };
+            let path_owned: String = path_str.into();
+            desktop_decoder::open_file(&path_owned).unwrap_or(-1)
+        }))
+        .unwrap_or(-1)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_audio_NativeDesktopDecoder_openBytesNative(
+        mut env: JNIEnv,
+        _this: JObject,
+        data: JByteArray,
+        hint_ext: JString,
+    ) -> jlong {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if data.is_null() {
+                return -1;
+            }
+            let Ok(bytes) = env.convert_byte_array(&data) else {
+                return -1;
+            };
+            let hint_owned: Option<String> = if hint_ext.is_null() {
+                None
+            } else {
+                env.get_string(&hint_ext).ok().map(Into::into)
+            };
+            desktop_decoder::open_bytes(bytes, hint_owned.as_deref()).unwrap_or(-1)
+        }))
+        .unwrap_or(-1)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_audio_NativeDesktopDecoder_probeInfoNative(
+        env: JNIEnv,
+        _this: JObject,
+        handle: jlong,
+    ) -> jlongArray {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Ok(info) = desktop_decoder::probe_info(handle) else {
+                return std::ptr::null_mut();
+            };
+            let Ok(out) = env.new_long_array(info.len() as i32) else {
+                return std::ptr::null_mut();
+            };
+            if env.set_long_array_region(&out, 0, &info).is_err() {
+                return std::ptr::null_mut();
+            }
+            out.into_raw()
+        }))
+        .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_audio_NativeDesktopDecoder_probeCodecNative(
+        env: JNIEnv,
+        _this: JObject,
+        handle: jlong,
+    ) -> jstring {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Ok(codec) = desktop_decoder::probe_codec(handle) else {
+                return std::ptr::null_mut();
+            };
+            match env.new_string(codec) {
+                Ok(s) => s.into_raw(),
+                Err(_) => std::ptr::null_mut(),
+            }
+        }))
+        .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_audio_NativeDesktopDecoder_readInterleavedFloatNative(
+        env: JNIEnv,
+        _this: JObject,
+        handle: jlong,
+        out_samples: JFloatArray,
+        max_frames: jint,
+    ) -> jint {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if out_samples.is_null() || max_frames <= 0 {
+                return 0;
+            }
+            let Ok(raw_len) = env.get_array_length(&out_samples) else {
+                return -1;
+            };
+            if raw_len <= 0 {
+                return 0;
+            }
+            match desktop_decoder::read_interleaved_with(
+                handle,
+                raw_len as usize,
+                max_frames as usize,
+                |samples| {
+                    if !samples.is_empty() {
+                        env.set_float_array_region(&out_samples, 0, samples)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                },
+            ) {
+                Ok(frames_read) => frames_read as jint,
+                Err(_) => -1,
+            }
+        }))
+        .unwrap_or(-1)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_audio_NativeDesktopDecoder_seekMsNative(
+        _env: JNIEnv,
+        _this: JObject,
+        handle: jlong,
+        position_ms: jlong,
+    ) -> jboolean {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if desktop_decoder::seek_ms(handle, position_ms).is_ok() {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            }
+        }))
+        .unwrap_or(JNI_FALSE)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_audio_NativeDesktopDecoder_closeNative(
+        _env: JNIEnv,
+        _this: JObject,
+        handle: jlong,
+    ) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            desktop_decoder::close(handle);
+        }));
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_os_NativeDesktopWindow_applyWindowChromeNative(
+        _env: JNIEnv,
+        _class: JClass,
+        caption_bgr: jint,
+        border_bgr: jint,
+        text_bgr: jint,
+        dark_mode: jboolean,
+    ) -> jboolean {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if desktop_window::apply_process_dark_titlebar(
+                caption_bgr as u32,
+                border_bgr as u32,
+                text_bgr as u32,
+                dark_mode != JNI_FALSE,
+            ) {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            }
+        }))
+        .unwrap_or(JNI_FALSE)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_os_NativeDesktopWindow_setProcessWindowsVisibleNative(
+        _env: JNIEnv,
+        _class: JClass,
+        pid: jlong,
+        visible: jboolean,
+    ) -> jboolean {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if pid <= 0 || pid > u32::MAX as i64 {
+                return JNI_FALSE;
+            }
+            if desktop_window::set_process_windows_visible(pid as u32, visible != JNI_FALSE) {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            }
+        }))
+        .unwrap_or(JNI_FALSE)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_app_revera_desktop_os_NativeDesktopWindow_bindChildProcessToParentNative(
+        _env: JNIEnv,
+        _class: JClass,
+        pid: jlong,
+    ) -> jboolean {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if pid <= 0 || pid > u32::MAX as i64 {
+                return JNI_FALSE;
+            }
+            if desktop_window::bind_child_process_to_parent(pid as u32) {
+                JNI_TRUE
+            } else {
+                JNI_FALSE
+            }
+        }))
+        .unwrap_or(JNI_FALSE)
+    }
 }
 
 #[cfg(test)]

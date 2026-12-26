@@ -15,6 +15,7 @@ object SlopGuardEngine {
         val skipCli: Boolean = false,
         val onlyAndroid: Boolean = false,
         val onlyPureJvm: Boolean = false,
+        val onlyDesktopCompose: Boolean = false,
         val skipCdp: Boolean = false,
         val ignoreComments: Boolean = false,
     )
@@ -31,6 +32,11 @@ object SlopGuardEngine {
         "host-cdp",
         "engine",
         "pass",
+        "desktop-core",
+    )
+
+    val desktopComposeModules = setOf(
+        "desktop",
     )
 
     val androidModules = setOf(
@@ -125,6 +131,13 @@ object SlopGuardEngine {
             ignoreComments = true,
         ),
         Rule(
+            id = "DESKTOP_ANDROID_IMPORT",
+            regex = Regex("""^\s*import\s+(?:android\.|androidx\.(?!compose\.))"""),
+            message = "Desktop Compose module must not import android.* or non-Compose androidx.*",
+            onlyDesktopCompose = true,
+            ignoreComments = true,
+        ),
+        Rule(
             id = "FORCE_UNWRAP",
             regex = Regex("""!!"""),
             message = "New force non-null assertion (!!) is forbidden; handle null safely",
@@ -202,6 +215,7 @@ object SlopGuardEngine {
 
     fun rulesForModule(moduleName: String): List<Rule> {
         val isPureJvm = moduleName in pureJvmModules
+        val isDesktopCompose = moduleName in desktopComposeModules
         val isCli = moduleName in cliModules
         val isAndroid = moduleName in androidModules
         val isCdp = moduleName in cdpModules
@@ -209,6 +223,7 @@ object SlopGuardEngine {
             (!r.skipCli || !isCli) &&
                 (!r.onlyAndroid || isAndroid) &&
                 (!r.onlyPureJvm || isPureJvm) &&
+                (!r.onlyDesktopCompose || isDesktopCompose) &&
                 (!r.skipCdp || !isCdp)
         }
     }

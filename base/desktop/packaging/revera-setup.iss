@@ -1,0 +1,114 @@
+; SPDX-License-Identifier: GPL-3.0-only
+; Revera Desktop — Windows Inno Setup Installer Script
+; Build after running:
+;   .\gradlew.bat :desktop:createDistributable --no-daemon
+; Compile with Inno Setup 6:
+;   iscc /DMyAppVersion=1.1.0 /DDistDir=..\build\compose\binaries\main\app\Revera revera-setup.iss
+
+#ifndef MyAppVersion
+  #define MyAppVersion "1.1.0"
+#endif
+
+#ifndef DistDir
+  #define DistDir "..\build\compose\binaries\main\app\Revera"
+#endif
+
+#define MyAppName "Revera"
+#define MyAppPublisher "Revera Contributors"
+#define MyAppURL "https://github.com/caruno-git/Revera"
+#define MyAppExeName "Revera.exe"
+#define MyAppAssocExtMp3 ".mp3"
+#define MyAppAssocExtFlac ".flac"
+#define MyAppAssocExtOgg ".ogg"
+#define MyAppAssocExtWav ".wav"
+#define MyAppAssocExtM4a ".m4a"
+#define MyAppAssocExtOpus ".opus"
+#define MyAppAssocKey "Revera.AudioFile"
+
+[Setup]
+AppId={{78F89C3C-4E12-4F55-97E4-6620C6AC2E91}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}/issues
+AppUpdatesURL={#MyAppURL}/releases
+DefaultDirName={autopf}\{#MyAppName}
+DefaultGroupName={#MyAppName}
+DisableDirPage=no
+DisableProgramGroupPage=auto
+LicenseFile=..\..\..\LICENSE
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+OutputDir=..\build\installer
+OutputBaseFilename=Revera-Setup-{#MyAppVersion}-windows-x64
+SetupIconFile=icons\revera.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
+UninstallDisplayName={#MyAppName}
+Compression=lzma2/ultra64
+SolidCompression=yes
+WizardStyle=modern
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+ChangesAssociations=yes
+CloseApplications=yes
+CloseApplicationsFilter={#MyAppExeName}
+RestartApplications=no
+AppMutex=ReveraDesktopSingleInstanceMutex
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+
+[CustomMessages]
+english.TaskAutostart=Launch Revera automatically when Windows starts
+russian.TaskAutostart=Запускать Revera автоматически при входе в Windows
+english.TaskAssocAudio=Associate local audio files (.mp3, .flac, .ogg, .wav, .m4a, .opus)
+russian.TaskAssocAudio=Ассоциировать локальные аудиофайлы (.mp3, .flac, .ogg, .wav, .m4a, .opus)
+english.GroupShortcuts=Shortcuts:
+russian.GroupShortcuts=Ярлыки:
+english.GroupIntegration=System Integration:
+russian.GroupIntegration=Интеграция с системой:
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:GroupShortcuts}"
+Name: "autostart"; Description: "{cm:TaskAutostart}"; GroupDescription: "{cm:GroupIntegration}"; Flags: unchecked
+Name: "assoc_audio"; Description: "{cm:TaskAssocAudio}"; GroupDescription: "{cm:GroupIntegration}"; Flags: unchecked
+
+[Files]
+Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[Registry]
+; Optional autostart on user logon
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
+
+; Optional audio file associations under HKCU (safe for per-user installs)
+Root: HKCU; Subkey: "Software\Classes\{#MyAppAssocKey}"; ValueType: string; ValueName: ""; ValueData: "Revera Audio File"; Flags: uninsdeletekey; Tasks: assoc_audio
+Root: HKCU; Subkey: "Software\Classes\{#MyAppAssocKey}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Tasks: assoc_audio
+Root: HKCU; Subkey: "Software\Classes\{#MyAppAssocKey}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: assoc_audio
+Root: HKCU; Subkey: "Software\Classes\{#MyAppAssocExtMp3}\OpenWithProgids"; ValueType: string; ValueName: "{#MyAppAssocKey}"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc_audio
+Root: HKCU; Subkey: "Software\Classes\{#MyAppAssocExtFlac}\OpenWithProgids"; ValueType: string; ValueName: "{#MyAppAssocKey}"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc_audio
+Root: HKCU; Subkey: "Software\Classes\{#MyAppAssocExtOgg}\OpenWithProgids"; ValueType: string; ValueName: "{#MyAppAssocKey}"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc_audio
+Root: HKCU; Subkey: "Software\Classes\{#MyAppAssocExtWav}\OpenWithProgids"; ValueType: string; ValueName: "{#MyAppAssocKey}"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc_audio
+Root: HKCU; Subkey: "Software\Classes\{#MyAppAssocExtM4a}\OpenWithProgids"; ValueType: string; ValueName: "{#MyAppAssocKey}"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc_audio
+Root: HKCU; Subkey: "Software\Classes\{#MyAppAssocExtOpus}\OpenWithProgids"; ValueType: string; ValueName: "{#MyAppAssocKey}"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc_audio
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function InitializeSetup(): Boolean;
+var
+  ResultCode: Integer;
+begin
+  // Gracefully close any running Revera.exe before upgrading files.
+  Exec('taskkill.exe', '/IM {#MyAppExeName} /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(350);
+  Result := True;
+end;

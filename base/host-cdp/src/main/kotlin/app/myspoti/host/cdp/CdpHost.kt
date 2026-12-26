@@ -2,10 +2,12 @@ package app.myspoti.host.cdp
 
 import app.myspoti.spotify.bridge.AdBlock
 import app.myspoti.spotify.bridge.BridgeHost
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -14,9 +16,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -49,24 +54,152 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         send("Runtime.evaluate", buildJsonObject { put("expression", script); put("awaitPromise", false) })
     }
 
-    /** Sets each cookie ([name] to [value]) on [domain] for a year, secure, on the whole site. */
+    override suspend fun evaluateValue(script: String): String? {
+        val response = send(
+            "Runtime.evaluate",
+            buildJsonObject {
+                put("expression", script)
+                put("awaitPromise", false)
+                put("returnByValue", true)
+            },
+        )
+        val remoteObject = response["result"] as? JsonObject ?: return null
+        return remoteObject["value"]?.toString()
+    }
+
+    /**
+     * Sets each cookie ([name] to [value]) on [domain] for a year, secure, on the whole site.
+     *
+     * `__Host-*` cookies are host-only per RFC 6265bis and fail Chromium sanitization if a
+     * `domain` parameter is passed, so they are scoped via `url` instead. Individual cookie
+     * rejections do not abort valid sibling cookies (such as `sp_dc` and `sp_key`).
+     */
     suspend fun setCookies(cookies: List<Pair<String, String>>, domain: String) {
         if (cookies.isEmpty()) return
         val expires = System.currentTimeMillis() / 1000.0 + 365 * 24 * 3600
+        val requests = cookies.mapNotNull { (name, value) ->
+            buildSetCookieParams(name = name, value = value, domain = domain, expires = expires)
+        }
+        if (requests.isEmpty()) return
+
+        var applied = 0
+        var firstError: Exception? = null
         coroutineScope {
-            cookies.map { (name, value) ->
+            val outcomes = requests.map { params ->
                 async {
-                    send("Network.setCookie", buildJsonObject {
-                        put("name", name); put("value", value); put("domain", domain); put("path", "/")
-                        put("secure", true); put("expires", expires)
-                    })
+                    try {
+                        send("Network.setCookie", params)
+                        null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        e
+                    }
                 }
             }.awaitAll()
+            for (err in outcomes) {
+                if (err == null) {
+                    applied++
+                } else if (firstError == null) {
+                    firstError = err
+                }
+            }
         }
+        val failure = firstError
+        if (applied == 0 && failure != null) {
+            throw failure
+        }
+    }
+
+    /** Returns `(name to value)` cookie pairs visible to [urls] in the current browser session. */
+    suspend fun getCookies(
+        urls: List<String> = listOf("https://open.spotify.com", "https://accounts.spotify.com"),
+    ): List<Pair<String, String>> {
+        val result = send(
+            "Network.getCookies",
+            buildJsonObject {
+                put("urls", buildJsonArray { urls.forEach { add(JsonPrimitive(it)) } })
+            },
+        )
+        val cookies = (result["cookies"] as? JsonArray).orEmpty()
+        val seen = LinkedHashMap<String, String>(cookies.size)
+        for (entry in cookies) {
+            val obj = entry as? JsonObject ?: continue
+            val name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val value = (obj["value"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            if (name.isNotEmpty() && (value.isNotEmpty() || name !in seen)) {
+                seen[name] = value
+            }
+        }
+        return seen.entries.map { it.key to it.value }
+    }
+
+    suspend fun navigate(url: String) {
+        send("Page.navigate", buildJsonObject { put("url", url) })
     }
 
     suspend fun reload() {
         send("Page.reload", EMPTY_OBJECT)
+    }
+
+    /**
+     * Toggles low-power resource mode on the attached hidden Chromium tab:
+     * blocks visual-only artwork/canvas/font CDNs natively inside Chromium's NetworkService,
+     * throttles invisible rAF/CSS animations, and runs V8 garbage collection when enabled.
+     * Never blocks audio streams, EME/Widevine licenses, API/GraphQL, scripts, or auth.
+     */
+    suspend fun setLowPowerMode(enabled: Boolean) {
+        val blocked = if (enabled) LOW_POWER_BLOCKED_URLS else emptyList()
+        try {
+            send("Network.enable", EMPTY_OBJECT)
+            send(
+                "Network.setBlockedURLs",
+                buildJsonObject {
+                    put("urls", buildJsonArray { blocked.forEach { add(JsonPrimitive(it)) } })
+                },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Older Chromium targets without Network.setBlockedURLs continue normally.
+        }
+        try {
+            evaluate("window.__reveraSetLowPower && window.__reveraSetLowPower(${if (enabled) "true" else "false"})")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Ignore transient navigation evaluation failures.
+        }
+    }
+
+    /**
+     * Reclaims transient V8 heap and ResourceTiming buffer memory while background playback is
+     * paused >60s. Never calls `Memory.forciblyPurgeJavaScriptMemory` (which broadcasts
+     * `MEMORY_PRESSURE_LEVEL_CRITICAL` and purges MSE audio SourceBuffers) or freezes lifecycle.
+     */
+    suspend fun trimIdleMemory() {
+        try {
+            evaluate(
+                "if (window.__reveraTrimMemory) window.__reveraTrimMemory(); " +
+                    "else if (typeof performance !== 'undefined' && performance.clearResourceTimings) " +
+                    "performance.clearResourceTimings();",
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Ignore transient navigation evaluation failures.
+        }
+        collectV8Garbage()
+    }
+
+    private suspend fun collectV8Garbage() {
+        try {
+            send("HeapProfiler.collectGarbage", EMPTY_OBJECT)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Optional V8 GC hint.
+        }
     }
 
     fun close() = socket.close(1000, null)
@@ -74,11 +207,17 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
     private suspend fun send(method: String, params: JsonObject): JsonObject = listener.send(socket, method, params)
 
     internal class Listener : WebSocketListener() {
-        val messages = MutableSharedFlow<String>(extraBufferCapacity = 256)
+        val messages = MutableSharedFlow<String>(
+            extraBufferCapacity = 256,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
         private val ids = AtomicInteger(0)
         private val pending = ConcurrentHashMap<Int, CompletableDeferred<JsonObject>>()
         val opened = CompletableDeferred<Unit>()
-        private val loads = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+        private val loads = MutableSharedFlow<Unit>(
+            extraBufferCapacity = 4,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
         val pageLoads: SharedFlow<Unit> = loads
 
         suspend fun send(ws: WebSocket, method: String, params: JsonObject): JsonObject {
@@ -118,6 +257,9 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                     webSocket.send(reply)
                 }
                 "Page.loadEventFired" -> loads.tryEmit(Unit)
+                "Inspector.targetCrashed" -> {
+                    webSocket.send("""{"id":${ids.incrementAndGet()},"method":"Page.reload","params":{}}""")
+                }
             }
         }
 
@@ -130,21 +272,146 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
 
     companion object {
         const val BINDING = "__mspHostPost"
+        private const val COOKIE_NAME_SEPARATORS = "()<>@,;:\\\"/[]?={}"
         private val json = Json { ignoreUnknownKeys = true }
         private val EMPTY_OBJECT = JsonObject(emptyMap())
+        internal val LOW_POWER_BLOCKED_URLS: List<String> = listOf(
+            "*://i.scdn.co/image/*",
+            "*://mosaic.scdn.co/*",
+            "*://image-cdn-ak.spotifycdn.com/*",
+            "*://image-cdn-fa.spotifycdn.com/*",
+            "*://seeded-session-images.scdn.co/*",
+            "*://seed-mix-image.spotifycdn.com/*",
+            "*://daily-mix.scdn.co/*",
+            "*://newjams-images.scdn.co/*",
+            "*://lineup-images.scdn.co/*",
+            "*://charts-images.scdn.co/*",
+            "*://thisis-images.spotifycdn.com/*",
+            "*://wrapped-images.spotifycdn.com/*",
+            "*://pickasso.spotifycdn.com/*",
+            "*://canvas.scdn.co/*",
+            "*://*.canvas.scdn.co/*",
+            "*://canvaz.scdn.co/*",
+            "*://*.canvaz.scdn.co/*",
+            "*://*.sentry.io/*",
+            "*://sentry.io/*",
+            "*://crashdump.spotify.com/*",
+            "*://pixel.spotify.com/*",
+            "*://pixel-static.spotify.com/*",
+            "*://adeventtracker.spotify.com/*",
+            "*://*/gabo-receiver-service/*",
+            "*://encore.scdn.co/fonts/*",
+            "*://*.woff2*",
+            "*://*.woff*",
+            "*://*.ttf*",
+            "*://*.otf*",
+        )
+
+        private val lowPowerBlockedRegexes: List<Regex> by lazy {
+            LOW_POWER_BLOCKED_URLS.map(::wildcardPatternToRegex)
+        }
+
+        internal fun matchesLowPowerBlockedUrl(url: String): Boolean =
+            lowPowerBlockedRegexes.any { regex -> regex.matches(url) }
+
+        internal fun wildcardPatternToRegex(pattern: String): Regex {
+            val sb = StringBuilder(pattern.length + 16)
+            sb.append('^')
+            for (ch in pattern) {
+                when (ch) {
+                    '*' -> sb.append(".*")
+                    '\\', '.', '+', '?', '^', '$', '(', ')', '[', ']', '{', '}', '|' -> {
+                        sb.append('\\')
+                        sb.append(ch)
+                    }
+                    else -> sb.append(ch)
+                }
+            }
+            sb.append('$')
+            return Regex(sb.toString(), RegexOption.IGNORE_CASE)
+        }
+
+        /**
+         * Builds a Chromium CDP `Network.setCookie` payload, or returns `null` when [name]/[value]
+         * cannot pass RFC 6265 sanitization.
+         */
+        fun buildSetCookieParams(
+            name: String,
+            value: String,
+            domain: String,
+            expires: Double,
+        ): JsonObject? {
+            val cleanName = name.trim()
+            if (!isValidCookieName(cleanName) || !isValidCookieValue(value)) return null
+            val hostOnly = cleanName.startsWith("__Host-", ignoreCase = true)
+            val cleanDomain = domain.trim()
+            if (cleanDomain.isEmpty()) return null
+            return buildJsonObject {
+                put("name", cleanName)
+                put("value", value)
+                if (hostOnly) {
+                    put("url", hostCookieUrlFor(cleanDomain))
+                } else {
+                    put("domain", cleanDomain)
+                }
+                put("path", "/")
+                put("secure", true)
+                put("expires", expires)
+            }
+        }
+
+        private fun hostCookieUrlFor(domain: String): String {
+            val bare = domain.trimStart('.').lowercase()
+            val host = if (bare == "spotify.com") "open.spotify.com" else bare
+            return "https://$host/"
+        }
+
+        private fun isValidCookieName(name: String): Boolean {
+            if (name.isEmpty()) return false
+            for (ch in name) {
+                val code = ch.code
+                if (code <= 0x20 || code >= 0x7F || ch in COOKIE_NAME_SEPARATORS) return false
+            }
+            return true
+        }
+
+        private fun isValidCookieValue(value: String): Boolean {
+            for (ch in value) {
+                if (ch == '\r' || ch == '\n' || ch == '\u0000' || ch == ';') return false
+            }
+            return true
+        }
+
+        /**
+         * Selects the existing Spotify or blank page target to reuse so login and playback stay in
+         * one single browser tab instead of spawning duplicate tabs.
+         */
+        fun selectTargetPage(targets: List<JsonObject>): JsonObject? {
+            val pages = targets.filter { it["type"]?.jsonPrimitive?.contentOrNull == "page" }
+            return pages.firstOrNull { target ->
+                val url = target["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                url.startsWith("https://open.spotify.com")
+            } ?: pages.firstOrNull { target ->
+                val url = target["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                url.startsWith("https://accounts.spotify.com")
+            } ?: pages.firstOrNull { target ->
+                val url = target["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                url.isBlank() || url == "about:blank" || url.startsWith("chrome://newtab")
+            }
+        }
 
         /** Attaches to the Web Player tab of the Chrome listening on [cdpUrl]. */
         suspend fun connect(cdpUrl: String = "http://localhost:9222", http: OkHttpClient = defaultHttp): CdpHost {
             val targets = withContext(Dispatchers.IO) {
                 http.newCall(Request.Builder().url("$cdpUrl/json/list").build()).execute().use { it.body.string() }
             }
-            val page = json.parseToJsonElement(targets).jsonArray.map { it.jsonObject }.firstOrNull {
-                it["type"]?.jsonPrimitive?.content == "page" && it["url"]!!.jsonPrimitive.content.startsWith("https://open.spotify.com")
-            } ?: withContext(Dispatchers.IO) {
+            val parsedTargets = json.parseToJsonElement(targets).jsonArray.map { it.jsonObject }
+            val page = selectTargetPage(parsedTargets) ?: withContext(Dispatchers.IO) {
                 val created = http.newCall(Request.Builder().url("$cdpUrl/json/new?https://open.spotify.com/").put(okhttp3.RequestBody.EMPTY).build())
                     .execute().use { it.body.string() }
                 json.parseToJsonElement(created).jsonObject
             }
+            val currentUrl = page["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val wsUrl = page["webSocketDebuggerUrl"]!!.jsonPrimitive.content
             val listener = Listener()
             val socket = http.newWebSocket(Request.Builder().url(wsUrl).build(), listener)
@@ -152,9 +419,27 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             val host = CdpHost(socket, listener)
             coroutineScope {
                 listOf(
+                    async { host.send("Inspector.enable", EMPTY_OBJECT) },
                     async { host.send("Runtime.enable", EMPTY_OBJECT) },
                     async { host.send("Page.enable", EMPTY_OBJECT) },
                     async { host.send("Runtime.addBinding", buildJsonObject { put("name", BINDING) }) },
+                    async {
+                        host.send(
+                            "Page.addScriptToEvaluateOnNewDocument",
+                            buildJsonObject {
+                                put("source", CdpEmeAudioSync.DOCUMENT_START_SCRIPT + "\n" + CdpEmeAudioSync.LOW_POWER_SCRIPT)
+                            },
+                        )
+                    },
+                    async {
+                        host.send(
+                            "Runtime.evaluate",
+                            buildJsonObject {
+                                put("expression", CdpEmeAudioSync.DOCUMENT_START_SCRIPT + "\n" + CdpEmeAudioSync.LOW_POWER_SCRIPT)
+                                put("awaitPromise", false)
+                            },
+                        )
+                    },
                     async {
                         host.send("Fetch.enable", buildJsonObject {
                             put("patterns", buildJsonArray {
@@ -164,6 +449,9 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                         })
                     },
                 ).awaitAll()
+            }
+            if (currentUrl.isBlank() || currentUrl == "about:blank" || currentUrl.startsWith("chrome://newtab")) {
+                host.navigate("https://open.spotify.com/")
             }
             return host
         }

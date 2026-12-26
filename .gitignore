@@ -3,6 +3,9 @@ base/keystore/builtin-publisher.pem
 build/
 .gradle/
 .kotlin/
+base/desktop/resources/*/*.dll
+base/desktop/resources/*/*.so
+base/desktop/resources/*/*.dylib
 *.apk
 *.zip
 !base/app/src/main/assets/builtin-extensions/*.zip
