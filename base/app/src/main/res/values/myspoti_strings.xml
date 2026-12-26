@@ -429,6 +429,7 @@
     <string name="page_load_failed">Couldn\'t load this page.\nCheck your connection and try again.</string>
     <string name="jam_paste_link">Join with a copied link</string>
     <string name="play_refused_all">Spotify refuses every command from this player on your account right now (play, seek, transfer). The player was reloaded once; if nothing plays, close the app fully and open it again, or switch between Wi-Fi and mobile data.</string>
+    <string name="play_refused_no_play_services">Spotify refuses every command from this player on your account right now. This phone has no Google Play services, which the app needs on Android 13 and older to try another way. Turning them on or installing them may help; then close the app fully and open it again.</string>
     <string name="play_refused">Spotify refused to play this on your account. Free accounts in some countries can only play shuffled: try the shuffle button.</string>
     <string name="drm_missing">Playback is impossible here: this phone\'s Android System WebView has no working Widevine DRM, which Spotify needs. Update Android System WebView and Chrome in the Play Store, and pick it under Settings > Developer options > WebView implementation.</string>
     <string name="artist_liked_songs">Liked songs</string>

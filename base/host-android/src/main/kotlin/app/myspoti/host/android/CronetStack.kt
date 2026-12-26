@@ -1,6 +1,8 @@
 package app.myspoti.host.android
 
 import android.content.Context
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GooglePlayServicesNotAvailableException
 import okhttp3.Headers
 import org.chromium.net.CronetEngine
 import org.chromium.net.CronetException
@@ -38,6 +40,18 @@ internal object CronetStack {
 
     val available: Boolean get() = engine != null
 
+    /** This phone has no usable Google Play services, so [available] stays false until it has. */
+    @Volatile var playServicesMissing = false
+        private set
+
+    /**
+     * Whether [error], from the provider's install, says Google Play services are missing, turned
+     * off or not Google's own. The same exception also reports a failure inside working ones.
+     */
+    internal fun saysNoPlayServices(error: Throwable?): Boolean =
+        error is GooglePlayServicesNotAvailableException &&
+            error.errorCode in setOf(ConnectionResult.SERVICE_MISSING, ConnectionResult.SERVICE_DISABLED, ConnectionResult.SERVICE_INVALID)
+
     private val executor by lazy { Executors.newSingleThreadExecutor { r -> Thread(r, "relay-cronet").apply { isDaemon = true } } }
     private val scheduler by lazy { Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "relay-cronet-timeout").apply { isDaemon = true } } }
 
@@ -53,6 +67,7 @@ internal object CronetStack {
         runCatching {
             com.google.android.gms.net.CronetProviderInstaller.installProvider(app).addOnCompleteListener { task ->
                 if (!task.isSuccessful) {
+                    playServicesMissing = saysNoPlayServices(task.exception)
                     status = "unavailable: ${task.exception?.javaClass?.simpleName ?: "no Google Play services"}"
                     AppLog.d("relay: Cronet $status")
                     return@addOnCompleteListener

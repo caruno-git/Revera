@@ -424,6 +424,7 @@
     <string name="page_load_failed">Kon deze pagina niet laden.\nControleer je verbinding en probeer het opnieuw.</string>
     <string name="jam_paste_link">Deelnemen met een gekopieerde link</string>
     <string name="play_refused_all">Spotify weigert momenteel elke opdracht van deze speler voor je account (afspelen, spoelen, overzetten). De speler is één keer opnieuw geladen; als er niets speelt, sluit de app dan volledig en open die opnieuw, of wissel tussen wifi en mobiele data.</string>
+    <string name="play_refused_no_play_services">Spotify weigert momenteel elke opdracht van deze speler voor je account. Deze telefoon heeft geen Google Play-services, die de app op Android 13 en ouder nodig heeft om het op een andere manier te proberen. Ze inschakelen of installeren kan helpen; sluit de app daarna volledig en open die opnieuw.</string>
     <string name="play_refused">Spotify weigerde dit met jouw account af te spelen. Gratis accounts kunnen in sommige landen alleen in willekeurige volgorde afspelen: probeer de shuffleknop.</string>
     <string name="drm_missing">Afspelen is hier niet mogelijk: Android System WebView op deze telefoon heeft geen werkende Widevine-DRM, en die heeft Spotify nodig. Werk Android System WebView en Chrome bij in de Play Store en selecteer de WebView via Instellingen > Ontwikkelaarsopties > WebView-implementatie.</string>
     <string name="artist_liked_songs">Gelikete nummers</string>

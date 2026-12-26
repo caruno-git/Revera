@@ -96,6 +96,9 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         _licenseLimitedUntil.value = now + hold
     }
 
+    /** Refused commands have no second way out here: Android 13 or older without Google Play services (see CronetStack). */
+    val playServicesMissing: Boolean get() = CronetStack.playServicesMissing
+
     private val _loginRequired = MutableStateFlow(false)
     val loginRequired: StateFlow<Boolean> = _loginRequired
 
