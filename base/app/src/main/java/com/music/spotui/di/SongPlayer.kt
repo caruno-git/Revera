@@ -1755,7 +1755,7 @@ object SongPlayer {
                 routedId!!,
                 songs?.firstOrNull { it.spotifyTrackId == routedId },
                 knownContextName(ctx),
-                { playSong(song, context, contextUri, order, positionMs, askExtensions = false, alone = alone) },
+                { MixedPlaylistQueue.handOver(routedId) { own -> playSong(song, context, contextUri, own ?: order, positionMs, askExtensions = false, alone = alone) } },
                 songs = songs,
                 contextUri = ctx, spotifyFirst = spotifyFirst,
             ) { isLatest, shown ->
@@ -1885,7 +1885,7 @@ object SongPlayer {
                 AppLog.d("audio: asking the extensions for $trackId failed: $e")
                 false
             }
-            if (!played) main.post {
+            if (played) fallbackFailures = 0 else main.post {
                 if (isLatest() && com.music.spotui.data.offline.OfflineSongKey.ytmUri(trackId) == null && refusedWithoutAccountPlayer(song?.title, trackId)) return@post
                 if (isLatest()) {
                     AppLog.d("audio: no extension had ${song?.title ?: trackId}, the account player takes over")
@@ -2224,8 +2224,9 @@ object SongPlayer {
         spotifyFallbackId = id
         // The local queue after it, for the extensions to go on with once Spotify has played it.
         fallbackRest = Triple(id, LocalPlayer.upcoming().map { (_, u) -> localSong(u).copy(spotifyTrackId = LocalPlayer.spotifyIdOf(u)) }, LocalPlayer.contextName)
-        playSong(buildSpotifyPlayQuery(id, t.title, t.artist), contextUri = LocalPlayer.contextUri.ifBlank { null },
-            positionMs = positionMs.takeIf { it > 0 }, askExtensions = false)
+        MixedPlaylistQueue.handOver(id) { own ->
+            playSong(buildSpotifyPlayQuery(id, t.title, t.artist), contextUri = LocalPlayer.contextUri.ifBlank { null }, order = own, positionMs = positionMs.takeIf { it > 0 }, askExtensions = false)
+        }
         watchFallback(id, t.title)
         return true
     }
@@ -2281,6 +2282,7 @@ object SongPlayer {
         val songs = rest?.second?.filter { it.spotifyTrackId.isNotBlank() && it.spotifyTrackId != id }.orEmpty()
         val next = songs.firstOrNull()
         fallbackFailures++
+        if (fallbackFailures <= MAX_FALLBACK_FAILURES && MixedPlaylistQueue.skipFailed(id, title)) return
         if (next == null || fallbackFailures > MAX_FALLBACK_FAILURES) {
             AppLog.d("local: Spotify did not play $title either, ${if (next == null) "no song after it" else "$fallbackFailures songs failed in a row"}: stopped")
             fallbackFailures = 0; spotifyFallbackId = null; fallbackRest = null
@@ -2412,7 +2414,7 @@ object SongPlayer {
                 val np = _nowPlaying.value
                 val at = getCurrentPosition()
                 YtmWebPlayback.stop()
-                playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, positionMs = at, askExtensions = false)
+                MixedPlaylistQueue.handOver(trackId) { own -> playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, order = own, positionMs = at, askExtensions = false) }
                 done(SourceSwitch.PLAYING)
             }
             return
@@ -2483,7 +2485,8 @@ object SongPlayer {
                 val q = _queue.value
                 val songs = (listOfNotNull(q.current) + (q.queued + q.nextUp).map { it.song }).takeIf { l -> l.any { it.spotifyTrackId == trackId } }
                 if (if (YtmWebPlayback.active) !YtmWebPlayback.playWhenReady else !isPlaying()) { putPausedOnExtension(trackId, songs ?: listOf(song), done); return@post }
-                playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, positionMs = getCurrentPosition(), songs = songs, spotifyFirst = false)
+                if (!MixedPlaylistQueue.replay(trackId, getCurrentPosition()))
+                    playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, positionMs = getCurrentPosition(), songs = songs, spotifyFirst = false)
                 done(SourceSwitch.PLAYING)
             }
         }
@@ -2496,10 +2499,12 @@ object SongPlayer {
      * stays paused, the Connect mirror starts only with it). At once, on the main thread: the
      * sources changing next keep the answer of the song the local player is on.
      */
-    private fun putPausedOnExtension(trackId: String, songs: List<SongsModel>, done: (SourceSwitch) -> Unit) {
+    private fun putPausedOnExtension(trackId: String, given: List<SongsModel>, done: (SourceSwitch) -> Unit) {
         if (_activeDevice.value != null) { done(SourceSwitch.NEXT_SONG); return }
         val np = _nowPlaying.value
-        val picked = songs.first { it.spotifyTrackId == trackId }
+        val mixed = MixedPlaylistQueue.isOn(trackId)
+        val picked = given.first { it.spotifyTrackId == trackId }
+        val songs = if (mixed) listOf(picked) else given // The mixed queue keeps the rest itself.
         val ctx = np.contextUri.ifBlank { contextRegistry[np.uri].orEmpty() }
         val at = getCurrentPosition()
         AppLog.d("audio: ${picked.title} paused, put on the extension at $at ms, still paused")
@@ -2512,7 +2517,7 @@ object SongPlayer {
         YtmWebPlayback.stop()
         val (list, index) = com.music.spotui.extensions.AudioRoute.queue(songs, picked)
         LocalPlayer.play(list.map(com.music.spotui.extensions.ExtensionAudio::localTrack), index, shuffle = isShuffleOn(), context = knownContextName(ctx),
-            contextUri = ctx, startMs = at, continues = true, paused = true)
+            contextUri = ctx, startMs = at, continues = !mixed, paused = true, keepMixedQueue = mixed)
         done(SourceSwitch.PLAYING)
     }
 
@@ -2791,7 +2796,7 @@ object SongPlayer {
         if (paused) { webSpotifyDue = SPOTIFY_TRACK_PREFIX + song.spotifyTrackId; webSpotifyFallback = true }
         else {
             YtmWebPlayback.stop()
-            playSong(SPOTIFY_TRACK_PREFIX + song.spotifyTrackId, contextUri = context.ifBlank { null }, positionMs = position, askExtensions = false)
+            MixedPlaylistQueue.handOver(song.spotifyTrackId) { own -> playSong(SPOTIFY_TRACK_PREFIX + song.spotifyTrackId, contextUri = context.ifBlank { null }, order = own, positionMs = position, askExtensions = false) }
             spotifyPlayed.add(song.spotifyTrackId)
             spotifyFallbackId = song.spotifyTrackId
             fallbackRest = Triple(song.spotifyTrackId, songs.dropWhile { it.spotifyTrackId != song.spotifyTrackId }.drop(1), knownContextName(context))

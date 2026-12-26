@@ -83,6 +83,16 @@ internal class MixedQueuePlan(
         return out
     }
 
+    /**
+     * What Spotify is given when it takes over the song [trackId]: that song (and the streamed ones
+     * after it, without downloads in the list). Null: this queue is not on that song, or it plays from a file.
+     */
+    fun spotifyTakes(trackId: String): List<String>? {
+        val cur = current()?.takeIf { trackId.isNotBlank() && it.spotifyTrackId == trackId } ?: return null
+        if (isLocal(cur) || cur.url.removePrefix("catalog:").startsWith("ytmusic:track:")) return null
+        return spotifyRunFrom().map { "spotify:track:${it.spotifyTrackId}" }
+    }
+
     fun stepForward(repeatMode: Int, canPlay: (SongsModel) -> Boolean = { true }): SongsModel? = step(1, repeatMode, canPlay)
 
     fun stepBackward(repeatMode: Int, canPlay: (SongsModel) -> Boolean = { true }): SongsModel? = step(-1, repeatMode, canPlay)
@@ -235,6 +245,7 @@ object MixedPlaylistQueue {
                 }
                 val nextPlan = MixedQueuePlan(contextUri, contextName, ordered, startIndex, ::saved)
                 plan = nextPlan
+                log("${ordered.size} songs, from song ${startIndex + 1}, downloads=${nextPlan.downloadPriority}")
                 lastAdvancedKey = ""
                 playCurrent(nextPlan, startMs)
             }
@@ -243,6 +254,7 @@ object MixedPlaylistQueue {
 
     fun clear() {
         if (dispatching) return
+        plan?.let { log("ended at song ${it.index + 1}/${it.entries.size}") }
         version++
         plan = null
         spotifyRunUris = emptySet()
@@ -317,6 +329,46 @@ object MixedPlaylistQueue {
         }
         lastAdvancedKey = ""
         playCurrent(p)
+        return true
+    }
+
+    /** The queue is on the streamed song [trackId]. */
+    fun isOn(trackId: String): Boolean = plan?.spotifyTakes(trackId) != null
+
+    /**
+     * Spotify takes over the song [trackId] (no extension had it, its stream failed, or Spotify was
+     * picked for it): when it is this queue's song, [play] is this queue's own play, with the order
+     * to give Spotify, and the list goes on after it. Taken for a new pick, it ended the queue:
+     * the rest of the playlist was lost and a song radio came after the one song left.
+     */
+    fun handOver(trackId: String, play: (order: List<String>?) -> Unit) {
+        val p = plan
+        val order = p?.spotifyTakes(trackId) ?: return play(null)
+        log("Spotify takes over song ${p.index + 1}/${p.entries.size}, the list goes on after it")
+        mappedSpotifyId = null
+        spotifyRunUris = order.toSet()
+        sawPlayingCurrentSpotify = false
+        lastAdvancedKey = ""
+        val before = dispatching
+        dispatching = true
+        try { play(order); SongPlayer.publishMixedQueue() } finally { dispatching = before }
+    }
+
+    /** Neither the extensions nor Spotify played the song [trackId]: the list goes on. False: not this queue's song, or its last. */
+    fun skipFailed(trackId: String, title: String): Boolean {
+        if (!isOn(trackId) || !step(forward = true)) return false
+        log("$title played nowhere, skipped")
+        android.widget.Toast.makeText(Graph.app, Graph.app.getString(app.myspoti.engine.R.string.song_unavailable_skipped, title), android.widget.Toast.LENGTH_SHORT).show()
+        return true
+    }
+
+    private fun log(line: String) = app.myspoti.host.android.AppLog.d("mixed queue: $line")
+
+    /** A source was picked for the song [trackId]: it is asked again from [startMs], in this queue. False: not this queue's song. */
+    fun replay(trackId: String, startMs: Long): Boolean {
+        val p = plan?.takeIf { it.downloadPriority && it.spotifyTakes(trackId) != null } ?: return false
+        lastAdvancedKey = ""
+        playCurrent(p, startMs)
         return true
     }
 
