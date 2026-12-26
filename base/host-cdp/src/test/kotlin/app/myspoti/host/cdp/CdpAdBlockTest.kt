@@ -21,6 +21,7 @@ class CdpAdBlockTest {
             "https://spclient.wg.spotify.com/ad-logic/flashcards?limit=1",
             "https://spclient.wg.spotify.com/audio-ads/v1/next",
             "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+            "https://open.spotifycdn.com/cdn/js/retargeting-pixels.abc.js",
         )
         for (url in blockedSamples) {
             assertTrue(
@@ -35,22 +36,34 @@ class CdpAdBlockTest {
     }
 
     @Test
-    fun neverBlocksEssentialSpotifyPlaybackDrmOrAuthUrls() {
+    fun neverBlocksEssentialSpotifyWebPlayerCdnDrmOrAuthUrlsInNetworkPatterns() {
         val allowedSamples = listOf(
             "https://open.spotify.com/",
+            "https://open.spotify.com/?flow_ctx=f5778ff4-4e2b-418c-ae92-5327fc4a3dae",
             "https://open.spotifycdn.com/cdn/build/web-player/web-player.12345.js",
+            "https://open.spotifycdn.com/cdn/build/web-player/vendor~web-player.css",
+            "https://encore.scdn.co/fonts/SpotifyMix-Regular.woff2",
             "https://gae2-spclient.spotify.com/widevine-license/v1/audio/license",
             "https://gae2-spclient.spotify.com/track-playback/v1/devices",
             "https://gae2-spclient.spotify.com/connect-state/v1/devices/hobs_123",
+            "https://gae2-spclient.spotify.com/ad-logic/state/",
             "https://audio-akp-quic-spotify-com.akamaized.net/audio/abcdef0123456789",
             "https://i.scdn.co/image/ab67616d0000b2731234567890abcdef",
             "https://accounts.spotify.com/authorize?client_id=test",
+            "https://accounts.google.com/o/oauth2/v2/auth",
         )
+        val rawNetworkRegexes = CdpAdBlock.SPOTIFY_AD_BLOCKED_URLS.map { it to CdpHost.wildcardPatternToRegex(it) }
         for (url in allowedSamples) {
             assertFalse(
                 CdpAdBlock.isBlockedSpotifyAdUrl(url, blocking = true),
-                "Expected essential Spotify URL to remain allowed: $url",
+                "Expected essential Spotify URL to remain allowed by isBlockedSpotifyAdUrl: $url",
             )
+            for ((pattern, regex) in rawNetworkRegexes) {
+                assertFalse(
+                    regex.matches(url),
+                    "Network.setBlockedURLs pattern '$pattern' MUST NOT block essential URL: $url",
+                )
+            }
         }
     }
 
@@ -58,6 +71,8 @@ class CdpAdBlockTest {
     fun ruleListsAndDocumentStartScriptContainExpectedGuards() {
         assertTrue(CdpAdBlock.SPOTIFY_AD_BLOCKED_URLS.contains("*://*.doubleclick.net/*"))
         assertTrue(CdpAdBlock.SPOTIFY_AD_BLOCKED_URLS.contains("*://*.spotify.com/ads/*"))
+        assertFalse(CdpAdBlock.SPOTIFY_AD_BLOCKED_URLS.contains("*://*.spotifycdn.com/*"))
+        assertFalse(CdpAdBlock.SPOTIFY_AD_BLOCKED_URLS.contains("*://*.scdn.co/*"))
         assertTrue(CdpAdBlock.YTM_AD_BLOCKED_URLS.any { it.contains("youtube.com/pagead") })
         assertTrue(CdpAdBlock.YTM_AD_BLOCKED_URLS.any { it.contains("doubleclick.net") })
 

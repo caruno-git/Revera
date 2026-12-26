@@ -17,26 +17,38 @@ import java.net.URLEncoder
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Neural lyric line translator combining:
- * 1. Slang & music idiom normalization ([DesktopLyricsSlangNormalizer]) for English rap/pop lyrics
- * 2. Yandex Neural Translate API (array-preserving batch POST, preferred for Russian/Slavic/CIS/European)
- * 3. Google Translate fallback with bounded chunking & recursive split recovery
+ * Context-aware neural lyric line translator:
+ * 1. Primary: Microsoft Bing Neural Translator (`www.bing.com/ttranslatev3`), which natively
+ *    understands modern rap/pop/internet slang, idioms, and verse context across languages
+ *    without any hardcoded dictionaries or API keys, caching its session token for reuse.
+ * 2. Fallback 1: Yandex Neural Translate (`translate.yandex.net`, query-scoped `srv` + `lang`).
+ * 3. Fallback 2: Google Translate (`translate.googleapis.com/translate_a/single`) with recursive
+ *    line-split recovery.
  * 4. In-memory LRU cache (100 entries) keyed by track + provider + target language.
  */
 object DesktopLyricTranslate {
     private const val MAX_RESPONSE_BYTES = 1024 * 1024
-    private const val MAX_CHUNK_CHARS = 1_400
+    private const val MAX_CHUNK_CHARS = 900
     private const val MAX_CACHE_ENTRIES = 100
+    private const val MAX_BING_SESSION_TTL_MS = 45L * 60_000L
+    private const val MIN_BING_SESSION_TTL_MS = 60_000L
+    private const val BROWSER_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
     private val CYRILLIC = Regex("\\p{IsCyrillic}")
     private val NON_CYRILLIC = Regex("[^\\p{IsCyrillic}]+")
+    private val BING_IG_REGEX = Regex("""IG:"([^"]+)"""")
+    private val BING_IID_REGEX = Regex("""data-iid="([^"]+)"""")
+    private val BING_TOKEN_REGEX = Regex("""params_AbusePreventionHelper\s*=\s*\[(\d+),"([^"]+)",(\d+)]""")
     private val JSON = Json { ignoreUnknownKeys = true }
 
-    // Languages where Yandex Neural MT gives notably stronger idiomatic/slang results and supports exact tags.
-    private val YANDEX_PREFERRED_TAGS = setOf(
+    private val YANDEX_SUPPORTED_TAGS = setOf(
         "ru", "uk", "be", "bg", "sr", "hr", "bs", "sl", "sk", "cs", "pl",
-        "az", "tr", "de", "fr", "es", "it", "pt", "nl", "sv", "da", "fi", "no", "el", "ro", "hu", "lt", "lv", "et",
+        "az", "tr", "de", "fr", "es", "it", "pt", "nl", "sv", "da", "fi",
+        "no", "el", "ro", "hu", "lt", "lv", "et", "ja", "ko", "zh", "ar",
     )
 
     data class Result(
@@ -48,6 +60,20 @@ object DesktopLyricTranslate {
         val text: String,
         val sourceLanguage: String?,
     )
+
+    internal data class BingSession(
+        val ig: String,
+        val iid: String,
+        val key: String,
+        val token: String,
+        val cookieHeader: String,
+        val expiresAtMs: Long,
+        val counter: AtomicInteger = AtomicInteger(1),
+    )
+
+    private val bingLock = Any()
+    @Volatile
+    private var cachedBingSession: BingSession? = null
 
     private val cache: MutableMap<String, Result> = Collections.synchronizedMap(
         object : LinkedHashMap<String, Result>(64, 0.75f, true) {
@@ -91,6 +117,16 @@ object DesktopLyricTranslate {
             "nb" -> "no"
             else -> lang
         }
+    }
+
+    internal fun bingTargetTag(tag: String): String = when (val canonical = translatorTag(tag)) {
+        "zh-CN" -> "zh-Hans"
+        "zh-TW" -> "zh-Hant"
+        "no" -> "nb"
+        "tl" -> "fil"
+        "sr" -> "sr-Cyrl"
+        "mn" -> "mn-Cyrl"
+        else -> canonical
     }
 
     fun cached(cacheKey: String): Result? = cache[cacheKey]
@@ -148,8 +184,7 @@ object DesktopLyricTranslate {
             }
             val fragments = lines.indices.flatMap { i -> spans[i].map { lines[i].substring(it) } }.distinct()
             if (fragments.isEmpty()) return Result(lines, "ru")
-            val prepared = DesktopLyricsSlangNormalizer.normalizeBatch(fragments, targetLang)
-            val batchResult = translateChunked(prepared, targetLang, batchProvider) ?: return null
+            val batchResult = translateChunked(fragments, targetLang, batchProvider) ?: return null
             val byFragment = fragments.zip(batchResult.lines).toMap()
             return Result(
                 lines = lines.mapIndexed { i, line ->
@@ -166,8 +201,7 @@ object DesktopLyricTranslate {
         val indices = lines.indices.filter { isTranslatableLine(lines[it]) }
         if (indices.isEmpty()) return Result(lines.map { "" }, null)
         val rawNonBlank = indices.map { lines[it].trim() }
-        val prepared = DesktopLyricsSlangNormalizer.normalizeBatch(rawNonBlank, targetLang)
-        val batchResult = translateChunked(prepared, targetLang, batchProvider) ?: return null
+        val batchResult = translateChunked(rawNonBlank, targetLang, batchProvider) ?: return null
         val out = MutableList(lines.size) { "" }
         indices.forEachIndexed { j, lineIdx ->
             out[lineIdx] = batchResult.lines[j]
@@ -208,27 +242,149 @@ object DesktopLyricTranslate {
     }
 
     private fun translateBatchViaNetwork(chunk: List<String>, targetLang: String): Result? {
-        val tag = translatorTag(targetLang)
-        val yandexTag = tag.substringBefore('-').lowercase(Locale.ROOT)
-        if (yandexTag in YANDEX_PREFERRED_TAGS) {
+        translateChunkWithFallback(chunk, targetLang, ::translateTextBing)?.let { return it }
+        val yandexTag = translatorTag(targetLang).substringBefore('-').lowercase(Locale.ROOT)
+        if (yandexTag in YANDEX_SUPPORTED_TAGS) {
             translateChunkViaYandex(chunk, yandexTag)?.let { return it }
         }
         return translateChunkWithFallback(chunk, targetLang, ::translateTextGoogle)
     }
 
-    private fun translateChunkViaYandex(chunk: List<String>, targetLang: String): Result? = runCatching {
-        val form = FormBody.Builder()
-            .add("srv", "browser_video_translation")
-            .add("lang", targetLang)
-        for (line in chunk) {
-            form.add("text", line)
+    private fun translateTextBing(text: String, targetLang: String): Response? {
+        val bingTo = bingTargetTag(targetLang)
+        for (attempt in 0..1) {
+            val session = getOrCreateBingSession(forceRefresh = attempt > 0) ?: return null
+            val response = executeBingTranslate(session, text, bingTo)
+            if (response != null) return response
+            synchronized(bingLock) {
+                if (cachedBingSession === session) cachedBingSession = null
+            }
         }
+        return null
+    }
+
+    private fun getOrCreateBingSession(forceRefresh: Boolean): BingSession? {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            cachedBingSession?.takeIf { now < it.expiresAtMs }?.let { return it }
+        }
+        synchronized(bingLock) {
+            if (!forceRefresh) {
+                cachedBingSession?.takeIf { now < it.expiresAtMs }?.let { return it }
+            }
+            val fresh = fetchBingSession(now)
+            if (fresh != null) cachedBingSession = fresh
+            return fresh
+        }
+    }
+
+    private fun fetchBingSession(nowMs: Long): BingSession? = runCatching {
         val req = Request.Builder()
-            .url("https://translate.yandex.net/api/v1/tr.json/translate")
-            .header("User-Agent", "Mozilla/5.0")
-            .post(form.build())
+            .url("https://www.bing.com/translator")
+            .header("User-Agent", BROWSER_UA)
+            .header("Accept", "text/html,application/xhtml+xml")
             .build()
         http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val cookies = resp.headers("Set-Cookie")
+                .mapNotNull { raw -> raw.substringBefore(';').trim().takeIf { '=' in it } }
+                .distinct()
+                .joinToString("; ")
+            val html = readBoundedBody(resp.body) ?: return null
+            parseBingBootstrap(html, cookies, nowMs)
+        }
+    }.getOrNull()
+
+    internal fun parseBingBootstrap(html: String, cookieHeader: String, nowMs: Long = System.currentTimeMillis()): BingSession? {
+        val ig = BING_IG_REGEX.find(html)?.groupValues?.get(1)?.takeIf { it.isNotBlank() } ?: return null
+        val tokenMatch = BING_TOKEN_REGEX.find(html) ?: return null
+        val key = tokenMatch.groupValues[1]
+        val token = tokenMatch.groupValues[2]
+        val rawTtl = tokenMatch.groupValues[3].toLongOrNull() ?: MAX_BING_SESSION_TTL_MS
+        val safeTtl = (rawTtl - 30_000L).coerceIn(MIN_BING_SESSION_TTL_MS, MAX_BING_SESSION_TTL_MS)
+        val iid = BING_IID_REGEX.find(html)?.groupValues?.get(1)?.takeIf { it.isNotBlank() } ?: "translator.5024"
+        return BingSession(
+            ig = ig,
+            iid = iid,
+            key = key,
+            token = token,
+            cookieHeader = cookieHeader,
+            expiresAtMs = nowMs + safeTtl,
+        )
+    }
+
+    private fun executeBingTranslate(session: BingSession, text: String, bingTo: String): Response? = runCatching {
+        val seq = session.counter.getAndIncrement()
+        val url = "https://www.bing.com/ttranslatev3?isVertical=1&&IG=${URLEncoder.encode(session.ig, Charsets.UTF_8)}" +
+            "&IID=${URLEncoder.encode(session.iid, Charsets.UTF_8)}.$seq"
+        val form = FormBody.Builder()
+            .add("fromLang", "auto-detect")
+            .add("text", text)
+            .add("to", bingTo)
+            .add("token", session.token)
+            .add("key", session.key)
+            .build()
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("User-Agent", BROWSER_UA)
+            .header("Referer", "https://www.bing.com/translator")
+            .header("Origin", "https://www.bing.com")
+            .post(form)
+        if (session.cookieHeader.isNotBlank()) {
+            reqBuilder.header("Cookie", session.cookieHeader)
+        }
+        http.newCall(reqBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val body = readBoundedBody(resp.body) ?: return null
+            parseBingTranslateResponse(body)
+        }
+    }.getOrNull()
+
+    internal fun parseBingTranslateResponse(responseBody: String): Response? {
+        val root = runCatching { JSON.parseToJsonElement(responseBody) as? JsonArray }.getOrNull() ?: return null
+        val first = root.firstOrNull() as? JsonObject ?: return null
+        val translations = first["translations"] as? JsonArray ?: return null
+        val firstTr = translations.firstOrNull() as? JsonObject ?: return null
+        val text = (firstTr["text"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+        val detectedObj = first["detectedLanguage"] as? JsonObject
+        val sourceLang = (detectedObj?.get("language") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        return Response(text, sourceLang)
+    }
+
+    private fun translateChunkViaYandex(chunk: List<String>, targetLang: String): Result? = runCatching {
+        val tl = URLEncoder.encode(targetLang, Charsets.UTF_8)
+        val url = "https://translate.yandex.net/api/v1/tr.json/translate?srv=browser_video_translation&lang=$tl"
+        // Send joined lines first so Yandex preserves cross-line context; fall back to per-line array if needed.
+        val joinedBody = FormBody.Builder().add("text", chunk.joinToString("\n")).build()
+        val joinedReq = Request.Builder()
+            .url(url)
+            .header("User-Agent", BROWSER_UA)
+            .post(joinedBody)
+            .build()
+        http.newCall(joinedReq).execute().use { resp ->
+            if (resp.isSuccessful) {
+                val body = readBoundedBody(resp.body)
+                if (body != null) {
+                    val single = parseYandexTranslateResponse(body, expectedCount = 1)
+                    if (single != null) {
+                        val parts = single.lines[0].trimEnd('\r', '\n').split("\n").map { it.trim() }
+                        if (parts.size == chunk.size && parts.none { it.isBlank() }) {
+                            return Result(parts, single.sourceLanguage)
+                        }
+                    }
+                }
+            }
+        }
+        val arrForm = FormBody.Builder()
+        for (line in chunk) {
+            arrForm.add("text", line)
+        }
+        val arrReq = Request.Builder()
+            .url(url)
+            .header("User-Agent", BROWSER_UA)
+            .post(arrForm.build())
+            .build()
+        http.newCall(arrReq).execute().use { resp ->
             if (!resp.isSuccessful) return null
             val body = readBoundedBody(resp.body) ?: return null
             parseYandexTranslateResponse(body, chunk.size)
@@ -289,7 +445,7 @@ object DesktopLyricTranslate {
         val tl = URLEncoder.encode(translatorTag(targetLang), Charsets.UTF_8)
         val req = Request.Builder()
             .url("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$tl&dt=t&q=$q")
-            .header("User-Agent", "Mozilla/5.0")
+            .header("User-Agent", BROWSER_UA)
             .build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return null

@@ -315,41 +315,44 @@ class DesktopLyricsTranslationAndProviderTest {
     }
 
     @Test
-    fun slangNormalizerRewritesEnglishSlangAndLeavesNonEnglishUntouched() {
-        val englishSlang = listOf(
-            "No cap I'm finna pull up on shawty rn",
-            "Deadass bro don't kill my drip",
-            "She ghosted me, now I'm in my feelings rent free",
+    fun bingTranslatorBootstrapTagMappingAndResponseParserWork() {
+        assertEquals("zh-Hans", DesktopLyricTranslate.bingTargetTag("zh-CN"))
+        assertEquals("zh-Hant", DesktopLyricTranslate.bingTargetTag("zh-TW"))
+        assertEquals("nb", DesktopLyricTranslate.bingTargetTag("no"))
+        assertEquals("fil", DesktopLyricTranslate.bingTargetTag("tl"))
+        assertEquals("sr-Cyrl", DesktopLyricTranslate.bingTargetTag("sr"))
+        assertEquals("ru", DesktopLyricTranslate.bingTargetTag("ru-RU"))
+
+        val fakeHtml = """
+            <html><script>
+            var _G={IG:"ABC123DEF456"};
+            var params_AbusePreventionHelper = [1798290000000,"tok_secret_value",3600000];
+            </script><div data-iid="translator.5024"></div></html>
+        """.trimIndent()
+        val session = DesktopLyricTranslate.parseBingBootstrap(fakeHtml, "MUID=test", nowMs = 1_000L)
+        assertNotNull(session)
+        val parsedSession = requireNotNull(session)
+        assertEquals("ABC123DEF456", parsedSession.ig)
+        assertEquals("translator.5024", parsedSession.iid)
+        assertEquals("1798290000000", parsedSession.key)
+        assertEquals("tok_secret_value", parsedSession.token)
+        assertEquals("MUID=test", parsedSession.cookieHeader)
+        assertTrue(parsedSession.expiresAtMs > 1_000L)
+        assertNull(DesktopLyricTranslate.parseBingBootstrap("<html>no tokens</html>", ""))
+
+        val bingJson = """[{"detectedLanguage":{"language":"en","score":1.0},"translations":[{"text":"\u0411\u0435\u0437 \u0448\u0443\u0442\u043E\u043A\n\u041D\u0435 \u0443\u0431\u0438\u0432\u0430\u0439 \u043C\u043E\u0439 \u0441\u0442\u0438\u043B\u044C","to":"ru"}]}]"""
+        val parsedBing = DesktopLyricTranslate.parseBingTranslateResponse(bingJson)
+        assertNotNull(parsedBing)
+        assertEquals("en", parsedBing?.sourceLanguage)
+        assertEquals(
+            "\u0411\u0435\u0437 \u0448\u0443\u0442\u043E\u043A\n\u041D\u0435 \u0443\u0431\u0438\u0432\u0430\u0439 \u043C\u043E\u0439 \u0441\u0442\u0438\u043B\u044C",
+            parsedBing?.text,
         )
-        val normalized = DesktopLyricsSlangNormalizer.normalizeBatch(englishSlang, "ru")
-        assertEquals(3, normalized.size)
-        assertTrue(normalized[0].contains("honestly", ignoreCase = true))
-        assertTrue(normalized[0].contains("about to", ignoreCase = true))
-        assertTrue(normalized[0].contains("come see", ignoreCase = true))
-        assertTrue(normalized[0].contains("girl", ignoreCase = true))
-        assertTrue(normalized[0].contains("right now", ignoreCase = true))
-        assertTrue(normalized[1].contains("seriously", ignoreCase = true))
-        assertTrue(normalized[1].contains("ruin my style", ignoreCase = true))
-        assertTrue(normalized[2].contains("completely ignored", ignoreCase = true))
-        assertTrue(normalized[2].contains("feeling emotional", ignoreCase = true))
-        assertTrue(normalized[2].contains("constantly", ignoreCase = true))
-
-        // Target language English skips normalization.
-        assertEquals(englishSlang, DesktopLyricsSlangNormalizer.normalizeBatch(englishSlang, "en-US"))
-
-        // Non-English lyrics must stay completely untouched.
-        val frenchLines = listOf("Je ne veux pas partir ce soir", "Sous les lumi\u00E8res de Paris")
-        assertEquals(frenchLines, DesktopLyricsSlangNormalizer.normalizeBatch(frenchLines, "ru"))
-
-        val russianLines = listOf(
-            "\u041D\u043E\u0447\u044C \u0443\u043B\u0438\u0446\u0430 \u0444\u043E\u043D\u0430\u0440\u044C \u0430\u043F\u0442\u0435\u043A\u0430",
-            "\u0411\u0435\u0441\u0441\u043C\u044B\u0441\u043B\u0435\u043D\u043D\u044B\u0439 \u0438 \u0442\u0443\u0441\u043A\u043B\u044B\u0439 \u0441\u0432\u0435\u0442",
-        )
-        assertEquals(russianLines, DesktopLyricsSlangNormalizer.normalizeBatch(russianLines, "es"))
+        assertNull(DesktopLyricTranslate.parseBingTranslateResponse("""{"statusCode":429}"""))
     }
 
     @Test
-    fun yandexTranslateParserHandlesValidAndMalformedResponsesAndAppliesSlangNormalization() {
+    fun yandexTranslateParserHandlesValidAndMalformedResponses() {
         val validJson = """{"code":200,"lang":"en-ru","text":["\u041F\u0440\u0438\u0432\u0435\u0442","\u041F\u043E\u043A\u0430"]}"""
         val parsed = DesktopLyricTranslate.parseYandexTranslateResponse(validJson, expectedCount = 2)
         assertNotNull(parsed)
@@ -359,24 +362,6 @@ class DesktopLyricsTranslationAndProviderTest {
         assertNull(DesktopLyricTranslate.parseYandexTranslateResponse(validJson, expectedCount = 3))
         assertNull(DesktopLyricTranslate.parseYandexTranslateResponse("""{"code":200,"text":[""]}""", expectedCount = 1))
         assertNull(DesktopLyricTranslate.parseYandexTranslateResponse("not json", expectedCount = 1))
-
-        val seenInput = ArrayList<String>()
-        val result = DesktopLyricTranslate.translateLines(
-            lines = listOf("No cap I'm tryna keep it 100", "You know I'm locked in rn"),
-            targetLang = "ru",
-        ) { query, _ ->
-            seenInput.add(query)
-            DesktopLyricTranslate.Response(
-                text = query.split("\n").joinToString("\n") { "RU:$it" },
-                sourceLanguage = "en",
-            )
-        }
-        assertNotNull(result)
-        assertEquals(1, seenInput.size)
-        assertTrue(seenInput[0].contains("honestly", ignoreCase = true))
-        assertTrue(seenInput[0].contains("trying to", ignoreCase = true))
-        assertTrue(seenInput[0].contains("fully focused", ignoreCase = true))
-        assertTrue(seenInput[0].contains("right now", ignoreCase = true))
     }
 
     @Test

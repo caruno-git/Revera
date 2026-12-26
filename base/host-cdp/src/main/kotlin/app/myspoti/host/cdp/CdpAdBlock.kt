@@ -19,7 +19,16 @@ import app.myspoti.spotify.bridge.AdBlock
  * Never blocks song audio CDNs, Widevine DRM licenses, `open.spotify.com` scripts, or auth.
  */
 object CdpAdBlock {
-    val EXTRA_SPOTIFY_AD_PATTERNS: List<String> = listOf(
+    /**
+     * Strict Chromium `Network.setBlockedURLs` & `Fetch.enable` rules derived from uBlock Origin
+     * uAssets + EasyList/EasyPrivacy.
+     *
+     * IMPORTANT: Never include bare apex/wildcard patterns for shared Spotify CDN hosts
+     * (`spotifycdn.com`, `scdn.co`, `spotify.com`) because `open.spotifycdn.com` serves the Web
+     * Player JS/CSS bundle and `encore.scdn.co` / `i.scdn.co` serve fonts & cover art. Path-scoped
+     * rules (`/mp3-ad/`, `/cdn/js/retargeting-pixels*`, `/ads/`, `/sponsorships/`) are safe.
+     */
+    val SPOTIFY_AD_BLOCKED_URLS: List<String> = listOf(
         "*://adstudio-assets.scdn.co/*",
         "*://*.adstudio-assets.scdn.co/*",
         "*://*.scdn.co/mp3-ad/*",
@@ -60,16 +69,6 @@ object CdpAdBlock {
         "*://spotifycdn.com/cdn/js/retargeting-pixels*",
     )
 
-    val SPOTIFY_AD_BLOCKED_URLS: List<String> by lazy {
-        val out = LinkedHashSet<String>(EXTRA_SPOTIFY_AD_PATTERNS.size + AdBlock.hosts.size * 2)
-        for (host in AdBlock.hosts) {
-            out += "*://$host/*"
-            out += "*://*.$host/*"
-        }
-        out.addAll(EXTRA_SPOTIFY_AD_PATTERNS)
-        out.toList()
-    }
-
     val YTM_AD_BLOCKED_URLS: List<String> = listOf(
         "*://*.doubleclick.net/*",
         "*://doubleclick.net/*",
@@ -86,14 +85,14 @@ object CdpAdBlock {
         "*://*.youtube.com/youtubei/v1/log_event*",
     )
 
-    private val extraSpotifyRegexes: List<Regex> by lazy {
-        EXTRA_SPOTIFY_AD_PATTERNS.map(CdpHost::wildcardPatternToRegex)
+    private val spotifyBlockedRegexes: List<Regex> by lazy {
+        SPOTIFY_AD_BLOCKED_URLS.map(CdpHost::wildcardPatternToRegex)
     }
 
     fun isBlockedSpotifyAdUrl(url: String, blocking: Boolean = AdBlock.active.value): Boolean {
         if (!blocking || url.isBlank()) return false
         if (AdBlock.isBlocked(url)) return true
-        return extraSpotifyRegexes.any { it.matches(url) }
+        return spotifyBlockedRegexes.any { it.matches(url) }
     }
 
     const val SPOTIFY_DOCUMENT_START_SCRIPT: String = """
