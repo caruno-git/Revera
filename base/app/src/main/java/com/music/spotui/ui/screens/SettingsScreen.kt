@@ -195,7 +195,7 @@ fun SettingsScreen(navController: NavController) {
                 )
             }
         }
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding()) {
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(androidx.compose.runtime.key(tab) { rememberScrollState() }).navigationBarsPadding()) { // each tab opens at its top
             // The first source of each order, when it is an extension announcing settings in that tab.
             val registry by com.music.spotui.extensions.Extensions.registry.collectAsStateWithLifecycle()
             // A source picked in the player for this session leads too ([com.music.spotui.extensions.SessionSource]).
