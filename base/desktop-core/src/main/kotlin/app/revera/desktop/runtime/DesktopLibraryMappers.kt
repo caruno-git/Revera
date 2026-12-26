@@ -546,18 +546,8 @@ internal object DesktopLibraryMappers {
         )
     }
 
-    private suspend fun loadSpotifyUser(spotify: SpotifyApi, uri: Uri): DesktopContextPage = coroutineScope {
-        val profileD = async { spotify.users.profile(uri) }
-        val followingD = async { safeCall(false) { spotify.users.isFollowing(listOf(uri)).firstOrNull() == true } }
-        val profile = profileD.await()
-        DesktopContextPage(
-            uri = uri, kind = MediaKind.USER, title = profile.name,
-            subtitle = profile.followers?.takeIf { it >= 0 }?.let { "${formatCompactListenerCount(it.toLong())} followers" },
-            imageUrl = profile.images.best(480)?.url, headerImageUrl = profile.images.best(640)?.url,
-            relatedItems = profile.publicPlaylists.map { it.toMediaItem(DesktopTrackSource.SPOTIFY_WEB) },
-            followersCount = profile.followers?.toLong(), saved = followingD.await(),
-        )
-    }
+    private suspend fun loadSpotifyUser(spotify: SpotifyApi, uri: Uri): DesktopContextPage =
+        DesktopPlaylistMutations.loadSpotifyUserProfile(spotify, uri)
 
     private inline fun <T> safeCall(fallback: T, block: () -> T): T = try {
         block()

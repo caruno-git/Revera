@@ -75,7 +75,7 @@ fun DesktopRecapPage(
     val palette = LocalReveraPalette.current
     val scope = rememberCoroutineScope()
     val recap by services.library.recap.collectAsState()
-    val playback by services.playback.playback.collectAsState()
+    val playback by rememberTrackPlaybackSlice(services.playback)
 
     var selectedRange by remember { mutableStateOf(recap.range) }
     val listState = rememberLazyListState()

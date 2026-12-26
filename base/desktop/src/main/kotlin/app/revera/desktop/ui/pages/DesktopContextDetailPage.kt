@@ -176,7 +176,7 @@ fun DesktopContextDetailPage(
     Box(modifier = modifier.fillMaxSize().background(palette.pageFill)) {
         when {
             loading && currentPage == null -> Box(Modifier.fillMaxSize().padding(overlayInsets)) {
-                DesktopContextDetailSkeleton(circularArtwork = route.kind == MediaKind.ARTIST)
+                DesktopContextDetailSkeleton(circularArtwork = route.kind == MediaKind.ARTIST || route.kind == MediaKind.USER)
             }
 
             loadError != null && (currentPage == null || (currentPage.tracks.isEmpty() && currentPage.relatedItems.isEmpty() && currentPage.releases.isEmpty())) ->
@@ -191,6 +191,7 @@ fun DesktopContextDetailPage(
 
             currentPage != null -> {
                 val isArtist = currentPage.kind == MediaKind.ARTIST
+                val isUser = currentPage.kind == MediaKind.USER
                 val hasNoContent = currentPage.tracks.isEmpty() && currentPage.releases.isEmpty() &&
                     currentPage.relatedArtists.isEmpty() && currentPage.appearsOn.isEmpty() && currentPage.relatedItems.isEmpty()
 
@@ -224,14 +225,14 @@ fun DesktopContextDetailPage(
                                 scope.launch {
                                     if (isPlayingThisContext) {
                                         services.playback.togglePlayPause()
-                                    } else if (currentPage.uri.startsWith("spotify:") && displayedTracks.isNotEmpty()) {
+                                    } else if (currentPage.uri.startsWith("spotify:") && !isUser && displayedTracks.isNotEmpty()) {
                                         val customOrder = trimmedFilter.isNotBlank() || sortState.column != DesktopTrackSortColumn.INDEX || !sortState.ascending
                                         val uris = displayedTracks.map { it.uri }
                                         services.playback.playContext(currentPage.uri, if (playback.shuffle) null else uris.first(), if (customOrder) uris else null)
                                     } else if (displayedTracks.isNotEmpty()) {
                                         val queue = if (playback.shuffle) displayedTracks.shuffled() else displayedTracks
                                         services.playback.play(queue.first(), queue)
-                                    } else {
+                                    } else if (!isUser) {
                                         services.playback.playContext(currentPage.uri)
                                     }
                                 }
@@ -346,6 +347,8 @@ fun DesktopContextDetailPage(
                             Column(modifier = Modifier.padding(start = 26.dp, end = 32.dp, top = 4.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 if (isArtist) {
                                     DesktopSectionHeader(strings.t("hero.popular"))
+                                } else if (isUser) {
+                                    DesktopSectionHeader(strings.t("profile.top_tracks"))
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -452,12 +455,23 @@ fun DesktopContextDetailPage(
                         }
                     }
 
+                    if (isUser && currentPage.relatedArtists.isNotEmpty()) {
+                        item(key = "ctx-user-top-artists") {
+                            ContextCarouselBlock(strings.t("profile.top_artists"), currentPage.relatedArtists, services, navigator)
+                        }
+                    }
+
                     val showFallbackRelated = currentPage.relatedItems.isNotEmpty() &&
                         (!isArtist || (currentPage.releases.isEmpty() && currentPage.relatedArtists.isEmpty()))
                     if (showFallbackRelated) {
                         item(key = "ctx-related") {
+                            val relatedTitle = when {
+                                isUser -> strings.t("profile.public_playlists")
+                                isArtist -> strings.t("hero.discography")
+                                else -> strings.t("hero.related")
+                            }
                             ContextCarouselBlock(
-                                title = if (isArtist) strings.t("hero.discography") else strings.t("hero.related"),
+                                title = relatedTitle,
                                 items = currentPage.relatedItems,
                                 services = services,
                                 navigator = navigator,
@@ -538,7 +552,7 @@ private fun ContextDetailTrackItem(
                 scope.launch {
                     if (isCurrent) {
                         services.playback.togglePlayPause()
-                    } else if (contextUri.startsWith("spotify:")) {
+                    } else if (contextUri.startsWith("spotify:") && !contextUri.startsWith("spotify:user:")) {
                         services.playback.playContext(contextUri, track.uri, if (customOrder) allTracks.map { it.uri } else null)
                     } else {
                         services.playback.play(track, allTracks)

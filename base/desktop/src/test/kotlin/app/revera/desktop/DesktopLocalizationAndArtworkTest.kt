@@ -148,6 +148,13 @@ class DesktopLocalizationAndArtworkTest {
             ),
             upgradedArtist,
         )
+        assertEquals(
+            listOf("https://i.scdn.co/image/ab67616d000048511234567890abcdef"),
+            DesktopArtworkLoader.resolveArtworkUrlCandidates(
+                "https://i.scdn.co/image/ab67616d000048511234567890abcdef",
+                preferHighRes = false,
+            ),
+        )
     }
 
     @Test

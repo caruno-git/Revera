@@ -48,7 +48,17 @@ sealed interface DesktopAuthState {
         val accountHandle: String,
         val avatarUrl: String? = null,
         val isPremium: Boolean = false,
-    ) : DesktopAuthState
+        val accountUri: String? = null,
+    ) : DesktopAuthState {
+        fun resolvedUserUri(): String? {
+            val direct = accountUri?.trim().orEmpty()
+            if (direct.isNotEmpty()) return direct
+            if (mode != DesktopAccountMode.SPOTIFY) return null
+            val handle = accountHandle.trim()
+            if (handle.isEmpty() || handle.equals("spotify", ignoreCase = true)) return null
+            return if (handle.startsWith("spotify:user:")) handle else "spotify:user:$handle"
+        }
+    }
 
     data class Error(
         val mode: DesktopAccountMode,
@@ -100,6 +110,8 @@ interface DesktopAuthSession : Closeable {
     suspend fun stopBrowserSessionHelper() {}
 
     suspend fun importSpotifySessionCookies(rawInput: String): DesktopAuthState = state.value
+
+    suspend fun applySpotifyPlaybackRate(speed: Float, preservesPitch: Boolean) {}
 
     suspend fun reconnect(): DesktopAuthState
 

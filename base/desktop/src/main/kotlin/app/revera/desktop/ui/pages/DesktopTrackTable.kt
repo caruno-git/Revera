@@ -28,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopDownloadItem
+import app.revera.desktop.contracts.DesktopPlaybackController
 import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
@@ -57,6 +59,24 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 private val SortHeaderClipShape = RoundedCornerShape(4.dp)
+
+@Immutable
+internal data class DesktopTrackPlaybackSlice(
+    val currentTrack: DesktopAudioTrack?,
+    val isPlaying: Boolean,
+)
+
+@Composable
+internal fun rememberTrackPlaybackSlice(playback: DesktopPlaybackController): State<DesktopTrackPlaybackSlice> {
+    val flow = remember(playback) {
+        playback.playback
+            .map { DesktopTrackPlaybackSlice(it.currentTrack, it.isPlaying) }
+            .distinctUntilChanged()
+    }
+    return flow.collectAsState(
+        initial = playback.playback.value.let { DesktopTrackPlaybackSlice(it.currentTrack, it.isPlaying) },
+    )
+}
 
 @Immutable
 private data class TrackTablePlaybackSlice(

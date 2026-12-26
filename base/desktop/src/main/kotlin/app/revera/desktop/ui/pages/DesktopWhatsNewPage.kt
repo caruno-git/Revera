@@ -91,7 +91,7 @@ fun DesktopWhatsNewPage(
     val scope = rememberCoroutineScope()
     val snapshot by services.library.whatsNew.collectAsState()
     val accountMode by services.auth.accountMode.collectAsState()
-    val playback by services.playback.playback.collectAsState()
+    val playback by rememberTrackPlaybackSlice(services.playback)
 
     var selectedFilter by remember { mutableStateOf(snapshot.filter) }
     val listState = rememberLazyListState()

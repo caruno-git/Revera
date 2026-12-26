@@ -92,7 +92,7 @@ fun DesktopSearchPage(
     val settings by services.settings.settings.collectAsState()
     val accountMode by services.auth.accountMode.collectAsState()
     val authState by services.auth.state.collectAsState()
-    val playback by services.playback.playback.collectAsState()
+    val playback by rememberTrackPlaybackSlice(services.playback)
     val likedTracks by services.library.likedTracks.collectAsState()
     val downloadItems by services.downloads.items.collectAsState()
     val extensions by services.extensions.extensions.collectAsState()

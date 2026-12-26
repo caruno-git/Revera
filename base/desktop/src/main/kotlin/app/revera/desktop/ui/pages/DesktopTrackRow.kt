@@ -39,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.contentDescription
@@ -73,11 +75,10 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopReveraIcons
-import app.revera.desktop.ui.look.ReveraGlyphSwap
 import app.revera.desktop.ui.look.ReveraNowPlayingBars
-import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -115,11 +116,15 @@ fun DesktopTrackRow(
     val scope = rememberCoroutineScope()
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var hoverRevealed by remember { mutableStateOf(false) }
+    LaunchedEffect(hovered) {
+        if (hovered) { delay(70L); hoverRevealed = true } else hoverRevealed = false
+    }
     var rowFocused by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var menuEverOpened by remember { mutableStateOf(false) }
     var showSourcePicker by remember { mutableStateOf(false) }
-    val revealActions = hovered || menuExpanded || rowFocused
+    val revealActions = hoverRevealed || menuExpanded || rowFocused
     val downloadState = downloadItem?.state
     val isDownloadActive = downloadState.isActiveDownload()
     val showDownloadAction = isDownloadActive || downloadState == DesktopDownloadState.COMPLETED || revealActions
@@ -208,32 +213,34 @@ fun DesktopTrackRow(
     val canOpenAlbum = track.album.isNotBlank() || !track.albumUri.isNullOrBlank()
     val canOpenArtist = track.artist.isNotBlank() || !track.primaryArtistUri.isNullOrBlank()
     val hasRemoveAction = onRemoveFromPlaylist != null
-    val contextItems = remember(
+    // Build context menu lazily on right-click so scrolling tracks allocates zero menu lists.
+    val contextItemsProvider: () -> List<ContextMenuItem> = remember(
         track.uri, isPlaying, isLiked, revealPath, audioSources,
         canOpenAlbum, canOpenArtist, canShareTrack, hasRemoveAction, strings,
     ) {
-        buildList {
-            add(ContextMenuItem(if (isPlaying) strings.t("hero.pause") else strings.t("hero.play")) { latestOnPlay() })
-            add(ContextMenuItem(strings.t("row.play_next")) { enqueueTrack(true) })
-            add(ContextMenuItem(strings.t("row.add_to_queue")) { enqueueTrack(false) })
-            add(ContextMenuItem(strings.t("row.add_to_playlist"), addToPlaylistAction))
-            if (hasRemoveAction) add(ContextMenuItem(strings.t("row.remove_from_playlist")) { latestOnRemove?.invoke() })
-            add(ContextMenuItem(if (isLiked) strings.t("player.unlike") else strings.t("player.like")) { latestOnToggleLike() })
-            if (canShareTrack) add(ContextMenuItem(strings.t("row.share"), shareTrackAction))
-            add(ContextMenuItem(strings.t("row.start_radio"), startRadioAction))
-            add(ContextMenuItem(strings.t("row.view_credits")) { navigator.openTrackCredits(track.uri, track.title) })
-            add(ContextMenuItem(strings.t("row.download"), downloadTrack))
-            for ((extId, extName) in audioSources) {
-                add(ContextMenuItem("${strings.t("hero.play")} ($extName)") {
-                    scope.launch { runTrackAction(navigator, "Failed to start playback with $extName") { services.playback.playWithSource(track, extId) } }
-                })
+        {
+            buildList {
+                add(ContextMenuItem(if (isPlaying) strings.t("hero.pause") else strings.t("hero.play")) { latestOnPlay() })
+                add(ContextMenuItem(strings.t("row.play_next")) { enqueueTrack(true) })
+                add(ContextMenuItem(strings.t("row.add_to_queue")) { enqueueTrack(false) })
+                add(ContextMenuItem(strings.t("row.add_to_playlist"), addToPlaylistAction))
+                if (hasRemoveAction) add(ContextMenuItem(strings.t("row.remove_from_playlist")) { latestOnRemove?.invoke() })
+                add(ContextMenuItem(if (isLiked) strings.t("player.unlike") else strings.t("player.like")) { latestOnToggleLike() })
+                if (canShareTrack) add(ContextMenuItem(strings.t("row.share"), shareTrackAction))
+                add(ContextMenuItem(strings.t("row.start_radio"), startRadioAction))
+                add(ContextMenuItem(strings.t("row.view_credits")) { navigator.openTrackCredits(track.uri, track.title) })
+                add(ContextMenuItem(strings.t("row.download"), downloadTrack))
+                for ((extId, extName) in audioSources) {
+                    add(ContextMenuItem("${strings.t("hero.play")} ($extName)") {
+                        scope.launch { runTrackAction(navigator, "Failed to start playback with $extName") { services.playback.playWithSource(track, extId) } }
+                    })
+                }
+                if (canOpenAlbum) add(ContextMenuItem(strings.t("row.open_album"), openAlbumAction))
+                if (canOpenArtist) add(ContextMenuItem(strings.t("row.open_artist"), openArtistAction))
+                if (revealPath != null) add(ContextMenuItem(strings.t("row.reveal_file"), revealFileAction))
             }
-            if (canOpenAlbum) add(ContextMenuItem(strings.t("row.open_album"), openAlbumAction))
-            if (canOpenArtist) add(ContextMenuItem(strings.t("row.open_artist"), openArtistAction))
-            if (revealPath != null) add(ContextMenuItem(strings.t("row.reveal_file"), revealFileAction))
         }
     }
-    val contextItemsProvider = remember(contextItems) { { contextItems } }
     val qualityBadgeText = remember(track) { track.qualityBadge() }
     val addedAtText = remember(track.addedAt, strings) { if (showAddedAt) strings.formatAddedAt(track.addedAt) else "" }
     val durationText = remember(track.durationMs) { if (track.durationMs > 0L) formatDurationMs(track.durationMs) else "" }
@@ -249,7 +256,6 @@ fun DesktopTrackRow(
             modifier = modifier
                 .fillMaxWidth()
                 .onFocusChanged { rowFocused = it.hasFocus }
-                .reveraPressable(pressedScale = 0.99f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
                 .clip(TrackRowShape)
                 .then(
                     if (rowFocused) Modifier.border(1.5.dp, TrackRowFocusBorder, TrackRowShape)
@@ -258,6 +264,7 @@ fun DesktopTrackRow(
                 .background(rowBackground)
                 .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(interactionSource = interaction, indication = null, onClick = onPlay)
                 .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -271,7 +278,7 @@ fun DesktopTrackRow(
             }
             Spacer(Modifier.width(8.dp))
             Row(modifier = Modifier.weight(2.4f), verticalAlignment = Alignment.CenterVertically) {
-                DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(40.dp), TrackRowArtworkShape, MediaKind.TRACK)
+                DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(40.dp), TrackRowArtworkShape, MediaKind.TRACK, maxDimensionPx = 96)
                 Spacer(Modifier.width(11.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -330,7 +337,7 @@ fun DesktopTrackRow(
                     Spacer(Modifier.size(30.dp))
                 }
                 if (revealActions) {
-                    DesktopIconButton(Icons.AutoMirrored.Rounded.PlaylistAdd, strings.t("row.add_to_playlist"), addToPlaylistAction, size = 30.dp, iconSize = 18.dp)
+                    TrackRowActionIcon(Icons.AutoMirrored.Rounded.PlaylistAdd, strings.t("row.add_to_playlist"), addToPlaylistAction)
                 } else {
                     Spacer(Modifier.size(30.dp))
                 }
@@ -341,12 +348,10 @@ fun DesktopTrackRow(
                 }
                 Box(modifier = Modifier.size(30.dp), contentAlignment = Alignment.Center) {
                     if (revealActions) {
-                        DesktopIconButton(
+                        TrackRowActionIcon(
                             icon = Icons.Rounded.MoreHoriz,
                             contentDescription = strings.t("row.more_actions"),
                             onClick = { showSourcePicker = false; menuEverOpened = true; menuExpanded = true },
-                            size = 30.dp,
-                            iconSize = 18.dp,
                         )
                     }
                     if (menuExpanded || menuEverOpened) {
@@ -396,25 +401,30 @@ private fun TrackRowLinkText(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
-    val hoverInteraction = remember { MutableInteractionSource() }
-    val hovered by hoverInteraction.collectIsHoveredAsState()
-    val clickInteraction = remember { MutableInteractionSource() }
-    val linkModifier = if (enabled) {
-        Modifier
-            .hoverable(hoverInteraction)
-            .clickable(interactionSource = clickInteraction, indication = null, onClick = onClick)
-            .pointerHoverIcon(PointerIcon.Hand)
-    } else {
-        Modifier
+    if (!enabled) {
+        Text(
+            text = text,
+            color = palette.textSecondary,
+            fontSize = fontSize,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier,
+        )
+        return
     }
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     Text(
         text = text,
-        color = if (enabled && hovered) palette.textPrimary else palette.textSecondary,
+        color = if (hovered) palette.textPrimary else palette.textSecondary,
         fontSize = fontSize,
-        textDecoration = if (enabled && hovered) TextDecoration.Underline else TextDecoration.None,
+        textDecoration = if (hovered) TextDecoration.Underline else TextDecoration.None,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = modifier.then(linkModifier),
+        modifier = modifier
+            .hoverable(interaction)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .pointerHoverIcon(PointerIcon.Hand),
     )
 }
 
@@ -427,21 +437,19 @@ private fun TrackHeartButton(isLiked: Boolean, onToggleLike: () -> Unit) {
     Box(
         modifier = Modifier
             .size(30.dp)
-            .reveraPressable(pressedScale = 0.90f, liteGpuMode = palette.liteGpuMode, onClick = onToggleLike)
             .clip(CircleShape)
             .background(if (hovered) TrackHeartHoverFill else Color.Transparent)
             .hoverable(interaction)
-            .pointerHoverIcon(PointerIcon.Hand),
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(interactionSource = interaction, indication = null, onClick = onToggleLike),
         contentAlignment = Alignment.Center,
     ) {
-        ReveraGlyphSwap(targetState = isLiked, liteGpuMode = palette.liteGpuMode) { liked ->
-            Icon(
-                imageVector = if (liked) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite,
-                contentDescription = if (liked) strings.t("player.unlike") else strings.t("player.like"),
-                tint = if (liked) palette.accent else if (hovered) palette.textPrimary else palette.textSecondary,
-                modifier = Modifier.size(17.dp),
-            )
-        }
+        Icon(
+            imageVector = if (isLiked) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite,
+            contentDescription = if (isLiked) strings.t("player.unlike") else strings.t("player.like"),
+            tint = if (isLiked) palette.accent else if (hovered) palette.textPrimary else palette.textSecondary,
+            modifier = Modifier.size(17.dp),
+        )
     }
 }
 
@@ -465,13 +473,42 @@ private fun TrackDownloadButton(downloadState: DesktopDownloadState?, isActive: 
             CircularProgressIndicator(color = palette.accent, trackColor = palette.surfaceRaised, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
         }
     } else {
-        DesktopIconButton(
+        TrackRowActionIcon(
             icon = if (downloadState == DesktopDownloadState.COMPLETED) Icons.Rounded.DownloadDone else DesktopReveraIcons.Downloads,
             contentDescription = if (downloadState == DesktopDownloadState.COMPLETED) strings.t("row.downloaded") else strings.t("row.download"),
             tint = if (downloadState == DesktopDownloadState.COMPLETED) palette.accent else null,
             onClick = onDownload,
-            size = 30.dp,
-            iconSize = 17.dp,
+            iconSize = 17,
+        )
+    }
+}
+
+@Composable
+private fun TrackRowActionIcon(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    tint: Color? = null,
+    iconSize: Int = 18,
+) {
+    val palette = LocalReveraPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .background(if (hovered) TrackHeartHoverFill else Color.Transparent)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint ?: if (hovered) palette.textPrimary else palette.textSecondary,
+            modifier = Modifier.size(iconSize.dp),
         )
     }
 }

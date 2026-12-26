@@ -3,18 +3,33 @@ package app.revera.desktop.ui.look
 
 import androidx.compose.foundation.shape.AbsoluteRoundedCornerShape
 import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asComposeCanvas
 import androidx.compose.ui.graphics.asSkiaColorFilter
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import org.jetbrains.skia.FilterTileMode
 import org.jetbrains.skia.ImageFilter
+import org.jetbrains.skia.Paint as SkiaPaint
 import org.jetbrains.skia.RuntimeEffect
 import org.jetbrains.skia.RuntimeShaderBuilder
 import org.jetbrains.skia.Shader
+import org.jetbrains.skia.Surface as SkiaSurface
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -456,3 +471,74 @@ internal object DesktopLiquidGlassShaders {
 
 internal fun lerpGlassFloat(start: Float, stop: Float, fraction: Float): Float =
     start + (stop - start) * fraction
+
+internal class DesktopGlassRasterCache {
+    private val drawScope = CanvasDrawScope()
+    private var rawSurface: SkiaSurface? = null
+    private var blurSurface: SkiaSurface? = null
+    private var width = 0
+    private var height = 0
+
+    fun rasterizeBlurredBackdrop(
+        w: Int,
+        h: Int,
+        density: Density,
+        layoutDir: LayoutDirection,
+        clearColor: Color,
+        scaleFactor: Float,
+        filter: ImageFilter?,
+        backdrop: DesktopLayerBackdrop,
+        coords: LayoutCoordinates,
+    ): ImageBitmap? = runCatching {
+        val (raw, blurred) = ensureSurfaces(w, h) ?: return@runCatching null
+        raw.canvas.clear(0)
+        drawScope.draw(density, layoutDir, raw.canvas.asComposeCanvas(), Size(w.toFloat(), h.toFloat())) {
+            drawRect(color = clearColor)
+            scale(scaleFactor, scaleFactor, Offset.Zero) { backdrop.drawInto(this, coords) }
+        }
+        val rawSnap = raw.makeImageSnapshot()
+        try {
+            blurred.canvas.clear(0)
+            val paint = SkiaPaint().apply { imageFilter = filter }
+            try { blurred.canvas.drawImage(rawSnap, 0f, 0f, paint) } finally { paint.close() }
+            val outSnap = blurred.makeImageSnapshot()
+            try { outSnap.toComposeImageBitmap() } finally { outSnap.close() }
+        } finally {
+            rawSnap.close()
+        }
+    }.getOrNull()
+
+    fun rasterizeHighlight(w: Int, h: Int, clipPath: Path, outline: Outline, paint: Paint): ImageBitmap? = runCatching {
+        val rimSurface = SkiaSurface.makeRasterN32Premul(w, h)
+        try {
+            val canvas = rimSurface.canvas.asComposeCanvas()
+            canvas.save()
+            canvas.translate(1f, 1f)
+            canvas.clipPath(clipPath)
+            canvas.drawOutline(outline, paint)
+            canvas.restore()
+            val snap = rimSurface.makeImageSnapshot()
+            try { snap.toComposeImageBitmap() } finally { snap.close() }
+        } finally {
+            rimSurface.close()
+        }
+    }.getOrNull()
+
+    fun release() {
+        runCatching { rawSurface?.close() }
+        runCatching { blurSurface?.close() }
+        rawSurface = null; blurSurface = null; width = 0; height = 0
+    }
+
+    private fun ensureSurfaces(w: Int, h: Int): Pair<SkiaSurface, SkiaSurface>? {
+        if (rawSurface != null && blurSurface != null && width == w && height == h) {
+            return rawSurface?.let { r -> blurSurface?.let { b -> r to b } }
+        }
+        release()
+        val r = runCatching { SkiaSurface.makeRasterN32Premul(w, h) }.getOrNull() ?: return null
+        val b = runCatching { SkiaSurface.makeRasterN32Premul(w, h) }.getOrNull()
+        if (b == null) { runCatching { r.close() }; return null }
+        rawSurface = r; blurSurface = b; width = w; height = h
+        return r to b
+    }
+}

@@ -55,6 +55,8 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -68,14 +70,18 @@ fun DesktopQueuePanel(
     val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
-    val state by services.playback.playback.collectAsState()
+    val state by remember(services.playback) {
+        services.playback.playback
+            .map { Triple(it.currentTrack, it.queue, it.queueIndex) }
+            .distinctUntilChanged()
+    }.collectAsState(initial = services.playback.playback.value.let { Triple(it.currentTrack, it.queue, it.queueIndex) })
     val listState = rememberLazyListState()
     val density = LocalDensity.current
     val slotStridePx = with(density) { (QUEUE_ROW_HEIGHT + QUEUE_ROW_SPACING).toPx() }
 
-    val queue = state.queue
-    val currentIndex = state.queueIndex
-    val currentTrack = state.currentTrack
+    val queue = state.second
+    val currentIndex = state.third
+    val currentTrack = state.first
     val upNextStart = if (currentIndex in queue.indices) currentIndex + 1 else 0
     val upNext = if (upNextStart in queue.indices) queue.subList(upNextStart, queue.size) else emptyList()
     val previousTracks = if (currentIndex > 0 && currentIndex in queue.indices) {

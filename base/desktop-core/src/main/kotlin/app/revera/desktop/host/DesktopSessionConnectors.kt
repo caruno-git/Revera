@@ -160,6 +160,9 @@ private class RealSpotifyCdpSession(
             .ifEmpty { account.username.trim() }
             .ifEmpty { DEFAULT_SPOTIFY_NAME }
         val handle = account.username.trim().ifEmpty { account.uri.ifBlank { DEFAULT_SPOTIFY_HANDLE } }
+        val userUri = account.uri.trim().ifEmpty {
+            account.username.trim().takeIf { it.isNotEmpty() }?.let { "spotify:user:$it" }
+        }
         val avatarUrl = account.images.best(AVATAR_MIN_PX)?.url
         return DesktopAuthState.Connected(
             mode = DesktopAccountMode.SPOTIFY,
@@ -167,6 +170,7 @@ private class RealSpotifyCdpSession(
             accountHandle = handle,
             avatarUrl = avatarUrl,
             isPremium = account.premium,
+            accountUri = userUri,
         )
     }
 

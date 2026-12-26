@@ -1,11 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.shell
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -223,7 +222,7 @@ internal fun SidebarLibraryMediaList(
                     DesktopMediaItem(playlist.uri, MediaKind.PLAYLIST, playlist.name, playlist.owner, playlist.imageUrl)
                 }
                 DesktopMediaContextMenu(item = mediaItem, services = services, navigator = navigator, scope = scope) {
-                    val artwork = rememberDesktopArtwork(coverUrl = playlist.imageUrl, services = services)
+                    val artwork = rememberDesktopArtwork(coverUrl = playlist.imageUrl, services = services, maxDimensionPx = 96)
                     val subtitle = remember(playlist.trackCount, playlist.owner, strings) {
                         val kind = strings.t("kind.playlist")
                         val tail = when {
@@ -252,7 +251,7 @@ internal fun SidebarLibraryMediaList(
         if (filter == SidebarLibraryFilter.ARTISTS) {
             items(filteredArtists, key = { "art:${it.uri}" }) { item ->
                 val isSelected = currentRoute is DesktopRoute.ContextDetail && currentRoute.uri == item.uri
-                val artwork = rememberDesktopArtwork(coverUrl = item.imageUrl, services = services)
+                val artwork = rememberDesktopArtwork(coverUrl = item.imageUrl, services = services, maxDimensionPx = 96)
                 SidebarMediaRow(
                     title = item.title,
                     subtitle = strings.t("kind.artist"),
@@ -270,7 +269,7 @@ internal fun SidebarLibraryMediaList(
         if (filter == SidebarLibraryFilter.ALBUMS) {
             items(filteredAlbums, key = { "alb:${it.uri}" }) { item ->
                 val isSelected = currentRoute is DesktopRoute.ContextDetail && currentRoute.uri == item.uri
-                val artwork = rememberDesktopArtwork(coverUrl = item.imageUrl, services = services)
+                val artwork = rememberDesktopArtwork(coverUrl = item.imageUrl, services = services, maxDimensionPx = 96)
                 val sub = item.subtitle?.takeIf { it.isNotBlank() }?.let { "${strings.t("kind.album")} · $it" } ?: strings.t("kind.album")
                 SidebarMediaRow(
                     title = item.title,
@@ -289,7 +288,7 @@ internal fun SidebarLibraryMediaList(
         if (filter == SidebarLibraryFilter.PODCASTS) {
             items(filteredPodcasts, key = { "pod:${it.uri}" }) { item ->
                 val isSelected = currentRoute is DesktopRoute.ContextDetail && currentRoute.uri == item.uri
-                val artwork = rememberDesktopArtwork(coverUrl = item.imageUrl, services = services)
+                val artwork = rememberDesktopArtwork(coverUrl = item.imageUrl, services = services, maxDimensionPx = 96)
                 val sub = item.subtitle?.takeIf { it.isNotBlank() }?.let { "${strings.t("kind.show")} · $it" } ?: strings.t("kind.show")
                 SidebarMediaRow(
                     title = item.title,
@@ -381,15 +380,11 @@ private fun SidebarMediaRow(
         return
     }
 
-    val rowBg by animateColorAsState(
-        targetValue = when {
-            selected -> Color.White.copy(alpha = if (palette.isImmersive) 0.14f else 0.11f)
-            hovered -> Color.White.copy(alpha = 0.06f)
-            else -> Color.Transparent
-        },
-        animationSpec = tween(if (palette.liteGpuMode) 0 else 130),
-        label = "sidebarMediaBg",
-    )
+    val rowBg = when {
+        selected -> Color.White.copy(alpha = if (palette.isImmersive) 0.14f else 0.11f)
+        hovered -> Color.White.copy(alpha = 0.06f)
+        else -> Color.Transparent
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -401,7 +396,7 @@ private fun SidebarMediaRow(
             .onFocusChanged { focused = it.isFocused }
             .semantics { contentDescription = accessibilityLabel; this.selected = selected }
             .pointerHoverIcon(PointerIcon.Hand)
-            .reveraPressable(pressedScale = 0.985f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -443,7 +438,7 @@ private fun SidebarMediaRow(
 @Composable
 private fun SidebarArtworkThumb(name: String, artwork: ImageBitmap?, shape: Shape) {
     if (artwork != null) {
-        Image(artwork, null, contentScale = ContentScale.Crop, filterQuality = FilterQuality.High, modifier = Modifier.fillMaxSize())
+        Image(artwork, null, contentScale = ContentScale.Crop, filterQuality = FilterQuality.Low, modifier = Modifier.fillMaxSize())
     } else {
         val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString()
         Box(

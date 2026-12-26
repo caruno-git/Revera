@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.runtime
 
+import app.revera.desktop.contracts.DesktopAccountMode
+import app.revera.desktop.contracts.DesktopAuthState
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
@@ -60,5 +62,40 @@ class DesktopPlaylistFeaturesTest {
         assertNull(buildDesktopShareUrl("local:track:abc"))
         assertNull(buildDesktopShareUrl("revera:local:folder"))
         assertNull(buildDesktopShareUrl("spotify:playlist:"))
+    }
+
+    @Test
+    fun connectedAuthResolvesSpotifyUserUriFromUriOrHandle() {
+        assertEquals(
+            "spotify:user:komarov42",
+            DesktopAuthState.Connected(
+                mode = DesktopAccountMode.SPOTIFY,
+                accountName = "Komarov",
+                accountHandle = "komarov42",
+                accountUri = "spotify:user:komarov42",
+            ).resolvedUserUri(),
+        )
+        assertEquals(
+            "spotify:user:komarov42",
+            DesktopAuthState.Connected(
+                mode = DesktopAccountMode.SPOTIFY,
+                accountName = "Komarov",
+                accountHandle = "komarov42",
+            ).resolvedUserUri(),
+        )
+        assertNull(
+            DesktopAuthState.Connected(
+                mode = DesktopAccountMode.SPOTIFY,
+                accountName = "Spotify Account",
+                accountHandle = "spotify",
+            ).resolvedUserUri(),
+        )
+        assertNull(
+            DesktopAuthState.Connected(
+                mode = DesktopAccountMode.YTMUSIC,
+                accountName = "YouTube Music",
+                accountHandle = "ytmusic",
+            ).resolvedUserUri(),
+        )
     }
 }

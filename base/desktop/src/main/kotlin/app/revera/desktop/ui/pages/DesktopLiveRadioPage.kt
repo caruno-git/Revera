@@ -1,13 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.pages
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -48,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
@@ -61,10 +61,7 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopLiveRadioCover
 import app.revera.desktop.ui.look.DesktopReveraIcons
-import app.revera.desktop.ui.look.ReveraGlyphSwap
 import app.revera.desktop.ui.look.ReveraNowPlayingBars
-import app.revera.desktop.ui.look.reveraHoverLift
-import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -89,7 +86,7 @@ fun DesktopLiveRadioPage(
     val palette = LocalReveraPalette.current
     val scope = rememberCoroutineScope()
     val snapshot by services.radio.snapshot.collectAsState()
-    val playback by services.playback.playback.collectAsState()
+    val playback by rememberTrackPlaybackSlice(services.playback)
 
     var activeTab by remember { mutableStateOf(RadioTab.BROWSE) }
     var searchInput by remember { mutableStateOf(snapshot.query) }
@@ -369,33 +366,28 @@ private fun RadioStationRow(
     val favHovered by favInteraction.collectIsHoveredAsState()
     val bitmap = rememberDesktopArtwork(coverUrl = station.favicon.ifBlank { null }, localPath = null, services = services)
     val rowShape = RoundedCornerShape(6.dp)
-    val bg by animateColorAsState(
-        targetValue = when {
-            hovered -> palette.surfaceHover
-            isCurrent -> palette.accent.copy(alpha = 0.14f)
-            else -> palette.surface
-        },
-        animationSpec = tween(150),
-        label = "radioRowBg",
-    )
-    val surfaceMod = Modifier.clip(rowShape).background(bg)
-    val contextItems = remember(station.uuid, isFavorite, isPlaying) {
-        listOf(
-            ContextMenuItem(if (isPlaying) "Pause" else "Play Station") { onPlay() },
-            ContextMenuItem(if (isFavorite) "Remove from Favorites" else "Add to Favorites") { onToggleFavorite() },
-            ContextMenuItem("Copy Stream URL") { copyToDesktopClipboard(station.streamUrl) },
-        )
+    val bg = when {
+        hovered -> palette.surfaceHover
+        isCurrent -> palette.accent.copy(alpha = 0.14f)
+        else -> palette.surface
     }
-
-    ContextMenuArea(items = { contextItems }) {
+    ContextMenuArea(
+        items = {
+            listOf(
+                ContextMenuItem(if (isPlaying) "Pause" else "Play Station") { onPlay() },
+                ContextMenuItem(if (isFavorite) "Remove from Favorites" else "Add to Favorites") { onToggleFavorite() },
+                ContextMenuItem("Copy Stream URL") { copyToDesktopClipboard(station.streamUrl) },
+            )
+        },
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .reveraHoverLift(hovered = hovered, hoverScale = 1.012f, liteGpuMode = palette.liteGpuMode)
-                .reveraPressable(pressedScale = 0.985f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
-                .then(surfaceMod)
+                .clip(rowShape)
+                .background(bg)
                 .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(interactionSource = interaction, indication = null, onClick = onPlay)
                 .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -404,6 +396,7 @@ private fun RadioStationRow(
                     bitmap = bitmap,
                     contentDescription = station.name,
                     contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.Low,
                     modifier = Modifier.size(52.dp).clip(RoundedCornerShape(4.dp)),
                 )
             } else {
@@ -451,21 +444,19 @@ private fun RadioStationRow(
                 Box(
                     modifier = Modifier
                         .size(34.dp)
-                        .reveraPressable(pressedScale = 0.90f, liteGpuMode = palette.liteGpuMode, onClick = onToggleFavorite)
                         .clip(CircleShape)
                         .background(if (favHovered) Color.White.copy(alpha = 0.10f) else Color.Transparent)
                         .hoverable(favInteraction)
-                        .pointerHoverIcon(PointerIcon.Hand),
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(interactionSource = favInteraction, indication = null, onClick = onToggleFavorite),
                     contentAlignment = Alignment.Center,
                 ) {
-                    ReveraGlyphSwap(targetState = isFavorite, liteGpuMode = palette.liteGpuMode) { fav ->
-                        Icon(
-                            imageVector = if (fav) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite,
-                            contentDescription = if (fav) "Remove favorite" else "Add favorite",
-                            tint = if (fav) palette.accent else if (favHovered) palette.textPrimary else palette.textSecondary,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
+                    Icon(
+                        imageVector = if (isFavorite) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite,
+                        contentDescription = if (isFavorite) "Remove favorite" else "Add favorite",
+                        tint = if (isFavorite) palette.accent else if (favHovered) palette.textPrimary else palette.textSecondary,
+                        modifier = Modifier.size(19.dp),
+                    )
                 }
                 Surface(
                     shape = CircleShape,
@@ -473,17 +464,15 @@ private fun RadioStationRow(
                     contentColor = if (hovered || isPlaying) palette.onAccent else palette.textPrimary,
                     modifier = Modifier
                         .size(40.dp)
-                        .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
+                        .clickable(onClick = onPlay)
                         .pointerHoverIcon(PointerIcon.Hand),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        ReveraGlyphSwap(targetState = isPlaying, liteGpuMode = palette.liteGpuMode) { playing ->
-                            Icon(
-                                imageVector = if (playing) DesktopReveraIcons.Pause else DesktopReveraIcons.Play,
-                                contentDescription = if (playing) "Pause ${station.name}" else "Play ${station.name}",
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
+                        Icon(
+                            imageVector = if (isPlaying) DesktopReveraIcons.Pause else DesktopReveraIcons.Play,
+                            contentDescription = if (isPlaying) "Pause ${station.name}" else "Play ${station.name}",
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
             }

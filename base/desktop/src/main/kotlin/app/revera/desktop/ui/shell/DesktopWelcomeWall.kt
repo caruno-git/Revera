@@ -223,7 +223,7 @@ private fun WelcomeAlbumArtworkTile(
                 bitmap = bitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                filterQuality = FilterQuality.High,
+                filterQuality = FilterQuality.Medium,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer { alpha = artAlpha },

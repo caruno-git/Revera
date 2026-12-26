@@ -74,6 +74,8 @@ import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
@@ -102,9 +104,15 @@ fun DesktopNowPlayingPanel(
     val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
-    val playback by services.playback.playback.collectAsState()
+    val playback by remember(services.playback) {
+        services.playback.playback
+            .map { Triple(it.currentTrack, it.queue, it.queueIndex) }
+            .distinctUntilChanged()
+    }.collectAsState(initial = services.playback.playback.value.let { Triple(it.currentTrack, it.queue, it.queueIndex) })
     val likedTracks by services.library.likedTracks.collectAsState()
-    val track = playback.currentTrack
+    val track = playback.first
+    val playbackQueue = playback.second
+    val playbackQueueIndex = playback.third
 
     var isLiked by remember(track?.uri) { mutableStateOf(track != null && likedTracks.any { it.uri == track.uri }) }
     LaunchedEffect(track?.uri, likedTracks) {
@@ -170,8 +178,8 @@ fun DesktopNowPlayingPanel(
             val openAlbum: (() -> Unit)? = track.albumUri?.takeIf { it.isNotBlank() }?.let { albumUri ->
                 { navigator.navigate(DesktopRoute.ContextDetail(albumUri, MediaKind.ALBUM, track.album)) }
             }
-            val nextIndex = playback.queueIndex + 1
-            val nextTrack = playback.queue.getOrNull(nextIndex)?.takeIf { playback.queueIndex >= 0 || it.id != track.id }
+            val nextIndex = playbackQueueIndex + 1
+            val nextTrack = playbackQueue.getOrNull(nextIndex)?.takeIf { playbackQueueIndex >= 0 || it.id != track.id }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 Column(
@@ -188,7 +196,7 @@ fun DesktopNowPlayingPanel(
                         contentAlignment = Alignment.Center,
                     ) {
                         if (coverBitmap != null) {
-                            Image(coverBitmap, track.title, contentScale = ContentScale.Crop, filterQuality = FilterQuality.High, modifier = Modifier.fillMaxSize())
+                            Image(coverBitmap, track.title, contentScale = ContentScale.Crop, filterQuality = FilterQuality.Medium, modifier = Modifier.fillMaxSize())
                         } else {
                             Icon(DesktopReveraIcons.ReveraLogo, track.title, tint = palette.textMuted, modifier = Modifier.size(56.dp))
                         }
@@ -302,7 +310,7 @@ private fun NowPlayingAboutArtistCard(
         Column(modifier = Modifier.fillMaxWidth()) {
             if (photoBitmap != null) {
                 Box(modifier = Modifier.fillMaxWidth().height(168.dp).clickable(role = Role.Button, onClick = onOpenArtist).pointerHoverIcon(PointerIcon.Hand)) {
-                    Image(photoBitmap, artistName, contentScale = ContentScale.Crop, filterQuality = FilterQuality.High, modifier = Modifier.fillMaxSize())
+                    Image(photoBitmap, artistName, contentScale = ContentScale.Crop, filterQuality = FilterQuality.Medium, modifier = Modifier.fillMaxSize())
                     Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.42f), 0.45f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.72f))))
                     Surface(color = Color.Black.copy(alpha = 0.48f), shape = PillShape, modifier = Modifier.align(Alignment.TopStart).padding(12.dp)) {
                         Text(s.t("now_playing.about_artist"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
