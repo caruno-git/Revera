@@ -28,6 +28,8 @@ function serializeEnv(cfg) {
     `BADGE_ADMIN_TOKEN=${cfg.adminToken}`,
     `BADGE_PRIVATE_KEY_B64=${cfg.privateKeyB64}`,
     `BADGE_PUBLIC_KEY_B64=${cfg.publicKeyB64}`,
+    `YOTO_KEY_DELIVERY_SECRET=${cfg.yotoSecret}`,
+    `YOTO_KEY_MAX_DEVICES=${cfg.yotoMaxDevices}`,
     "",
   ].join("\n");
 }
@@ -63,7 +65,11 @@ export function ensureEnv(envPath) {
     dirty = true;
   }
 
-  const cfg = { host, port, serverUrl, ttlSeconds, adminToken, privateKeyB64, publicKeyB64 };
+  const yotoSecret = (existing.YOTO_KEY_DELIVERY_SECRET ?? process.env.YOTO_KEY_DELIVERY_SECRET ?? "").trim();
+  const maxDevicesNum = Number.parseInt(existing.YOTO_KEY_MAX_DEVICES || process.env.YOTO_KEY_MAX_DEVICES || "1", 10);
+  const yotoMaxDevices = Number.isFinite(maxDevicesNum) && maxDevicesNum >= 1 ? maxDevicesNum : 1;
+
+  const cfg = { host, port, serverUrl, ttlSeconds, adminToken, privateKeyB64, publicKeyB64, yotoSecret, yotoMaxDevices };
   if (dirty) {
     const tmp = `${envPath}.tmp.${process.pid}.${Date.now()}`;
     fs.writeFileSync(tmp, serializeEnv(cfg), { encoding: "utf8", mode: 0o600 });
@@ -147,6 +153,82 @@ export function verifyAssertion(assertion, expectedPublicKeyB64 = assertion?.pub
       Buffer.from(payload, "utf8"),
       keyObj,
       Buffer.from(assertion.signature, "base64"),
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function canonicalKeyLeasePayload({ keyId, deviceId, telegramUserId, issuedAt, activatedAt, expiresAt }) {
+  return [
+    "yoto-key-v1",
+    String(keyId),
+    String(deviceId),
+    String(telegramUserId ?? ""),
+    String(issuedAt),
+    String(activatedAt),
+    String(expiresAt),
+  ].join("\n");
+}
+
+export function signKeyLease({
+  keyId,
+  deviceId,
+  telegramUserId,
+  issuedAt,
+  activatedAt,
+  expiresAt,
+  privateKeyB64,
+  privateKeyObj,
+  publicKeyB64,
+  now = Date.now(),
+}) {
+  const cleanIssuedAt = Math.trunc(issuedAt);
+  const cleanActivatedAt = Math.trunc(activatedAt);
+  const cleanExpiresAt = Math.trunc(expiresAt);
+  const cleanServerTime = Math.trunc(now);
+  const cleanTelegramUserId = String(telegramUserId ?? "");
+  const payload = canonicalKeyLeasePayload({
+    keyId,
+    deviceId,
+    telegramUserId: cleanTelegramUserId,
+    issuedAt: cleanIssuedAt,
+    activatedAt: cleanActivatedAt,
+    expiresAt: cleanExpiresAt,
+  });
+  const keyObj = privateKeyObj || importPrivateKey(privateKeyB64);
+  const signature = crypto.sign("sha256", Buffer.from(payload, "utf8"), keyObj).toString("base64");
+  return {
+    version: 1,
+    keyId: String(keyId),
+    deviceId: String(deviceId),
+    telegramUserId: cleanTelegramUserId,
+    issuedAt: cleanIssuedAt,
+    activatedAt: cleanActivatedAt,
+    expiresAt: cleanExpiresAt,
+    serverTime: cleanServerTime,
+    publicKey: publicKeyB64,
+    signature,
+  };
+}
+
+export function verifyKeyLease(lease, expectedPublicKeyB64 = lease?.publicKey) {
+  if (!lease || typeof lease !== "object") return false;
+  if (lease.version !== 1 || !expectedPublicKeyB64 || !lease.signature || !lease.keyId || !lease.deviceId) {
+    return false;
+  }
+  try {
+    const payload = canonicalKeyLeasePayload(lease);
+    const keyObj = crypto.createPublicKey({
+      key: Buffer.from(expectedPublicKeyB64, "base64"),
+      format: "der",
+      type: "spki",
+    });
+    return crypto.verify(
+      "sha256",
+      Buffer.from(payload, "utf8"),
+      keyObj,
+      Buffer.from(lease.signature, "base64"),
     );
   } catch {
     return false;

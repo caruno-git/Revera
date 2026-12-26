@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.kotlin.jvm)
@@ -27,6 +28,16 @@ val desktopPackageVersion = rawVersion.substringBefore('-')
         }
     }
 val generatedVersionDir = layout.buildDirectory.dir("generated/revera-version")
+val generatedKeyConfigDir = layout.buildDirectory.dir("generated/revera-keys")
+
+val keyServerUrlProp = (findProperty("reveraKeyServerUrl") as String?) ?: System.getenv("REVERA_KEY_SERVER_URL") ?: "https://keys.caruno.wtf"
+val keyPublicKeyProp = (findProperty("reveraKeyPublicKey") as String?)
+    ?: System.getenv("REVERA_KEY_PUBLIC_KEY")
+    ?: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEs1YWdnbmzDRHdGynsFzdYzSwCpGs8kCWKpFJ/ofmFJnkYI6wMCBZSySWzahreAs58AYiwn7brPttd79drGCyGg=="
+val yotoLinkUrlProp = (findProperty("reveraYotoLinkUrl") as String?) ?: System.getenv("REVERA_YOTO_LINK_URL") ?: "https://t.me/reveranebot?start=TTATX8"
+val keyRequiredProp = (findProperty("reveraKeyRequired") as String?)
+    ?: System.getenv("REVERA_KEY_REQUIRED")
+    ?: "true"
 
 val generateDesktopVersionFile = tasks.register("generateDesktopVersionFile") {
     val outDir = generatedVersionDir
@@ -45,9 +56,36 @@ val generateDesktopVersionFile = tasks.register("generateDesktopVersionFile") {
     }
 }
 
+val generateDesktopKeyConfigFile = tasks.register("generateDesktopKeyConfigFile") {
+    val outDir = generatedKeyConfigDir
+    val serverUrl = keyServerUrlProp.trim()
+    val publicKey = keyPublicKeyProp.trim()
+    val yotoLink = yotoLinkUrlProp.trim()
+    val required = keyRequiredProp.trim()
+    inputs.property("serverUrl", serverUrl)
+    inputs.property("publicKey", publicKey)
+    inputs.property("yotoLinkUrl", yotoLink)
+    inputs.property("required", required)
+    outputs.dir(outDir)
+    doLast {
+        val dir = outDir.get().asFile
+        dir.mkdirs()
+        val props = Properties().apply {
+            setProperty("serverUrl", serverUrl)
+            setProperty("publicKey", publicKey)
+            setProperty("yotoLinkUrl", yotoLink)
+            setProperty("required", required)
+        }
+        dir.resolve("revera-keys.properties").outputStream().use { out ->
+            props.store(out, null)
+        }
+    }
+}
+
 tasks.processResources {
-    dependsOn(generateDesktopVersionFile)
+    dependsOn(generateDesktopVersionFile, generateDesktopKeyConfigFile)
     from(generatedVersionDir)
+    from(generatedKeyConfigDir)
     from(appFontsDir) {
         include("*.ttf")
         into("fonts")

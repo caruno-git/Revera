@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Minimize
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
@@ -35,10 +36,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.revera.desktop.contracts.DesktopAccessKeyState
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopLogLevel
 import app.revera.desktop.contracts.DesktopSettings
 import app.revera.desktop.host.DesktopBrowserSessionHelper
+import app.revera.desktop.keys.DesktopKeyLeaseVerifier
 import app.revera.desktop.os.DesktopUpdateCheckResult
 import app.revera.desktop.os.DesktopUpdateChecker
 import app.revera.desktop.ui.DesktopNavigator
@@ -46,11 +49,16 @@ import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.shell.localizedLockReason
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 
 @Composable
 internal fun AppSystemSettingsSection(
@@ -70,8 +78,85 @@ internal fun AppSystemSettingsSection(
     val installedVersion = remember { DesktopUpdateChecker.installedVersion() }
     var checkingUpdates by remember { mutableStateOf(false) }
     var updateResult by remember { mutableStateOf<DesktopUpdateCheckResult?>(null) }
+    val accessKeyState by services.accessKey.state.collectAsState()
+    var checkingAccessKey by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        if (showIntegration && (services.accessKey.config.required || services.accessKey.config.isConfigured || accessKeyState is DesktopAccessKeyState.Active)) {
+            val activeState = accessKeyState as? DesktopAccessKeyState.Active
+            val keyStatusDescription = when (val st = accessKeyState) {
+                is DesktopAccessKeyState.Active -> {
+                    val expiryFormatted = runCatching {
+                        DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+                            .withLocale(strings.locale)
+                            .format(Instant.ofEpochMilli(st.lease.expiresAt).atZone(ZoneId.systemDefault()))
+                    }.getOrElse { st.lease.expiresAt.toString() }
+                    val masked = DesktopKeyLeaseVerifier.maskKey(st.lease.keyId)
+                    if (st.offlineGrace) {
+                        strings.tf("keys.settings_active_offline", masked, expiryFormatted)
+                    } else {
+                        strings.tf("keys.settings_active", masked, expiryFormatted)
+                    }
+                }
+                is DesktopAccessKeyState.Locked -> localizedLockReason(strings, st.reason)
+                DesktopAccessKeyState.Checking -> strings.t("keys.activating")
+                DesktopAccessKeyState.NotRequired -> strings.t("keys.settings_not_required")
+            }
+            SettingsGroup(
+                title = strings.t("keys.settings_group"),
+                footer = strings.tf("keys.device_id_label", services.accessKey.deviceId.take(18)),
+            ) {
+                SettingsActionRow(
+                    title = strings.t("keys.settings_title"),
+                    description = keyStatusDescription,
+                    icon = Icons.Rounded.Key,
+                    iconTint = if (activeState != null) palette.accent else palette.warning,
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (activeState != null) {
+                            DesktopSecondaryButton(
+                                label = if (checkingAccessKey) strings.t("keys.settings_checking") else strings.t("keys.settings_verify"),
+                                icon = DesktopReveraIcons.Refresh,
+                                enabled = !checkingAccessKey,
+                                onClick = {
+                                    scope.launch {
+                                        checkingAccessKey = true
+                                        try {
+                                            val updated = services.accessKey.verifyNow()
+                                            if (updated is DesktopAccessKeyState.Active) {
+                                                navigator.showStatus(strings.t("keys.settings_verified_toast"))
+                                            }
+                                        } finally {
+                                            checkingAccessKey = false
+                                        }
+                                    }
+                                },
+                            )
+                            DesktopSecondaryButton(
+                                label = strings.t("keys.settings_change"),
+                                onClick = {
+                                    scope.launch { services.accessKey.clearKey() }
+                                },
+                            )
+                        }
+                        if (services.accessKey.config.yotoLinkUrl.isNotBlank()) {
+                            DesktopPrimaryButton(
+                                label = strings.t("keys.get_key_btn"),
+                                icon = DesktopReveraIcons.External,
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        DesktopBrowserSessionHelper.openSystemBrowser(services.accessKey.config.yotoLinkUrl, services.logger)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
         if (showIntegration) {
             SettingsGroup(
                 title = "Desktop Integration",

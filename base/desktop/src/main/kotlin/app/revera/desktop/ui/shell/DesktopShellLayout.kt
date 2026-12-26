@@ -49,6 +49,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import app.revera.desktop.contracts.DesktopAccessKeyState
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAuthState
@@ -95,6 +96,7 @@ private const val RIGHT_PANEL_MAX_DP = 520f
 private const val RIGHT_PANEL_DEFAULT_DP = 356f
 
 private enum class ShellScreenStage {
+    KEY_GATE,
     WELCOME,
     STARTUP_CONNECTING,
     MAIN_SHELL,
@@ -115,6 +117,7 @@ fun DesktopAppShell(
     val scope = rememberCoroutineScope()
     val baseDensity = LocalDensity.current
     val settings by services.settings.settings.collectAsState()
+    val accessKeyState by services.accessKey.state.collectAsState()
     val authState by services.auth.state.collectAsState()
     val accountMode by services.auth.accountMode.collectAsState()
     val homeFeed by services.library.homeFeed.collectAsState()
@@ -208,8 +211,13 @@ fun DesktopAppShell(
         val scaledDensity = remember(baseDensity, liveScale) { Density(baseDensity.density * liveScale, baseDensity.fontScale) }
         CompositionLocalProvider(LocalDensity provides scaledDensity) {
             val palette = LocalReveraPalette.current
-            val showStartupLoading = !showWelcome && !startupSettled && accountMode != DesktopAccountMode.NONE
+            val keyRequired = services.accessKey.config.required
+            val keyChecking = keyRequired && accessKeyState is DesktopAccessKeyState.Checking
+            val keyLocked = keyRequired && accessKeyState !is DesktopAccessKeyState.Active && !keyChecking
+            val showStartupLoading = !keyLocked && !showWelcome && !startupSettled && accountMode != DesktopAccountMode.NONE
             val screenStage = when {
+                keyChecking -> ShellScreenStage.STARTUP_CONNECTING
+                keyLocked -> ShellScreenStage.KEY_GATE
                 showWelcome -> ShellScreenStage.WELCOME
                 showStartupLoading -> ShellScreenStage.STARTUP_CONNECTING
                 else -> ShellScreenStage.MAIN_SHELL
@@ -226,6 +234,10 @@ fun DesktopAppShell(
                 },
                 label = "welcomeToShellFade",
             ) { stage ->
+                if (stage == ShellScreenStage.KEY_GATE) {
+                    DesktopKeyGateScreen(services = services, modifier = Modifier.fillMaxSize())
+                    return@AnimatedContent
+                }
                 if (stage == ShellScreenStage.WELCOME) {
                     DesktopWelcomeScreen(services, onDismissWelcome, settings.onboardingCompleted, onDismissWelcome, Modifier.fillMaxSize())
                     return@AnimatedContent

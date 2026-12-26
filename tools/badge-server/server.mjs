@@ -10,6 +10,7 @@ import {
   normalizeBadge,
   sanitizeField,
   signAssertion,
+  signKeyLease,
   timingSafeTokenEqual,
 } from "./crypto.mjs";
 
@@ -18,9 +19,72 @@ const MAX_BODY_BYTES = 16384;
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const MAX_RATE_LIMIT_BUCKETS = 10_000;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DESKTOP_KEY_RE = /^[A-Z0-9._-]{4,128}$/;
+const DEVICE_ID_RE = /^[A-Za-z0-9._:-]{8,128}$/;
+const MIN_YOTO_DURATION_SECONDS = 3600;
+const MAX_YOTO_DURATION_SECONDS = 31_536_000;
 
 function isValidUserId(userId) {
   return Boolean(userId) && !userId.includes("/") && userId !== "." && userId !== ".." && !FORBIDDEN_KEYS.has(userId);
+}
+
+function isValidDesktopKey(key) {
+  return Boolean(key) && DESKTOP_KEY_RE.test(key) && !FORBIDDEN_KEYS.has(key.toLowerCase());
+}
+
+function isValidDeviceId(deviceId) {
+  return Boolean(deviceId) && DEVICE_ID_RE.test(deviceId) && !FORBIDDEN_KEYS.has(deviceId.toLowerCase());
+}
+
+function generateDesktopKey() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.randomBytes(12);
+  let out = "RVRA-";
+  for (let i = 0; i < 12; i += 1) {
+    if (i > 0 && i % 4 === 0) out += "-";
+    out += alphabet[bytes[i] & 31];
+  }
+  return out;
+}
+
+function readBearerToken(req) {
+  const auth = req.headers.authorization || "";
+  if (!auth.startsWith("Bearer ")) return "";
+  return auth.slice(7).trim();
+}
+
+function parseYotoIssueInput(req, body) {
+  const rawHeader = Array.isArray(req.headers["idempotency-key"])
+    ? req.headers["idempotency-key"][0]
+    : req.headers["idempotency-key"];
+  const idempotencyKey = typeof rawHeader === "string" ? rawHeader.trim() : "";
+  if (!UUID_RE.test(idempotencyKey)) {
+    return { error: "invalid_idempotency_key" };
+  }
+  const requestIdRaw = typeof body.request_id === "string" ? body.request_id.trim() : "";
+  if (!UUID_RE.test(requestIdRaw) || requestIdRaw.toLowerCase() !== idempotencyKey.toLowerCase()) {
+    return { error: "request_id_mismatch" };
+  }
+  const userId = body.user_id;
+  if (typeof userId !== "number" || !Number.isSafeInteger(userId) || userId < 1) {
+    return { error: "invalid_user_id" };
+  }
+  const durationSeconds = body.duration_seconds;
+  if (
+    typeof durationSeconds !== "number" ||
+    !Number.isInteger(durationSeconds) ||
+    durationSeconds < MIN_YOTO_DURATION_SECONDS ||
+    durationSeconds > MAX_YOTO_DURATION_SECONDS ||
+    durationSeconds % 3600 !== 0
+  ) {
+    return { error: "invalid_duration_seconds" };
+  }
+  return {
+    requestId: requestIdRaw.toLowerCase(),
+    userId: String(userId),
+    durationSeconds,
+  };
 }
 
 function toNullProtoMap(raw) {
@@ -94,15 +158,29 @@ function generateCode() {
 }
 
 function loadStore(storePath) {
-  if (!fs.existsSync(storePath)) return { users: Object.create(null), codes: Object.create(null) };
+  if (!fs.existsSync(storePath)) {
+    return {
+      users: Object.create(null),
+      codes: Object.create(null),
+      desktopKeys: Object.create(null),
+      yotoRequests: Object.create(null),
+    };
+  }
   try {
     const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
     return {
       users: toNullProtoMap(parsed?.users),
       codes: toNullProtoMap(parsed?.codes),
+      desktopKeys: toNullProtoMap(parsed?.desktopKeys),
+      yotoRequests: toNullProtoMap(parsed?.yotoRequests),
     };
   } catch {
-    return { users: Object.create(null), codes: Object.create(null) };
+    return {
+      users: Object.create(null),
+      codes: Object.create(null),
+      desktopKeys: Object.create(null),
+      yotoRequests: Object.create(null),
+    };
   }
 }
 
@@ -194,6 +272,10 @@ export async function startServer(opts = {}) {
   const privateKeyObj = importPrivateKey(cfg.privateKeyB64);
   const host = opts.host ?? cfg.host;
   const port = opts.port ?? cfg.port;
+  const nowFn = typeof opts.now === "function" ? opts.now : () => Date.now();
+  const yotoSecret = String(opts.yotoSecret ?? cfg.yotoSecret ?? "").trim();
+  const parsedMaxDevices = Number.parseInt(String(opts.yotoMaxDevices ?? cfg.yotoMaxDevices ?? 1), 10);
+  const yotoMaxDevices = Number.isFinite(parsedMaxDevices) && parsedMaxDevices >= 1 ? parsedMaxDevices : 1;
   const store = loadStore(storePath);
   const rl = opts.rateLimit || {};
   const parsedHops = Number.parseInt(String(opts.trustedProxyHops ?? process.env.BADGE_TRUSTED_PROXY_HOPS ?? "0"), 10);
@@ -202,6 +284,9 @@ export async function startServer(opts = {}) {
   const checkRedeemLimit = createRateLimiter(rl.windowMs ?? 60_000, rl.redeemMax ?? 15);
   const checkAdminLimit = createRateLimiter(rl.windowMs ?? 60_000, rl.adminMax ?? 60);
   const checkAdminFailLimit = createRateLimiter(rl.windowMs ?? 60_000, rl.adminFailMax ?? 10);
+  const checkYotoLimit = createRateLimiter(rl.windowMs ?? 60_000, rl.yotoMax ?? 120);
+  const checkYotoFailLimit = createRateLimiter(rl.windowMs ?? 60_000, rl.yotoFailMax ?? 15);
+  const checkKeyActivateLimit = createRateLimiter(rl.windowMs ?? 60_000, rl.keyActivateMax ?? 20);
 
   let storeWriteQueue = Promise.resolve();
   const saveStore = () => {
@@ -238,14 +323,50 @@ export async function startServer(opts = {}) {
       ttlSeconds: cfg.ttlSeconds,
       privateKeyObj,
       publicKeyB64: cfg.publicKeyB64,
+      now: nowFn(),
     });
   };
 
+  const signLeaseFor = (entry, deviceId, now) =>
+    signKeyLease({
+      keyId: entry.key,
+      deviceId,
+      telegramUserId: entry.telegramUserId || "",
+      issuedAt: entry.issuedAt,
+      activatedAt: entry.activatedAt || now,
+      expiresAt: entry.expiresAt,
+      privateKeyObj,
+      publicKeyB64: cfg.publicKeyB64,
+      now,
+    });
+
   const isAuthorized = (req) => {
-    const auth = req.headers.authorization || "";
-    if (!auth.startsWith("Bearer ")) return false;
-    const token = auth.slice(7).trim();
+    const token = readBearerToken(req);
+    if (!token) return false;
     return timingSafeTokenEqual(token, cfg.adminToken);
+  };
+
+  const isYotoAuthorized = (req) => {
+    if (!yotoSecret) return false;
+    const token = readBearerToken(req);
+    if (!token) return false;
+    return timingSafeTokenEqual(token, yotoSecret);
+  };
+
+  const allocateUniqueDesktopKey = (customKey = "") => {
+    if (customKey) {
+      if (!isValidDesktopKey(customKey)) return null;
+      if (Object.hasOwn(store.desktopKeys, customKey)) return null;
+      if (yotoSecret && (customKey.includes(yotoSecret) || yotoSecret.includes(customKey))) return null;
+      return customKey;
+    }
+    for (let i = 0; i < 16; i += 1) {
+      const candidate = generateDesktopKey();
+      if (Object.hasOwn(store.desktopKeys, candidate)) continue;
+      if (yotoSecret && (candidate.includes(yotoSecret) || yotoSecret.includes(candidate))) continue;
+      return candidate;
+    }
+    return null;
   };
 
   const server = http.createServer(async (req, res) => {
@@ -256,7 +377,134 @@ export async function startServer(opts = {}) {
       const clientIp = getClientIp(req, trustedProxyHops);
 
       if (method === "GET" && pathname === "/health") {
-        sendJson(res, 200, { ok: true, publicKey: cfg.publicKeyB64 });
+        sendJson(res, 200, { ok: true, publicKey: cfg.publicKeyB64, yotoEnabled: Boolean(yotoSecret) });
+        return;
+      }
+
+      if (method === "POST" && (pathname === "/api/v1/yoto/issue" || pathname === "/issue")) {
+        const now = nowFn();
+        const yotoLimit = checkYotoLimit(clientIp, now);
+        if (!yotoLimit.allowed) {
+          sendJson(res, 429, { error: "rate_limited" }, { "Retry-After": String(yotoLimit.retryAfterSec) });
+          return;
+        }
+        if (!isYotoAuthorized(req)) {
+          const failLimit = checkYotoFailLimit(clientIp, now);
+          if (!failLimit.allowed) {
+            sendJson(res, 429, { error: "rate_limited" }, { "Retry-After": String(failLimit.retryAfterSec) });
+            return;
+          }
+          sendJson(res, 401, { error: "unauthorized" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const parsed = parseYotoIssueInput(req, body);
+        if (parsed.error) {
+          sendJson(res, 400, { error: parsed.error });
+          return;
+        }
+        const { requestId, userId, durationSeconds } = parsed;
+        if (Object.hasOwn(store.yotoRequests, requestId)) {
+          const existing = store.yotoRequests[requestId];
+          if (existing.userId !== userId || existing.durationSeconds !== durationSeconds) {
+            sendJson(res, 409, { error: "idempotency_conflict" });
+            return;
+          }
+          sendJson(res, 200, { key: existing.key });
+          return;
+        }
+        const key = allocateUniqueDesktopKey();
+        if (!key) {
+          sendJson(res, 503, { error: "key_generation_failed" });
+          return;
+        }
+        const keyEntry = {
+          key,
+          source: "yoto",
+          requestId,
+          telegramUserId: userId,
+          durationSeconds,
+          issuedAt: now,
+          expiresAt: now + durationSeconds * 1000,
+          activatedAt: null,
+          maxDevices: yotoMaxDevices,
+          boundDevices: [],
+          revoked: false,
+          revokedAt: null,
+        };
+        const reqEntry = {
+          requestId,
+          userId,
+          durationSeconds,
+          key,
+          issuedAt: now,
+        };
+        store.desktopKeys[key] = keyEntry;
+        store.yotoRequests[requestId] = reqEntry;
+        try {
+          await saveStore();
+        } catch (err) {
+          delete store.desktopKeys[key];
+          delete store.yotoRequests[requestId];
+          writeLog(`yoto-issue-error requestId=${requestId} msg=${err?.message || err}`);
+          sendJson(res, 503, { error: "storage_unavailable" });
+          return;
+        }
+        writeLog(`yoto-issue requestId=${requestId} userId=${userId} duration=${durationSeconds} keyPrefix=${key.slice(0, 9)}`);
+        sendJson(res, 200, { key });
+        return;
+      }
+
+      if (method === "POST" && (pathname === "/api/v1/keys/activate" || pathname === "/api/v1/keys/verify")) {
+        const now = nowFn();
+        const isActivate = pathname === "/api/v1/keys/activate";
+        const limit = isActivate ? checkKeyActivateLimit(clientIp, now) : checkPublicLimit(clientIp, now);
+        if (!limit.allowed) {
+          sendJson(res, 429, { error: "rate_limited" }, { "Retry-After": String(limit.retryAfterSec) });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const key = sanitizeField(body.key, 128).toUpperCase();
+        const deviceId = sanitizeField(body.deviceId, 128);
+        if (!isValidDesktopKey(key) || !isValidDeviceId(deviceId)) {
+          sendJson(res, 400, { error: "invalid_fields" });
+          return;
+        }
+        const entry = Object.hasOwn(store.desktopKeys, key) ? store.desktopKeys[key] : null;
+        if (!entry) {
+          sendJson(res, 404, { error: "invalid_key" });
+          return;
+        }
+        if (entry.revoked) {
+          sendJson(res, 403, { error: "key_revoked" });
+          return;
+        }
+        if (now >= entry.expiresAt) {
+          sendJson(res, 410, { error: "key_expired" });
+          return;
+        }
+        const boundDevices = Array.isArray(entry.boundDevices) ? entry.boundDevices : (entry.boundDevices = []);
+        const maxDevices = Number.isFinite(Number(entry.maxDevices)) && Number(entry.maxDevices) >= 1 ? Number(entry.maxDevices) : 1;
+        let mutated = false;
+        if (!boundDevices.includes(deviceId)) {
+          if (!isActivate || boundDevices.length >= maxDevices) {
+            sendJson(res, 409, { error: "key_bound_other_device" });
+            return;
+          }
+          boundDevices.push(deviceId);
+          if (!entry.activatedAt) {
+            entry.activatedAt = now;
+          }
+          mutated = true;
+        } else if (!entry.activatedAt) {
+          entry.activatedAt = now;
+          mutated = true;
+        }
+        if (mutated) {
+          await saveStore();
+          writeLog(`key-activate keyPrefix=${key.slice(0, 9)} device=${deviceId.slice(0, 12)} bound=${boundDevices.length}/${maxDevices}`);
+        }
+        sendJson(res, 200, signLeaseFor(entry, deviceId, now));
         return;
       }
 
@@ -414,6 +662,91 @@ export async function startServer(opts = {}) {
           await saveStore();
           writeLog(`code-create code=${code} maxUses=${entry.maxUses} perks=${entry.perks}`);
           sendJson(res, 201, { code, ...entry });
+          return;
+        }
+
+        if (method === "GET" && pathname === "/api/v1/admin/keys") {
+          sendJson(res, 200, { keys: store.desktopKeys, yotoRequests: store.yotoRequests });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/v1/admin/keys/create") {
+          const now = nowFn();
+          const body = await readJsonBody(req);
+          const requestedKey = sanitizeField(body.key || "", 128).toUpperCase().replace(/[^A-Z0-9._-]/g, "");
+          if (requestedKey && !isValidDesktopKey(requestedKey)) {
+            sendJson(res, 400, { error: "invalid_key" });
+            return;
+          }
+          const durationHoursNum = Number(body.durationHours ?? 24);
+          if (!Number.isFinite(durationHoursNum) || durationHoursNum <= 0 || durationHoursNum > 87600) {
+            sendJson(res, 400, { error: "invalid_duration_hours" });
+            return;
+          }
+          const maxDevicesNum = Number.parseInt(String(body.maxDevices ?? yotoMaxDevices), 10);
+          const maxDevices = Number.isFinite(maxDevicesNum) && maxDevicesNum >= 1 ? maxDevicesNum : yotoMaxDevices;
+          const key = allocateUniqueDesktopKey(requestedKey);
+          if (!key) {
+            sendJson(res, requestedKey ? 409 : 503, { error: requestedKey ? "key_already_exists" : "key_generation_failed" });
+            return;
+          }
+          const durationSeconds = Math.round(durationHoursNum * 3600);
+          const entry = {
+            key,
+            source: "admin",
+            requestId: null,
+            telegramUserId: sanitizeField(body.telegramUserId || "", 64),
+            note: sanitizeField(body.note || "", 128),
+            durationSeconds,
+            issuedAt: now,
+            expiresAt: now + durationSeconds * 1000,
+            activatedAt: null,
+            maxDevices,
+            boundDevices: [],
+            revoked: false,
+            revokedAt: null,
+          };
+          store.desktopKeys[key] = entry;
+          await saveStore();
+          writeLog(`admin-key-create keyPrefix=${key.slice(0, 9)} hours=${durationHoursNum} maxDevices=${maxDevices}`);
+          sendJson(res, 201, entry);
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/v1/admin/keys/revoke") {
+          const now = nowFn();
+          const body = await readJsonBody(req);
+          const targetKey = sanitizeField(body.key || "", 128).toUpperCase();
+          const targetTg = sanitizeField(body.telegramUserId || "", 64);
+          if (!targetKey && !targetTg) {
+            sendJson(res, 400, { error: "missing_target" });
+            return;
+          }
+          const revokedKeys = [];
+          if (targetKey) {
+            if (!isValidDesktopKey(targetKey)) {
+              sendJson(res, 400, { error: "invalid_key" });
+              return;
+            }
+            if (Object.hasOwn(store.desktopKeys, targetKey)) {
+              store.desktopKeys[targetKey].revoked = true;
+              store.desktopKeys[targetKey].revokedAt = now;
+              revokedKeys.push(targetKey);
+            }
+          } else {
+            for (const [k, entry] of Object.entries(store.desktopKeys)) {
+              if (String(entry.telegramUserId || "") === targetTg && !entry.revoked) {
+                entry.revoked = true;
+                entry.revokedAt = now;
+                revokedKeys.push(k);
+              }
+            }
+          }
+          if (revokedKeys.length > 0) {
+            await saveStore();
+          }
+          writeLog(`admin-key-revoke count=${revokedKeys.length}`);
+          sendJson(res, 200, { revokedCount: revokedKeys.length, keys: revokedKeys });
           return;
         }
       }

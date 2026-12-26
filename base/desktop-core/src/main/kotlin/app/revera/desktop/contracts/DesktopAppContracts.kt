@@ -268,4 +268,5 @@ data class DesktopAppServices(
     val autoEqCatalog: suspend () -> List<DesktopAutoEqProfile>,
     val radio: DesktopRadioService,
     val debug: DesktopDebugMonitor = NoopDesktopDebugMonitor,
+    val accessKey: DesktopAccessKeyService = DisabledDesktopAccessKeyService,
 )

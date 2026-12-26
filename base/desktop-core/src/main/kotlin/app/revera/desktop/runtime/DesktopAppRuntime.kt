@@ -4,6 +4,8 @@ package app.revera.desktop.runtime
 import app.myspoti.extensions.TrackInfo
 import app.revera.desktop.audio.AutoEqCatalogLoader
 import app.revera.desktop.audio.DesktopAudioEngineImpl
+import app.revera.desktop.contracts.DesktopAccessKeyConfig
+import app.revera.desktop.contracts.DesktopAccessKeyState
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAuthState
@@ -11,6 +13,8 @@ import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.downloads.DesktopDownloadManagerImpl
 import app.revera.desktop.extensions.DesktopExtensionHostImpl
 import app.revera.desktop.host.DesktopAuthSessionManager
+import app.revera.desktop.keys.DesktopAccessKeyConfigLoader
+import app.revera.desktop.keys.DesktopAccessKeyManager
 import app.revera.desktop.local.DesktopLocalMusicScannerImpl
 import app.revera.desktop.lyrics.DesktopLyricsResolverImpl
 import app.revera.desktop.os.DesktopAppLog
@@ -57,8 +61,10 @@ class DesktopAppRuntime private constructor(
         services.os.start(onShowWindow = onShowWindow, onQuit = onQuit)
         adBlockCoordinator.start()
         observeSessionConnections()
+        observeAccessKeyState()
         scope.launch {
             try {
+                services.accessKey.initialize()
                 services.extensions.initialize()
                 services.auth.discoverBrowsers()
                 val currentSettings = services.settings.current()
@@ -126,6 +132,29 @@ class DesktopAppRuntime private constructor(
             services.auth.ytmAccount.collectLatest { account ->
                 if (account == null) return@collectLatest
                 refreshConnectedLibraryContent("YouTube Music")
+            }
+        }
+    }
+
+    private fun observeAccessKeyState() {
+        scope.launch {
+            services.accessKey.state.collectLatest { keyState ->
+                if (services.accessKey.config.required && keyState is DesktopAccessKeyState.Locked) {
+                    runCatching { playbackController.pause() }
+                }
+            }
+        }
+        if (services.accessKey.config.required || services.accessKey.config.isConfigured) {
+            scope.launch {
+                var ticks = 0
+                while (!closed.get()) {
+                    delay(KEY_LOCAL_CHECK_INTERVAL_MS)
+                    ticks += 1
+                    val localState = services.accessKey.checkLocalExpiry()
+                    if (localState is DesktopAccessKeyState.Active && ticks % KEY_REMOTE_VERIFY_EVERY_TICKS == 0) {
+                        runCatching { services.accessKey.verifyNow() }
+                    }
+                }
             }
         }
     }
@@ -201,8 +230,13 @@ class DesktopAppRuntime private constructor(
         private const val TAG = "DesktopAppRuntime"
         private const val SESSION_READY_WAIT_MS = 10_000L
         private const val COLD_START_RETRY_DELAY_MS = 1_500L
+        private const val KEY_LOCAL_CHECK_INTERVAL_MS = 60_000L
+        private const val KEY_REMOTE_VERIFY_EVERY_TICKS = 15
 
-        fun create(pathsOverride: DesktopPaths? = null): DesktopAppRuntime {
+        fun create(
+            pathsOverride: DesktopPaths? = null,
+            accessKeyConfigOverride: DesktopAccessKeyConfig? = null,
+        ): DesktopAppRuntime {
             val platform = DesktopPlatformPaths.detectPlatform()
             val paths = (pathsOverride ?: DesktopPlatformPaths.resolveForPlatform(platform)).also {
                 it.ensureDirectories()
@@ -358,6 +392,14 @@ class DesktopAppRuntime private constructor(
                 logger = logger,
             )
 
+            val accessKeyConfig = accessKeyConfigOverride ?: DesktopAccessKeyConfigLoader.load()
+            val accessKeyManager = DesktopAccessKeyManager(
+                paths = paths,
+                config = accessKeyConfig,
+                httpClient = httpClient,
+                logger = logger,
+            )
+
             val services = DesktopAppServices(
                 settings = settingsStore,
                 auth = auth,
@@ -372,6 +414,7 @@ class DesktopAppRuntime private constructor(
                 autoEqCatalog = { AutoEqCatalogLoader.loadCatalog() },
                 radio = radioService,
                 debug = debugMonitor,
+                accessKey = accessKeyManager,
             )
             val runtime = DesktopAppRuntime(services, scope, audioEngine, playbackController, adBlockCoordinator)
             runtime.registerShutdownHook()
