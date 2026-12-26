@@ -331,6 +331,7 @@ class DesktopAppLog(
                 appendLine("downloadQuality: ${settings.downloadQuality}")
                 appendLine("localMusicDirectoryCount: ${settings.localMusicDirectories.size}")
                 appendLine("lyricsOrder: ${settings.lyricsOrder.joinToString(",")}")
+                appendLine("lyricsTranslateProvider: ${settings.lyricsTranslateProvider}")
                 appendLine("wordSyncedLyrics: ${settings.wordSyncedLyrics}")
                 appendLine("listenSyncEnabled: ${settings.listenSyncEnabled}")
                 appendLine("dataSaverEnabled: ${settings.dataSaverEnabled}")

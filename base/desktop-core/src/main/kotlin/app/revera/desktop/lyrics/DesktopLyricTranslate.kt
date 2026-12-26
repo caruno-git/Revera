@@ -3,6 +3,7 @@ package app.revera.desktop.lyrics
 
 import app.myspoti.extensions.SafeNet
 import app.revera.desktop.contracts.DesktopLyrics
+import app.revera.desktop.contracts.DesktopLyricsTranslateProvider
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -16,6 +17,8 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -92,6 +95,15 @@ object DesktopLyricTranslate {
             .build()
     }
 
+    private val chunkPool by lazy {
+        val nextId = AtomicInteger(1)
+        Executors.newFixedThreadPool(3) { runnable ->
+            Thread(runnable, "revera-translate-${nextId.getAndIncrement()}").apply {
+                isDaemon = true
+            }
+        }
+    }
+
     fun resolveTargetLanguage(
         lyricsTranslateLanguage: String?,
         appLanguage: String?,
@@ -131,8 +143,11 @@ object DesktopLyricTranslate {
 
     fun cached(cacheKey: String): Result? = cache[cacheKey]
 
-    fun cacheKey(lyrics: DesktopLyrics, targetLang: String): String =
-        "${lyrics.trackKey}|${lyrics.provider}|${translatorTag(targetLang)}"
+    fun cacheKey(
+        lyrics: DesktopLyrics,
+        targetLang: String,
+        config: DesktopLyricsTranslateConfig = DesktopLyricsTranslateConfig(),
+    ): String = "${lyrics.trackKey}|${lyrics.provider}|${translatorTag(targetLang)}|${config.cacheSignature()}"
 
     fun putCached(cacheKey: String, result: Result) {
         cache[cacheKey] = result
@@ -150,11 +165,29 @@ object DesktopLyricTranslate {
     }
 
     fun translateLines(lines: List<String>, targetLang: String): Result? =
-        translateLinesWithProvider(
+        translateLines(lines, targetLang, DesktopLyricsTranslateConfig())
+
+    fun translateLines(
+        lines: List<String>,
+        targetLang: String,
+        config: DesktopLyricsTranslateConfig,
+    ): Result? {
+        if (lines.isEmpty()) return Result(emptyList(), null)
+        val shouldTryAi = config.hasAiConfigured && (
+            config.provider == DesktopLyricsTranslateProvider.AI ||
+                config.provider == DesktopLyricsTranslateProvider.AUTO
+            )
+        if (shouldTryAi) {
+            translateWithDeduplication(lines) { unique ->
+                DesktopLyricsAiTranslator.translateLines(unique, targetLang, config)
+            }?.let { return it }
+        }
+        return translateLinesWithProvider(
             lines = lines,
             targetLang = targetLang,
-            batchProvider = ::translateBatchViaNetwork,
+            batchProvider = { chunk, lang -> translateBatchForProvider(chunk, lang, config.provider) },
         )
+    }
 
     internal fun translateLines(
         lines: List<String>,
@@ -198,13 +231,31 @@ object DesktopLyricTranslate {
             )
         }
 
+        return translateWithDeduplication(lines) { unique ->
+            translateChunked(unique, targetLang, batchProvider)
+        }
+    }
+
+    private fun translateWithDeduplication(
+        lines: List<String>,
+        translateUnique: (List<String>) -> Result?,
+    ): Result? {
         val indices = lines.indices.filter { isTranslatableLine(lines[it]) }
         if (indices.isEmpty()) return Result(lines.map { "" }, null)
-        val rawNonBlank = indices.map { lines[it].trim() }
-        val batchResult = translateChunked(rawNonBlank, targetLang, batchProvider) ?: return null
+        val uniqueOrdered = LinkedHashSet<String>(indices.size)
+        for (idx in indices) {
+            uniqueOrdered.add(lines[idx].trim())
+        }
+        val uniqueList = uniqueOrdered.toList()
+        val batchResult = translateUnique(uniqueList) ?: return null
+        if (batchResult.lines.size != uniqueList.size) return null
+        val translatedByLine = HashMap<String, String>(uniqueList.size)
+        for (i in uniqueList.indices) {
+            translatedByLine[uniqueList[i]] = batchResult.lines[i]
+        }
         val out = MutableList(lines.size) { "" }
-        indices.forEachIndexed { j, lineIdx ->
-            out[lineIdx] = batchResult.lines[j]
+        for (idx in indices) {
+            out[idx] = translatedByLine[lines[idx].trim()].orEmpty()
         }
         return Result(out, batchResult.sourceLanguage)
     }
@@ -228,11 +279,18 @@ object DesktopLyricTranslate {
     ): Result? {
         if (items.isEmpty()) return Result(emptyList(), null)
         val chunks = chunkByCharLimit(items, MAX_CHUNK_CHARS)
+        if (chunks.size == 1) {
+            val single = batchProvider(chunks[0], targetLang) ?: return null
+            return single.takeIf { it.lines.size == chunks[0].size }
+        }
+        val futures = chunks.map { chunk ->
+            CompletableFuture.supplyAsync({ batchProvider(chunk, targetLang) }, chunkPool)
+        }
         val combined = ArrayList<String>(items.size)
         var detectedSource: String? = null
-        for (chunk in chunks) {
-            val chunkRes = batchProvider(chunk, targetLang) ?: return null
-            if (chunkRes.lines.size != chunk.size) return null
+        for (idx in chunks.indices) {
+            val chunkRes = runCatching { futures[idx].join() }.getOrNull() ?: return null
+            if (chunkRes.lines.size != chunks[idx].size) return null
             if (detectedSource == null && !chunkRes.sourceLanguage.isNullOrBlank()) {
                 detectedSource = chunkRes.sourceLanguage
             }
@@ -241,13 +299,28 @@ object DesktopLyricTranslate {
         return Result(combined, detectedSource)
     }
 
-    private fun translateBatchViaNetwork(chunk: List<String>, targetLang: String): Result? {
-        translateChunkWithFallback(chunk, targetLang, ::translateTextBing)?.let { return it }
+    private fun translateBatchForProvider(
+        chunk: List<String>,
+        targetLang: String,
+        provider: DesktopLyricsTranslateProvider,
+    ): Result? {
         val yandexTag = translatorTag(targetLang).substringBefore('-').lowercase(Locale.ROOT)
-        if (yandexTag in YANDEX_SUPPORTED_TAGS) {
-            translateChunkViaYandex(chunk, yandexTag)?.let { return it }
+        fun tryBing(): Result? = translateChunkWithFallback(chunk, targetLang, ::translateTextBing)
+        fun tryYandex(): Result? = if (yandexTag in YANDEX_SUPPORTED_TAGS) {
+            translateChunkViaYandex(chunk, yandexTag)
+        } else {
+            null
         }
-        return translateChunkWithFallback(chunk, targetLang, ::translateTextGoogle)
+        fun tryGoogle(): Result? = translateChunkWithFallback(chunk, targetLang, ::translateTextGoogle)
+
+        return when (provider) {
+            DesktopLyricsTranslateProvider.YANDEX -> tryYandex() ?: tryBing() ?: tryGoogle()
+            DesktopLyricsTranslateProvider.GOOGLE -> tryGoogle() ?: tryBing() ?: tryYandex()
+            DesktopLyricsTranslateProvider.AUTO,
+            DesktopLyricsTranslateProvider.AI,
+            DesktopLyricsTranslateProvider.BING,
+            -> tryBing() ?: tryYandex() ?: tryGoogle()
+        }
     }
 
     private fun translateTextBing(text: String, targetLang: String): Response? {

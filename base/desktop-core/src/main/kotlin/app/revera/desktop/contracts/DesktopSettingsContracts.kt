@@ -44,6 +44,15 @@ enum class DesktopDownloadQuality {
 }
 
 @Serializable
+enum class DesktopLyricsTranslateProvider {
+    AUTO,
+    AI,
+    BING,
+    YANDEX,
+    GOOGLE,
+}
+
+@Serializable
 data class DesktopWindowBounds(
     val x: Int? = null,
     val y: Int? = null,
@@ -112,6 +121,11 @@ data class DesktopSettings(
     val wordSyncedLyrics: Boolean = true,
     val showLyricsTranslation: Boolean = true,
     val lyricsTranslateLanguage: String = "system",
+    val lyricsTranslateProvider: DesktopLyricsTranslateProvider = DesktopLyricsTranslateProvider.AUTO,
+    val lyricsAiBaseUrl: String = "",
+    val lyricsAiModel: String = "",
+    val lyricsAiApiKey: String = "",
+    val lyricsAllowUncensoredSlang: Boolean = true,
     val showLyricsRomanization: Boolean = false,
     val lyricsExtraSources: Boolean = false,
     val listenSyncEnabled: Boolean = true,

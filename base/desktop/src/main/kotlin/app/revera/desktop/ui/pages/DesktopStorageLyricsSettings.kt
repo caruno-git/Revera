@@ -194,6 +194,12 @@ internal fun AudioAndLyricsSettingsSection(
                     )
                 }
                 SettingsRowDivider()
+                LyricsTranslatorSettingsRows(
+                    settings = settings,
+                    services = services,
+                    navigator = navigator,
+                )
+                SettingsRowDivider()
                 SettingsToggleRow(
                     title = "Show Romanization",
                     description = "Display phonetic Latin readings for non-Latin scripts.",

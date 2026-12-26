@@ -126,7 +126,11 @@ private fun matchSettingsQuery(rawQuery: String): SettingsSearchMatches {
         account = has("account", "sign", "login", "spotify", "youtube", "ytm", "qr", "phone", "reconnect", "sync", "logout"),
         accountAdvanced = has("browser", "chromium", "chrome", "edge", "cdp", "executable", "host"),
         audio = has("audio", "playback", "quality", "lossless", "automix", "crossfade", "sync", "dsp", "equalizer", "eq", "autoeq", "reverb"),
-        lyrics = has("lyric", "karaoke", "word", "translation", "romanization", "netease", "genius", "provider", "cache"),
+        lyrics = has(
+            "lyric", "karaoke", "word", "translation", "translator", "romanization",
+            "netease", "genius", "provider", "cache", "ai", "llm", "ollama",
+            "groq", "openrouter", "deepseek", "gemini", "bing", "yandex", "google", "slang",
+        ),
         audioAdvanced = has("bit-perfect", "bitperfect", "bypass", "data saver", "prefetch", "queue", "advanced"),
         downloads = has("download", "offline", "bitrate", "320", "compact", "folder", "storage"),
         localFolders = has("local", "folder", "directory", "scan", "music", "library", "files"),

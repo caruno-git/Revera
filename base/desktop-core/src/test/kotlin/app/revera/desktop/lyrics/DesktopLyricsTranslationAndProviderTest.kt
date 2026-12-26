@@ -9,6 +9,7 @@ import app.revera.desktop.contracts.DesktopLyricLine
 import app.revera.desktop.contracts.DesktopLyrics
 import app.revera.desktop.contracts.DesktopLyricsResolver
 import app.revera.desktop.contracts.DesktopLyricsState
+import app.revera.desktop.contracts.DesktopLyricsTranslateProvider
 import app.revera.desktop.contracts.DesktopLyricsTranslationNotice
 import app.revera.desktop.contracts.DesktopSettings
 import app.revera.desktop.contracts.DesktopSettingsStore
@@ -27,6 +28,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -385,6 +387,197 @@ class DesktopLyricsTranslationAndProviderTest {
         assertFalse(lyrics.wordSynced)
         assertEquals(3, lyrics.lines.size)
         assertEquals("Apple Music · LyricsPlus", lyrics.provider)
+    }
+
+    @Test
+    fun aiTranslatorUrlResolutionPromptAndParsersWork() {
+        assertEquals(
+            "https://api.groq.com/openai/v1/chat/completions",
+            DesktopLyricsAiTranslator.resolveChatCompletionsUrl("https://api.groq.com/openai/v1"),
+        )
+        assertEquals(
+            "https://api.groq.com/openai/v1/chat/completions",
+            DesktopLyricsAiTranslator.resolveChatCompletionsUrl("https://api.groq.com/openai/v1/"),
+        )
+        assertEquals(
+            "https://api.groq.com/openai/v1/chat/completions",
+            DesktopLyricsAiTranslator.resolveChatCompletionsUrl("https://api.groq.com/openai/v1/chat/completions"),
+        )
+        assertEquals(
+            "http://127.0.0.1:11434/v1/chat/completions",
+            DesktopLyricsAiTranslator.resolveChatCompletionsUrl("http://127.0.0.1:11434/v1"),
+        )
+        assertNull(DesktopLyricsAiTranslator.resolveChatCompletionsUrl("http://example.com/v1"))
+        assertNull(DesktopLyricsAiTranslator.resolveChatCompletionsUrl("   "))
+
+        assertEquals(
+            "http://127.0.0.1:11434/api/tags",
+            DesktopLyricsAiTranslator.resolveOllamaTagsUrl("http://127.0.0.1:11434/v1"),
+        )
+        assertNull(DesktopLyricsAiTranslator.resolveOllamaTagsUrl("https://api.groq.com/openai/v1"))
+        assertEquals(
+            listOf("qwen2.5:7b", "llama3.1:8b"),
+            DesktopLyricsAiTranslator.parseOllamaTagsResponse(
+                """{"models":[{"name":"qwen2.5:7b"},{"name":"llama3.1:8b"}]}""",
+            ),
+        )
+
+        val rawPrompt = DesktopLyricsAiTranslator.buildSystemPrompt(
+            targetLang = "ru",
+            uncensoredSlang = true,
+            trackTitle = "Lethal Swag",
+            trackArtist = "krollo",
+        )
+        assertTrue(rawPrompt.contains("uncensored", ignoreCase = true))
+        assertTrue(rawPrompt.contains("Lethal Swag"))
+        assertTrue(rawPrompt.contains("Russian"))
+
+        val cleanPrompt = DesktopLyricsAiTranslator.buildSystemPrompt("ru", uncensoredSlang = false)
+        assertFalse(cleanPrompt.contains("never censor", ignoreCase = true))
+
+        val fenced = "<think>reasoning</think>\n```json\n[\"Line A\",\"Line B\"]\n```"
+        assertEquals(
+            listOf("Line A", "Line B"),
+            DesktopLyricsAiTranslator.parseAiJsonArrayResponse(fenced, expectedCount = 2),
+        )
+        assertEquals(
+            listOf("One", "Two"),
+            DesktopLyricsAiTranslator.parseAiJsonArrayResponse("""{"translations":["One","Two"]}""", expectedCount = 2),
+        )
+        assertNull(DesktopLyricsAiTranslator.parseAiJsonArrayResponse("""["Only one"]""", expectedCount = 2))
+        assertNull(DesktopLyricsAiTranslator.parseAiJsonArrayResponse("""["Ok","  "]""", expectedCount = 2))
+
+        val completionJson = """{"choices":[{"message":{"role":"assistant","content":"[\"A\"]"}}]}"""
+        assertEquals("""["A"]""", DesktopLyricsAiTranslator.extractAssistantContent(completionJson))
+    }
+
+    @Test
+    fun translateLinesDeduplicatesRepeatedChorusAndPreservesParallelChunkOrder() {
+        val seenLines = ArrayList<String>()
+        val repeated = listOf("Chorus hook", "Verse line", "Chorus hook", "", "Chorus hook")
+        val dedupResult = DesktopLyricTranslate.translateLines(repeated, "es") { query, _ ->
+            val parts = query.split("\n")
+            synchronized(seenLines) { seenLines.addAll(parts) }
+            DesktopLyricTranslate.Response(parts.joinToString("\n") { "ES:$it" }, "en")
+        }
+        assertNotNull(dedupResult)
+        assertEquals(listOf("Chorus hook", "Verse line"), seenLines)
+        assertEquals(
+            listOf("ES:Chorus hook", "ES:Verse line", "ES:Chorus hook", "", "ES:Chorus hook"),
+            dedupResult?.lines,
+        )
+
+        val longLines = (1..36).map { idx ->
+            "Line $idx with enough lyric padding to force multiple concurrent translation chunks cleanly"
+        }
+        val parallelResult = DesktopLyricTranslate.translateLines(longLines, "fr") { query, _ ->
+            val parts = query.split("\n")
+            DesktopLyricTranslate.Response(parts.joinToString("\n") { "FR:$it" }, "en")
+        }
+        assertNotNull(parallelResult)
+        assertEquals(longLines.map { "FR:$it" }, parallelResult?.lines)
+
+        val sampleLyrics = DesktopLyrics("tr-k", "Genius", false, false, emptyList())
+        val keyBing = DesktopLyricTranslate.cacheKey(
+            sampleLyrics,
+            "ru",
+            DesktopLyricsTranslateConfig(provider = DesktopLyricsTranslateProvider.BING),
+        )
+        val keyAiRaw = DesktopLyricTranslate.cacheKey(
+            sampleLyrics,
+            "ru",
+            DesktopLyricsTranslateConfig(
+                provider = DesktopLyricsTranslateProvider.AI,
+                aiBaseUrl = "https://api.groq.com/openai/v1",
+                aiModel = "llama-3.3-70b-versatile",
+                uncensoredSlang = true,
+            ),
+        )
+        val keyAiClean = DesktopLyricTranslate.cacheKey(
+            sampleLyrics,
+            "ru",
+            DesktopLyricsTranslateConfig(
+                provider = DesktopLyricsTranslateProvider.AI,
+                aiBaseUrl = "https://api.groq.com/openai/v1",
+                aiModel = "llama-3.3-70b-versatile",
+                uncensoredSlang = false,
+            ),
+        )
+        assertNotEquals(keyBing, keyAiRaw)
+        assertNotEquals(keyAiRaw, keyAiClean)
+    }
+
+    @Test
+    fun lyricsStateControllerRetranslatesWhenEngineOrUncensoredSettingChanges() = runBlocking {
+        DesktopLyricTranslate.clearCache()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val settingsStore = FakeSettingsStore(
+                DesktopSettings(
+                    language = "ru",
+                    showLyricsTranslation = true,
+                    lyricsTranslateProvider = DesktopLyricsTranslateProvider.BING,
+                    lyricsAllowUncensoredSlang = true,
+                ),
+            )
+            val track = DesktopAudioTrack(
+                id = "tr-eng",
+                uri = "spotify:track:tr-eng",
+                title = "Lethal Swag",
+                artist = "krollo",
+                source = DesktopTrackSource.SPOTIFY_WEB,
+            )
+            val resolver = StubResolver(listOf("genius")) { _, _, _ ->
+                DesktopLyrics(
+                    trackKey = "tr-eng",
+                    provider = "Genius",
+                    synced = false,
+                    wordSynced = false,
+                    lines = listOf(DesktopLyricLine(0L, null, "No cap we out here")),
+                )
+            }
+            val seenConfigs = ArrayList<DesktopLyricsTranslateConfig>()
+            val controller = DesktopLyricsStateController(
+                settingsStore = settingsStore,
+                lyricsResolver = resolver,
+                logger = NoopLogger(),
+                scope = scope,
+                translationDispatcher = Dispatchers.Default,
+                translateLinesWithConfig = { lines, _, config ->
+                    synchronized(seenConfigs) { seenConfigs.add(config) }
+                    val tag = "${config.provider.name}:${if (config.uncensoredSlang) "raw" else "clean"}"
+                    DesktopLyricTranslate.Result(lines.map { "$tag:$it" }, "en")
+                },
+            )
+            controller.onTrackChanged(track)
+            waitUntil {
+                val st = controller.lyrics.value as? DesktopLyricsState.Loaded
+                st?.translatedLines == listOf("BING:raw:No cap we out here")
+            }
+            assertEquals("Lethal Swag", seenConfigs.last().trackTitle)
+            assertEquals("krollo", seenConfigs.last().trackArtist)
+
+            settingsStore.update {
+                it.copy(
+                    lyricsTranslateProvider = DesktopLyricsTranslateProvider.AI,
+                    lyricsAiBaseUrl = "http://127.0.0.1:11434/v1",
+                    lyricsAiModel = "qwen2.5:7b",
+                )
+            }
+            waitUntil {
+                val st = controller.lyrics.value as? DesktopLyricsState.Loaded
+                st?.translatedLines == listOf("AI:raw:No cap we out here")
+            }
+
+            settingsStore.update { it.copy(lyricsAllowUncensoredSlang = false) }
+            waitUntil {
+                val st = controller.lyrics.value as? DesktopLyricsState.Loaded
+                st?.translatedLines == listOf("AI:clean:No cap we out here")
+            }
+            controller.close()
+        } finally {
+            scope.cancel()
+        }
     }
 
     private suspend fun waitUntil(timeoutMs: Long = 2_000L, predicate: () -> Boolean) {
