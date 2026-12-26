@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.myspoti.api.MediaKind
+import app.myspoti.api.PlaylistAccess
 import app.myspoti.api.Uri
 import app.revera.desktop.contracts.DesktopAuthSession
 import app.revera.desktop.contracts.DesktopAuthState
@@ -410,6 +411,49 @@ class DesktopUiAndScreenshotTest {
             val nav = DesktopNavigator(DesktopRoute.Home)
             ReveraDesktopRoot(
                 services = startupServices,
+                navigator = nav,
+                showWelcome = false,
+                onDismissWelcome = {},
+                onOpenWelcome = {},
+            )
+        }
+
+        // 16. Editable Spotify playlist detail (RU) with Date Added column, Public badge, Share, and Lock controls.
+        val playlistBase = createFakeDesktopServices(File(outDir, "sandbox-playlist-ru"), DesktopThemeMode.DARK)
+        kotlinx.coroutines.runBlocking {
+            playlistBase.settings.update { it.copy(language = "ru") }
+        }
+        val sampleDates = listOf("2026-12-26T10:00:00Z", "2026-12-25T15:30:00Z", "2026-12-22T09:00:00Z", "2026-11-12T18:00:00Z")
+        val datedTracks = playlistBase.library.likedTracks.value.mapIndexed { idx, track ->
+            track.copy(addedAt = sampleDates[idx % sampleDates.size])
+        }
+        val playlistDetailServices = playlistBase.copy(
+            library = object : DesktopLibraryStore by playlistBase.library {
+                override suspend fun loadContext(uri: Uri): DesktopContextPage =
+                    if (uri == "spotify:playlist:pl-night") {
+                        DesktopContextPage(
+                            uri = uri,
+                            kind = MediaKind.PLAYLIST,
+                            title = "Night Coding",
+                            subtitle = "Kino Synth",
+                            description = "Late-night synthwave and ambient focus mix.",
+                            imageUrl = DesktopUiTestArtwork.COVER_NIGHT_CODING,
+                            tracks = datedTracks,
+                            trackUids = datedTracks.mapIndexed { idx, _ -> "uid-$idx" },
+                            editable = true,
+                            saved = true,
+                            playlistAccess = PlaylistAccess.PUBLIC,
+                            playlistPublished = true,
+                        )
+                    } else {
+                        playlistBase.library.loadContext(uri)
+                    }
+            },
+        )
+        renderScreenPng(File(outDir, "16_playlist_detail_ru.png")) {
+            val nav = DesktopNavigator(DesktopRoute.ContextDetail("spotify:playlist:pl-night", MediaKind.PLAYLIST, "Night Coding"))
+            ReveraDesktopRoot(
+                services = playlistDetailServices,
                 navigator = nav,
                 showWelcome = false,
                 onDismissWelcome = {},

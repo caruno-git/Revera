@@ -16,11 +16,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,24 +34,25 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.myspoti.api.MediaKind
+import app.myspoti.api.PlaylistAccess
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopContextPage
 import app.revera.desktop.contracts.DesktopDownloadItem
-import app.revera.desktop.contracts.DesktopMediaItem
+import app.revera.desktop.runtime.buildDesktopShareUrl
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopContextDetailSkeleton
 import app.revera.desktop.ui.look.LocalDesktopOverlayInsets
+import app.revera.desktop.ui.shell.copyTextToDesktopClipboard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -99,6 +98,8 @@ fun DesktopContextDetailPage(
     var sortState by remember(route.uri) { mutableStateOf(DesktopTrackSortState()) }
     var descriptionExpanded by remember(route.uri) { mutableStateOf(false) }
     var savedOverride by remember(route.uri) { mutableStateOf<Boolean?>(null) }
+    var publicOverride by remember(route.uri) { mutableStateOf<Boolean?>(null) }
+    var publishedOverride by remember(route.uri) { mutableStateOf<Boolean?>(null) }
     val authConnected = authState is DesktopAuthState.Connected
 
     LaunchedEffect(route.uri, refreshNonce, authConnected) {
@@ -109,6 +110,8 @@ fun DesktopContextDetailPage(
             page = loaded
             loadError = loaded.error
             savedOverride = null
+            publicOverride = null
+            publishedOverride = null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -152,6 +155,10 @@ fun DesktopContextDetailPage(
     }
     val showAlbumCol = remember(displayedTracks, currentPage?.kind) {
         currentPage?.kind != MediaKind.ALBUM && hasMeaningfulAlbumColumn(displayedTracks)
+    }
+    val showAddedAtCol = remember(displayedTracks, currentPage?.kind) {
+        (currentPage?.kind == MediaKind.PLAYLIST || currentPage?.kind == MediaKind.COLLECTION) &&
+            hasMeaningfulAddedAtColumn(displayedTracks)
     }
     val showSourceCol = remember(displayedTracks) {
         hasMeaningfulQualityColumn(displayedTracks)
@@ -198,6 +205,10 @@ fun DesktopContextDetailPage(
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     item(key = "ctx-hero") {
+                        val isSpotifyPlaylist = currentPage.kind == MediaKind.PLAYLIST && currentPage.uri.startsWith("spotify:playlist:")
+                        val effectivePublic = publicOverride ?: currentPage.playlistAccess?.let { it != PlaylistAccess.PRIVATE }
+                        val effectivePublished = publishedOverride ?: currentPage.playlistPublished
+                        val shareable = buildDesktopShareUrl(currentPage.uri) != null
                         DesktopContextHero(
                             topInset = overlayInsets.calculateTopPadding(),
                             page = currentPage,
@@ -214,12 +225,9 @@ fun DesktopContextDetailPage(
                                     if (isPlayingThisContext) {
                                         services.playback.togglePlayPause()
                                     } else if (currentPage.uri.startsWith("spotify:") && displayedTracks.isNotEmpty()) {
-                                        val customOrder = trimmedFilter.isNotBlank() ||
-                                            sortState.column != DesktopTrackSortColumn.INDEX ||
-                                            !sortState.ascending
+                                        val customOrder = trimmedFilter.isNotBlank() || sortState.column != DesktopTrackSortColumn.INDEX || !sortState.ascending
                                         val uris = displayedTracks.map { it.uri }
-                                        val startUri = if (playback.shuffle) null else uris.first()
-                                        services.playback.playContext(currentPage.uri, startUri, if (customOrder) uris else null)
+                                        services.playback.playContext(currentPage.uri, if (playback.shuffle) null else uris.first(), if (customOrder) uris else null)
                                     } else if (displayedTracks.isNotEmpty()) {
                                         val queue = if (playback.shuffle) displayedTracks.shuffled() else displayedTracks
                                         services.playback.play(queue.first(), queue)
@@ -247,8 +255,8 @@ fun DesktopContextDetailPage(
                                             queued += 1
                                         } catch (e: CancellationException) {
                                             throw e
-                                        } catch (_: Exception) {
-                                            // Individual failures surface in Downloads.
+                                        } catch (e: Exception) {
+                                            services.logger.warn("ContextDetail", "Download enqueue skipped for ${track.uri}: ${e.message}")
                                         }
                                     }
                                     navigator.showStatus("Queued $queued track(s) for download")
@@ -256,41 +264,30 @@ fun DesktopContextDetailPage(
                             },
                             onStartRadio = {
                                 scope.launch {
-                                    val radio = runTrackAction(navigator, "Could not start radio") {
-                                        services.library.startRadioFrom(currentPage.uri)
-                                    }
-                                    if (radio != null && radio.uri.isNotBlank()) {
-                                        navigator.navigate(DesktopRoute.ContextDetail(radio.uri, radio.kind, radio.title))
-                                    } else if (radio != null && radio.tracks.isNotEmpty()) {
-                                        services.playback.play(radio.tracks.first(), radio.tracks)
-                                    } else {
-                                        navigator.showStatus("Radio is unavailable for this item")
-                                    }
+                                    val radio = runTrackAction(navigator, "Could not start radio") { services.library.startRadioFrom(currentPage.uri) }
+                                    if (radio != null && radio.uri.isNotBlank()) navigator.navigate(DesktopRoute.ContextDetail(radio.uri, radio.kind, radio.title))
+                                    else if (radio != null && radio.tracks.isNotEmpty()) services.playback.play(radio.tracks.first(), radio.tracks)
+                                    else navigator.showStatus("Radio is unavailable for this item")
                                 }
                             },
-                            onTogglePin = {
-                                scope.launch {
-                                    runTrackAction(navigator, "Failed to update pin") {
-                                        services.library.togglePinPlaylist(currentPage.uri)
-                                    }
-                                }
-                            },
+                            onTogglePin = { scope.launch { runTrackAction(navigator, "Failed to update pin") { services.library.togglePinPlaylist(currentPage.uri) } } },
                             onRenamePlaylist = { nextName ->
                                 scope.launch {
                                     runTrackAction(navigator, "Could not rename playlist") {
-                                        services.library.renamePlaylist(currentPage.uri, nextName)
-                                        navigator.showStatus("Renamed playlist to \"$nextName\"")
-                                        refreshNonce += 1
+                                        services.library.renamePlaylist(currentPage.uri, nextName); refreshNonce += 1
+                                    }
+                                }
+                            },
+                            onUpdatePlaylistDetails = { nextName, nextDesc ->
+                                scope.launch {
+                                    runTrackAction(navigator, "Could not update playlist details") {
+                                        services.library.updatePlaylistDetails(currentPage.uri, nextName, nextDesc); refreshNonce += 1
                                     }
                                 }
                             },
                             onDeletePlaylist = {
                                 scope.launch {
-                                    runTrackAction(navigator, "Could not delete playlist") {
-                                        services.library.deletePlaylist(currentPage.uri)
-                                        navigator.showStatus("Deleted \"${currentPage.title}\"")
-                                        navigator.back()
-                                    }
+                                    runTrackAction(navigator, "Could not delete playlist") { services.library.deletePlaylist(currentPage.uri); navigator.back() }
                                 }
                             },
                             onRefresh = { refreshNonce += 1 },
@@ -302,6 +299,43 @@ fun DesktopContextDetailPage(
                                     navigator.navigate(DesktopRoute.Search(initialQuery = name))
                                 }
                             },
+                            isPlaylistPublic = effectivePublic,
+                            isPlaylistPublished = effectivePublished,
+                            onShare = if (shareable) ({ shareDesktopUri(currentPage.uri, navigator, strings) }) else null,
+                            onTogglePublic = if (isSpotifyPlaylist && currentPage.editable) ({ nextPublic ->
+                                publicOverride = nextPublic
+                                if (!nextPublic) publishedOverride = false
+                                scope.launch {
+                                    val ok = runTrackAction(navigator, "Could not update playlist privacy") {
+                                        services.library.setPlaylistPublic(currentPage.uri, nextPublic)
+                                        navigator.showStatus(strings.t(if (nextPublic) "hero.now_public" else "hero.now_private"))
+                                        true
+                                    }
+                                    if (ok != true) { publicOverride = null; publishedOverride = null }
+                                }
+                            }) else null,
+                            onTogglePublished = if (isSpotifyPlaylist && currentPage.editable) ({ nextPublished ->
+                                publishedOverride = nextPublished
+                                scope.launch {
+                                    val ok = runTrackAction(navigator, "Could not update profile visibility") {
+                                        services.library.setPlaylistPublished(currentPage.uri, nextPublished)
+                                        navigator.showStatus(strings.t(if (nextPublished) "hero.added_to_profile" else "hero.removed_from_profile"))
+                                        true
+                                    }
+                                    if (ok != true) publishedOverride = null
+                                }
+                            }) else null,
+                            onInviteCollaborators = if (isSpotifyPlaylist && currentPage.editable) ({
+                                scope.launch {
+                                    runTrackAction(navigator, "Could not create collaborator invite") {
+                                        val inviteUrl = services.library.createPlaylistInviteLink(currentPage.uri)
+                                        if (!inviteUrl.isNullOrBlank()) {
+                                            copyTextToDesktopClipboard(inviteUrl)
+                                            navigator.showStatus(strings.t("hero.invite_copied"))
+                                        }
+                                    }
+                                }
+                            }) else null,
                         )
                     }
 
@@ -335,6 +369,7 @@ fun DesktopContextDetailPage(
                                 if (displayedTracks.isNotEmpty()) {
                                     DesktopTrackTableHeader(
                                         showAlbum = showAlbumCol,
+                                        showAddedAt = showAddedAtCol,
                                         showSource = showSourceCol,
                                         sortState = sortState,
                                         onSortColumn = { col -> sortState = sortState.toggle(col) },
@@ -360,6 +395,7 @@ fun DesktopContextDetailPage(
                                     contextUri = currentPage.uri,
                                     customOrder = customOrder,
                                     showAlbum = showAlbumCol,
+                                    showAddedAt = showAddedAtCol,
                                     showSource = showSourceCol,
                                     editablePlaylistUri = if (currentPage.editable) currentPage.uri else null,
                                     trackUid = uidByTrackUri[track.uri],
@@ -455,6 +491,7 @@ private fun ContextDetailTrackItem(
     contextUri: String,
     customOrder: Boolean,
     showAlbum: Boolean,
+    showAddedAt: Boolean,
     showSource: Boolean,
     editablePlaylistUri: String?,
     trackUid: String?,
@@ -495,6 +532,7 @@ private fun ContextDetailTrackItem(
             downloadItem = downloadItem,
             audioSources = audioSources,
             showAlbum = showAlbum,
+            showAddedAt = showAddedAt,
             showSource = showSource,
             onPlay = {
                 scope.launch {
@@ -509,75 +547,6 @@ private fun ContextDetailTrackItem(
             },
             onToggleLike = { scope.launch { runTrackAction(navigator, "Failed to update like") { services.library.toggleLike(track) }?.let(onLikeChanged) } },
             onRemoveFromPlaylist = removeAction,
-        )
-    }
-}
-
-@Composable
-private fun ContextCarouselBlock(
-    title: String,
-    items: List<DesktopMediaItem>,
-    services: DesktopAppServices,
-    navigator: DesktopNavigator,
-) {
-    val scope = rememberCoroutineScope()
-    DesktopHorizontalShelf(
-        title = title,
-        modifier = Modifier.padding(start = 26.dp, end = 32.dp, top = 26.dp),
-    ) {
-        items(items = items, key = { "$title:${it.uri}" }) { relItem ->
-            DesktopMediaCard(
-                item = relItem,
-                services = services,
-                onClick = { scope.launch { openMediaItem(relItem, services, navigator) } },
-                onPlay = { scope.launch { playMediaItem(relItem, services) } },
-                modifier = Modifier.width(180.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ArtistAboutCard(page: DesktopContextPage) {
-    val palette = LocalReveraPalette.current
-    val strings = LocalReveraStrings.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 26.dp, end = 32.dp, top = 26.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (palette.isImmersive) palette.glassFill.copy(alpha = 0.55f) else palette.surface)
-            .padding(22.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        DesktopSectionHeader(strings.t("hero.about"))
-        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            page.monthlyListeners?.takeIf { it > 0L }?.let { ml ->
-                Column {
-                    Text(strings.formatGroupedNumber(ml), color = palette.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = strings.tf("now_playing.monthly_listeners", "").trim().replaceFirstChar { it.titlecase(strings.locale) },
-                        color = palette.textSecondary,
-                        fontSize = 12.sp,
-                    )
-                }
-            }
-            page.followersCount?.takeIf { it > 0L }?.let { fl ->
-                Column {
-                    Text(strings.formatGroupedNumber(fl), color = palette.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = strings.tf("now_playing.followers", "").trim().replaceFirstChar { it.titlecase(strings.locale) },
-                        color = palette.textSecondary,
-                        fontSize = 12.sp,
-                    )
-                }
-            }
-        }
-        Text(
-            text = page.description.orEmpty().trim(),
-            color = palette.textSecondary,
-            fontSize = 13.sp,
-            lineHeight = 20.sp,
         )
     }
 }

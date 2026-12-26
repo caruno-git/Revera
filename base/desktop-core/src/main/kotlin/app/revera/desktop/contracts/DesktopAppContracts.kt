@@ -3,6 +3,7 @@ package app.revera.desktop.contracts
 
 import app.myspoti.api.Device
 import app.myspoti.api.MediaKind
+import app.myspoti.api.PlaylistAccess
 import app.myspoti.api.Repeat
 import app.myspoti.api.Uri
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,6 +74,8 @@ data class DesktopContextPage(
     val followersCount: Long? = null,
     val saved: Boolean = false,
     val editable: Boolean = false,
+    val playlistAccess: PlaylistAccess? = null,
+    val playlistPublished: Boolean? = null,
     val loading: Boolean = false,
     val error: String? = null,
 )
@@ -146,6 +149,14 @@ interface DesktopLibraryStore {
     suspend fun createPlaylist(name: String): Uri? = null
 
     suspend fun renamePlaylist(uri: Uri, name: String) = Unit
+
+    suspend fun updatePlaylistDetails(uri: Uri, name: String, description: String) = renamePlaylist(uri, name)
+
+    suspend fun setPlaylistPublic(uri: Uri, isPublic: Boolean) = Unit
+
+    suspend fun setPlaylistPublished(uri: Uri, published: Boolean) = Unit
+
+    suspend fun createPlaylistInviteLink(uri: Uri): String? = null
 
     suspend fun deletePlaylist(uri: Uri) = Unit
 

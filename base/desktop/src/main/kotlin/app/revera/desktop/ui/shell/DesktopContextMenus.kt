@@ -11,8 +11,10 @@ import app.myspoti.api.MediaKind
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopMediaItem
+import app.revera.desktop.runtime.buildDesktopShareUrl
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
+import app.revera.desktop.ui.LocalReveraStrings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +44,7 @@ fun DesktopTrackContextMenu(
     content: @Composable () -> Unit,
 ) {
     val likedTracks by services.library.likedTracks.collectAsState()
+    val strings = LocalReveraStrings.current
     val isLiked = remember(likedTracks, track.uri) {
         likedTracks.any { it.uri == track.uri }
     }
@@ -119,11 +122,12 @@ fun DesktopTrackContextMenu(
                     },
                 )
                 add(
-                    ContextMenuItem("Copy URI") {
-                        if (copyTextToDesktopClipboard(track.uri)) {
-                            navigator.showStatus("Copied track URI to clipboard")
+                    ContextMenuItem(strings.t("hero.copy_link")) {
+                        val shareTarget = buildDesktopShareUrl(track.uri) ?: track.uri
+                        if (copyTextToDesktopClipboard(shareTarget)) {
+                            navigator.showStatus(strings.t("hero.link_copied"))
                         } else {
-                            navigator.showStatus("Clipboard is unavailable on this display")
+                            navigator.showStatus(shareTarget)
                         }
                     },
                 )
@@ -158,6 +162,7 @@ fun DesktopMediaContextMenu(
 ) {
     val playlists by services.library.playlists.collectAsState()
     val settings by services.settings.settings.collectAsState()
+    val strings = LocalReveraStrings.current
     val isPinned = remember(playlists, settings.pinnedPlaylistUris, item.uri) {
         playlists.firstOrNull { it.uri == item.uri }?.pinned
             ?: (item.uri in settings.pinnedPlaylistUris)
@@ -224,11 +229,12 @@ fun DesktopMediaContextMenu(
                     )
                 }
                 add(
-                    ContextMenuItem("Copy URI") {
-                        if (copyTextToDesktopClipboard(item.uri)) {
-                            navigator.showStatus("Copied URI to clipboard")
+                    ContextMenuItem(strings.t("hero.copy_link")) {
+                        val shareTarget = buildDesktopShareUrl(item.uri) ?: item.uri
+                        if (copyTextToDesktopClipboard(shareTarget)) {
+                            navigator.showStatus(strings.t("hero.link_copied"))
                         } else {
-                            navigator.showStatus("Clipboard is unavailable on this display")
+                            navigator.showStatus(shareTarget)
                         }
                     },
                 )

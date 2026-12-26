@@ -5,9 +5,12 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import java.io.InputStreamReader
 import java.text.NumberFormat
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.Properties
 
@@ -64,6 +67,20 @@ class ReveraStrings internal constructor(
             }
         }
         return datePart
+    }
+
+    fun formatAddedAt(raw: String?, today: LocalDate = LocalDate.now()): String {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return ""
+        val parsed = runCatching { Instant.parse(trimmed).atZone(ZoneId.systemDefault()).toLocalDate() }.getOrNull()
+            ?: runCatching { LocalDate.parse(trimmed.substringBefore('T').trim()) }.getOrNull()
+            ?: return trimmed.substringBefore('T').trim()
+        val daysAgo = ChronoUnit.DAYS.between(parsed, today)
+        return when {
+            daysAgo == 0L -> t("date.today")
+            daysAgo == 1L -> t("date.yesterday")
+            daysAgo in 2L..6L -> tf("date.days_ago", daysAgo)
+            else -> DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale).format(parsed)
+        }
     }
 
     fun formatGroupedNumber(value: Long): String =

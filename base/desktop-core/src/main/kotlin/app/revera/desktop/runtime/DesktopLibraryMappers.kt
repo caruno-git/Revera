@@ -74,7 +74,7 @@ internal object DesktopLibraryMappers {
         artist = artists.joinToString(", ") { it.name }, artists = artists.map { it.name },
         primaryArtistUri = artists.firstOrNull()?.uri?.takeIf { it.isNotBlank() },
         album = album?.name.orEmpty(), albumUri = album?.uri?.takeIf { it.isNotBlank() },
-        durationMs = durationMs, coverUrl = album?.images?.best(640)?.url, source = source,
+        durationMs = durationMs, coverUrl = album?.images?.best(640)?.url, source = source, addedAt = addedAt,
     )
 
     fun Episode.toAudioTrack(
@@ -323,7 +323,7 @@ internal object DesktopLibraryMappers {
             (resolvedUri.startsWith("spotify:user:") && resolvedUri.endsWith(":collection"))
         ) {
             val liked = spotify.library.likedTracks(0, 100)
-            val tracks = liked.items.map { it.track.toAudioTrack(DesktopTrackSource.SPOTIFY_WEB) }
+            val tracks = liked.items.map { it.track.toAudioTrack(DesktopTrackSource.SPOTIFY_WEB).copy(addedAt = it.addedAt) }
             return DesktopContextPage(
                 uri = LIKED_SONGS_URI, kind = MediaKind.COLLECTION, title = "Liked Songs",
                 subtitle = "${liked.total} liked tracks", description = "Tracks saved to your Spotify library",
@@ -493,6 +493,7 @@ internal object DesktopLibraryMappers {
         val savedD = async { savedChecker(uri) }
         val pl = plD.await()
         val tracks = tracksD.await()
+        val (access, published) = if (pl.editable) DesktopPlaylistMutations.fetchVisibility(spotify, uri) else (null to null)
         DesktopContextPage(
             uri = uri, kind = MediaKind.PLAYLIST, title = pl.name, subtitle = pl.owner,
             description = pl.description, imageUrl = pl.images.best(640)?.url, headerImageUrl = pl.images.best(640)?.url,
@@ -502,6 +503,7 @@ internal object DesktopLibraryMappers {
             tracks = tracks.map { it.toAudioTrack(DesktopTrackSource.SPOTIFY_WEB) },
             trackUids = tracks.map { it.uid }, followersCount = pl.followers,
             saved = savedD.await(), editable = pl.editable,
+            playlistAccess = access, playlistPublished = published,
         )
     }
 
