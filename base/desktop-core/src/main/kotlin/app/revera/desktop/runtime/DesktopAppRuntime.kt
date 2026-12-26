@@ -366,6 +366,21 @@ class DesktopAppRuntime private constructor(
                     playbackRef?.resolveStreamForEngine(track, ahead) ?: track
                 },
                 debugMonitor = debugMonitor,
+                streamInvalidator = { failed ->
+                    builtinAudioResolver.invalidateStream(
+                        TrackInfo(
+                            id = failed.id,
+                            uri = failed.uri,
+                            title = failed.title,
+                            artist = failed.artist,
+                            artists = failed.artists,
+                            album = failed.album,
+                            durationMs = failed.durationMs,
+                            isrc = failed.isrc,
+                            cover = failed.coverUrl,
+                        ),
+                    )
+                },
             )
 
             val playbackController = DesktopPlaybackControllerImpl(

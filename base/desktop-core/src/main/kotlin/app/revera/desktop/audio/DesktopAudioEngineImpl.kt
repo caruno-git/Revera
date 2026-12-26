@@ -44,6 +44,7 @@ class DesktopAudioEngineImpl(
     private val streamResolver: suspend (DesktopAudioTrack, Boolean) -> DesktopAudioTrack = { track, _ -> track },
     private val sinkFactory: (Int, Int) -> AudioOutputSink = { sr, ch -> JavaSoundAudioSink(sr, ch) },
     private val debugMonitor: DesktopDebugMonitorImpl? = null,
+    private val streamInvalidator: ((DesktopAudioTrack) -> Unit)? = null,
 ) : DesktopAudioEngine {
     private val engineJob = SupervisorJob(scope.coroutineContext[Job])
     private val engineScope = CoroutineScope(scope.coroutineContext + engineJob)
@@ -129,8 +130,25 @@ class DesktopAudioEngineImpl(
                     bytes = prefetched.cachedFile?.takeIf { it.isFile }?.length(),
                 )
             }
-            val resolved = prefetched?.track ?: streamResolver(track, false)
-            val decoder = streamSource.openCancellable(resolved, cachedFile = prefetched?.cachedFile)
+            var resolved = prefetched?.track ?: streamResolver(track, false)
+            val decoder = try {
+                streamSource.openCancellable(resolved, cachedFile = prefetched?.cachedFile)
+            } catch (e: IOException) {
+                val msg = e.message.orEmpty()
+                val isStaleHttp = msg.contains("HTTP 403") || msg.contains("HTTP 410") || msg.contains("HTTP 401")
+                if (isStaleHttp && streamInvalidator != null && resolved.localPath.isNullOrBlank()) {
+                    streamInvalidator.invoke(resolved)
+                    val refreshed = streamResolver(track.copy(streamUrl = null, dashManifest = null), false)
+                    if (!refreshed.streamUrl.isNullOrBlank() && refreshed.streamUrl != resolved.streamUrl) {
+                        resolved = refreshed
+                        streamSource.openCancellable(resolved, cachedFile = null)
+                    } else {
+                        throw e
+                    }
+                } else {
+                    throw e
+                }
+            }
             if (prefetched == null) {
                 debugMonitor?.recordEvent(
                     kind = DesktopDebugEventKind.CACHE,

@@ -20,7 +20,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
@@ -28,7 +27,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.Locale
-import kotlin.math.abs
 
 /**
  * Built-in pure-HTTP audio stream resolver powered by YouTube Music InnerTube search + player APIs
@@ -47,8 +45,16 @@ class DesktopBuiltinAudioResolver(
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val searchEndpointUrl: String = YTM_SEARCH_URL,
     private val playerEndpointUrl: String = YT_PLAYER_URL,
+    private val soundCloudFallback: DesktopSoundCloudAudioFallback =
+        DesktopSoundCloudAudioFallback(httpClient = httpClient, logger = logger, clockMs = clockMs),
 ) {
     private data class CachedEntry<T>(val value: T, val expiresAtMs: Long)
+
+    private data class HlsManifestCandidate(
+        val manifestUrl: String,
+        val headers: Map<String, String>,
+        val durationMs: Long?,
+    )
 
     internal data class SearchCandidate(
         val videoId: String,
@@ -74,6 +80,20 @@ class DesktopBuiltinAudioResolver(
     private val streamCache = object : LinkedHashMap<String, CachedEntry<AudioStream>>(128, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntry<AudioStream>>): Boolean =
             size > MAX_CACHE_ENTRIES
+    }
+
+    fun invalidateStream(track: TrackInfo) {
+        val ids = LinkedHashSet<String>()
+        extractDirectVideoId(track)?.let { ids += it }
+        val searchKey = videoIdCacheKey(track)
+        synchronized(cacheLock) {
+            videoIdCache[searchKey]?.value?.let { ids.addAll(it) }
+            for (vid in ids) {
+                streamCache.remove("$vid:true")
+                streamCache.remove("$vid:false")
+            }
+        }
+        soundCloudFallback.invalidateStream(track)
     }
 
     suspend fun resolve(
@@ -105,11 +125,6 @@ class DesktopBuiltinAudioResolver(
                 findVideoIdsCached(track)
             }
 
-            if (candidateIds.isEmpty()) {
-                finishDebug(eventId, DesktopDebugEventStatus.ERROR, "No YouTube Music match", clockMs() - startedMs)
-                return null
-            }
-
             for (vid in candidateIds.take(MAX_PLAYER_CANDIDATES)) {
                 val cacheKey = "$vid:$preferCompact"
                 peekCachedStream(cacheKey)?.let { cached ->
@@ -129,7 +144,18 @@ class DesktopBuiltinAudioResolver(
                 }
             }
 
-            finishDebug(eventId, DesktopDebugEventStatus.ERROR, "No playable audio stream", clockMs() - startedMs)
+            soundCloudFallback.resolve(track, preferCompact)?.let { scStream ->
+                finishDebug(
+                    eventId,
+                    DesktopDebugEventStatus.OK,
+                    "soundcloud ${scStream.codec ?: "mp3"} ${scStream.sampleRate ?: 44100}Hz",
+                    clockMs() - startedMs,
+                )
+                return scStream
+            }
+
+            val detail = if (candidateIds.isEmpty()) "No YouTube Music or SoundCloud match" else "No playable audio stream"
+            finishDebug(eventId, DesktopDebugEventStatus.ERROR, detail, clockMs() - startedMs)
             return null
         } catch (e: CancellationException) {
             throw e
@@ -154,8 +180,11 @@ class DesktopBuiltinAudioResolver(
         )
     }
 
+    private fun videoIdCacheKey(track: TrackInfo): String =
+        "${normalizeText(track.artist)}|${normalizeText(track.title)}|${track.durationMs / 2_000L}"
+
     private suspend fun findVideoIdsCached(track: TrackInfo): List<String> {
-        val key = "${normalizeText(track.artist)}|${normalizeText(track.title)}|${track.durationMs / 2_000L}"
+        val key = videoIdCacheKey(track)
         val now = clockMs()
         synchronized(cacheLock) {
             val hit = videoIdCache[key]
@@ -207,6 +236,8 @@ class DesktopBuiltinAudioResolver(
     }
 
     private suspend fun resolvePlayerStream(videoId: String, preferCompact: Boolean): AudioStream? {
+        val hlsCandidates = ArrayList<HlsManifestCandidate>(2)
+        val seenHlsUrls = HashSet<String>()
         for (profile in PLAYER_CLIENTS) {
             val payload = buildJsonObject {
                 putJsonObject("context") {
@@ -237,17 +268,45 @@ class DesktopBuiltinAudioResolver(
             val status = (root["playabilityStatus"] as? JsonObject)?.str("status").orEmpty()
             if (status != "OK") continue
             val formats = parseAudioFormats(root)
-            val chosen = selectSymphoniaCompatibleFormat(formats, preferCompact) ?: continue
-            return AudioStream(
-                url = chosen.url,
-                headers = mapOf("User-Agent" to profile.userAgent),
-                mimeType = chosen.mimeType.substringBefore(';').trim(),
-                durationMs = chosen.durationMs,
+            val chosen = selectSymphoniaCompatibleFormat(formats, preferCompact)
+            if (chosen != null) {
+                return AudioStream(
+                    url = chosen.url,
+                    headers = mapOf("User-Agent" to profile.userAgent),
+                    mimeType = chosen.mimeType.substringBefore(';').trim(),
+                    durationMs = chosen.durationMs,
+                    providerId = PROVIDER_ID,
+                    bitDepth = 16,
+                    sampleRate = chosen.sampleRateHz ?: 44_100,
+                    codec = inferCodecLabel(chosen.mimeType),
+                )
+            }
+            val hlsUrl = (root["streamingData"] as? JsonObject)
+                ?.str("hlsManifestUrl")
+                ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+            if (hlsUrl != null && seenHlsUrls.add(hlsUrl)) {
+                val approxDurationMs = (root["videoDetails"] as? JsonObject)
+                    ?.str("lengthSeconds")
+                    ?.toLongOrNull()
+                    ?.takeIf { it > 0L }
+                    ?.times(1_000L)
+                hlsCandidates += HlsManifestCandidate(
+                    manifestUrl = hlsUrl,
+                    headers = mapOf("User-Agent" to profile.userAgent),
+                    durationMs = approxDurationMs,
+                )
+            }
+        }
+        for (hls in hlsCandidates) {
+            val stream = DesktopHlsAudioFetcher.extractStreamFromMaster(
+                httpClient = httpClient,
+                masterUrl = hls.manifestUrl,
+                headers = hls.headers,
+                durationMs = hls.durationMs,
+                preferCompact = preferCompact,
                 providerId = PROVIDER_ID,
-                bitDepth = 16,
-                sampleRate = chosen.sampleRateHz ?: 44_100,
-                codec = inferCodecLabel(chosen.mimeType),
             )
+            if (stream != null) return stream
         }
         return null
     }
@@ -319,52 +378,39 @@ class DesktopBuiltinAudioResolver(
         private val json = Json { ignoreUnknownKeys = true }
         private val VIDEO_ID_REGEX = Regex("""^[A-Za-z0-9_-]{11}$""")
         private val DURATION_REGEX = Regex("""(\d+):(\d{2})(?::(\d{2}))?""")
-        private val VARIANT_PENALTY_WORDS = listOf(
-            "remix", "slowed", "reverb", "nightcore", "sped up", "karaoke",
-            "instrumental", "cover", "8d", "bass boosted", "live", "acoustic",
-        )
+
+        private fun clientProfile(
+            name: String,
+            version: String,
+            id: String,
+            ua: String,
+            make: String,
+            model: String,
+            osName: String,
+            osVersion: String,
+            sdk: Int? = null,
+        ) = InnerTubePlayerClient(name, version, id, ua, make, model, osName, osVersion, sdk)
 
         private val PLAYER_CLIENTS = listOf(
-            InnerTubePlayerClient(
-                clientName = "IOS_PRODUCER",
-                clientVersion = "0.147.945",
-                clientId = "92",
-                userAgent = "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-                deviceMake = "Apple",
-                deviceModel = "iPhone16,2",
-                osName = "iPhone",
-                osVersion = "18.3.2.22D82",
+            clientProfile(
+                "IOS_PRODUCER", "0.147.945", "92",
+                "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                "Apple", "iPhone16,2", "iPhone", "18.3.2.22D82",
             ),
-            InnerTubePlayerClient(
-                clientName = "VISIONOS",
-                clientVersion = "1.02",
-                clientId = "101",
-                userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-                deviceMake = "Apple",
-                deviceModel = "RealityDevice17,1",
-                osName = "visionOS",
-                osVersion = "26.5.23O471",
+            clientProfile(
+                "VISIONOS", "1.02", "101",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+                "Apple", "RealityDevice17,1", "visionOS", "26.5.23O471",
             ),
-            InnerTubePlayerClient(
-                clientName = "IOS",
-                clientVersion = "21.26.4",
-                clientId = "5",
-                userAgent = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-                deviceMake = "Apple",
-                deviceModel = "iPhone16,2",
-                osName = "iPhone",
-                osVersion = "18.3.2.22D82",
+            clientProfile(
+                "IOS", "21.26.4", "5",
+                "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                "Apple", "iPhone16,2", "iPhone", "18.3.2.22D82",
             ),
-            InnerTubePlayerClient(
-                clientName = "ANDROID_VR",
-                clientVersion = "1.65.10",
-                clientId = "28",
-                userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                deviceMake = "Oculus",
-                deviceModel = "Quest 3",
-                osName = "Android",
-                osVersion = "12L",
-                androidSdkVersion = 32,
+            clientProfile(
+                "ANDROID_VR", "1.65.10", "28",
+                "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                "Oculus", "Quest 3", "Android", "12L", sdk = 32,
             ),
         )
 
@@ -439,53 +485,18 @@ class DesktopBuiltinAudioResolver(
 
         internal fun rankCandidates(track: TrackInfo, candidates: List<SearchCandidate>): List<SearchCandidate> {
             if (candidates.size <= 1) return candidates
-            val wantTitle = normalizeText(track.title)
-            val wantTitleTokens = wantTitle.split(' ').filter { it.length > 1 }.toSet()
-            val wantArtist = normalizeText(track.artists.firstOrNull() ?: track.artist.substringBefore(','))
-            val rawLowerTitle = track.title.lowercase(Locale.ROOT)
-
             return candidates.sortedByDescending { cand ->
-                var score = 0
-                val candTitle = normalizeText(cand.title)
-                val candSub = normalizeText(cand.subtitle)
-                val candAllLower = "${cand.title} ${cand.subtitle}".lowercase(Locale.ROOT)
-
-                if (wantTitle.isNotEmpty()) {
-                    when {
-                        candTitle == wantTitle -> score += 60
-                        candTitle.contains(wantTitle) || wantTitle.contains(candTitle) -> score += 40
-                        wantTitleTokens.isNotEmpty() -> {
-                            val candTokens = candTitle.split(' ').toSet()
-                            val matched = wantTitleTokens.count { it in candTokens }
-                            score += (matched * 35) / wantTitleTokens.size
-                        }
-                    }
-                }
-                if (wantArtist.isNotEmpty() && (candSub.contains(wantArtist) || candTitle.contains(wantArtist))) {
-                    score += 35
-                }
-                if (track.durationMs > 0L && cand.durationMs > 0L) {
-                    val diffMs = abs(track.durationMs - cand.durationMs)
-                    score += when {
-                        diffMs <= 3_500L -> 35
-                        diffMs <= 8_000L -> 22
-                        diffMs <= 18_000L -> 10
-                        diffMs <= 35_000L -> -10
-                        else -> -45
-                    }
-                }
-                for (word in VARIANT_PENALTY_WORDS) {
-                    if (word in candAllLower && word !in rawLowerTitle) {
-                        score -= 30
-                    }
-                }
-                score
+                TrackMatchScoring.scoreCandidate(
+                    track = track,
+                    candTitle = cand.title,
+                    candSubtitleOrArtist = cand.subtitle,
+                    candDurationMs = cand.durationMs,
+                )
             }
         }
 
         internal fun parseAudioFormats(root: JsonObject): List<AudioFormatCandidate> {
-            val streamingData = root["streamingData"] as? JsonObject ?: return emptyList()
-            val adaptive = (streamingData["adaptiveFormats"] as? JsonArray).orEmpty()
+            val adaptive = ((root["streamingData"] as? JsonObject)?.get("adaptiveFormats") as? JsonArray).orEmpty()
             val out = ArrayList<AudioFormatCandidate>(adaptive.size)
             for (elem in adaptive) {
                 val obj = elem as? JsonObject ?: continue
@@ -494,17 +505,14 @@ class DesktopBuiltinAudioResolver(
                 val url = obj.str("url")?.takeIf { it.startsWith("https://") || it.startsWith("http://") } ?: continue
                 val itag = (obj["itag"] as? JsonPrimitive)?.intOrNull ?: 0
                 val bitrate = (obj["averageBitrate"] as? JsonPrimitive)?.intOrNull
-                    ?: (obj["bitrate"] as? JsonPrimitive)?.intOrNull
-                    ?: 0
-                val sampleRate = obj.str("audioSampleRate")?.toIntOrNull()
-                val durationMs = obj.str("approxDurationMs")?.toLongOrNull()
+                    ?: (obj["bitrate"] as? JsonPrimitive)?.intOrNull ?: 0
                 out += AudioFormatCandidate(
                     itag = itag,
                     url = url,
                     mimeType = mime,
                     bitrate = bitrate,
-                    sampleRateHz = sampleRate,
-                    durationMs = durationMs,
+                    sampleRateHz = obj.str("audioSampleRate")?.toIntOrNull(),
+                    durationMs = obj.str("approxDurationMs")?.toLongOrNull(),
                 )
             }
             return out
@@ -555,11 +563,7 @@ class DesktopBuiltinAudioResolver(
             return if (c != null) (a * 3600L + b * 60L + c) * 1000L else (a * 60L + b) * 1000L
         }
 
-        internal fun normalizeText(raw: String): String =
-            raw.lowercase(Locale.ROOT)
-                .replace(Regex("""\([^)]*\)|\[[^\]]*]"""), " ")
-                .replace(Regex("""[^a-z0-9\u0400-\u04ff]+"""), " ")
-                .trim()
+        internal fun normalizeText(raw: String): String = TrackMatchScoring.normalizeText(raw)
 
         private fun runsText(obj: JsonObject?): String {
             if (obj == null) return ""

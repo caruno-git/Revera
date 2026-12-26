@@ -3,12 +3,14 @@ package app.revera.desktop.audio
 
 import java.io.Closeable
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
 import javax.sound.sampled.LineUnavailableException
+import javax.sound.sampled.Mixer
 import javax.sound.sampled.SourceDataLine
 import kotlin.math.abs
 
@@ -20,11 +22,8 @@ interface AudioOutputSink : Closeable {
     val bufferedMs: Long
 
     fun start()
-
     fun pause()
-
     fun flush()
-
     fun setVolume(volume: Float, muted: Boolean)
 
     /** Writes [frameCount] interleaved float32 frames; returns frames accepted. */
@@ -171,7 +170,16 @@ class JavaSoundAudioSink(
             val matched = mixers.firstOrNull { it.name.equals(preferredDevice, ignoreCase = true) }
             if (matched != null) {
                 for (bits in candidateBits) {
-                    val opened = tryOpenOnMixer(matched, rate, ch, bits)
+                    val opened = tryOpenOnMixer(matched, rate, ch, bits) { lastError = it }
+                    if (opened != null) return opened
+                }
+            }
+        }
+
+        if (isLinuxOs() && mixers.isNotEmpty()) {
+            for (mixerInfo in rankLinuxMixers(mixers.toList())) {
+                for (bits in candidateBits) {
+                    val opened = tryOpenOnMixer(mixerInfo, rate, ch, bits) { lastError = it }
                     if (opened != null) return opened
                 }
             }
@@ -201,10 +209,11 @@ class JavaSoundAudioSink(
     }
 
     private fun tryOpenOnMixer(
-        mixerInfo: javax.sound.sampled.Mixer.Info,
+        mixerInfo: Mixer.Info,
         rate: Int,
         ch: Int,
         bits: Int,
+        onError: ((Exception) -> Unit)? = null,
     ): NegotiatedLine? {
         val fmt = pcmFormat(rate, ch, bits)
         val info = DataLine.Info(SourceDataLine::class.java, fmt)
@@ -215,18 +224,21 @@ class JavaSoundAudioSink(
             val bufBytes = computeBufferBytes(rate, fmt.frameSize)
             dataLine.open(fmt, bufBytes)
             NegotiatedLine(dataLine, fmt, bits, dataLine.bufferSize, mixerInfo.name)
-        } catch (_: LineUnavailableException) {
+        } catch (e: LineUnavailableException) {
+            onError?.invoke(e)
             null
-        } catch (_: IllegalArgumentException) {
+        } catch (e: IllegalArgumentException) {
+            onError?.invoke(e)
             null
         }
     }
 
     private fun resolveDefaultDeviceName(
-        mixers: Array<javax.sound.sampled.Mixer.Info>,
+        mixers: Array<Mixer.Info>,
         info: DataLine.Info,
     ): String {
-        for (m in mixers) {
+        val ordered = if (isLinuxOs()) rankLinuxMixers(mixers.toList()) else mixers.toList()
+        for (m in ordered) {
             val supported = try {
                 AudioSystem.getMixer(m).isLineSupported(info)
             } catch (_: IllegalArgumentException) {
@@ -262,6 +274,46 @@ class JavaSoundAudioSink(
         private const val DEFAULT_PCM_FRAMES: Int = 2048
         private const val SCALE_16: Float = 32_767f
         private const val SCALE_24: Float = 8_388_607f
+
+        private val LINUX_CAPTURE_HINTS = listOf("capture", "microphone", "input")
+        private val LINUX_HARDWARE_HINTS = listOf("hda intel", "hda nvidia", "hda ati", "hdmi", "spdif", "iec958", "loopback")
+
+        internal fun isLinuxOs(osName: String = System.getProperty("os.name", "")): Boolean =
+            osName.lowercase(Locale.ROOT).contains("linux")
+
+        internal fun rankLinuxMixers(mixers: List<Mixer.Info>): List<Mixer.Info> =
+            mixers.sortedByDescending { info -> scoreLinuxMixerName(info.name.orEmpty(), info.description.orEmpty()) }
+
+        internal fun scoreLinuxMixerName(name: String, description: String): Int {
+            val lowerName = name.trim().lowercase(Locale.ROOT)
+            val lowerDesc = description.trim().lowercase(Locale.ROOT)
+            val combined = "$lowerName $lowerDesc"
+            if (lowerName.startsWith("port ") || lowerDesc.contains("port mixer")) return -500
+
+            val isPipeWire = combined.contains("pipewire")
+            val isPulse = combined.contains("pulseaudio") || lowerName == "pulse" ||
+                lowerName.startsWith("pulse ") || lowerName.startsWith("pulse [") || lowerName.contains("[pulse")
+            val isDefaultAlsa = lowerName == "default [default]" || lowerName == "default" || lowerName.startsWith("default [")
+            val isSharedServer = isPipeWire || isPulse || isDefaultAlsa
+
+            var score = when {
+                isPipeWire -> 300
+                isPulse -> 260
+                isDefaultAlsa -> 220
+                combined.contains("default audio device") -> 150
+                combined.contains("dmix") -> 80
+                else -> 0
+            }
+            val isCaptureOnly = !combined.contains("playback") &&
+                (LINUX_CAPTURE_HINTS.any { combined.contains(it) } || lowerName.contains("mic ") || lowerName.endsWith(" mic"))
+            if (isCaptureOnly) score -= 180
+            if (!isSharedServer) {
+                if (combined.contains("plughw:") || combined.contains("hw:")) score -= 200
+                if (combined.contains("direct audio device")) score -= 120
+                if (LINUX_HARDWARE_HINTS.any { combined.contains(it) }) score -= 50
+            }
+            return score
+        }
 
         internal fun quantizeFloatToPcmLe(
             samples: FloatArray,
