@@ -43,7 +43,7 @@ object YtmHomeParse {
     private val ACTION_KEYS = setOf("toggleMenuServiceItemRenderer", "menuServiceItemRenderer")
     private val PAGE_KEYS = setOf(
         "chipCloudChipRenderer", "sectionListRenderer", "sectionListContinuation", "gridRenderer",
-        "musicTwoRowItemRenderer", "musicResponsiveListItemRenderer", "musicCarouselShelfRenderer",
+        "appendContinuationItemsAction", "musicTwoRowItemRenderer", "musicResponsiveListItemRenderer", "musicCarouselShelfRenderer",
     )
 
     fun actions(renderer: JsonObject): Actions {
@@ -77,10 +77,19 @@ object YtmHomeParse {
             val link = browse(chip.obj("navigationEndpoint")) ?: return@mapNotNull null
             Chip(title, link, (chip["isSelected"] as? JsonPrimitive)?.booleanOrNull == true)
         }.distinctBy { it.browse.key }
+        fun continuationInItems(items: JsonArray?): String? = items?.firstNotNullOfOrNull { entry ->
+            (entry as? JsonObject)?.obj("continuationItemRenderer")?.let(YtmParse::continuation)
+        }
         // A card's own continuation is not the home feed's next page.
-        val continuation = found["sectionListRenderer"]?.firstNotNullOfOrNull { it["continuations"]?.let(YtmParse::continuation) }
-            ?: found["sectionListContinuation"]?.firstNotNullOfOrNull { it["continuations"]?.let(YtmParse::continuation) }
-            ?: found["gridRenderer"]?.firstNotNullOfOrNull { it["continuations"]?.let(YtmParse::continuation) }
+        val continuation = found["sectionListRenderer"]?.firstNotNullOfOrNull {
+            it["continuations"]?.let(YtmParse::continuation) ?: continuationInItems(it["contents"] as? JsonArray)
+        } ?: found["sectionListContinuation"]?.firstNotNullOfOrNull {
+            it["continuations"]?.let(YtmParse::continuation) ?: continuationInItems(it["contents"] as? JsonArray)
+        } ?: found["gridRenderer"]?.firstNotNullOfOrNull {
+            it["continuations"]?.let(YtmParse::continuation) ?: continuationInItems(it["items"] as? JsonArray)
+        } ?: found["appendContinuationItemsAction"]?.firstNotNullOfOrNull {
+            continuationInItems(it["continuationItems"] as? JsonArray)
+        }
         val carousels = YtmParse.homeFromCarousels(found["musicCarouselShelfRenderer"].orEmpty())
         val needFallback = carousels.isEmpty()
         val actionsByUri = linkedMapOf<Uri, Actions>()

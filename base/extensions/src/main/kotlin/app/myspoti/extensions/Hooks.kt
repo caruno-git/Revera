@@ -157,9 +157,10 @@ data class AudioStream(
 
         /**
          * `{ url | manifest, headers?, mimeType?, durationMs?, expiresInMs?, bitDepth?, sampleRate?, codec?, source?, recordingId? }`;
-         * null when the extension has no audio for it.
+         * null when the extension has no audio for it. [allowWebVideoId] is reserved for the app's
+         * own trusted built-in provider bridge and is never enabled for third-party extensions.
          */
-        fun parse(json: String): AudioStream? {
+        fun parse(json: String, allowWebVideoId: Boolean = false): AudioStream? {
             val o = runCatching { ExtJson.parseToJsonElement(json).jsonObject }.getOrNull() ?: throw ExtensionException("audio-source: not an object")
             fun long(k: String) = (o[k] as? JsonPrimitive)?.let { p -> p.longOrNull ?: p.contentOrNull?.toDoubleOrNull()?.toLong() }
             val mime = (o["mimeType"] as? JsonPrimitive)?.contentOrNull
@@ -175,6 +176,13 @@ data class AudioStream(
                 sampleRate = long("sampleRate")?.toInt()?.takeIf { it in 8_000..768_000 },
                 codec = (o["codec"] as? JsonPrimitive)?.contentOrNull?.lowercase()?.takeIf { CODEC.matches(it) },
             )
+            if (allowWebVideoId) {
+                val videoId = (o["webVideoId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    ?.takeIf { WEB_VIDEO_ID.matches(it) }
+                if (videoId != null) {
+                    return base.copy(url = "", webVideoId = videoId)
+                }
+            }
             val manifest = (o["manifest"] as? JsonPrimitive)?.contentOrNull
             if (manifest != null) {
                 if (o["transform"] != null) throw ExtensionException("transform: not for DASH")
@@ -188,6 +196,8 @@ data class AudioStream(
             checkUrl("audio-source", url)
             return base.copy(url = url, transform = parseFileTransform(o["transform"]))
         }
+
+        private val WEB_VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
     }
 }
 

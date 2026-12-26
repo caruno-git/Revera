@@ -665,6 +665,7 @@ object SongPlayer {
 
     /** Call on the main thread before navigating to logout. */
     fun clearSession() {
+        flushListen()
         main.removeCallbacksAndMessages(null)
         invalidateHandoff()
         // A play, pause or skip still waiting (a slow page, a page still loading) belongs to the
@@ -1395,19 +1396,27 @@ object SongPlayer {
     private var listenPlayedMs = 0L
     private var listenTickAt = 0L
     private var listenWasPlaying = false
+    private var listenRecorded = false
 
-    /** Adds the time played since the last call; a new [key] closes the previous listen. */
+    private fun flushListen() {
+        val s = listenSong ?: return
+        if (listenRecorded || listenPlayedMs < com.music.spotui.data.local.ListenHistory.MIN_PLAYED_MS) return
+        listenRecorded = true
+        com.music.spotui.data.local.ListenHistory.record(com.music.spotui.data.local.ListenHistory.Listen(
+            System.currentTimeMillis(), listenKey, s.title, s.singer, s.album, s.coverUri, listenPlayedMs, listenSource,
+            com.music.spotui.data.local.ListenHistory.artistsOf(s.singer, s.artistIds),
+        ))
+    }
+
+    /** Adds the time played since the last call; records once past [MIN_PLAYED_MS] on pause or track change. */
     private fun trackListen(key: String, song: SongsModel?, source: com.music.spotui.data.local.ListenHistory.Source, isPlaying: Boolean) {
         val now = SystemClock.elapsedRealtime()
         if (listenWasPlaying && listenTickAt > 0) listenPlayedMs += now - listenTickAt
         if (key != listenKey) {
-            listenSong?.let { s ->
-                com.music.spotui.data.local.ListenHistory.record(com.music.spotui.data.local.ListenHistory.Listen(
-                    System.currentTimeMillis(), listenKey, s.title, s.singer, s.album, s.coverUri, listenPlayedMs, listenSource,
-                    com.music.spotui.data.local.ListenHistory.artistsOf(s.singer, s.artistIds),
-                ))
-            }
-            listenKey = key; listenSong = song; listenSource = source; listenPlayedMs = 0
+            flushListen()
+            listenKey = key; listenSong = song; listenSource = source; listenPlayedMs = 0; listenRecorded = false
+        } else if (!isPlaying) {
+            flushListen()
         }
         listenTickAt = now
         listenWasPlaying = isPlaying

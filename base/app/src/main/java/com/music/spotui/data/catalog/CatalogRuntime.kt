@@ -129,7 +129,11 @@ object CatalogRuntime {
                 else -> null
             }
             // Spotify's session stays at its place in the order while YouTube Music's leads.
-            val all = providers(set).let { if (withYtm && withSpotify) it + (MetadataOrder.SPOTIFY to spotify) else it }
+            val extProviders = com.music.spotui.extensions.ProviderExtensions.metadataProviders().associateBy { it.id }
+            val all = providers(set).let { base ->
+                val withExt = base + extProviders
+                if (withYtm && withSpotify) withExt + (MetadataOrder.SPOTIFY to spotify) else withExt
+            }
             val chain = ProviderChain(chainOf(all, order, account))
             built = Built(key, chain)
             return chain

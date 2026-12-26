@@ -149,8 +149,10 @@ fun ImmersiveHomeScreen(navController: NavController) {
         if (hideDj && feed?.provider == "spotify") all.withoutDj() else all
     }
     // Only the untitled section the web home starts with is a shortcut grid; a titled lead
-    // section is a carousel like any other.
+    // section is a carousel like any other. For YouTube Music, keep the lead titled shelf
+    // in the compact 6-tile layout even when the server omits FEmusic_listen_again.
     val speedDial = sections.firstOrNull { it.speedDial }
+        ?: if (feed?.provider == "ytmusic") sections.firstOrNull()?.takeIf { it.title.isNotBlank() } else null
     val gridSection = sections.firstOrNull()?.takeIf { it.title.isBlank() && !it.speedDial }
     val carousels = sections.filter { it !== gridSection && it !== speedDial }
     fun seeAll(section: HomeSection): (() -> Unit)? = section.browseId?.let { id ->

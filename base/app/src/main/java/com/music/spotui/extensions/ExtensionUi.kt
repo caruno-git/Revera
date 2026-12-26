@@ -140,6 +140,7 @@ private fun shielded(): Boolean = SurfaceGuard.app.state.collectAsState().value.
 
 fun actionIcon(a: Action?): ImageVector = when (a) {
     Action.PLAYBACK_CONTROL -> Icons.Rounded.PlayCircle
+    Action.PROVIDER_API -> Icons.Rounded.LibraryMusic
     Action.PLAYBACK_QUEUE -> Icons.AutoMirrored.Rounded.QueueMusic
     Action.PLAYBACK_MIRROR -> Icons.Rounded.VolumeOff
     Action.PLAYBACK_EVENTS -> Icons.Rounded.GraphicEq
@@ -171,6 +172,7 @@ fun actionIcon(a: Action?): ImageVector = when (a) {
 
 fun actionLabel(a: Action?): Int = when (a) {
     Action.PLAYBACK_CONTROL -> R.string.action_playback_control
+    Action.PROVIDER_API -> R.string.action_provider_api
     Action.PLAYBACK_QUEUE -> R.string.action_playback_queue
     Action.PLAYBACK_MIRROR -> R.string.action_playback_mirror
     Action.PLAYBACK_EVENTS -> R.string.action_playback_events

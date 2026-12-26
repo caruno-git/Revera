@@ -50,6 +50,8 @@ enum class Action(
 ) {
     PLAYBACK_CONTROL("playback.control", Level.NORMAL, Area.PLAYBACK, "PlayCircle", "Control playback",
         "myspoti.player.play/pause/next/previous/seek; spotify.player play, pause, resume, seek, next, previous, shuffle, repeat, volume, speed, skipTo; spotify.devices transfer, pullHere"),
+    PROVIDER_API("provider.api", Level.CRITICAL, Area.PLAYBACK, "LibraryMusic", "Provide music service",
+        "myspoti.provide('provider-call'); myspoti.provider.*", takeover = true),
     PLAYBACK_QUEUE("playback.queue", Level.NORMAL, Area.PLAYBACK, "QueueMusic", "Edit the queue",
         "spotify.player addToQueue, playNext, moveInQueue, removeFromQueue, clearQueue (removals confirmed)"),
     PLAYBACK_MIRROR("playback.mirror", Level.CRITICAL, Area.PLAYBACK, "VolumeOff", "Mirror Spotify silently",

@@ -446,6 +446,9 @@ class ExtensionRuntime(
         def("util", 2) { a -> util(str(a, 0), str(a, 1)) }
         def("spotifyMethods", 0) { SPOTIFY_METHODS_JSON }
         def("spotify", 3) { a -> spotify(str(a, 0), str(a, 1), str(a, 2)) }
+        def("providerHttp", 1) { a -> need(Action.PROVIDER_API); ProviderBridge.http(id, host, str(a, 0), ::refusal, ::leftMs, ::remainingMs, ::throttle, providerTimes, { TimeLimit() }, ::error) }
+        def("providerSession", 0) { need(Action.PROVIDER_API); ProviderBridge.session(id, host, ::error) }
+        def("providerAction", 2) { a -> need(Action.PROVIDER_API); ProviderBridge.action(id, host, str(a, 0), a.getOrNull(1)?.takeUnless { it === Undefined.instance }?.let { Context.toString(it) }, ::error) }
         return o
     }
 
@@ -656,6 +659,8 @@ class ExtensionRuntime(
         if (result.length > limits.spotifyResultChars) throw error("spotify.${method.key}: answer over ${limits.spotifyResultChars / 1024 / 1024} MB")
         return result
     }
+
+    private val providerTimes = ArrayDeque<Long>()
 
     /**
      * Whether a destructive call may run: asked each time, apart from a `raw.request` write one of

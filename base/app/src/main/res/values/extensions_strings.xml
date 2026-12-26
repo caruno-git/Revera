@@ -93,6 +93,7 @@
 
     <!-- Actions: the closed catalogue, as the user reads it -->
     <string name="action_playback_control">Control playback</string>
+    <string name="action_provider_api">Provide music service</string>
     <string name="action_playback_queue">Edit the queue</string>
     <string name="action_playback_events">Know what you play</string>
     <string name="action_lyrics_provide">Provide lyrics</string>

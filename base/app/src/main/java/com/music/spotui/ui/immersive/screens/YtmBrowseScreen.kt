@@ -70,6 +70,11 @@ fun YtmBrowseScreen(nav: NavController, id: String, params: String?, title: Stri
         LazyColumn(state = state, contentPadding = PaddingValues(top = immersiveTopContentPadding(), bottom = Immersive.BottomChrome),
             modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll()) {
             feed?.sections?.forEachIndexed { index, section ->
+                if (section.title.isNotBlank()) {
+                    item(key = "header:$index") {
+                        com.music.spotui.ui.immersive.components.SectionHeader(section.title, subtitle = section.subtitle)
+                    }
+                }
                 section.items.chunked(8).forEachIndexed { chunk, items ->
                     item(key = "$index:$chunk") { ShortcutGrid(nav, items, playing, section.pinnedUris) { menu = it } }
                 }

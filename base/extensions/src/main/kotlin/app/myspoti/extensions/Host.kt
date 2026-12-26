@@ -64,6 +64,15 @@ interface Host {
     val supportsLyricsCodecs: Boolean get() = false
     fun lyricsCodec(operation: String, input: String): String = throw UnsupportedOperationException("lyrics codecs unavailable")
 
+    /** App-owned bridge for music service provider extensions (isolated session cookies + auth). */
+    val supportsProviderBridge: Boolean get() = false
+    suspend fun providerHttp(extensionId: String, request: HttpRequest): HttpResponse =
+        throw UnsupportedOperationException("provider bridge unavailable")
+    fun providerSession(extensionId: String): String =
+        throw UnsupportedOperationException("provider bridge unavailable")
+    fun providerAction(extensionId: String, op: String, arg: String?): String =
+        throw UnsupportedOperationException("provider bridge unavailable")
+
     /** Whether the raw GraphQL operation [name] changes something. Unknown to the host: it does. */
     fun spotifyMutation(name: String): Boolean = true
 
