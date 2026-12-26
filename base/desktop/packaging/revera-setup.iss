@@ -6,7 +6,11 @@
 ;   iscc /DMyAppVersion=1.1.0 /DDistDir=..\build\compose\binaries\main\app\Revera revera-setup.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0"
+  #define MyAppVersion "1.1.0-beta.3"
+#endif
+
+#ifndef MyAppNumericVersion
+  #define MyAppNumericVersion "1.1.0.0"
 #endif
 
 #ifndef DistDir
@@ -29,6 +33,7 @@
 AppId={{78F89C3C-4E12-4F55-97E4-6620C6AC2E91}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppNumericVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
@@ -107,8 +112,10 @@ function InitializeSetup(): Boolean;
 var
   ResultCode: Integer;
 begin
-  // Gracefully close any running Revera.exe before upgrading files.
+  // Gracefully close any running Revera.exe (including tray-minimized instances) before upgrading files.
   Exec('taskkill.exe', '/IM {#MyAppExeName} /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(350);
+  Sleep(250);
+  Exec('taskkill.exe', '/F /IM {#MyAppExeName} /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(250);
   Result := True;
 end;

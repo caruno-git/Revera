@@ -34,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
@@ -57,8 +56,6 @@ import app.revera.desktop.ui.LocalReveraPalette
 // Alpha 0.56 over pure white keeps WCAG AA >= 4.9:1 for white text while letting blurred cover art glow through.
 internal val ReveraGlassBodyTint = Color(0xA60E0E14)
 private val FallbackGlassRim = Color.White.copy(alpha = 0.14f)
-private val GlassShadowAmbient = Color.Black.copy(alpha = 0.42f)
-private val GlassShadowSpot = Color.Black.copy(alpha = 0.54f)
 private val TabTrackTint = Color.White.copy(alpha = 0.08f)
 private val TabActiveTint = Color.White.copy(alpha = 0.16f)
 private val TabChipHoverTint = Color.White.copy(alpha = 0.08f)
@@ -86,8 +83,7 @@ fun Modifier.reveraLiquidGlass(
 ): Modifier {
     val palette = LocalReveraPalette.current
     val backdrop = if (useBackdrop) LocalDesktopBackdrop.current else null
-    // Frosted iOS-style material everywhere: a plain blur is cheap enough for Lite GPU mode too.
-    val liteShadowOff = liteGpuMode || palette.liteGpuMode
+    val reduceMotion = liteGpuMode || palette.liteGpuMode
 
     val baseBody = tint ?: ReveraGlassBodyTint
     val glassBody = if (hovered || pressed) {
@@ -99,19 +95,7 @@ fun Modifier.reveraLiquidGlass(
 
     if (backdrop == null) {
         val fallbackBody = if (tint != null) glassBody else Color(0xEB16161B)
-        val shadowMod = if (elevated && !liteShadowOff) {
-            Modifier.shadow(
-                elevation = 14.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = GlassShadowAmbient,
-                spotColor = GlassShadowSpot,
-            )
-        } else {
-            Modifier
-        }
         return this
-            .then(shadowMod)
             .clip(shape)
             .background(fallbackBody, shape)
             .border(width = 0.75.dp, color = FallbackGlassRim, shape = shape)
@@ -119,32 +103,22 @@ fun Modifier.reveraLiquidGlass(
 
     val pressScale by animateFloatAsState(
         targetValue = if (pressed) 0.985f else 1f,
-        animationSpec = GlassPressSpec,
+        animationSpec = if (reduceMotion) snap() else GlassPressSpec,
         label = "reveraGlassPressScale",
     )
-    val shadowMod = if (elevated && !liteShadowOff) {
-        Modifier.shadow(
-            elevation = 18.dp,
-            shape = shape,
-            clip = false,
-            ambientColor = GlassShadowAmbient,
-            spotColor = GlassShadowSpot,
-        )
-    } else {
-        Modifier
-    }
 
-    return this
-        .then(shadowMod)
-        .desktopBackdropGlass(
-            backdrop = backdrop,
-            shape = shape,
-            tint = glassBody,
-            adaptiveTint = tint == null,
-            refraction = refraction,
-            rim = rim,
-            pressScale = pressScale,
-        )
+    // Skip expensive full-panel drop-shadow masks on dark canvas; crisp frosted rim separates floating chrome.
+    val resolvedTint = if (elevated && tint == null) glassBody.copy(alpha = 0.68f) else glassBody
+
+    return this.desktopBackdropGlass(
+        backdrop = backdrop,
+        shape = shape,
+        tint = resolvedTint,
+        adaptiveTint = tint == null,
+        refraction = refraction,
+        rim = rim,
+        pressScale = pressScale,
+    )
 }
 
 @Composable
