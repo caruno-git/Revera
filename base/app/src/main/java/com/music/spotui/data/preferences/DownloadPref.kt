@@ -82,12 +82,14 @@ object DownloadFolderPref {
         setCustomDownloadTreeUri(context, uri)
         treeUri = uri
         com.music.spotui.data.offline.OfflineStore.refreshPublicMode(context)
+        com.music.spotui.data.local.MediaLibrary.refresh(context, immediate = true)
     }
 
     fun clear(context: Context) {
         setCustomDownloadTreeUri(context, null)
         treeUri = null
         com.music.spotui.data.offline.OfflineStore.refreshPublicMode(context)
+        com.music.spotui.data.local.MediaLibrary.refresh(context, immediate = true)
     }
 }
 

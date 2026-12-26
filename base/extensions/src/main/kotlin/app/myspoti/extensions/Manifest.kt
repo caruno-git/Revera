@@ -75,6 +75,11 @@ data class Manifest(
      */
     val ui: UiStyle? = null,
     /**
+     * `provider`: declares this extension as a full music-service provider (isolated WebView session,
+     * sign-in dialog, authenticated HTTP requests, home/search/library/catalog/playback).
+     */
+    val provider: ProviderSpec? = null,
+    /**
      * The texts shown to people in other languages, by BCP 47 tag (`"fr"`, `"pt-BR"`): any of
      * `name`, `description`, `changelog`, `welcome`, an action's reason (`actions`: name → why) and
      * a setting's `label`, `description` and `options` (`settings`: key → texts; the options' labels,
@@ -283,6 +288,10 @@ data class Manifest(
         if (actions.any { it.name == Action.UI_STYLE.key }) {
             if (ui == null) add("ui.style: describe the look in \"ui\" (colors, hide, order, styles, blocks)")
             else addAll(ui.problems())
+        }
+        provider?.let { p ->
+            if (actions.none { it.name == Action.PROVIDER_API.key }) add("provider: add the provider.api action (with its why)")
+            addAll(p.problems())
         }
     }
 
@@ -533,7 +542,9 @@ enum class Hook(val key: String, val action: Action?) {
     /** A block with an `action` was tapped: `{ action, surface, context }`. */
     TAP("tap", null),
     /** Whether its source answers now: `{ live, detail? }` ([ExtensionStatus]). Any extension may provide it. */
-    STATUS("status", null);
+    STATUS("status", null),
+    /** A built-in music provider request handled by the extension. */
+    PROVIDER_CALL("provider-call", Action.PROVIDER_API);
 
     /** Whether this hook's answer is drawn as blocks (suspended while a protected surface shows). */
     val drawn: Boolean get() = action in Action.BLOCKS || action == Action.WEBVIEW_PAGE || this == ARTWORK || this == TAP

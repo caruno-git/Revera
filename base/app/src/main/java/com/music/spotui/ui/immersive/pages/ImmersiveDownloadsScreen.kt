@@ -81,6 +81,8 @@ fun ImmersiveDownloadsScreen(navController: NavController) {
     // Snapshot reads: the list follows downloads as they finish. Derived, so a progress tick (which
     // changes no list) leaves the sorted lists alone instead of rebuilding them.
     val tracks by remember { derivedStateOf { OfflineStore.tracks.values.sortedByDescending { it.addedAt } } }
+    val imported by remember { derivedStateOf { OfflineStore.importedTracks() } }
+    val trackCount = tracks.size + imported.size
     val waiting by remember { derivedStateOf { OfflineDownloader.requests.values.filter { !OfflineStore.isDownloaded(it.trackId) } } }
     // Only queued or running songs can be stopped; a failed one has nothing left to cancel.
     val stoppable = waiting.count {
@@ -103,17 +105,23 @@ fun ImmersiveDownloadsScreen(navController: NavController) {
             else tracks.filter { com.music.spotui.ui.components.matchesFind(find, it.title, it.artist, it.album) }
         }
     }
+    val shownImported by remember {
+        derivedStateOf {
+            if (find.isBlank()) imported
+            else imported.filter { com.music.spotui.ui.components.matchesFind(find, it.title, it.artist, it.album) }
+        }
+    }
     menuSong?.let { sel ->
         ImmersiveSongOptionsSheet(song = sel, navController = navController, context = context, onDismiss = { menuSong = null })
     }
     fun play(index: Int, shuffle: Boolean = false) {
-        if (tracks.isEmpty()) return
-        LocalPlayer.play(tracks.map(OfflineStore::toLocalTrack), index, shuffle = shuffle, context = title)
+        if (trackCount == 0) return
+        LocalPlayer.play(tracks.map(OfflineStore::toLocalTrack) + imported, index, shuffle = shuffle, context = title)
     }
 
     val listState = rememberLazyListState()
     ImmersivePageFrame {
-        if (tracks.isEmpty() && waiting.isEmpty()) {
+        if (trackCount == 0 && waiting.isEmpty()) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
@@ -141,8 +149,8 @@ fun ImmersiveDownloadsScreen(navController: NavController) {
                 modifier = Modifier.fillMaxSize().immersiveHazeSource(),
             ) {
                 item(key = "downloads:title") {
-                    val n = tracks.size
-                    val size = Formatter.formatShortFileSize(context, OfflineStore.totalBytes())
+                    val n = trackCount
+                    val size = Formatter.formatShortFileSize(context, OfflineStore.libraryBytes())
                     ImmersiveLargeTitle(
                         title = title,
                         subtitle = pluralStringResource(R.plurals.local_files_count, n, n) + " · " +
@@ -159,7 +167,7 @@ fun ImmersiveDownloadsScreen(navController: NavController) {
                         style = Immersive.Caption,
                         modifier = Modifier.padding(horizontal = Immersive.Gutter).padding(bottom = 10.dp))
                 }
-                if (tracks.isNotEmpty()) item(key = "downloads:buttons") {
+                if (trackCount > 0) item(key = "downloads:buttons") {
                     ImmersivePlayShuffleButtons(
                         onPlay = {
                             when {
@@ -168,11 +176,11 @@ fun ImmersiveDownloadsScreen(navController: NavController) {
                                 else -> play(0)
                             }
                         },
-                        onShuffle = { play(tracks.indices.random(), shuffle = true) },
+                        onShuffle = { play((0 until trackCount).random(), shuffle = true) },
                         modifier = Modifier.padding(bottom = 14.dp),
                     )
                 }
-                if (tracks.isNotEmpty()) item(key = "downloads:find") {
+                if (trackCount > 0) item(key = "downloads:find") {
                     com.music.spotui.ui.immersive.components.ImmersiveSearchField(
                         query = find, onQueryChange = { find = it }, onSubmit = {},
                         placeholder = stringResource(R.string.immersive_detail_find),
@@ -244,7 +252,7 @@ fun ImmersiveDownloadsScreen(navController: NavController) {
                         }
                     }
                 }
-                if (shown.isEmpty() && find.isNotBlank()) item(key = "downloads:find-empty") {
+                if (shown.isEmpty() && shownImported.isEmpty() && find.isNotBlank()) item(key = "downloads:find-empty") {
                     com.music.spotui.ui.immersive.components.ImmersiveMessageState(stringResource(R.string.assisted_curation_search_empty_view_no_result_title, find.trim()))
                 }
                 itemsIndexed(shown, key = { _, t -> t.trackId }) { i, t ->
@@ -269,7 +277,23 @@ fun ImmersiveDownloadsScreen(navController: NavController) {
                                 onMore = { menuSong = song },
                             )
                         }
-                        if (i < shown.lastIndex) ImmersiveRowDivider(ImmersiveRowDividerInset)
+                        if (i < shown.lastIndex || shownImported.isNotEmpty()) ImmersiveRowDivider(ImmersiveRowDividerInset)
+                    }
+                }
+                itemsIndexed(shownImported, key = { _, file -> "imported:${file.uri}" }) { i, file ->
+                    val current = LocalPlayer.active.value && np.uri == "local:${file.id}"
+                    Column(Modifier.animateItem()) {
+                        ImmersiveListRow(
+                            title = file.title,
+                            subtitle = file.artist,
+                            imageUrl = file.artUri.takeIf { it != android.net.Uri.EMPTY }?.toString().orEmpty(),
+                            round = false,
+                            onClick = { play(tracks.size + imported.indexOf(file).coerceAtLeast(0)) },
+                            trailing = {
+                                DownloadBadge(OfflineStatus.Done, size = 14.dp)
+                            },
+                        )
+                        if (i < shownImported.lastIndex) ImmersiveRowDivider(ImmersiveRowDividerInset)
                     }
                 }
             }

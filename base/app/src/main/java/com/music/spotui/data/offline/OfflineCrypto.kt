@@ -115,6 +115,36 @@ object OfflineCrypto {
         }
     }
 
+    /** Writes [encrypted] decrypted to [out]; copies directly if not encrypted. */
+    fun decrypt(context: Context, encrypted: File, out: File) {
+        if (!isEncrypted(encrypted)) {
+            encrypted.copyTo(out, overwrite = true)
+            return
+        }
+        encrypted.inputStream().buffered(256 * 1024).use { i ->
+            val header = ByteArray(HEADER)
+            var read = 0
+            while (read < HEADER) {
+                val n = i.read(header, read, HEADER - read)
+                if (n < 0) throw IOException("truncated encrypted file ${encrypted.name}")
+                read += n
+            }
+            val iv = header.copyOfRange(4, HEADER)
+            val c = cipher(key(context), iv, 0)
+            out.outputStream().buffered(256 * 1024).use { o ->
+                val buf = ByteArray(256 * 1024)
+                val outBuf = ByteArray(c.getOutputSize(buf.size))
+                while (true) {
+                    val n = i.read(buf)
+                    if (n < 0) break
+                    val written = c.update(buf, 0, n, outBuf, 0)
+                    if (written > 0) o.write(outBuf, 0, written)
+                }
+                c.doFinal().takeIf { it.isNotEmpty() }?.let(o::write)
+            }
+        }
+    }
+
     /** AES-CTR positioned at byte [offset] of the stream (the caller skips offset % 16). */
     internal fun cipher(key: SecretKey, iv: ByteArray, offset: Long): Cipher {
         val counter = BigInteger(1, iv).add(BigInteger.valueOf(offset / 16))

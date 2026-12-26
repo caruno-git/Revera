@@ -359,7 +359,8 @@ private fun libraryEntries(entries: Response<List<LibraryEntry>>): Pair<List<Lib
     val likedName = stringResource(R.string.collection_liked_songs_title)
     val radioName = stringResource(R.string.live_radio_title)
     val packageName = LocalContext.current.packageName
-    val hasDownloads = com.music.spotui.data.offline.OfflineStore.tracks.isNotEmpty() ||
+    val hasDownloads = com.music.spotui.data.local.MediaLibrary.hasIndexedTracks ||
+        com.music.spotui.data.offline.OfflineStore.tracks.isNotEmpty() ||
         com.music.spotui.data.offline.OfflineDownloader.requests.isNotEmpty()
     val radioOn = com.music.spotui.radio.RadioFeaturePref.on
     val base = (entries as? Response.Success)?.data ?: emptyList()

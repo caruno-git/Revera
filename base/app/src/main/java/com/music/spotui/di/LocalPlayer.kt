@@ -2238,7 +2238,8 @@ object LocalPlayer {
 
     /** The Spotify id of [t]: a downloaded song's, or the song an extension streams; "" for the phone's own files. */
     fun spotifyIdOf(t: LocalTrack): String =
-        com.music.spotui.data.offline.OfflineStore.byLocalId(t.id)?.let { if (com.music.spotui.data.offline.OfflineSongKey.ytmUri(it.trackId) == null) it.trackId else "" }
+        t.catalogKey.takeIf { it.isNotBlank() && com.music.spotui.data.offline.OfflineSongKey.ytmUri(it) == null }
+            ?: com.music.spotui.data.offline.OfflineStore.byLocalId(t.id)?.let { if (com.music.spotui.data.offline.OfflineSongKey.ytmUri(it.trackId) == null) it.trackId else "" }
             ?: t.uri.takeIf { it.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME }?.lastPathSegment.orEmpty()
                 .takeUnless { com.music.spotui.data.offline.OfflineSongKey.ytmUri(it) != null }.orEmpty()
 

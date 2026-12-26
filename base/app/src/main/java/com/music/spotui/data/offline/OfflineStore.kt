@@ -60,6 +60,8 @@ data class OfflineTrack(
     val contentUri: String? = null,
     /** SAF tree URI of the user-selected folder holding [contentUri], used for access checks and `.lrc` cleanup. */
     val treeUri: String? = null,
+    /** Legacy direct directory path for visible files written outside `Download/Revera`. */
+    val publicDirectory: String? = null,
 ) {
     val isEpisode: Boolean get() = kind == KIND_PODCAST
     val isSaf: Boolean get() = !contentUri.isNullOrBlank()
@@ -75,6 +77,7 @@ data class OfflineTrack(
         .apply { extensionQuality?.let { put("extQuality", it) } }
         .apply { contentUri?.let { put("contentUri", it) } }
         .apply { treeUri?.let { put("treeUri", it) } }
+        .apply { publicDirectory?.let { put("publicDirectory", it) } }
 
     companion object {
         const val KIND_MUSIC = "MUSIC"
@@ -97,6 +100,7 @@ data class OfflineTrack(
             // Absent in an index written before custom SAF folders: file-based storage.
             contentUri = o.optString("contentUri").ifBlank { null },
             treeUri = o.optString("treeUri").ifBlank { null },
+            publicDirectory = o.optString("publicDirectory").ifBlank { null },
         )
     }
 }
@@ -182,7 +186,7 @@ object OfflineStore {
     /** New songs go to the Download folder in plain files (else private, encrypted). */
     val isPublicAudio: Boolean get() = publicPref && appContext?.let(::canWritePublic) == true
 
-    private val publicSongDir: File
+    internal val publicSongDir: File
         @Suppress("DEPRECATION")
         get() = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Revera")
 
@@ -204,6 +208,9 @@ object OfflineStore {
         legacyMusicDir: File,
     ): File {
         if (!t.public) return File(privateDir, t.file)
+        t.publicDirectory?.takeIf { it.isNotBlank() }?.let { dir ->
+            File(dir, t.file).takeIf { it.isFile }?.let { return it }
+        }
         return File(publicDir, t.file).takeIf { it.isFile }
             ?: File(legacyOrpheonDir, t.file).takeIf { it.isFile }
             ?: File(legacyMusicDir, t.file)
@@ -321,19 +328,16 @@ object OfflineStore {
             localIdToTrackId[localIdOf(it.trackId)] = it.trackId
         }
         val names = kept.filter { !it.public && !it.isSaf }.map { it.file }.toSet()
-        val publicNames = kept.filter { it.public && !it.isSaf }.map { it.file }.toSet()
         val covers = kept.map { it.cover }.toSet()
         if (read != null && read.complete && read.file == indexFile) {
             indexKnownComplete = true
             if (kept.size != list.size) writeIndex()
             audioDir.listFiles()?.forEach { if (it.name !in names) it.delete() }
-            if (isPublicAudio) publicSongDir.listFiles()?.forEach { if (it.name !in publicNames) it.delete() }
             coverDir.listFiles()?.forEach { if (it.name !in covers) it.delete() }
             val lyrics = kept.map { lyricsName(it.trackId) }.toSet()
             lyricsDir.listFiles()?.forEach { if (it.name !in lyrics) it.delete() }
         } else {
             val aside = keepAside(audioDir, names, File(recoveredDir, "audio")) +
-                (if (isPublicAudio) keepAside(publicSongDir, publicNames, File(recoveredDir, "public-audio")) else 0) +
                 keepAside(coverDir, covers, File(recoveredDir, "covers"))
             if (aside > 0) runCatching { AppLog.d("offline: download index not read in full; $aside files the index does not list kept in ${recoveredDir.name}/") }
             if (read != null && read.complete) writeIndex()
@@ -388,11 +392,26 @@ object OfflineStore {
         }
     }
 
+    /** Replaces an existing indexed entry in place (used after migrating storage location). */
+    fun replace(t: OfflineTrack) {
+        synchronized(lock) {
+            tracks[t.trackId] = t
+            localIdToTrackId[localIdOf(t.trackId)] = t.trackId
+            writeIndex()
+        }
+    }
+
     private fun deleteTrackAudio(t: OfflineTrack) {
         val safUri = t.contentUri?.takeIf { it.isNotBlank() }
         if (safUri != null) {
             val ctx = appContext ?: return
             SafDownloadDir.deleteDocument(ctx, Uri.parse(safUri), t.treeUri?.takeIf { it.isNotBlank() }?.let(Uri::parse), t.file)
+            return
+        }
+        if (t.public) {
+            val file = audioFile(t)
+            file.delete()
+            File(file.parentFile, "${file.nameWithoutExtension}.lrc").takeIf { it.isFile }?.delete()
             return
         }
         audioFile(t).delete()
@@ -417,9 +436,8 @@ object OfflineStore {
             localIdToTrackId.clear()
             status.clear()
             audioDir.listFiles()?.forEach { it.delete() }
-            // The indexed public and SAF files go even with the setting off; strays in Download/Revera go when public mode is on.
+            // Shared folders can hold user-owned audio and .lrc sidecars: delete only indexed files.
             all.filter { it.public || it.isSaf }.forEach(::deleteTrackAudio)
-            if (isPublicAudio) publicSongDir.listFiles()?.forEach { it.delete() }
             coverDir.listFiles()?.forEach { it.delete() }
             lyricsDir.listFiles()?.forEach { it.delete() }
             writeIndex()
@@ -435,9 +453,70 @@ object OfflineStore {
         if (gone.isEmpty()) return
         val songs = gone.associate { audioUri(it).toString() to toSong(it) }
         android.os.Handler(android.os.Looper.getMainLooper()).post { com.music.spotui.di.LocalPlayer.downloadsDeleted(songs) }
+        if (gone.any { it.public || it.isSaf }) appContext?.let(com.music.spotui.data.local.MediaLibrary::refresh)
     }
 
     fun totalBytes(): Long = tracks.values.sumOf { it.bytes }
+
+    fun importedTracks(): List<LocalTrack> {
+        val managedUris = tracks.values.asSequence().filter { it.public || it.isSaf }.map { audioUri(it).toString() }.toSet()
+        val managedNames = tracks.values.asSequence().filter { it.public && !it.isSaf }.map { it.file }.toSet()
+        return com.music.spotui.data.local.MediaLibrary.imported(managedUris, managedNames)
+    }
+
+    fun libraryBytes(): Long = totalBytes() + importedTracks().sumOf { it.fileBytes }
+
+    fun playbackStatus(song: SongsModel): OfflineStatus? =
+        if (com.music.spotui.data.local.MediaLibrary.match(song) != null) OfflineStatus.Done
+        else statusOf(OfflineSongKey.of(song))
+
+    /** Reads a sibling `<basename>.lrc` sidecar for an indexed download (SAF or public file). */
+    fun readSidecarLrc(trackId: String): String? {
+        val t = tracks[trackId] ?: return null
+        val ctx = appContext ?: return null
+        val safUri = t.contentUri?.takeIf { it.isNotBlank() }?.let(Uri::parse)
+        if (safUri != null) {
+            return com.music.spotui.data.local.MediaLibrary.readSidecarLrc(ctx, safUri)
+                ?: t.treeUri?.takeIf { it.isNotBlank() }?.let(Uri::parse)?.let { tree ->
+                    val rootDoc = runCatching { android.provider.DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: return@let null
+                    SafDownloadDir.findSiblingLrc(ctx, tree, rootDoc, t.file)?.let { SafDownloadDir.readText(ctx, it) }
+                }?.takeIf { it.isNotBlank() }
+        }
+        if (t.public) {
+            val file = audioFile(t)
+            val sidecar = File(file.parentFile, "${file.nameWithoutExtension}.lrc")
+            if (sidecar.isFile) return runCatching { sidecar.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
+        return null
+    }
+
+    /** Saves `<basename>.lrc` sidecar next to a SAF or public download if missing (or when [overwrite]). */
+    fun saveSidecarLrc(trackId: String, lrcText: String, overwrite: Boolean = false): Boolean {
+        if (lrcText.isBlank()) return false
+        val t = tracks[trackId] ?: return false
+        val ctx = appContext ?: return false
+        val safUri = t.contentUri?.takeIf { it.isNotBlank() }?.let(Uri::parse)
+        if (safUri != null) {
+            if (com.music.spotui.data.local.MediaLibrary.saveSidecarLrc(ctx, safUri, lrcText, overwrite)) return true
+            val tree = t.treeUri?.takeIf { it.isNotBlank() }?.let(Uri::parse) ?: return false
+            if (!SafDownloadDir.hasWriteAccess(ctx, tree)) return false
+            val rootDoc = runCatching { android.provider.DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: return false
+            if (!overwrite && SafDownloadDir.findSiblingLrc(ctx, tree, rootDoc, t.file) != null) return false
+            return SafDownloadDir.writeSiblingLrc(ctx, tree, rootDoc, t.file, lrcText) != null
+        }
+        if (t.public) {
+            val file = audioFile(t)
+            val parent = file.parentFile ?: return false
+            if (!parent.canWrite()) return false
+            val sidecar = File(parent, "${file.nameWithoutExtension}.lrc")
+            if (!overwrite && sidecar.isFile) return false
+            return runCatching {
+                com.music.spotui.data.writeTextSafely(sidecar, lrcText, sync = false)
+                true
+            }.getOrDefault(false)
+        }
+        return false
+    }
 
     /** A working internet connection (else downloaded songs play from the phone). */
     fun isOnline(context: Context): Boolean = com.music.spotui.data.NetworkStatus.isOnline(context)

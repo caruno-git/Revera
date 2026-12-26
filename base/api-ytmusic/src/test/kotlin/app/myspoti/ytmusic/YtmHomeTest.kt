@@ -37,6 +37,18 @@ class YtmHomeTest {
         assertTrue(page.chips.single().selected)
     }
 
+    @Test fun `home extracts continuationItemRenderer from sectionListContinuation and append action`() {
+        val fromSection = YtmHomeParse.page(obj("""{"continuationContents":{"sectionListContinuation":{
+            "contents":[{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"NEXT_SECTION"}}}}]
+        }}}"""))
+        assertEquals("NEXT_SECTION", fromSection.continuation)
+
+        val fromAppend = YtmHomeParse.page(obj("""{"onResponseReceivedActions":[{"appendContinuationItemsAction":{
+            "continuationItems":[{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"NEXT_APPEND"}}}}]
+        }}]}"""))
+        assertEquals("NEXT_APPEND", fromAppend.continuation)
+    }
+
     @Test fun `full browse falls back to cards and preserves pins`() {
         val fixture = YtmParseTest.fixture("home-speed-dial")
         val cards = YtmParse.deep(fixture, "musicTwoRowItemRenderer")

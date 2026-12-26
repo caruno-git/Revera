@@ -19,6 +19,8 @@ object HookBudgets {
     const val PAGE = 5_000L
     /** A `status` probe: it never holds a song's audio longer than this. */
     const val STATUS = 5_000L
+    /** A built-in provider call (InnerTube browse/search/next/edit). */
+    const val PROVIDER = 20_000L
     /** A `track` or `playback` event. */
     const val TRACK = 3_000L
     /** An `online` event: the extension sends what waited. */
@@ -36,6 +38,7 @@ object HookBudgets {
         Hook.DOWNLOAD_SOURCE -> DOWNLOAD
         Hook.PAGE -> PAGE
         Hook.STATUS -> STATUS
+        Hook.PROVIDER_CALL -> PROVIDER
         Hook.ARTWORK, Hook.TRACK_INFO, Hook.HOME, Hook.SEARCH, Hook.MENU, Hook.PLAYER, Hook.MESSAGE, Hook.TAP -> BLOCKS
     }
 

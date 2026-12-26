@@ -74,7 +74,7 @@ class LibraryViewModel constructor(
         viewModelScope.launch {
             var first = true
             androidx.compose.runtime.snapshotFlow {
-                com.music.spotui.data.preferences.AccountProviderPref.id to com.music.spotui.di.YtmRuntime.signedIn
+                Triple(com.music.spotui.data.preferences.AccountProviderPref.id, com.music.spotui.di.YtmRuntime.signedIn, com.music.spotui.extensions.ProviderExtensions.signedInState.value)
             }.collectLatest {
                 if (!first) {
                     server = null
@@ -102,7 +102,9 @@ class LibraryViewModel constructor(
                 }
                 loadFollowedArtists()
                 ytmChanges?.cancel()
-                ytmChanges = if (com.music.spotui.di.YtmRuntime.chosen) viewModelScope.launch {
+                ytmChanges = if (com.music.spotui.extensions.ProviderExtensions.active() != null) viewModelScope.launch {
+                    com.music.spotui.extensions.ProviderExtensions.contentVersion.drop(1).conflate().collect { load() }
+                } else if (com.music.spotui.di.YtmRuntime.chosen) viewModelScope.launch {
                     com.music.spotui.di.YtmRuntime.account.home.version.drop(1).conflate().collect { load() }
                 } else null
             }

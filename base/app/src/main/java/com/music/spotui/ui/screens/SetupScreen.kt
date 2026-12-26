@@ -66,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -226,18 +227,28 @@ fun AccountChoiceScreen(onBack: () -> Unit, onDone: () -> Unit) {
 private fun AccountStep(onNext: () -> Unit, beforeSignIn: Boolean = false) {
     val context = LocalContext.current
     val pref = com.music.spotui.data.preferences.AccountProviderPref
-    val ytm = com.music.spotui.di.YtmRuntime
-    var signingIn by remember { mutableStateOf(false) }
-    // Continue with YouTube Music while signed out: its sign-in first, the next step once signed in.
-    var nextOnceSignedIn by remember { mutableStateOf(false) }
-    if (nextOnceSignedIn) LaunchedEffect(ytm.signedIn, pref.id) {
-        if (pref.id != app.myspoti.api.account.AccountProviders.YTMUSIC) nextOnceSignedIn = false
-        else if (ytm.signedIn) { nextOnceSignedIn = false; onNext() }
+    val extRegistry by com.music.spotui.extensions.Extensions.registry.collectAsState()
+    val extProviders = remember(extRegistry) { com.music.spotui.extensions.ProviderExtensions.installed() }
+    val signedInMap by com.music.spotui.extensions.ProviderExtensions.signedInState.collectAsState()
+    LaunchedEffect(extProviders) {
+        extProviders.forEach { runCatching { com.music.spotui.extensions.ProviderExtensions.refreshSession(context, it.extensionId) } }
+    }
+    val offeredIds = remember(extProviders) {
+        (listOf(app.myspoti.api.account.AccountProviders.SPOTIFY) + extProviders.map { it.spec.key } + listOf(app.myspoti.api.account.AccountProviders.NONE)).distinct()
+    }
+    var signInExtId by remember { mutableStateOf<String?>(null) }
+    var nextOnceSignedIn by remember { mutableStateOf<String?>(null) }
+    if (nextOnceSignedIn != null) LaunchedEffect(signedInMap, pref.id, nextOnceSignedIn) {
+        val targetExt = nextOnceSignedIn ?: return@LaunchedEffect
+        val info = extProviders.firstOrNull { it.extensionId == targetExt }
+        if (info == null || pref.id != info.spec.key) nextOnceSignedIn = null
+        else if (signedInMap[targetExt] == true) { nextOnceSignedIn = null; onNext() }
     }
     val next: () -> Unit = {
-        if (beforeSignIn && Onboarding.afterChoice(pref.id, ytm.signedIn) == AfterChoice.YTM_SIGN_IN) {
-            nextOnceSignedIn = true
-            signingIn = true
+        val activeExt = extProviders.firstOrNull { it.spec.key == pref.id }
+        if (beforeSignIn && activeExt != null && activeExt.spec.signInUrl != null && signedInMap[activeExt.extensionId] != true) {
+            nextOnceSignedIn = activeExt.extensionId
+            signInExtId = activeExt.extensionId
         } else onNext()
     }
     val accent = if (isImmersive()) Immersive.Accent else AppAccent
@@ -249,13 +260,15 @@ private fun AccountStep(onNext: () -> Unit, beforeSignIn: Boolean = false) {
         SetupTitle(stringResource(R.string.setup_account_title), Modifier.riseIn(row++))
         SetupSubtitle(stringResource(R.string.setup_account_subtitle), Modifier.riseIn(row++))
         Spacer(Modifier.height(8.dp))
-        for (id in app.myspoti.api.account.AccountProviders.OFFERED) {
+        for (id in offeredIds) {
+            val extInfo = extProviders.firstOrNull { it.spec.key == id }
+            val extSignedIn = extInfo != null && signedInMap[extInfo.extensionId] == true
             val selected = pref.id == id
-            val detail = when (id) {
-                app.myspoti.api.account.AccountProviders.SPOTIFY ->
+            val detail = when {
+                id == app.myspoti.api.account.AccountProviders.SPOTIFY ->
                     stringResource(if (beforeSignIn) R.string.setup_account_spotify_next else R.string.setup_account_spotify_detail)
-                app.myspoti.api.account.AccountProviders.YTMUSIC ->
-                    if (ytm.signedIn) stringResource(R.string.settings_ytm_signed_in) else stringResource(R.string.setup_account_ytm_detail)
+                extInfo != null ->
+                    if (extSignedIn) stringResource(R.string.settings_ytm_signed_in) else stringResource(R.string.setup_account_ytm_detail)
                 else -> stringResource(R.string.setup_account_none_detail)
             }
             Column(
@@ -271,12 +284,11 @@ private fun AccountStep(onNext: () -> Unit, beforeSignIn: Boolean = false) {
                     }
                     if (selected) Icon(Icons.Default.CheckCircle, contentDescription = null, tint = accent, modifier = Modifier.padding(start = 12.dp).size(26.dp))
                 }
-                if (selected && id == app.myspoti.api.account.AccountProviders.YTMUSIC && !ytm.signedIn) {
-                    TextButton(onClick = { signingIn = true }) {
+                if (selected && extInfo != null && extInfo.spec.signInUrl != null && !extSignedIn) {
+                    TextButton(onClick = { signInExtId = extInfo.extensionId }) {
                         Text(stringResource(R.string.settings_ytm_sign_in_title), color = accent, fontWeight = FontWeight.Bold)
                     }
                 }
-                // The listen mirror, offered with the provider it counts on (off unless ticked).
                 if (selected && id != app.myspoti.api.account.AccountProviders.NONE) {
                     val mirror = com.music.spotui.data.preferences.ConnectMirrorPref
                     Row(
@@ -299,7 +311,7 @@ private fun AccountStep(onNext: () -> Unit, beforeSignIn: Boolean = false) {
         Spacer(Modifier.height(12.dp))
         SetupButton(stringResource(R.string.setup_continue), next, Modifier.fillMaxWidth().height(50.dp).riseIn(row))
     }
-    if (signingIn) com.music.spotui.ui.components.YtmSignInDialog(onDismiss = { signingIn = false })
+    signInExtId?.let { extId -> com.music.spotui.ui.components.ProviderSignInDialog(extId, onDismiss = { signInExtId = null }) }
 }
 
 /** Where the user is in the steps: the current one a longer green dash. */

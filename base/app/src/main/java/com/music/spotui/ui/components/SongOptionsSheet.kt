@@ -227,7 +227,7 @@ fun SongOptionsSheet(
                     onOpenQueue()
                 }
             }
-            val offline = com.music.spotui.data.offline.OfflineStore.statusOf(downloadKey)
+            val offline = com.music.spotui.data.offline.OfflineStore.playbackStatus(song)
             when {
                 offline == com.music.spotui.data.offline.OfflineStatus.Done -> MenuRow(
                     null, stringResource(R.string.context_menu_undownload),

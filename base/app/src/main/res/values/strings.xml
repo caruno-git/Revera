@@ -181,4 +181,8 @@
     <string name="download_retry_other_source">Try %1$s</string>
     <string name="download_retrying_with_source">Retrying with %1$s</string>
     <string name="download_open_extension_logs">Logs</string>
+    <string name="settings_download_migrate_title">Move existing downloads</string>
+    <string name="settings_download_migrate_detail">%1$d tracks (%2$s) are still outside the selected folder</string>
+    <string name="settings_download_migrate_progress">Moving downloads… %1$d / %2$d</string>
+    <string name="settings_download_migrate_done">Moved %1$d tracks (failed: %2$d)</string>
 </resources>

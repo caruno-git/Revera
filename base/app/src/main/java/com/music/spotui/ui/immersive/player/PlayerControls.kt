@@ -608,14 +608,13 @@ private fun PlaybackQualityBadge(
         )
         return
     }
-    // A download's metadata should not be mistaken for a live lossless/high-quality stream badge.
-    if (localTrack?.uri?.scheme == "file" && sourceLabel.isNotBlank()) {
-        QualityBadgeRow(sourceLabel, iconPainter = null, animated = false, modifier = clickableModifier)
-        return
+    val localQuality = remember(localTrack, answers, sourceLabel) {
+        localTrack?.let { com.music.spotui.extensions.LocalAudioQuality.of(it) }
     }
-    val codec = stream?.codec.orEmpty()
+    val codec = stream?.codec.orEmpty().ifBlank { localQuality?.codec.orEmpty() }
     val mime = stream?.mimeType.orEmpty()
-    val isLossless = stream?.manifest != null ||
+    val isLossless = localQuality?.isLossless == true ||
+        stream?.manifest != null ||
         codec.contains("flac", true) ||
         codec.contains("alac", true) ||
         codec.contains("wav", true) ||
@@ -625,7 +624,8 @@ private fun PlaybackQualityBadge(
         sourceLabel.contains("alac", true) ||
         sourceLabel.contains("lossless", true)
     if (isLossless) {
-        val isHiRes = (stream?.bitDepth ?: 0) > 16 ||
+        val isHiRes = localQuality?.isHiRes == true ||
+            (stream?.bitDepth ?: 0) > 16 ||
             (stream?.sampleRate ?: 0) > 48_000 ||
             sourceLabel.contains("24-bit", true) ||
             sourceLabel.contains("96 kHz", true) ||
@@ -640,7 +640,9 @@ private fun PlaybackQualityBadge(
         return
     }
     if (sourceLabel.isBlank()) return
-    val isHighQuality = sourceLabel.contains("320", true) || sourceLabel.contains("256", true)
+    val isHighQuality = (localQuality?.bitrate ?: 0) >= 250_000 ||
+        sourceLabel.contains("320", true) ||
+        sourceLabel.contains("256", true)
     if (isHighQuality) {
         QualityBadgeRow(
             text = stringResource(R.string.player_badge_high_quality),

@@ -1,0 +1,111 @@
+{
+  "id": "app.revera.builtin.provider.ytmusic",
+  "name": "YouTube Music",
+  "version": "1.0.2",
+  "versionCode": 3,
+  "author": "Revera",
+  "description": "Built-in YouTube Music provider (home, search, library, playback, lyrics, settings). Based on Myspoti (GPL-3.0).",
+  "homepage": "https://revera.caruno.wtf/carunodev/Revera",
+  "category": "playback",
+  "provider": {
+    "key": "ytmusic",
+    "origin": "https://music.youtube.com",
+    "signInUrl": "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F",
+    "sessionUrls": [
+      "https://music.youtube.com",
+      "https://www.youtube.com",
+      "https://youtube.com",
+      "https://accounts.google.com",
+      "https://www.google.com",
+      "https://google.com"
+    ],
+    "authCookie": "SAPISID",
+    "fallbackAuthCookie": "__Secure-3PAPISID",
+    "authScheme": "sapisidhash"
+  },
+  "actions": [
+    {
+      "name": "provider.api",
+      "why": "Provide YouTube Music home, search, library and account"
+    },
+    {
+      "name": "network",
+      "hosts": [
+        "music.youtube.com"
+      ],
+      "why": "Call YouTube Music API with your session"
+    },
+    {
+      "name": "audio.source",
+      "why": "Resolve YouTube Music tracks for playback"
+    },
+    {
+      "name": "lyrics.provide",
+      "why": "Provide lyrics from YouTube Music"
+    },
+    {
+      "name": "settings.page",
+      "why": "Manage YouTube Music account and playback options"
+    }
+  ],
+  "settings": [
+    {
+      "key": "sign_in",
+      "type": "button",
+      "label": "Sign in to YouTube Music",
+      "description": "Open Google sign-in for YouTube Music"
+    },
+    {
+      "key": "sign_out",
+      "type": "button",
+      "label": "Sign out",
+      "description": "Sign out of YouTube Music on this device"
+    },
+    {
+      "key": "audio_source",
+      "type": "toggle",
+      "label": "Use as audio source",
+      "description": "Allow playback from YouTube Music",
+      "default": true,
+      "section": "playback"
+    },
+    {
+      "key": "playlist_autoplay",
+      "type": "toggle",
+      "label": "Continue after playlists",
+      "description": "Start radio playback when a YouTube Music playlist ends",
+      "default": true,
+      "section": "playback"
+    }
+  ],
+  "translations": {
+    "ru": {
+      "description": "Встроенный провайдер YouTube Music (главная, поиск, библиотека, плеер, тексты, настройки).",
+      "actions": {
+        "provider.api": "Главная, поиск, библиотека и аккаунт YouTube Music",
+        "network": "Запросы к API YouTube Music с вашей сессией",
+        "audio.source": "Подбор треков YouTube Music для воспроизведения",
+        "lyrics.provide": "Тексты песен из YouTube Music",
+        "settings.page": "Управление аккаунтом и параметрами YouTube Music"
+      },
+      "settings": {
+        "sign_in": {
+          "label": "Войти в YouTube Music",
+          "description": "Открыть вход Google для YouTube Music"
+        },
+        "sign_out": {
+          "label": "Выйти",
+          "description": "Выйти из аккаунта YouTube Music на этом устройстве"
+        },
+        "audio_source": {
+          "label": "Использовать как источник аудио",
+          "description": "Разрешить воспроизведение из YouTube Music"
+        },
+        "playlist_autoplay": {
+          "label": "Продолжать после плейлистов",
+          "description": "Запускать радио после окончания плейлиста YouTube Music"
+        }
+      }
+    }
+  }
+}

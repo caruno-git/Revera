@@ -9,22 +9,55 @@ import java.io.File
 
 /** Reserved identities and publisher trust live in the APK, never in an extension's manifest. */
 object BuiltinExtensions {
+    enum class Kind { LYRICS, PROVIDER }
+
+    data class BuiltinSpec(
+        val id: String,
+        val asset: String,
+        val updateUrl: String,
+        val kind: Kind,
+        val defaultEnabled: () -> Boolean = { true },
+    )
+
     val sources = listOf("spotify", "amll", "betterlyrics", "lyricsplus", "lrcred", "kugou", "lrclib", "netease", "genius")
-    private const val PREFIX = "app.revera.builtin.lyrics."
-    private const val CHANNEL = "https://revera.caruno.wtf/carunodev/Revera/releases/download/builtin-lyrics"
+    private const val LYRICS_PREFIX = "app.revera.builtin.lyrics."
+    const val YTMUSIC_ID = "app.revera.builtin.provider.ytmusic"
+    private const val CHANNEL = "https://revera.caruno.wtf/carunodev/Revera/releases/download/builtin-extensions"
+
+    val specs: List<BuiltinSpec> = sources.map { source ->
+        BuiltinSpec(
+            id = LYRICS_PREFIX + source,
+            asset = "$source.zip",
+            updateUrl = "$CHANNEL/$source.zip",
+            kind = Kind.LYRICS,
+            defaultEnabled = { source != "genius" || com.music.spotui.data.preferences.GeniusPref.on },
+        )
+    } + BuiltinSpec(
+        id = YTMUSIC_ID,
+        asset = "ytmusic.zip",
+        updateUrl = "$CHANNEL/ytmusic.zip",
+        kind = Kind.PROVIDER,
+        defaultEnabled = { true },
+    )
+
+    private val specsById: Map<String, BuiltinSpec> = specs.associateBy { it.id }
+
     @Volatile private var publicKey = ""
     @Volatile private var appRef: Application? = null
     @Volatile private var bundledLoaded = false
     private val bundledLock = Any()
     private val bundled = linkedMapOf<String, Pair<ByteArray, ExtensionPackage>>()
 
-    fun id(source: String) = PREFIX + source
-    fun contains(id: String) = id.startsWith(PREFIX) && id.removePrefix(PREFIX) in sources
+    fun id(source: String) = LYRICS_PREFIX + source
+    fun contains(id: String) = id in specsById
+    fun isLyrics(id: String) = specsById[id]?.kind == Kind.LYRICS
+    fun isProvider(id: String) = specsById[id]?.kind == Kind.PROVIDER
     fun enabled(source: String): Boolean = Extensions.registry.value.find(id(source))?.enabled == true
+    fun ytmEnabled(): Boolean = !Extensions.isReady || (Extensions.registry.value.find(YTMUSIC_ID)?.enabled == true)
 
     /**
      * Reads only the pinned publisher key on startup so `Application.onCreate` never blocks the
-     * first frame unzipping and verifying all bundled lyrics archives; the archives load on IO in
+     * first frame unzipping and verifying all bundled archives; the archives load on IO in
      * [installBundled].
      */
     fun initialize(application: Application) {
@@ -38,19 +71,18 @@ object BuiltinExtensions {
         if (bundledLoaded) return
         val app = appRef ?: return
         val loaded = java.util.concurrent.ConcurrentHashMap<String, Pair<ByteArray, ExtensionPackage>>()
-        ExtensionStartup.runBounded(sources) { source ->
-            val zip = app.assets.open("builtin-extensions/$source.zip").use { it.readBytes() }
+        ExtensionStartup.runBounded(specs) { spec ->
+            val zip = app.assets.open("builtin-extensions/${spec.asset}").use { it.readBytes() }
             val pkg = ExtensionPackage.read(zip)
-            check(pkg.manifest.id == id(source))
+            check(pkg.manifest.id == spec.id) { "expected ${spec.id}, got ${pkg.manifest.id}" }
             PublisherSignature.verify(pkg, publicKey)
             loaded[pkg.manifest.id] = zip to pkg
         }
         synchronized(bundledLock) {
             if (!bundledLoaded) {
                 bundled.clear()
-                sources.forEach { source ->
-                    val extId = id(source)
-                    loaded[extId]?.let { bundled[extId] = it }
+                specs.forEach { spec ->
+                    loaded[spec.id]?.let { bundled[spec.id] = it }
                 }
                 bundledLoaded = true
             }
@@ -70,6 +102,7 @@ object BuiltinExtensions {
         val seeded = mutableListOf<InstalledExtension>()
         bundled.forEach { (id, pair) ->
             val (zip, pkg) = pair
+            val spec = specsById[id] ?: return@forEach
             val before = Extensions.registry.value.find(id)
             if (before != null) {
                 val running = Extensions.pkg(id)
@@ -85,7 +118,7 @@ object BuiltinExtensions {
             Extensions.packages[id] = pkg
             seeded += InstalledExtension(
                 id, pkg.manifest.name, pkg.manifest.version, pkg.manifest.versionCode, pkg.manifest.author,
-                pkg.sha256, pkg.manifest.asks().map { it.key }.toSet(), enabled = before?.enabled ?: (id != id("genius") || com.music.spotui.data.preferences.GeniusPref.on),
+                pkg.sha256, pkg.manifest.asks().map { it.key }.toSet(), enabled = before?.enabled ?: spec.defaultEnabled(),
                 installedAt = before?.installedAt ?: System.currentTimeMillis(), source = "builtin",
                 accepted = Snapshot.of(pkg.manifest, null, pkg.script),
             )
@@ -96,9 +129,8 @@ object BuiltinExtensions {
     }
 
     suspend fun check(id: String, manual: Boolean): ExtensionUpdates.Result {
-        if (!contains(id)) return ExtensionUpdates.Result.FAILED
-        val source = id.removePrefix(PREFIX)
-        val response = ExtensionUpdates.get("$CHANNEL/$source.zip", ExtensionPackage.MAX_ZIP)
+        val spec = specsById[id] ?: return ExtensionUpdates.Result.FAILED
+        val response = ExtensionUpdates.get(spec.updateUrl, ExtensionPackage.MAX_ZIP)
         if (response.status == 404) return ExtensionUpdates.Result.UP_TO_DATE
         val bytes = response.body ?: throw ExtensionException("built-in update server answered ${response.status}")
         val pkg = ExtensionPackage.read(bytes)

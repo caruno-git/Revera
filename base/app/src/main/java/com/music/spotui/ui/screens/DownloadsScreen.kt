@@ -82,6 +82,8 @@ fun DownloadsScreen(navController: NavController) {
     // Snapshot reads: the list follows downloads as they finish. Derived, so a progress tick (which
     // changes no list) leaves the sorted lists and the counts alone instead of rebuilding them.
     val tracks by remember { derivedStateOf { OfflineStore.tracks.values.sortedByDescending { it.addedAt } } }
+    val imported by remember { derivedStateOf { OfflineStore.importedTracks() } }
+    val trackCount = tracks.size + imported.size
     // Shown by where they were downloaded from: each album or playlist downloaded as a whole is one
     // row (its songs are on its own page), newest first; the songs downloaded on their own follow.
     val lists by remember {
@@ -123,12 +125,12 @@ fun DownloadsScreen(navController: NavController) {
         com.music.spotui.ui.components.SongOptionsSheet(song = sel, navController = navController, context = context, onDismiss = { menuSong = null })
     }
     fun play(index: Int, shuffle: Boolean = false) {
-        if (tracks.isEmpty()) return
-        LocalPlayer.play(tracks.map(OfflineStore::toLocalTrack), index, shuffle = shuffle, context = title)
+        if (trackCount == 0) return
+        LocalPlayer.play(tracks.map(OfflineStore::toLocalTrack) + imported, index, shuffle = shuffle, context = title)
     }
 
     Box(Modifier.fillMaxSize().background(com.music.spotui.ui.theme.PageFill)) {
-        if (tracks.isEmpty() && waiting.isEmpty()) Column(
+        if (trackCount == 0 && waiting.isEmpty()) Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
             modifier = Modifier.fillMaxSize().padding(horizontal = 32.dp),
@@ -159,8 +161,8 @@ fun DownloadsScreen(navController: NavController) {
                         modifier = Modifier.align(Alignment.CenterHorizontally).size(200.dp).clip(RoundedCornerShape(6.dp)),
                     )
                     Text(title, color = AppText, fontSize = 26.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 20.dp))
-                    val n = tracks.size
-                    val size = Formatter.formatShortFileSize(context, OfflineStore.totalBytes())
+                    val n = trackCount
+                    val size = Formatter.formatShortFileSize(context, OfflineStore.libraryBytes())
                     Text(pluralStringResource(R.plurals.local_files_count, n, n) + " · " + stringResource(R.string.downloads_size, size),
                         color = AppMuted, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
                     Text(stringResource(R.string.downloads_source), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
@@ -169,7 +171,7 @@ fun DownloadsScreen(navController: NavController) {
                     Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Spacer(Modifier.weight(1f))
                         Icon(painterResource(R.drawable.ic_player_shuffle), stringResource(R.string.play_mode_item_shuffle_title), tint = AppText,
-                            modifier = Modifier.size(28.dp).pressable { if (tracks.isNotEmpty()) play(tracks.indices.random(), shuffle = true) })
+                            modifier = Modifier.size(28.dp).pressable { if (trackCount > 0) play((0 until trackCount).random(), shuffle = true) })
                         Spacer(Modifier.width(20.dp))
                         Box(
                             contentAlignment = Alignment.Center,
@@ -339,6 +341,29 @@ fun DownloadsScreen(navController: NavController) {
                     Icon(Icons.Default.MoreVert, stringResource(R.string.content_description_context_menu), tint = AppText.copy(alpha = 0.7f),
                         modifier = Modifier.size(24.dp).pressable(0.96f) { menuSong = OfflineStore.toSong(t) })
                 } }
+            }
+            itemsIndexed(imported, key = { _, file -> "imported:${file.uri}" }, contentType = { _, _ -> "imported_row" }) { index, file ->
+                val current = LocalPlayer.active.value && np.uri == "local:${file.id}"
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = animatedRow().fillMaxWidth().pressable(0.97f) { play(tracks.size + index) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    GlideImage(
+                        model = file.artUri, contentDescription = null, contentScale = ContentScale.Crop,
+                        loading = placeholder(R.drawable.placeholder), failure = placeholder(R.drawable.downloads_cover),
+                        modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)),
+                    )
+                    Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                        Text(file.title, color = if (current) com.music.spotui.ui.theme.AppAccent else AppText,
+                            fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            DownloadBadge(OfflineStatus.Done, size = 14.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text(file.artist, color = AppMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
             }
             item(key = "bottom_spacer", contentType = "spacer") { Spacer(Modifier.height(com.music.spotui.ui.components.bottomBarsSpace())) }
         }

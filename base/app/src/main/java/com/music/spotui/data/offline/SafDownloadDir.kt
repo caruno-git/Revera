@@ -46,6 +46,23 @@ object SafDownloadDir {
         return "$base.lrc"
     }
 
+    /** Resolves an external-storage SAF tree URI to a direct filesystem [File] when possible. */
+    fun treeToFile(treeUri: Uri): File? {
+        if (treeUri.authority != EXTERNAL_STORAGE_AUTHORITY) return null
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return null
+        val colon = docId.indexOf(':')
+        if (colon < 0) return null
+        val volume = docId.substring(0, colon)
+        val rel = docId.substring(colon + 1).trim('/')
+        val root = when {
+            volume.equals("primary", ignoreCase = true) -> android.os.Environment.getExternalStorageDirectory()
+            volume.matches(Regex("[A-Za-z0-9-]+")) -> File("/storage", volume)
+            else -> return null
+        }.canonicalFile
+        val dir = if (rel.isEmpty()) root else File(root, rel).canonicalFile
+        return dir.takeIf { it.path == root.path || it.path.startsWith(root.path + "/") }
+    }
+
     internal fun extractAuthority(uriString: String): String {
         val afterScheme = uriString.substringAfter("://", "")
         if (afterScheme.isEmpty()) return ""
@@ -259,9 +276,7 @@ object SafDownloadDir {
         val deleted = runCatching {
             DocumentsContract.deleteDocument(context.contentResolver, documentUri)
         }.getOrDefault(false)
-        if (sidecarTreeUri != null && !audioFileName.isNullOrBlank() &&
-            audioFileName.endsWith(".flac", ignoreCase = true)
-        ) {
+        if (sidecarTreeUri != null && !audioFileName.isNullOrBlank()) {
             findChild(context, sidecarTreeUri, lrcSidecarName(audioFileName))?.let { sidecar ->
                 runCatching { DocumentsContract.deleteDocument(context.contentResolver, sidecar) }
             }
@@ -269,9 +284,144 @@ object SafDownloadDir {
         return deleted
     }
 
-    private fun findChild(context: Context, treeUri: Uri, displayName: String): Uri? = runCatching {
-        val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
+    /** Metadata for an audio file discovered while scanning a SAF tree URI. */
+    data class AudioDocument(
+        val uri: Uri,
+        val displayName: String,
+        val relativeFolder: String,
+        val sizeBytes: Long,
+        val lastModifiedMs: Long,
+        val treeUri: Uri,
+        val parentDocId: String,
+        val lrcUri: Uri? = null,
+    )
+
+    /** Reads a UTF-8 text document (such as a `.lrc` sidecar) from a SAF URI. */
+    fun readText(context: Context, documentUri: Uri): String? = runCatching {
+        context.contentResolver.openInputStream(documentUri)?.use { input ->
+            input.bufferedReader(Charsets.UTF_8).readText()
+        }
+    }.getOrNull()
+
+    /** Finds a sibling `<basename>.lrc` document in [parentDocId] under [treeUri]. */
+    fun findSiblingLrc(context: Context, treeUri: Uri, parentDocId: String, audioFileName: String): Uri? =
+        findChild(context, treeUri, lrcSidecarName(audioFileName), parentDocId)
+
+    /** Writes UTF-8 [text] as `<basename>.lrc` in [parentDocId] under [treeUri]. */
+    fun writeSiblingLrc(
+        context: Context,
+        treeUri: Uri,
+        parentDocId: String,
+        audioFileName: String,
+        text: String,
+    ): Uri? = runCatching {
+        val resolver = context.contentResolver
+        val displayName = lrcSidecarName(audioFileName)
+        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+        findChild(context, treeUri, displayName, parentDocId)?.let { existing ->
+            runCatching { DocumentsContract.deleteDocument(resolver, existing) }
+        }
+        val created = DocumentsContract.createDocument(resolver, parentUri, "text/plain", displayName) ?: return@runCatching null
+        try {
+            val output = resolver.openOutputStream(created, "wt")
+                ?: throw IOException("could not open output stream for $displayName")
+            output.use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+            created
+        } catch (e: Exception) {
+            runCatching { DocumentsContract.deleteDocument(resolver, created) }
+            throw e
+        }
+    }.getOrNull()
+
+    /**
+     * Recursively lists audio documents under [treeUri], attaching any sibling `.lrc` sidecar URI
+     * found in the same folder. Cycle-safe via visited document IDs.
+     */
+    fun listAudioDocuments(
+        context: Context,
+        treeUri: Uri,
+        audioExtensions: Set<String>,
+    ): List<AudioDocument> {
+        val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return emptyList()
+        val resolver = context.contentResolver
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        )
+        val results = ArrayList<AudioDocument>()
+        val visited = HashSet<String>()
+        val queue = ArrayDeque<Pair<String, String>>()
+        queue.add(rootDocId to "")
+
+        while (queue.isNotEmpty()) {
+            val (folderDocId, relativeFolder) = queue.removeFirst()
+            if (!visited.add(folderDocId)) continue
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, folderDocId)
+            val lrcByBaseName = HashMap<String, Uri>()
+            val pendingAudio = ArrayList<AudioDocument>()
+
+            runCatching {
+                resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                    val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    if (idIdx < 0 || nameIdx < 0) return@use
+                    while (cursor.moveToNext()) {
+                        val docId = cursor.getString(idIdx) ?: continue
+                        val name = cursor.getString(nameIdx) ?: continue
+                        val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            val childRel = if (relativeFolder.isEmpty()) name else "$relativeFolder/$name"
+                            queue.add(docId to childRel)
+                            continue
+                        }
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                        val ext = name.substringAfterLast('.', "").lowercase()
+                        if (ext == "lrc") {
+                            val base = name.substringBeforeLast('.', name).lowercase()
+                            lrcByBaseName[base] = docUri
+                        } else if (ext in audioExtensions || mime.startsWith("audio/")) {
+                            val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                            val mod = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
+                            pendingAudio.add(
+                                AudioDocument(
+                                    uri = docUri,
+                                    displayName = name,
+                                    relativeFolder = relativeFolder,
+                                    sizeBytes = size,
+                                    lastModifiedMs = mod,
+                                    treeUri = treeUri,
+                                    parentDocId = folderDocId,
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            for (audio in pendingAudio) {
+                val base = audio.displayName.substringBeforeLast('.', audio.displayName).lowercase()
+                results.add(audio.copy(lrcUri = lrcByBaseName[base]))
+            }
+        }
+        return results
+    }
+
+    internal fun findChild(
+        context: Context,
+        treeUri: Uri,
+        displayName: String,
+        parentDocId: String? = null,
+    ): Uri? = runCatching {
+        val docId = parentDocId ?: DocumentsContract.getTreeDocumentId(treeUri)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,

@@ -389,3 +389,26 @@ listOf("debug", "release").forEach { buildType ->
         if (name == "assemble$variant") finalizedBy(signApksWithLineage)
     }
 }
+
+val packageBuiltinExtensions = tasks.register<PackageBuiltinExtensionsTask>("packageBuiltinExtensions") {
+    group = "build"
+    description = "Packages and signs built-in extensions under base/builtin-extensions/."
+    builtinRoot.set(rootProject.layout.projectDirectory.dir("builtin-extensions"))
+    outputDir.set(layout.projectDirectory.dir("src/main/assets/builtin-extensions"))
+    val keyProp = (findProperty("builtinPublisherKey") as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv("REVERA_BUILTIN_PUBLISHER_KEY")?.takeIf { it.isNotBlank() }
+        ?: rootProject.file("keystore/builtin-publisher.pem").absolutePath
+    privateKeyPath.set(keyProp)
+}
+
+tasks.named("preBuild") {
+    dependsOn(packageBuiltinExtensions)
+}
+tasks.configureEach {
+    if (name == "slopGuard" ||
+        (name.startsWith("merge") && name.endsWith("Assets")) ||
+        (name.startsWith("test") && name.endsWith("UnitTest"))
+    ) {
+        dependsOn(packageBuiltinExtensions)
+    }
+}

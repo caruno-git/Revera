@@ -40,14 +40,16 @@ class HomeViewModel constructor(private val repository: AppRepository = Graph.re
         viewModelScope.launch {
             var first = true
             androidx.compose.runtime.snapshotFlow {
-                com.music.spotui.data.preferences.AccountProviderPref.id to com.music.spotui.di.YtmRuntime.signedIn
+                Triple(com.music.spotui.data.preferences.AccountProviderPref.id, com.music.spotui.di.YtmRuntime.signedIn, com.music.spotui.extensions.ProviderExtensions.signedInState.value)
             }.collect {
                 facet.value = ""
                 if (!first && _home.value !is Response.Loading) _home.value = Response.Loading()
                 first = false
                 fetchHome()
                 changesJob?.cancel()
-                changesJob = if (com.music.spotui.di.YtmRuntime.chosen) viewModelScope.launch {
+                changesJob = if (com.music.spotui.extensions.ProviderExtensions.active() != null) viewModelScope.launch {
+                    com.music.spotui.extensions.ProviderExtensions.contentVersion.drop(1).conflate().collect { refresh() }
+                } else if (com.music.spotui.di.YtmRuntime.chosen) viewModelScope.launch {
                     com.music.spotui.di.YtmRuntime.account.home.version.drop(1).conflate().collect { refresh() }
                 } else null
             }

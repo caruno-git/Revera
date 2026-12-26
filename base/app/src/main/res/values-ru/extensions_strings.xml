@@ -92,6 +92,7 @@
 
     <!-- Actions: the closed catalogue, as the user reads it -->
     <string name="action_playback_control">Управлять воспроизведением</string>
+    <string name="action_provider_api">Предоставлять музыкальный сервис</string>
     <string name="action_playback_queue">Изменять очередь</string>
     <string name="action_playback_events">Знать, что вы слушаете</string>
     <string name="action_lyrics_provide">Предоставлять тексты</string>

@@ -1014,9 +1014,12 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                             // Once per list, not at every redraw of the header (6000 songs, mapped each time).
                             val ids = remember(p.tracks) { p.tracks.map { it.spotifyTrackId }.filter { it.isNotBlank() }.distinct() }
                             // Songs with no matching recording count as settled: the list can still be removed.
-                            val downloadedCount = ids.count {
-                                com.music.spotui.data.offline.OfflineStore.isDownloaded(it) ||
-                                    com.music.spotui.data.offline.OfflineStore.status[it] is com.music.spotui.data.offline.OfflineStatus.Unavailable
+                            val downloadedCount = p.tracks.distinctBy { it.spotifyTrackId }.count { song ->
+                                val id = song.spotifyTrackId
+                                id.isNotBlank() && (
+                                    com.music.spotui.data.offline.OfflineStore.playbackStatus(song) == com.music.spotui.data.offline.OfflineStatus.Done ||
+                                        com.music.spotui.data.offline.OfflineStore.status[id] is com.music.spotui.data.offline.OfflineStatus.Unavailable
+                                    )
                             }
                             val busy = ids.any {
                                 val st = com.music.spotui.data.offline.OfflineStore.status[it]
@@ -1240,7 +1243,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                 showCover = p.type != "album",
                 isCurrent = song.id == currentSongId,
                 saved = com.music.spotui.di.trackSaved(song, saved),
-                offline = com.music.spotui.data.offline.OfflineStore.statusOf(song.spotifyTrackId),
+                offline = com.music.spotui.data.offline.OfflineStore.playbackStatus(song),
                 addedBy = vm.adders.value.let { a -> a["row:" + song.rowUid] ?: a["song:" + song.spotifyTrackId] },
                 onClick = { dismissKeyboard(); if (selectedGenre == null && SmartShuffle.on.value == p.uri) vm.playSmart(p, song) else playGenreSong(song) },
                 onMore = { menuSong = song },

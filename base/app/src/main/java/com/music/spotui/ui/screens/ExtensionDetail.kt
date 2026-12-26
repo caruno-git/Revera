@@ -217,6 +217,15 @@ fun ExtensionScreen(navController: NavController, id: String) {
     val pickFile = rememberPackagePicker()
     var uninstall by remember { mutableStateOf(false) }
     val enable = rememberEnabler()
+    var providerSignInId by remember { mutableStateOf<String?>(null) }
+    val reqSignIn by com.music.spotui.extensions.ProviderExtensions.signInRequests.collectAsState()
+    LaunchedEffect(reqSignIn) {
+        if (reqSignIn == id) {
+            providerSignInId = id
+            com.music.spotui.extensions.ProviderExtensions.signInRequests.value = null
+        }
+    }
+    providerSignInId?.let { extId -> com.music.spotui.ui.components.ProviderSignInDialog(extId, onDismiss = { providerSignInId = null }) }
 
     Page(null, navController, title = e?.name ?: id) {
         if (e == null || m == null) {

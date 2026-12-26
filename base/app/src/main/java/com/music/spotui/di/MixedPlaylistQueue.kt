@@ -170,8 +170,15 @@ object MixedPlaylistQueue {
     @Volatile private var sawPlayingCurrentSpotify: Boolean = false
     @Volatile private var lastAdvancedKey: String = ""
 
-    private fun saved(song: SongsModel): Boolean = com.music.spotui.data.offline.OfflineStore.isDownloaded(
-        com.music.spotui.data.offline.OfflineSongKey.of(song))
+    private fun saved(song: SongsModel): Boolean =
+        com.music.spotui.data.offline.OfflineStore.isDownloaded(com.music.spotui.data.offline.OfflineSongKey.of(song)) ||
+            com.music.spotui.data.local.MediaLibrary.match(song) != null
+
+    private fun savedTrack(song: SongsModel): LocalTrack? {
+        val store = com.music.spotui.data.offline.OfflineStore
+        return store.tracks[com.music.spotui.data.offline.OfflineSongKey.of(song)]?.let(store::toLocalTrack)
+            ?: com.music.spotui.data.local.MediaLibrary.match(song)
+    }
 
     fun hasDownloads(tracks: List<SongsModel>): Boolean = tracks.any(::saved)
 
@@ -217,13 +224,12 @@ object MixedPlaylistQueue {
                 if (ordered.all { it.isDeviceFile || saved(it) }) {
                     // A wholly local list stays in the existing player: gapless playback, crossfade,
                     // shuffle and repeat work over its full queue, with no web handoffs.
-                    val store = com.music.spotui.data.offline.OfflineStore
                     val local = ordered.mapNotNull { song ->
-                        if (song.isDeviceFile) files[song.url]
-                        else store.tracks[com.music.spotui.data.offline.OfflineSongKey.of(song)]?.takeIf { saved(song) }?.let(store::toLocalTrack)
+                        if (song.isDeviceFile) files[song.url] else savedTrack(song)
                     }
+                    val pickedTrack = if (picked.isDeviceFile) files[picked.url] else savedTrack(picked)
                     plan = null
-                    val at = local.indexOfFirst { it.id == (if (picked.isDeviceFile) files[picked.url]?.id else store.localIdOf(com.music.spotui.data.offline.OfflineSongKey.of(picked))) }.coerceAtLeast(0)
+                    val at = local.indexOf(pickedTrack).coerceAtLeast(0)
                     LocalPlayer.play(local, at, shuffle = shuffle, context = contextName, contextUri = contextUri, startMs = startMs)
                     return@withContext
                 }
@@ -414,9 +420,7 @@ object MixedPlaylistQueue {
             if (p.isLocal(entry)) {
                 spotifyRunUris = emptySet()
                 sawPlayingCurrentSpotify = false
-                val store = com.music.spotui.data.offline.OfflineStore
-                val localTrack = if (entry.isDeviceFile) deviceFiles[entry.url]
-                    else store.tracks[com.music.spotui.data.offline.OfflineSongKey.of(entry)]?.takeIf { saved(entry) }?.let(store::toLocalTrack)
+                val localTrack = if (entry.isDeviceFile) deviceFiles[entry.url] else savedTrack(entry)
                 if (localTrack == null) {
                     dispatching = false
                     if (!step(forward = true)) clear()

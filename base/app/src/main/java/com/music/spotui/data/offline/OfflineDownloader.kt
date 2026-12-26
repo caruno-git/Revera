@@ -331,6 +331,7 @@ object OfflineDownloader {
                 val t = download(r)
                 // Already on the IO scope: the index rewrite stays off the main thread.
                 OfflineStore.add(t)
+                if (t.public || t.isSaf) com.music.spotui.data.local.MediaLibrary.refresh(Graph.app)
                 withContext(Dispatchers.Main) { requests.remove(r.trackId) }
                 DownloadNotifier.changed()
                 // Its lyrics kept with it, for playing offline (looked up behind, one song at a time).
@@ -410,7 +411,7 @@ object OfflineDownloader {
                     val embeddedLrc = embedMetadataLyricsAndCoverInFile(r, meta, out, ext, coverFile, writeSidecar = safTree == null && public)
                     val safDocUri = if (safTree != null) {
                         val doc = runInterruptible(Dispatchers.IO) { SafDownloadDir.writeFile(Graph.app, safTree, name, mimeForExt(ext), out) }
-                        if (ext.equals("flac", ignoreCase = true) && !embeddedLrc.isNullOrBlank()) {
+                        if (!embeddedLrc.isNullOrBlank()) {
                             runInterruptible(Dispatchers.IO) { SafDownloadDir.writeText(Graph.app, safTree, SafDownloadDir.lrcSidecarName(name), "text/plain", embeddedLrc) }
                         }
                         doc

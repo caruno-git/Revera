@@ -176,6 +176,16 @@
       post: function (data) { host.pagePost(JSON.stringify(data === undefined ? null : data)); },
     }),
 
+    /** Generic bridge for music-service provider extensions (provider.api + manifest "provider"). */
+    provider: Object.freeze({
+      http: function (r) { return response(parse(host.providerHttp(JSON.stringify(shape(r))))); },
+      session: function () { return parse(host.providerSession()); },
+      signIn: function () { return parse(host.providerAction('signIn', null)); },
+      signOut: function () { return parse(host.providerAction('signOut', null)); },
+      notifyChanged: function () { return parse(host.providerAction('notifyChanged', null)); },
+      action: function (op, arg) { return parse(host.providerAction(String(op), arg == null ? null : String(arg))); },
+    }),
+
     log: function () {
       host.log(Array.prototype.map.call(arguments, function (a) {
         return typeof a === 'string' ? a : JSON.stringify(a);

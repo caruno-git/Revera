@@ -127,7 +127,7 @@ fun YtmItemMenu(
         }
         if (song != null) {
             val downloadKey = com.music.spotui.data.offline.OfflineSongKey.of(song)
-            val offline = com.music.spotui.data.offline.OfflineStore.statusOf(downloadKey)
+            val offline = com.music.spotui.data.offline.OfflineStore.playbackStatus(song)
             val busy = offline is com.music.spotui.data.offline.OfflineStatus.Downloading || offline == com.music.spotui.data.offline.OfflineStatus.Queued
             ImmersiveSheetRow(if (offline == com.music.spotui.data.offline.OfflineStatus.Done) Icons.Rounded.DeleteOutline else Icons.Rounded.ArrowCircleDown,
                 stringResource(when {

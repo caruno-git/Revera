@@ -39,6 +39,7 @@ object Graph {
         com.music.spotui.data.api.SupportReminder.init(application)
         com.music.spotui.data.api.BadgeClient.init(application)
         com.music.spotui.data.offline.OfflineStore.init(application)
+        com.music.spotui.data.local.MediaLibrary.start(application)
         com.music.spotui.data.offline.OfflineCollections.init(application)
         SongPlayer.startLibraryOutbox(application)
         com.music.spotui.data.offline.OfflineCollections.refreshAll(application)

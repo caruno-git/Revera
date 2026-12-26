@@ -223,7 +223,7 @@ private fun SettingsRoot(navController: NavController, open: (SettingsPage) -> U
         }
         // Where the music comes from, first: the music account (the library, the recommendations)
         // and the sources that play and download; then how it is listened to; then the app itself.
-        immersiveGroup("music") {
+        immersiveGroup("music", headerRes = R.string.settings_group_music_sources) {
             row {
                 ImmersiveGroupRow(
                     stringResource(R.string.accounts_title), detail = com.music.spotui.ui.components.switchAccountDetail(),
@@ -244,7 +244,7 @@ private fun SettingsRoot(navController: NavController, open: (SettingsPage) -> U
                 )
             }
         }
-        immersiveGroup("root") {
+        immersiveGroup("root", headerRes = R.string.settings_group_listening) {
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_playback), icon = Icons.Rounded.PlayArrow, chevron = true, onClick = { open(SettingsPage.Playback) }) }
             row {
                 ImmersiveGroupRow(
@@ -256,7 +256,7 @@ private fun SettingsRoot(navController: NavController, open: (SettingsPage) -> U
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_downloads), icon = Icons.Rounded.Download, chevron = true, onClick = { open(SettingsPage.Downloads) }) }
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_lyrics), icon = Icons.Rounded.Lyrics, chevron = true, onClick = { open(SettingsPage.Lyrics) }) }
         }
-        immersiveGroup("more") {
+        immersiveGroup("more", headerRes = R.string.settings_section_app) {
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_display), icon = Icons.Rounded.Palette, chevron = true, onClick = { open(SettingsPage.Display) }) }
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_data), icon = Icons.Rounded.SignalCellularAlt, chevron = true, onClick = { open(SettingsPage.Data) }) }
             row { ImmersiveGroupRow(stringResource(R.string.settings_section_storage), icon = Icons.Rounded.Storage, chevron = true, onClick = { open(SettingsPage.Storage) }) }
@@ -312,7 +312,7 @@ private fun SourcesPage(navController: NavController, back: () -> Unit) {
         )
     }
     ImmersivePage(title = stringResource(R.string.settings_sources_tab), onBack = back) {
-        immersiveGroup("extension-network") {
+        immersiveGroup("extension-network", headerRes = R.string.settings_group_extension_network) {
             row {
                 ImmersiveSwitchRow(
                     stringResource(R.string.ext_local_access_title),
@@ -332,7 +332,7 @@ private fun SourcesPage(navController: NavController, back: () -> Unit) {
         }
         sourcesGroup(app.myspoti.extensions.Action.AUDIO_SOURCE, navController)
         sourcesGroup(app.myspoti.extensions.Action.DOWNLOAD_SOURCE, navController)
-        if (overrideCount > 0) immersiveGroup("track-overrides") {
+        if (overrideCount > 0) immersiveGroup("track-overrides", headerRes = R.string.settings_group_track_overrides) {
             row {
                 ImmersiveGroupRow(
                     stringResource(R.string.settings_track_overrides_title),
@@ -384,7 +384,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.sourcesGroup(action: 
 /** Where the order of [action] is now: one row, with that order in a line, to the Sources page. */
 private fun androidx.compose.foundation.lazy.LazyListScope.sourcesLink(action: app.myspoti.extensions.Action, open: (SettingsPage) -> Unit) {
     if (action != app.myspoti.extensions.Action.AUDIO_SOURCE && com.music.spotui.extensions.Extensions.sources(action).isEmpty()) return
-    immersiveGroup("sources-link:${action.key}") {
+    immersiveGroup("sources-link:${action.key}", headerRes = R.string.settings_sources_tab) {
         row {
             ImmersiveGroupRow(
                 stringResource(if (action == app.myspoti.extensions.Action.AUDIO_SOURCE) R.string.sources_audio_title else R.string.sources_download_title),
@@ -423,25 +423,9 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
         }
     }
     ImmersivePage(title = stringResource(R.string.settings_section_playback), onBack = back) {
-        immersiveGroup("volume_playback") {
-            row {
-                ImmersiveSwitchRow(
-                    stringResource(R.string.volume_pause_zero_title),
-                    detail = stringResource(R.string.volume_pause_zero_detail),
-                    checked = com.music.spotui.di.VolumePlayback.pauseAtZero,
-                    onChecked = { com.music.spotui.di.VolumePlayback.setPause(it) },
-                )
-            }
-            row {
-                ImmersiveSwitchRow(
-                    stringResource(R.string.volume_resume_positive_title),
-                    detail = stringResource(R.string.volume_resume_positive_detail),
-                    checked = com.music.spotui.di.VolumePlayback.resumeAboveZero,
-                    onChecked = { com.music.spotui.di.VolumePlayback.setResume(it) },
-                )
-            }
-        }
-        immersiveGroup("lossless_wifi") {
+        immersiveGroup("quality", headerRes = R.string.settings_group_streaming, footerRes = R.string.quality_streaming_detail) {
+            row { ImmersiveGroupRow(stringResource(R.string.quality_streaming_wifi_title), value = stringResource(label(wifi)), chevron = true, onClick = { open(SettingsPage.StreamingWifi) }) }
+            row { ImmersiveGroupRow(stringResource(R.string.quality_streaming_cell_title), value = stringResource(label(cell)), chevron = true, onClick = { open(SettingsPage.StreamingCell) }) }
             row {
                 ImmersiveSwitchRow(
                     stringResource(R.string.lossless_wifi_only_title),
@@ -456,8 +440,6 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
                     value = com.music.spotui.ui.components.prefetchSummary(), chevron = true, onClick = { open(SettingsPage.Prefetch) },
                 )
             }
-        }
-        immersiveGroup("wait_extensions") {
             row {
                 ImmersiveSwitchRow(
                     stringResource(R.string.wait_extensions_title),
@@ -468,10 +450,6 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
             }
         }
         if (ext != null && extHeader != null) extensionSectionGroup(ext, extHeader)
-        immersiveGroup("quality", footerRes = R.string.quality_streaming_detail) {
-            row { ImmersiveGroupRow(stringResource(R.string.quality_streaming_wifi_title), value = stringResource(label(wifi)), chevron = true, onClick = { open(SettingsPage.StreamingWifi) }) }
-            row { ImmersiveGroupRow(stringResource(R.string.quality_streaming_cell_title), value = stringResource(label(cell)), chevron = true, onClick = { open(SettingsPage.StreamingCell) }) }
-        }
         if (ext?.hidesAppQuality != true) {
             immersiveGroup("output_profiles", headerRes = R.string.output_profiles_title, footerRes = R.string.output_profiles_detail) {
                 listOf(
@@ -499,7 +477,7 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
                 }
             }
         }
-        immersiveGroup("playback") {
+        immersiveGroup("playback", headerRes = R.string.settings_group_sound_behavior) {
             row {
                 ImmersiveSwitchRow(
                     stringResource(R.string.settings_autoplay_title),
@@ -525,22 +503,6 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
                 )
             }
             row {
-                ImmersiveSwitchRow(
-                    stringResource(R.string.music_during_calls_title),
-                    checked = com.music.spotui.data.preferences.MusicDuringCallsPref.on,
-                    onChecked = { com.music.spotui.data.preferences.MusicDuringCallsPref.set(ctx, it) },
-                    detail = stringResource(R.string.music_during_calls_detail),
-                )
-            }
-            row {
-                ImmersiveSwitchRow(
-                    stringResource(R.string.myspoti_shuffle_title),
-                    checked = com.music.spotui.data.preferences.AppShufflePref.on,
-                    onChecked = { com.music.spotui.data.preferences.AppShufflePref.set(ctx, it) },
-                    detail = stringResource(R.string.myspoti_shuffle_detail),
-                )
-            }
-            row {
                 ImmersiveGroupRow(
                     stringResource(R.string.settings_transitions_title), detail = stringResource(R.string.settings_transitions_detail),
                     value = transitionValue(crossfade),
@@ -557,9 +519,41 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
                     chevron = true, onClick = { navController.navigate(Routes.Equalizer.route) },
                 )
             }
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.myspoti_shuffle_title),
+                    checked = com.music.spotui.data.preferences.AppShufflePref.on,
+                    onChecked = { com.music.spotui.data.preferences.AppShufflePref.set(ctx, it) },
+                    detail = stringResource(R.string.myspoti_shuffle_detail),
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.music_during_calls_title),
+                    checked = com.music.spotui.data.preferences.MusicDuringCallsPref.on,
+                    onChecked = { com.music.spotui.data.preferences.MusicDuringCallsPref.set(ctx, it) },
+                    detail = stringResource(R.string.music_during_calls_detail),
+                )
+            }
         }
-        // What keeps the music going and what the headset buttons do.
+        // What keeps the music going and what the headset/volume buttons do.
         immersiveGroup("controls", headerRes = R.string.settings_section_controls) {
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.volume_pause_zero_title),
+                    detail = stringResource(R.string.volume_pause_zero_detail),
+                    checked = com.music.spotui.di.VolumePlayback.pauseAtZero,
+                    onChecked = { com.music.spotui.di.VolumePlayback.setPause(it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.volume_resume_positive_title),
+                    detail = stringResource(R.string.volume_resume_positive_detail),
+                    checked = com.music.spotui.di.VolumePlayback.resumeAboveZero,
+                    onChecked = { com.music.spotui.di.VolumePlayback.setResume(it) },
+                )
+            }
             row {
                 var nativeAudio by remember { mutableStateOf(com.music.spotui.di.NativeAudio.enabled) }
                 ImmersiveSwitchRow(
@@ -592,7 +586,7 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
 private fun LibraryPage(navController: NavController, back: () -> Unit) {
     val ctx = LocalContext.current
     ImmersivePage(title = stringResource(R.string.settings_section_library), onBack = back) {
-        immersiveGroup("library") {
+        immersiveGroup("library", headerRes = R.string.settings_section_library) {
             row {
                 ImmersiveSwitchRow(
                     stringResource(R.string.settings_release_notify),
@@ -638,7 +632,7 @@ internal fun LyricsPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
     var wordSync by remember { mutableStateOf(com.music.spotui.data.preferences.isLyricsWordSync(ctx)) }
     var lyricsExtra by remember { mutableStateOf(com.music.spotui.data.preferences.isLyricsExtraSources(ctx)) }
     ImmersivePage(title = stringResource(R.string.settings_section_lyrics), onBack = back) {
-        immersiveGroup("lyrics") {
+        immersiveGroup("lyrics-appearance", headerRes = R.string.settings_group_lyrics_appearance) {
             row { com.music.spotui.ui.components.LyricsAppearanceControls() }
             row {
                 ImmersiveSwitchRow(
@@ -684,6 +678,16 @@ internal fun LyricsPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                     )
                 }
             }
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.settings_lyrics_keep_awake_title),
+                    checked = com.music.spotui.data.preferences.LyricsKeepAwakePref.on,
+                    onChecked = { com.music.spotui.data.preferences.LyricsKeepAwakePref.set(ctx, it) },
+                    detail = stringResource(R.string.settings_lyrics_keep_awake_detail),
+                )
+            }
+        }
+        immersiveGroup("lyrics-sources", headerRes = R.string.settings_group_lyrics_sources) {
             // NetEase and Genius after Spotify and LRCLIB (also in the lyrics' own menu).
             row {
                 ImmersiveSwitchRow(
@@ -707,14 +711,8 @@ internal fun LyricsPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                     detail = stringResource(R.string.settings_genius_detail),
                 )
             }
-            row {
-                ImmersiveSwitchRow(
-                    stringResource(R.string.settings_lyrics_keep_awake_title),
-                    checked = com.music.spotui.data.preferences.LyricsKeepAwakePref.on,
-                    onChecked = { com.music.spotui.data.preferences.LyricsKeepAwakePref.set(ctx, it) },
-                    detail = stringResource(R.string.settings_lyrics_keep_awake_detail),
-                )
-            }
+        }
+        immersiveGroup("lyrics-translation", headerRes = R.string.settings_group_lyrics_translation) {
             // The song in Latin letters under its lines, when the lyrics carry one (as in the lyrics' menu).
             row {
                 ImmersiveSwitchRow(
@@ -934,25 +932,30 @@ private fun CrossfadePage(back: () -> Unit) {
 private fun DownloadsPage(navController: NavController, open: (SettingsPage) -> Unit, back: () -> Unit) {
     val ctx = LocalContext.current
     val quality = getDownloadQuality(ctx)
-    val size =android.text.format.Formatter.formatShortFileSize(ctx, com.music.spotui.data.offline.OfflineStore.totalBytes())
+    val size = android.text.format.Formatter.formatShortFileSize(
+        ctx,
+        if (com.music.spotui.data.local.MediaLibrary.hasIndexedTracks) com.music.spotui.data.offline.OfflineStore.libraryBytes()
+        else com.music.spotui.data.offline.OfflineStore.totalBytes(),
+    )
     // The first extension of the download order, when it announces settings here; its role quality
     // takes the place of the app's (kept, and still passed to every extension as `quality`).
     val registry by com.music.spotui.extensions.Extensions.registry.collectAsStateWithLifecycle()
     val ext = remember(registry) { com.music.spotui.extensions.Extensions.sectionPlacement(app.myspoti.extensions.SettingSection.DOWNLOADS) }
     val extHeader = ext?.let { stringResource(R.string.ext_section_settings, it.name) }
     ImmersivePage(title = stringResource(R.string.settings_section_downloads), onBack = back) {
-        if (ext?.hidesAppQuality != true) immersiveGroup("quality", footerRes = R.string.quality_download_detail) {
-            row {
+        immersiveGroup("download-quality", headerRes = R.string.settings_group_download_quality,
+            footerRes = if (ext?.hidesAppQuality != true) R.string.quality_download_detail else null) {
+            if (ext?.hidesAppQuality != true) row {
                 ImmersiveGroupRow(stringResource(R.string.quality_download_title),
                     value = stringResource(DownloadChoices.first { it.first == quality }.second) + " · " +
                         stringResource(if (com.music.spotui.data.preferences.getDownloadQualityMode(ctx) == com.music.spotui.data.preferences.DownloadQualityMode.REQUIRE) R.string.download_quality_require else R.string.download_quality_prefer), chevron = true,
                     onClick = { open(SettingsPage.DownloadQuality) })
             }
-        }
-        if (ext != null && extHeader != null) extensionSectionGroup(ext, extHeader)
-        // Where downloads come from: the download-source extensions, in the order they are asked.
-        sourcesLink(app.myspoti.extensions.Action.DOWNLOAD_SOURCE, open)
-        immersiveGroup("ask-source") {
+            if (com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.DOWNLOAD_SOURCE).isNotEmpty()) row {
+                ImmersiveGroupRow(stringResource(R.string.sources_download_title),
+                    detail = com.music.spotui.ui.screens.sourceLineSummary(app.myspoti.extensions.Action.DOWNLOAD_SOURCE),
+                    chevron = true, onClick = { open(SettingsPage.Sources) })
+            }
             row {
                 var askSource by remember { mutableStateOf(com.music.spotui.data.preferences.isAskDownloadSource(ctx)) }
                 ImmersiveSwitchRow(
@@ -965,9 +968,7 @@ private fun DownloadsPage(navController: NavController, open: (SettingsPage) -> 
                     detail = stringResource(R.string.settings_download_ask_source_detail),
                 )
             }
-        }
-        if (com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.DOWNLOAD_SOURCE).isEmpty()) immersiveGroup("source") {
-            row {
+            if (com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.DOWNLOAD_SOURCE).isEmpty()) row {
                 ImmersiveGroupRow(
                     stringResource(R.string.downloads_source_row_title),
                     detail = stringResource(
@@ -978,16 +979,16 @@ private fun DownloadsPage(navController: NavController, open: (SettingsPage) -> 
                 )
             }
         }
-        // A downloaded song's lyrics kept with it, shown without a connection.
-        immersiveGroup("lyrics") {
+        if (ext != null && extHeader != null) extensionSectionGroup(ext, extHeader)
+        immersiveGroup("download-files", headerRes = R.string.settings_group_download_files,
+            footerRes = R.string.settings_download_folder_footer) {
+            // A downloaded song's lyrics kept with it, shown without a connection.
             row {
                 ImmersiveSwitchRow(stringResource(R.string.settings_download_lyrics_title), checked = com.music.spotui.data.preferences.LyricsOfflinePref.on,
                     onChecked = { com.music.spotui.data.preferences.LyricsOfflinePref.set(ctx, it) }, detail = stringResource(R.string.settings_download_lyrics_detail))
             }
-        }
-        immersiveDownloadFolderGroup()
-        // Songs as plain files in the phone's Download folder, visible in the file manager.
-        immersiveGroup("visible") {
+            immersiveDownloadFolderRows(ctx)
+            // Songs as plain files in the phone's Download folder, visible in the file manager.
             row {
                 val public = com.music.spotui.data.preferences.isPublicDownloads(ctx)
                 val granted = com.music.spotui.data.offline.OfflineStore.canWritePublic(ctx)
@@ -997,7 +998,7 @@ private fun DownloadsPage(navController: NavController, open: (SettingsPage) -> 
             }
         }
         // Their space and their removal: in Storage.
-        if (com.music.spotui.data.offline.OfflineStore.tracks.isNotEmpty()) immersiveGroup("storage") {
+        if (com.music.spotui.data.offline.OfflineStore.tracks.isNotEmpty()) immersiveGroup("storage", headerRes = R.string.settings_section_storage) {
             row {
                 ImmersiveGroupRow(
                     stringResource(R.string.settings_section_storage), detail = stringResource(R.string.downloads_size, size),
@@ -1021,16 +1022,26 @@ internal fun StoragePage(back: () -> Unit) {
     var clearing by remember { mutableStateOf(false) }
     val usage by androidx.compose.runtime.produceState<com.music.spotui.data.AppStorage.Usage?>(null, refresh) { value = storage.usage(ctx) }
     val size = android.text.format.Formatter.formatShortFileSize(ctx, com.music.spotui.data.offline.OfflineStore.totalBytes())
+    val librarySize = android.text.format.Formatter.formatShortFileSize(ctx, com.music.spotui.data.offline.OfflineStore.libraryBytes())
+    val hasLibrary = com.music.spotui.data.local.MediaLibrary.hasIndexedTracks
     val opened = storage.mediaCacheMbOpen
     val labels = storage.MEDIA_CACHE_CHOICES.associateWith { com.music.spotui.ui.screens.cacheSizeLabel(it) }
     ImmersivePage(title = stringResource(R.string.settings_section_storage), onBack = back) {
+        if (hasLibrary) immersiveGroup("library-storage", headerRes = R.string.settings_section_library) {
+            row {
+                ImmersiveGroupRow(
+                    title = stringResource(R.string.settings_section_media_library),
+                    detail = stringResource(R.string.downloads_size, librarySize),
+                )
+            }
+        }
         immersiveGroup("media", headerRes = R.string.settings_storage_media_cache,
             footerRes = if (opened != null && opened != storage.mediaCacheMb) R.string.settings_storage_media_cache_restart else R.string.settings_storage_media_cache_detail) {
             storage.MEDIA_CACHE_CHOICES.forEach { mb ->
                 row { ImmersiveChoiceRow(labels.getValue(mb), selected = storage.mediaCacheMb == mb, onClick = { storage.chooseMediaCacheMb(mb) }) }
             }
         }
-        immersiveGroup("caches") {
+        immersiveGroup("caches", headerRes = R.string.settings_group_cache_cleanup) {
             row {
                 ImmersiveSwitchRow(
                     stringResource(R.string.settings_storage_clear_on_start),
@@ -1056,7 +1067,7 @@ internal fun StoragePage(back: () -> Unit) {
                 )
             }
         }
-        if (com.music.spotui.data.offline.OfflineStore.tracks.isNotEmpty()) immersiveGroup("remove") {
+        if (com.music.spotui.data.offline.OfflineStore.tracks.isNotEmpty()) immersiveGroup("remove", headerRes = R.string.settings_section_downloads) {
             row {
                 ImmersiveGroupRow(
                     stringResource(R.string.settings_item_remove_downloads_title), detail = stringResource(R.string.downloads_size, size),
@@ -1109,7 +1120,7 @@ private fun DataPage(back: () -> Unit) {
         exempt = app.myspoti.power.BatteryExemption.isExempt(ctx)
     }
     ImmersivePage(title = stringResource(R.string.settings_section_data), onBack = back) {
-        immersiveGroup("data") {
+        immersiveGroup("battery", headerRes = R.string.settings_group_battery_performance) {
             row {
                 ImmersiveSwitchRow(stringResource(R.string.energy_saver_title), checked = energy.manualSaver,
                     onChecked = app.myspoti.power.EnergySettings::setSaver, detail = stringResource(R.string.energy_saver_summary))
@@ -1122,10 +1133,6 @@ private fun DataPage(back: () -> Unit) {
                 ImmersiveSwitchRow(stringResource(R.string.thermal_guard_title), checked = energy.thermalGuard,
                     onChecked = app.myspoti.power.EnergySettings::setThermalGuard,
                     detail = stringResource(if (energy.policy.thermalLimited) R.string.thermal_guard_active else R.string.thermal_guard_summary))
-            }
-            row {
-                ImmersiveSwitchRow(stringResource(R.string.data_saver_title), checked = com.music.spotui.data.DataSaver.enabled,
-                    onChecked = com.music.spotui.data.DataSaver::set, detail = stringResource(R.string.data_saver_summary))
             }
             row {
                 ImmersiveSwitchRow(
@@ -1145,6 +1152,12 @@ private fun DataPage(back: () -> Unit) {
                 )
             }
         }
+        immersiveGroup("data", headerRes = R.string.settings_group_data_usage) {
+            row {
+                ImmersiveSwitchRow(stringResource(R.string.data_saver_title), checked = com.music.spotui.data.DataSaver.enabled,
+                    onChecked = com.music.spotui.data.DataSaver::set, detail = stringResource(R.string.data_saver_summary))
+            }
+        }
     }
 }
 
@@ -1160,7 +1173,7 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
     val language = remember { com.music.spotui.data.AppLanguage.current(ctx) }
     val auto = stringResource(R.string.language_auto)
     ImmersivePage(title = stringResource(R.string.settings_section_display), onBack = back) {
-        immersiveGroup("look") {
+        immersiveGroup("look", headerRes = R.string.settings_group_theme_appearance) {
             row {
                 ImmersiveGroupRow(
                     stringResource(R.string.settings_look_title),
@@ -1195,8 +1208,6 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                 ImmersiveSwitchRow(stringResource(R.string.settings_system_font_title), checked = com.music.spotui.data.preferences.AppFontPref.system,
                     onChecked = { com.music.spotui.data.preferences.AppFontPref.set(ctx, it) }, detail = stringResource(R.string.settings_system_font_detail))
             }
-        }
-        immersiveGroup("display") {
             if (look == com.music.spotui.data.preferences.Look.IMMERSIVE) {
                 row { com.music.spotui.ui.components.ImmersiveLiquidGlassRow() }
                 row { com.music.spotui.ui.components.ImmersiveLiteGlassRow() }
@@ -1205,7 +1216,8 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                 ImmersiveSwitchRow(stringResource(R.string.settings_amoled_theme), checked = energy.blackPreference,
                     onChecked = app.myspoti.power.EnergySettings::setBlackBackground, detail = stringResource(R.string.settings_amoled_theme_subtitle))
             }
-            // The looping visuals, as in the Classic settings: off while the energy saver holds them.
+        }
+        immersiveGroup("player-ui", headerRes = R.string.settings_group_player_ui) {
             if (look == com.music.spotui.data.preferences.Look.IMMERSIVE) {
                 row { ImmersiveSwitchRow(stringResource(R.string.chrome_handle), checked = com.music.spotui.data.preferences.ImmersiveChromePref.handle, onChecked = { com.music.spotui.data.preferences.ImmersiveChromePref.handle(it) }, detail = stringResource(R.string.chrome_handle_detail)) }
                 row { ImmersiveSwitchRow(stringResource(R.string.chrome_stats), checked = com.music.spotui.data.preferences.ImmersiveChromePref.stats, onChecked = { com.music.spotui.data.preferences.ImmersiveChromePref.stats(it) }, detail = stringResource(R.string.chrome_stats_detail)) }
@@ -1237,39 +1249,6 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                 }
             }
             row {
-                ImmersiveSwitchRow(stringResource(R.string.settings_item_canvas_title),
-                    checked = energy.canvasEnabled && !energy.policy.saverEnabled,
-                    enabled = !energy.policy.saverEnabled,
-                    onChecked = app.myspoti.power.EnergySettings::setCanvasEnabled,
-                    detail = stringResource(if (energy.policy.saverEnabled) R.string.energy_saver_summary else R.string.video_settings_canvas_subtitle))
-            }
-            row {
-                ImmersiveSwitchRow(stringResource(R.string.canvas_wifi_only), checked = canvasWifiOnly,
-                    onChecked = { canvasWifiOnly = it; com.music.spotui.data.preferences.setCanvasWifiOnly(ctx, it) },
-                    detail = stringResource(R.string.canvas_wifi_only_detail))
-            }
-            row {
-                ImmersiveSwitchRow(stringResource(R.string.settings_music_video_title), checked = com.music.spotui.data.preferences.MusicVideoPref.on,
-                    onChecked = { com.music.spotui.data.preferences.MusicVideoPref.set(ctx, it) }, detail = stringResource(R.string.settings_music_video_detail))
-            }
-            row {
-                ImmersiveSwitchRow(stringResource(R.string.settings_song_pip_title), checked = com.music.spotui.data.preferences.SongPipPref.on,
-                    onChecked = { com.music.spotui.data.preferences.SongPipPref.set(ctx, it) }, detail = stringResource(R.string.settings_song_pip_detail))
-            }
-            row {
-                ImmersiveSwitchRow(stringResource(R.string.settings_hide_dj_title), checked = com.music.spotui.data.preferences.HideDjPref.on,
-                    onChecked = { com.music.spotui.data.preferences.HideDjPref.set(ctx, it) }, detail = stringResource(R.string.settings_hide_dj_detail))
-            }
-            row {
-                ImmersiveSwitchRow(stringResource(R.string.settings_hide_podcasts_title), checked = com.music.spotui.data.preferences.HidePodcastsPref.on,
-                    onChecked = { com.music.spotui.data.preferences.HidePodcastsPref.set(ctx, it) }, detail = stringResource(R.string.settings_hide_podcasts_detail))
-            }
-            row {
-                ImmersiveSwitchRow(stringResource(R.string.settings_hide_audiobooks_title), checked = com.music.spotui.data.preferences.HideAudiobooksPref.on,
-                    onChecked = { com.music.spotui.data.preferences.HideAudiobooksPref.set(ctx, it) }, detail = stringResource(R.string.settings_hide_audiobooks_detail))
-            }
-
-            row {
                 ImmersiveSwitchRow(stringResource(R.string.settings_player_source_title), checked = com.music.spotui.data.preferences.PlayerSourceLinePref.on,
                     onChecked = { com.music.spotui.data.preferences.PlayerSourceLinePref.set(ctx, it) }, detail = stringResource(R.string.settings_player_source_detail))
             }
@@ -1292,7 +1271,43 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                 }
             }
         }
-        immersiveGroup("layout") {
+        immersiveGroup("visuals", headerRes = R.string.settings_group_visuals_video) {
+            row {
+                ImmersiveSwitchRow(stringResource(R.string.settings_item_canvas_title),
+                    checked = energy.canvasEnabled && !energy.policy.saverEnabled,
+                    enabled = !energy.policy.saverEnabled,
+                    onChecked = app.myspoti.power.EnergySettings::setCanvasEnabled,
+                    detail = stringResource(if (energy.policy.saverEnabled) R.string.energy_saver_summary else R.string.video_settings_canvas_subtitle))
+            }
+            row {
+                ImmersiveSwitchRow(stringResource(R.string.canvas_wifi_only), checked = canvasWifiOnly,
+                    onChecked = { canvasWifiOnly = it; com.music.spotui.data.preferences.setCanvasWifiOnly(ctx, it) },
+                    detail = stringResource(R.string.canvas_wifi_only_detail))
+            }
+            row {
+                ImmersiveSwitchRow(stringResource(R.string.settings_music_video_title), checked = com.music.spotui.data.preferences.MusicVideoPref.on,
+                    onChecked = { com.music.spotui.data.preferences.MusicVideoPref.set(ctx, it) }, detail = stringResource(R.string.settings_music_video_detail))
+            }
+            row {
+                ImmersiveSwitchRow(stringResource(R.string.settings_song_pip_title), checked = com.music.spotui.data.preferences.SongPipPref.on,
+                    onChecked = { com.music.spotui.data.preferences.SongPipPref.set(ctx, it) }, detail = stringResource(R.string.settings_song_pip_detail))
+            }
+        }
+        immersiveGroup("home-content", headerRes = R.string.settings_group_home_content) {
+            row {
+                ImmersiveSwitchRow(stringResource(R.string.settings_hide_dj_title), checked = com.music.spotui.data.preferences.HideDjPref.on,
+                    onChecked = { com.music.spotui.data.preferences.HideDjPref.set(ctx, it) }, detail = stringResource(R.string.settings_hide_dj_detail))
+            }
+            row {
+                ImmersiveSwitchRow(stringResource(R.string.settings_hide_podcasts_title), checked = com.music.spotui.data.preferences.HidePodcastsPref.on,
+                    onChecked = { com.music.spotui.data.preferences.HidePodcastsPref.set(ctx, it) }, detail = stringResource(R.string.settings_hide_podcasts_detail))
+            }
+            row {
+                ImmersiveSwitchRow(stringResource(R.string.settings_hide_audiobooks_title), checked = com.music.spotui.data.preferences.HideAudiobooksPref.on,
+                    onChecked = { com.music.spotui.data.preferences.HideAudiobooksPref.set(ctx, it) }, detail = stringResource(R.string.settings_hide_audiobooks_detail))
+            }
+        }
+        immersiveGroup("layout", headerRes = R.string.settings_section_display) {
             row {
                 ImmersiveGroupRow(
                     stringResource(R.string.settings_rotation_title),
@@ -1438,7 +1453,7 @@ private fun AppPage(navController: NavController, back: () -> Unit) {
     val scope = rememberCoroutineScope()
     val check = com.music.spotui.data.api.rememberUpdateCheckState(ctx)
     ImmersivePage(title = stringResource(R.string.settings_section_app), onBack = back) {
-        immersiveGroup("updates") {
+        immersiveGroup("updates", headerRes = R.string.settings_group_updates) {
             row {
                 ImmersiveSwitchRow(stringResource(R.string.settings_auto_update_title), checked = com.music.spotui.data.preferences.AutoUpdateCheckPref.on,
                     onChecked = { com.music.spotui.data.preferences.AutoUpdateCheckPref.set(ctx, it) }, detail = stringResource(R.string.settings_auto_update_detail))
@@ -1464,7 +1479,7 @@ private fun AppPage(navController: NavController, back: () -> Unit) {
                 )
             }
         }
-        immersiveGroup("repair") {
+        immersiveGroup("repair", headerRes = R.string.settings_group_diagnostics) {
             // The hidden Web Player stuck or crashed: rebuild it without leaving the app.
             row {
                 ImmersiveGroupRow(
@@ -1537,9 +1552,9 @@ private fun AccountsPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                 if (signingIn) com.music.spotui.ui.components.YtmSignInDialog(onDismiss = { signingIn = false })
             }
         }
-        // Songs an extension streams, played by the chosen provider too (unheard): counted there.
-        if (com.music.spotui.data.preferences.AccountProviderPref.id != app.myspoti.api.account.AccountProviders.NONE) immersiveGroup("listen-sync") {
-            row {
+        // Sync: listen mirror and experimental library backup/sync.
+        immersiveGroup("sync", headerRes = R.string.settings_group_sync) {
+            if (com.music.spotui.data.preferences.AccountProviderPref.id != app.myspoti.api.account.AccountProviders.NONE) row {
                 ImmersiveSwitchRow(
                     stringResource(R.string.settings_connect_mirror_title),
                     checked = com.music.spotui.data.preferences.ConnectMirrorPref.on,
@@ -1547,9 +1562,9 @@ private fun AccountsPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                     detail = stringResource(R.string.settings_connect_mirror_detail),
                 )
             }
-        }
-        immersiveGroup("accounts") {
             row { ImmersiveGroupRow(stringResource(R.string.library_sync_title), detail = stringResource(R.string.library_sync_experimental), chevron = true, onClick = { open(SettingsPage.LibraryBackup) }) }
+        }
+        immersiveGroup("accounts", headerRes = R.string.settings_group_saved_accounts) {
             row { com.music.spotui.ui.components.AccountsList() }
         }
         immersiveGroup("sign-out") {

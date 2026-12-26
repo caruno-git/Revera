@@ -33,13 +33,62 @@ import app.myspoti.ytmusic.Ytm
 import app.myspoti.engine.R
 import com.music.spotui.di.YtmRuntime
 
-/** The name of an account provider, as the service writes it (never translated), or "None". */
+/** The name of an account provider, resolved dynamically from installed provider extensions. */
 @Composable
-fun accountProviderLabel(id: String): String = when (id) {
-    AccountProviders.SPOTIFY -> "Spotify"
-    AccountProviders.YTMUSIC -> "YouTube Music"
-    AccountProviders.DEEZER -> "Deezer"
-    else -> stringResource(R.string.settings_account_provider_none)
+fun accountProviderLabel(id: String): String =
+    com.music.spotui.extensions.ProviderExtensions.byKey(id)?.name ?: when (id) {
+        AccountProviders.SPOTIFY -> "Spotify"
+        AccountProviders.YTMUSIC -> "YouTube Music"
+        AccountProviders.DEEZER -> "Deezer"
+        else -> stringResource(R.string.settings_account_provider_none)
+    }
+
+/**
+ * Generic WebView sign-in dialog for ANY provider extension that declares `signInUrl` and `origin`
+ * in `manifest.json` `"provider"`. Uses that extension's isolated WebView profile.
+ */
+@Composable
+fun ProviderSignInDialog(extensionId: String, onSignedIn: () -> Unit = {}, onDismiss: () -> Unit) {
+    val info = remember(extensionId) { com.music.spotui.extensions.ProviderExtensions.byExtensionId(extensionId) } ?: return
+    val signInUrl = info.spec.signInUrl ?: return
+    val webView = remember { mutableStateOf<WebView?>(null) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val host = remember(extensionId) { com.music.spotui.extensions.ProviderExtensions.hostFor(ctx, info) }
+    Dialog(onDismissRequest = {
+        val web = webView.value
+        if (web != null && web.canGoBack()) web.goBack() else onDismiss()
+    }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Column(Modifier.fillMaxSize().background(Color(0xFF121212)).statusBarsPadding().navigationBarsPadding().imePadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.settings_sign_in_close), tint = Color.White)
+                }
+                Text(info.name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            }
+            AndroidView(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                factory = { viewCtx ->
+                    val origin = info.spec.origin.trimEnd('/')
+                    host.signInView(
+                        viewCtx,
+                        signInUrl,
+                        finished = { url -> url == origin || url.startsWith("$origin/") },
+                        signedIn = { cookie -> info.spec.authCookie == null || com.music.spotui.extensions.ProviderExtensions.cookieMatch(cookie, info.spec) != null },
+                    ) { ok ->
+                        host.flush()
+                        com.music.spotui.extensions.ProviderExtensions.markSignedIn(extensionId, ok)
+                        if (info.spec.key == AccountProviders.YTMUSIC) com.music.spotui.di.YtmRuntime.signInFinished(ok)
+                        if (ok) onSignedIn()
+                        onDismiss()
+                    }.also { webView.value = it }
+                },
+                onRelease = {
+                    webView.value = null
+                    it.destroy()
+                },
+            )
+        }
+    }
 }
 
 /**

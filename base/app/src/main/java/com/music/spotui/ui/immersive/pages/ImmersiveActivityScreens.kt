@@ -218,7 +218,7 @@ fun ImmersiveLocalFilesScreen(navController: NavController) {
         title = title,
         subtitle = if (granted && tracks != null) pluralStringResource(R.plurals.local_files_count, n, n) else null,
         onBack = { back() },
-        actions = if (granted) {
+        actions = if (granted && !com.music.spotui.data.local.MediaLibrary.hasAccess(context)) {
             { ImmersiveBarAction(Icons.Rounded.Folder, stringResource(R.string.local_folders_button), onClick = { choosingFolders = true }) }
         } else null,
     ) {

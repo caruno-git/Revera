@@ -1,4 +1,5 @@
 # build outputs
+base/keystore/builtin-publisher.pem
 build/
 .gradle/
 .kotlin/

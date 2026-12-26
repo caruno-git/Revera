@@ -41,7 +41,7 @@ float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
     float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
     if (cornerCoord.x > 0.0 || cornerCoord.y > 0.0) {
         float2 v = max(cornerCoord, 0.0);
-        return sign(coord) * (v * inversesqrt(dot(v, v)));
+        return sign(coord) * (v * inversesqrt(max(dot(v, v), 1e-12)));
     } else {
         float gradX = step(cornerCoord.y, cornerCoord.x);
         return sign(coord) * float2(gradX, 1.0 - gradX);
@@ -123,7 +123,8 @@ half4 main(float2 coord) {
     if (depthEffect != 0.0) {
         float cLen2 = dot(centeredCoord, centeredCoord);
         if (cLen2 > 1e-6) {
-            grad = normalize(grad + depthEffect * centeredCoord * inversesqrt(cLen2));
+            float2 normal = grad + depthEffect * centeredCoord * inversesqrt(cLen2);
+            grad = normal * inversesqrt(max(dot(normal, normal), 1e-12));
         }
     }
 
@@ -186,7 +187,8 @@ half4 main(float2 coord) {
     if (depthEffect != 0.0) {
         float cLen2 = dot(centeredCoord, centeredCoord);
         if (cLen2 > 1e-6) {
-            grad = normalize(grad + depthEffect * centeredCoord * inversesqrt(cLen2));
+            float2 normal = grad + depthEffect * centeredCoord * inversesqrt(cLen2);
+            grad = normal * inversesqrt(max(dot(normal, normal), 1e-12));
         }
     }
 
@@ -218,6 +220,8 @@ half4 main(float2 coord) {
         (red.a + green.a + blue.a) * INV_3
     );
 
+    // Samples can have different alpha. Keep the reconstructed color premultiplied.
+    color.rgb = clamp(color.rgb, half3(0.0), half3(color.a));
     return applyColorControls(color);
 }"""
 
@@ -239,8 +243,8 @@ half4 main(float2 coord) {
     float gradRadius = min(radius * 1.5, minHalfSize);
     float2 grad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
     float d = dot(grad, lightNormal);
-    float absD = abs(d);
-    float intensity = (falloff == 1.0) ? absD : pow(absD, falloff);
+    float absD = clamp(abs(d), 0.0, 1.0);
+    float intensity = (falloff <= 0.0) ? 1.0 : ((falloff == 1.0) ? absD : pow(absD, falloff));
     return color * half(intensity);
 }"""
 
@@ -261,8 +265,8 @@ half4 main(float2 coord) {
     float gradRadius = min(radius * 1.5, minHalfSize);
     float2 grad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
     float d = dot(grad, lightNormal);
-    float absD = abs(d);
-    float intensity = (falloff == 1.0) ? absD : pow(absD, falloff);
+    float absD = clamp(abs(d), 0.0, 1.0);
+    float intensity = (falloff <= 0.0) ? 1.0 : ((falloff == 1.0) ? absD : pow(absD, falloff));
     half t = half(step(0.0, d));
     return half4(t, t, t, 1.0) * half(intensity);
 }"""

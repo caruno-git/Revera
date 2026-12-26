@@ -431,6 +431,7 @@ class Api constructor(
 
     /** [facet]: "" (all), "music-chip", "podcasts-chip", "audiobooks-chip", or a sub-chip Spotify sent (HomeSubChips). */
     suspend fun getHomeFeed(facet: String = ""): Flow<Response<HomeFeedModel>> = flow {
+        com.music.spotui.extensions.ProviderExtensions.active()?.let { info -> com.music.spotui.extensions.ProviderExtensions.homeFlow(info, facet).collect { emit(it) }; return@flow }
         if (ytmChosen) { YtmScreens.home(facet).collect { emit(it) }; return@flow }
         val cached = if (facet.isEmpty()) HomeCache.home ?: diskHome() else HomeCache.facets[facet]
         cached?.let { emit(Response.Success(it)) } ?: emit(Response.Loading())
@@ -452,7 +453,9 @@ class Api constructor(
         )
     }
 
-    suspend fun getMoreHome(token: String): Flow<Response<HomeFeedModel>> = YtmScreens.home(continuation = token)
+    suspend fun getMoreHome(token: String): Flow<Response<HomeFeedModel>> =
+        com.music.spotui.extensions.ProviderExtensions.active()?.let { com.music.spotui.extensions.ProviderExtensions.homeFlow(it, continuation = token) }
+            ?: YtmScreens.home(continuation = token)
 
     // ── Search ──
 
@@ -871,6 +874,7 @@ class Api constructor(
      * with [full] (a pull-to-refresh), every page is read.
      */
     suspend fun getLikedPage(full: Boolean = false): Flow<Response<ContextPageModel>> = flow {
+        com.music.spotui.extensions.ProviderExtensions.active()?.let { info -> com.music.spotui.extensions.ProviderExtensions.contextFlow(info, "liked", "${info.spec.key}:playlist:liked", "liked").collect { emit(it) }; return@flow }
         if (ytmChosen) { YtmScreens.liked().collect { emit(it) }; return@flow }
         fun page(tracks: List<SongsModel>, complete: Boolean) = ContextPageModel(
             uri = "spotify:collection:tracks",
@@ -1038,6 +1042,7 @@ class Api constructor(
      * ([invalidatePlaylist]); [force] (a reload) reads everything.
      */
     suspend fun getPlaylistPage(playlistId: String, force: Boolean = false): Flow<Response<ContextPageModel>> = flow {
+        com.music.spotui.extensions.ProviderExtensions.byUri(playlistId)?.let { info -> com.music.spotui.extensions.ProviderExtensions.contextFlow(info, "playlist", playlistId, "playlist").collect { emit(it) }; return@flow }
         if (playlistId.startsWith("ytmusic:playlist:")) { YtmScreens.playlist(playlistId).collect { emit(it) }; return@flow }
         emit(Response.Loading())
         if (!ready()) { emit(Response.Error(notSignedIn())); return@flow }
@@ -1154,6 +1159,7 @@ class Api constructor(
 
     /** Flat library (Android Auto, pickers): Liked Songs, playlists, then albums. */
     suspend fun getLibrary(): Flow<Response<List<LibraryEntry>>> = flow {
+        com.music.spotui.extensions.ProviderExtensions.active()?.let { info -> com.music.spotui.extensions.ProviderExtensions.libraryFlow(info).collect { emit(it) }; return@flow }
         if (ytmChosen) { YtmScreens.library().collect { emit(it) }; return@flow }
         HomeCache.library?.let { emit(Response.Success(it)) } ?: emit(Response.Loading())
         if (!ready()) { if (HomeCache.library == null) emit(Response.Error(notSignedIn())); return@flow }
@@ -1169,6 +1175,7 @@ class Api constructor(
 
     /** "Your Library" as Spotify shows it: Liked Songs, then folders, playlists and albums in the user's order. */
     suspend fun getLibraryRoot(): Flow<Response<List<LibraryEntry>>> = flow {
+        com.music.spotui.extensions.ProviderExtensions.active()?.let { info -> com.music.spotui.extensions.ProviderExtensions.libraryFlow(info).collect { emit(it) }; return@flow }
         if (ytmChosen) { YtmScreens.library().collect { emit(it) }; return@flow }
         if (HomeCache.libraryRoot == null) HomeCache.libraryRoot = withContext(Dispatchers.IO) { ScreenCache.libraryRoot.read() }
         HomeCache.libraryRoot?.let { emit(Response.Success(it)) } ?: emit(Response.Loading())
