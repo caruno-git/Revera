@@ -938,4 +938,26 @@
     <string name="settings_download_migrate_detail">%1$d треков (%2$s) всё ещё вне выбранной папки</string>
     <string name="settings_download_migrate_progress">Перенос загрузок… %1$d / %2$d</string>
     <string name="settings_download_migrate_done">Перенесено треков: %1$d (ошибок: %2$d)</string>
+    <string name="settings_group_music_sources">Музыка и источники</string>
+    <string name="settings_group_listening">Прослушивание</string>
+    <string name="settings_group_streaming">Качество и поток</string>
+    <string name="settings_group_sound_behavior">Звук и поведение</string>
+    <string name="settings_group_extension_network">Доступ расширений к сети</string>
+    <string name="settings_group_track_overrides">Переопределения треков</string>
+    <string name="settings_group_lyrics_appearance">Внешний вид</string>
+    <string name="settings_group_lyrics_sources">Источники</string>
+    <string name="settings_group_lyrics_translation">Перевод и транслитерация</string>
+    <string name="settings_group_download_quality">Качество и источники</string>
+    <string name="settings_group_download_files">Папка и файлы</string>
+    <string name="settings_group_cache_cleanup">Кэш и очистка</string>
+    <string name="settings_group_battery_performance">Батарея и производительность</string>
+    <string name="settings_group_data_usage">Трафик</string>
+    <string name="settings_group_theme_appearance">Оформление и тема</string>
+    <string name="settings_group_player_ui">Плеер</string>
+    <string name="settings_group_visuals_video">Видео и визуал</string>
+    <string name="settings_group_home_content">Главная и контент</string>
+    <string name="settings_group_updates">Обновления</string>
+    <string name="settings_group_diagnostics">Диагностика и сброс</string>
+    <string name="settings_group_sync">Синхронизация</string>
+    <string name="settings_group_saved_accounts">Аккаунты на устройстве</string>
 </resources>

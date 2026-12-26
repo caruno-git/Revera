@@ -20,8 +20,8 @@ val gitCommit = providers.exec {
     commandLine("git", "rev-parse", "--short=7", "HEAD")
     isIgnoreExitValue = true
 }.standardOutput.asText.get().trim().ifEmpty { "unknown" }
-extra["reveraVersionName"] = providers.gradleProperty("appVersionName").orElse("1.1.0-beta.3").get()
-extra["reveraVersionCode"] = providers.gradleProperty("appVersionCode").orElse("100105").get().toInt()
+extra["reveraVersionName"] = providers.gradleProperty("appVersionName").orElse("2.0-beta.1").get()
+extra["reveraVersionCode"] = providers.gradleProperty("appVersionCode").orElse("200001").get().toInt()
 extra["reveraGitCommit"] = gitCommit
 
 val slopBaselineFile = layout.projectDirectory.file("config/slop-guard-baseline.properties")

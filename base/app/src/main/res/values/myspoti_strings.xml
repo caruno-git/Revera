@@ -927,4 +927,26 @@
     <string name="autoeq_search">Search by brand or model</string>
     <string name="autoeq_from_file">Import a GraphicEQ file</string>
     <string name="settings_section_media_library">Local media library</string>
+    <string name="settings_group_music_sources">Music &amp; sources</string>
+    <string name="settings_group_listening">Listening</string>
+    <string name="settings_group_streaming">Streaming &amp; quality</string>
+    <string name="settings_group_sound_behavior">Sound &amp; behavior</string>
+    <string name="settings_group_extension_network">Extension network</string>
+    <string name="settings_group_track_overrides">Track overrides</string>
+    <string name="settings_group_lyrics_appearance">Appearance</string>
+    <string name="settings_group_lyrics_sources">Sources</string>
+    <string name="settings_group_lyrics_translation">Translation</string>
+    <string name="settings_group_download_quality">Quality &amp; sources</string>
+    <string name="settings_group_download_files">Folder &amp; files</string>
+    <string name="settings_group_cache_cleanup">Cache &amp; cleanup</string>
+    <string name="settings_group_battery_performance">Battery &amp; performance</string>
+    <string name="settings_group_data_usage">Data</string>
+    <string name="settings_group_theme_appearance">Appearance &amp; theme</string>
+    <string name="settings_group_player_ui">Player</string>
+    <string name="settings_group_visuals_video">Visuals &amp; video</string>
+    <string name="settings_group_home_content">Home &amp; content</string>
+    <string name="settings_group_updates">Updates</string>
+    <string name="settings_group_diagnostics">Diagnostics &amp; repair</string>
+    <string name="settings_group_sync">Sync</string>
+    <string name="settings_group_saved_accounts">Saved accounts</string>
 </resources>
