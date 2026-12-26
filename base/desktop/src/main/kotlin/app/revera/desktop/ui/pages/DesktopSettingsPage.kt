@@ -120,7 +120,7 @@ private fun matchSettingsQuery(rawQuery: String): SettingsSearchMatches {
     fun has(vararg terms: String): Boolean = terms.any { it.contains(q) || q.contains(it) }
     return SettingsSearchMatches(
         look = has("theme", "look", "classic", "immersive", "glass", "liquid", "mesh", "amoled", "oled", "black", "dark"),
-        style = has("language", "russian", "english", "scale", "zoom", "accent", "color", "font", "manrope", "inter", "typography", "wallpaper", "background", "dim", "blur"),
+        style = has("language", "locale", "russian", "english", "scale", "zoom", "accent", "color", "font", "manrope", "inter", "typography", "wallpaper", "background", "dim", "blur"),
         controls = has("controls", "buttons", "topbar", "sidebar", "player", "friends", "updates", "equalizer", "dsp", "now playing", "lyrics", "queue", "devices", "radio", "recents", "recap"),
         feed = has("feed", "home", "podcast", "audiobook", "dj", "hide", "discovery"),
         account = has("account", "sign", "login", "spotify", "youtube", "ytm", "qr", "phone", "reconnect", "sync", "logout"),

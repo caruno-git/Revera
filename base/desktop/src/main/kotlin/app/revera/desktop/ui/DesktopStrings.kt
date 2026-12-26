@@ -13,15 +13,80 @@ import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.Properties
+import java.util.concurrent.ConcurrentHashMap
 
-enum class DesktopLanguageOption(val code: String) {
-    SYSTEM("system"),
-    ENGLISH("en"),
-    RUSSIAN("ru");
+/**
+ * All languages supported by Revera Desktop, mirroring mobile Revera's `AppLanguage.AVAILABLE` 1:1.
+ */
+object DesktopAppLanguage {
+    const val SYSTEM: String = "system"
 
-    companion object {
-        fun fromCode(code: String?): DesktopLanguageOption =
-            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: SYSTEM
+    val SUPPORTED_TAGS: List<String> = listOf(
+        "af", "am", "ar", "az", "bg", "bn", "bs", "ca", "cs", "da", "de", "el", "en", "en-GB", "es", "es-AR", "es-MX",
+        "et", "eu", "fa", "fi", "fr", "fr-CA", "fy", "gl", "gu", "he", "hi", "hr", "hu", "id", "is", "it", "ja", "kn", "ko",
+        "lt", "lv", "mk", "ml", "mr", "ms", "nb", "ne", "nl", "or", "pa", "pl", "pt", "pt-BR", "pt-PT", "ro", "ru", "sk", "sl",
+        "sr", "sv", "sw", "ta", "te", "th", "tl", "tr", "uk", "ur", "vi", "zh", "zh-HK", "zh-TW", "zu",
+    )
+
+    private val canonicalByLower: Map<String, String> =
+        SUPPORTED_TAGS.associateBy { it.lowercase(Locale.ROOT) }
+
+    val AVAILABLE: List<String> = listOf(SYSTEM) + SUPPORTED_TAGS.sortedBy { nativeName(it).lowercase(Locale.ROOT) }
+
+    fun nativeName(tag: String): String {
+        val locale = Locale.forLanguageTag(tag)
+        return locale.getDisplayName(locale).replaceFirstChar { it.titlecase(locale) }
+    }
+
+    fun englishName(tag: String): String {
+        val locale = Locale.forLanguageTag(tag)
+        return locale.getDisplayName(Locale.ENGLISH).replaceFirstChar { it.titlecase(Locale.ENGLISH) }
+    }
+
+    fun normalizeSetting(raw: String?): String {
+        val trimmed = raw?.trim()?.replace('_', '-').orEmpty()
+        if (trimmed.isEmpty() || trimmed.equals(SYSTEM, ignoreCase = true)) return SYSTEM
+        return matchSupportedTag(trimmed) ?: SYSTEM
+    }
+
+    fun resolveLocaleTag(languageSetting: String?, systemLocale: Locale = Locale.getDefault()): String {
+        val normalized = normalizeSetting(languageSetting)
+        if (normalized != SYSTEM) return normalized
+        return matchSystemLocale(systemLocale)
+    }
+
+    fun matchSystemLocale(systemLocale: Locale): String {
+        val rawLang = systemLocale.language.lowercase(Locale.ROOT)
+        val lang = canonicalBaseLanguage(rawLang)
+        val country = systemLocale.country.uppercase(Locale.ROOT)
+        val script = systemLocale.script
+        if (country.isNotEmpty()) {
+            canonicalByLower["$lang-$country".lowercase(Locale.ROOT)]?.let { return it }
+        }
+        if (lang == "zh" && script.equals("Hant", ignoreCase = true)) {
+            return "zh-TW"
+        }
+        return canonicalByLower[lang] ?: "en"
+    }
+
+    private fun matchSupportedTag(tag: String): String? {
+        canonicalByLower[tag.lowercase(Locale.ROOT)]?.let { return it }
+        val parts = tag.split('-')
+        val lang = canonicalBaseLanguage(parts.firstOrNull().orEmpty().lowercase(Locale.ROOT))
+        val second = parts.getOrNull(1).orEmpty()
+        if (second.isNotEmpty()) {
+            canonicalByLower["$lang-$second".lowercase(Locale.ROOT)]?.let { return it }
+            if (lang == "zh" && second.equals("Hant", ignoreCase = true)) return "zh-TW"
+        }
+        return canonicalByLower[lang]
+    }
+
+    private fun canonicalBaseLanguage(lang: String): String = when (lang) {
+        "in" -> "id"
+        "iw" -> "he"
+        "no" -> "nb"
+        "fil" -> "tl"
+        else -> lang
     }
 }
 
@@ -62,7 +127,8 @@ class ReveraStrings internal constructor(
             val month = yearMonthMatch.groupValues[2].toIntOrNull()
             if (year != null && month != null && month in 1..12) {
                 val monthDate = LocalDate.of(year, month, 1)
-                val pattern = if (isRussian) "LLLL yyyy" else "MMM yyyy"
+                val baseLang = languageCode.substringBefore('-').lowercase(Locale.ROOT)
+                val pattern = if (baseLang in STANDALONE_MONTH_LANGUAGES) "LLLL yyyy" else "MMM yyyy"
                 return DateTimeFormatter.ofPattern(pattern, locale).format(monthDate)
             }
         }
@@ -88,43 +154,46 @@ class ReveraStrings internal constructor(
 
     companion object {
         private val YEAR_MONTH_REGEX = Regex("""^(\d{4})-(\d{2})$""")
+        private val STANDALONE_MONTH_LANGUAGES = setOf("ru", "uk", "pl", "cs", "sk", "hr", "sr", "bs", "bg", "mk", "sl")
     }
 }
 
 object DesktopStringsLoader {
-    private val englishMap: Map<String, String> by lazy { loadProperties("i18n/strings_en.properties") }
-    private val russianMap: Map<String, String> by lazy { loadProperties("i18n/strings_ru.properties") }
+    private val loadedMaps = ConcurrentHashMap<String, Map<String, String>>()
+    private val resolvedCache = ConcurrentHashMap<String, ReveraStrings>()
 
-    private val englishStrings: ReveraStrings by lazy {
-        ReveraStrings(
-            languageCode = "en",
-            locale = Locale.ENGLISH,
-            values = englishMap,
-            fallback = englishMap,
-        )
-    }
+    private val englishMap: Map<String, String>
+        get() = mapFor("en")
 
-    private val russianStrings: ReveraStrings by lazy {
-        ReveraStrings(
-            languageCode = "ru",
-            locale = Locale.forLanguageTag("ru-RU"),
-            values = russianMap,
-            fallback = englishMap,
-        )
-    }
+    fun supportedCodes(): List<String> = DesktopAppLanguage.SUPPORTED_TAGS
 
     fun resolve(languageSetting: String?, systemLocale: Locale = Locale.getDefault()): ReveraStrings {
-        val effectiveCode = when (DesktopLanguageOption.fromCode(languageSetting)) {
-            DesktopLanguageOption.ENGLISH -> "en"
-            DesktopLanguageOption.RUSSIAN -> "ru"
-            DesktopLanguageOption.SYSTEM -> if (systemLocale.language.equals("ru", ignoreCase = true)) "ru" else "en"
+        val effectiveCode = DesktopAppLanguage.resolveLocaleTag(languageSetting, systemLocale)
+        return resolvedCache.computeIfAbsent(effectiveCode) { code ->
+            val values = mapFor(code)
+            ReveraStrings(
+                languageCode = code,
+                locale = localeForTag(code),
+                values = values,
+                fallback = englishMap,
+            )
         }
-        return if (effectiveCode == "ru") russianStrings else englishStrings
     }
 
-    fun englishKeys(): Set<String> = englishMap.keys
+    fun englishKeys(): Set<String> = mapFor("en").keys
 
-    fun russianKeys(): Set<String> = russianMap.keys
+    fun russianKeys(): Set<String> = mapFor("ru").keys
+
+    fun keysFor(code: String): Set<String> = mapFor(code).keys
+
+    private fun mapFor(code: String): Map<String, String> =
+        loadedMaps.computeIfAbsent(code) { tag -> loadProperties("i18n/strings_$tag.properties") }
+
+    private fun localeForTag(code: String): Locale = when (code) {
+        "en" -> Locale.ENGLISH
+        "ru" -> Locale.forLanguageTag("ru-RU")
+        else -> Locale.forLanguageTag(code)
+    }
 
     private fun loadProperties(resourcePath: String): Map<String, String> {
         val loader = Thread.currentThread().contextClassLoader ?: DesktopStringsLoader::class.java.classLoader

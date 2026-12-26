@@ -48,10 +48,12 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioQuality
 import app.revera.desktop.contracts.DesktopDownloadQuality
 import app.revera.desktop.contracts.DesktopSettings
+import app.revera.desktop.ui.DesktopAppLanguage
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -70,8 +72,12 @@ internal fun AudioAndLyricsSettingsSection(
     forceExpandAdvanced: Boolean = false,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val dsp by services.playback.dsp.collectAsState()
+    val effectiveAppLangNative = remember(settings.language) {
+        DesktopAppLanguage.nativeName(DesktopAppLanguage.resolveLocaleTag(settings.language))
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         if (showAudio) {
@@ -172,6 +178,21 @@ internal fun AudioAndLyricsSettingsSection(
                         scope.launch { services.settings.update { it.copy(showLyricsTranslation = enabled) } }
                     },
                 )
+                SettingsRowDivider()
+                SettingsActionRow(
+                    title = strings.t("settings.lyrics_translate_lang_title"),
+                    description = strings.t("settings.lyrics_translate_lang_desc"),
+                    icon = DesktopReveraIcons.TranslateLyrics,
+                    iconTint = Color(0xFF06B6D4),
+                ) {
+                    DesktopLanguagePickerButton(
+                        selectedTag = settings.lyricsTranslateLanguage,
+                        systemSubtitle = strings.tf("settings.language_system_desc", effectiveAppLangNative),
+                        onSelect = { tag ->
+                            scope.launch { services.settings.update { it.copy(lyricsTranslateLanguage = tag) } }
+                        },
+                    )
+                }
                 SettingsRowDivider()
                 SettingsToggleRow(
                     title = "Show Romanization",

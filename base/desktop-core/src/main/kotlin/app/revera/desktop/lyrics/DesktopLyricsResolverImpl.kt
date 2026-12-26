@@ -108,6 +108,7 @@ class DesktopLyricsResolverImpl(
     override suspend fun clearCache() = withContext(dispatcher) {
         cache.clear()
         health.clearAll()
+        DesktopLyricTranslate.clearCache()
     }
 
     private suspend fun performFullLookup(
@@ -135,17 +136,25 @@ class DesktopLyricsResolverImpl(
     ): DesktopLyrics? {
         val normalized = toProviderId(providerId)
         val ctx = DesktopLyricsLookupContext()
-        val fromExt = queryExtension(
-            track = track,
-            trackKey = trackKey,
-            providerId = normalized,
-            extensionId = toExtensionId(normalized),
-            mode = null,
-            bypassHealth = true,
-            timeoutMs = pinnedProviderTimeoutMs,
-            ctx = ctx,
-        )
-        if (fromExt != null) return fromExt
+        val extId = toExtensionId(normalized)
+        val modesToTry: List<String?> = when (normalized) {
+            "amll" -> listOf("spotify-lyrics", null)
+            "netease" -> if (settingsStore.current().wordSyncedLyrics) listOf("word", "line") else listOf("line", "word")
+            else -> listOf(null)
+        }
+        for (mode in modesToTry) {
+            val fromExt = queryExtension(
+                track = track,
+                trackKey = trackKey,
+                providerId = normalized,
+                extensionId = extId,
+                mode = mode,
+                bypassHealth = true,
+                timeoutMs = pinnedProviderTimeoutMs,
+                ctx = ctx,
+            )
+            if (fromExt != null) return fromExt
+        }
         if (normalized == "lrclib" || normalized == CATALOG_LRCLIB_ID) {
             return queryCatalogLrcLib(track, trackKey, pinnedProviderTimeoutMs, ctx)
         }

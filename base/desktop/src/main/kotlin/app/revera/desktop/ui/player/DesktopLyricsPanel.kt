@@ -13,13 +13,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -42,12 +40,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopLyricsState
+import app.revera.desktop.contracts.DesktopLyricsTranslationNotice
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
@@ -120,12 +118,34 @@ fun DesktopLyricsContent(
     val playbackState by services.playback.playback.collectAsState()
     val settings by services.settings.settings.collectAsState()
 
-    val loadedLyrics = (lyricsState as? DesktopLyricsState.Loaded)?.lyrics
+    val loadedState = lyricsState as? DesktopLyricsState.Loaded
+    val loadedLyrics = loadedState?.lyrics
     val providers = when (val st = lyricsState) {
         is DesktopLyricsState.Loaded -> st.availableProviders.ifEmpty { services.lyrics.availableProviders() }
         else -> services.lyrics.availableProviders()
     }
-    val activeProvider = loadedLyrics?.provider
+    val selectedProvider = when (val st = lyricsState) {
+        is DesktopLyricsState.Loading -> st.selectedProvider
+        is DesktopLyricsState.Loaded -> st.selectedProvider
+        is DesktopLyricsState.Unavailable -> st.selectedProvider
+        DesktopLyricsState.Idle -> null
+    }
+    val activeProviderLabel = when {
+        selectedProvider != null -> lyricsProviderLabel(selectedProvider)
+        !loadedLyrics?.provider.isNullOrBlank() -> loadedLyrics.provider
+        else -> s.t("panel.lyrics_auto_provider")
+    }
+    val isTranslating = loadedState?.translating == true
+    val translationNotice = loadedState?.translationNotice
+
+    LaunchedEffect(translationNotice, loadedLyrics?.trackKey, settings.showLyricsTranslation) {
+        if (!settings.showLyricsTranslation || translationNotice == null) return@LaunchedEffect
+        val message = when (translationNotice) {
+            DesktopLyricsTranslationNotice.UNCHANGED -> s.t("panel.lyrics_translate_unchanged")
+            DesktopLyricsTranslationNotice.UNAVAILABLE -> s.t("panel.lyrics_translate_unavailable")
+        }
+        navigator?.showStatus(message)
+    }
 
     var sharedRecently by remember(loadedLyrics?.trackKey) { mutableStateOf(false) }
     LaunchedEffect(sharedRecently) {
@@ -170,15 +190,17 @@ fun DesktopLyricsContent(
 
     Column(modifier = modifier) {
         LyricsControlHeader(
-            activeProvider = activeProvider,
+            activeProviderLabel = activeProviderLabel,
+            selectedProvider = selectedProvider,
             availableProviders = providers,
             syncBadge = when {
                 loadedLyrics == null -> null
-                loadedLyrics.wordSynced && settings.wordSyncedLyrics -> "Word-synced"
-                loadedLyrics.synced -> "Synced"
-                else -> "Plain"
+                loadedLyrics.wordSynced && settings.wordSyncedLyrics -> s.t("panel.lyrics_badge_word")
+                loadedLyrics.synced -> s.t("panel.lyrics_badge_synced")
+                else -> s.t("panel.lyrics_badge_plain")
             },
             translationEnabled = settings.showLyricsTranslation,
+            translating = isTranslating,
             canShare = loadedLyrics != null && loadedLyrics.lines.isNotEmpty(),
             sharedRecently = sharedRecently,
             canRefresh = playbackState.currentTrack != null && lyricsState !is DesktopLyricsState.Loading,
@@ -206,14 +228,14 @@ fun DesktopLyricsContent(
                 val shareText = if (header.isNotEmpty()) "$header\n\n$body" else body
                 if (copyPlayerTextToClipboard(shareText)) {
                     sharedRecently = true
-                    navigator?.showStatus("Copied lyrics to clipboard")
+                    navigator?.showStatus(s.t("panel.lyrics_copied"))
                 } else {
                     navigator?.showStatus("Clipboard is unavailable on this display")
                 }
             },
             onRefresh = {
                 scope.launch {
-                    services.playback.refreshLyrics(preferredProvider = activeProvider, force = true)
+                    services.playback.refreshLyrics(preferredProvider = selectedProvider, force = true)
                 }
             },
         )
@@ -232,9 +254,12 @@ fun DesktopLyricsContent(
             }
 
             is DesktopLyricsState.Loading -> {
+                val loadingMessage = st.selectedProvider?.let {
+                    s.tf("panel.lyrics_checking_provider", lyricsProviderLabel(it))
+                } ?: s.t("panel.lyrics_checking")
                 LyricsStatusPlaceholder(
                     title = s.t("panel.lyrics_title"),
-                    message = "Checking configured lyric providers...",
+                    message = loadingMessage,
                     loading = true,
                     onRetry = null,
                     modifier = Modifier
@@ -244,11 +269,31 @@ fun DesktopLyricsContent(
             }
 
             is DesktopLyricsState.Unavailable -> {
+                val pinned = st.selectedProvider
+                val unavailableMessage = if (pinned != null) {
+                    s.tf("panel.lyrics_unavailable_provider", lyricsProviderLabel(pinned))
+                } else {
+                    s.t("panel.lyrics_empty")
+                }
                 LyricsStatusPlaceholder(
                     title = s.t("panel.lyrics_empty"),
-                    message = st.reason.ifBlank { s.t("panel.lyrics_empty") },
+                    message = unavailableMessage,
                     loading = false,
                     onRetry = if (playbackState.currentTrack != null) {
+                        {
+                            scope.launch {
+                                services.playback.refreshLyrics(preferredProvider = pinned, force = true)
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    secondaryActionLabel = if (pinned != null && playbackState.currentTrack != null) {
+                        s.t("panel.lyrics_try_auto")
+                    } else {
+                        null
+                    },
+                    onSecondaryAction = if (pinned != null && playbackState.currentTrack != null) {
                         {
                             scope.launch {
                                 services.playback.refreshLyrics(preferredProvider = null, force = true)
@@ -266,6 +311,7 @@ fun DesktopLyricsContent(
             is DesktopLyricsState.Loaded -> {
                 LyricsSyncedList(
                     lyrics = st.lyrics,
+                    translatedLines = st.translatedLines,
                     wordSyncEnabled = settings.wordSyncedLyrics,
                     showTranslation = settings.showLyricsTranslation,
                     showRomanization = settings.showLyricsRomanization,
@@ -285,15 +331,17 @@ fun DesktopLyricsContent(
 
 @Composable
 private fun LyricsControlHeader(
-    activeProvider: String?,
+    activeProviderLabel: String,
+    selectedProvider: String?,
     availableProviders: List<String>,
     syncBadge: String?,
     translationEnabled: Boolean,
+    translating: Boolean,
     canShare: Boolean,
     sharedRecently: Boolean,
     canRefresh: Boolean,
     transparent: Boolean,
-    onSelectProvider: (String) -> Unit,
+    onSelectProvider: (String?) -> Unit,
     onToggleTranslation: () -> Unit,
     onShare: () -> Unit,
     onRefresh: () -> Unit,
@@ -320,7 +368,7 @@ private fun LyricsControlHeader(
                     val pillSurface = Modifier
                         .clip(shape)
                         .background(if (transparent) Color.White.copy(alpha = 0.10f) else palette.surfaceRaised)
-                        .border(1.dp, palette.border, shape)
+                        .border(1.dp, if (selectedProvider != null) palette.accent.copy(alpha = 0.45f) else palette.border, shape)
                     Row(
                         modifier = Modifier
                             .reveraPressable(
@@ -334,7 +382,7 @@ private fun LyricsControlHeader(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
-                            text = activeProvider ?: "Auto provider",
+                            text = activeProviderLabel,
                             color = palette.textPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
@@ -345,7 +393,7 @@ private fun LyricsControlHeader(
                         if (availableProviders.isNotEmpty()) {
                             Icon(
                                 imageVector = Icons.Rounded.ExpandMore,
-                                contentDescription = "Select lyrics provider",
+                                contentDescription = s.t("panel.lyrics_auto_provider"),
                                 tint = palette.textSecondary,
                                 modifier = Modifier.size(15.dp),
                             )
@@ -356,12 +404,40 @@ private fun LyricsControlHeader(
                         onDismissRequest = { menuExpanded = false },
                         containerColor = palette.surfaceRaised,
                     ) {
+                        val isAuto = selectedProvider == null
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = s.t("panel.lyrics_auto_provider"),
+                                    color = if (isAuto) palette.accent else palette.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isAuto) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            },
+                            trailingIcon = if (isAuto) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onSelectProvider(null)
+                            },
+                        )
+                        HorizontalDivider(color = palette.border.copy(alpha = 0.6f), thickness = 1.dp)
                         availableProviders.forEach { provider ->
-                            val selected = provider.equals(activeProvider, ignoreCase = true)
+                            val selected = selectedProvider != null && provider.equals(selectedProvider, ignoreCase = true)
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = provider,
+                                        text = lyricsProviderLabel(provider),
                                         color = if (selected) palette.accent else palette.textPrimary,
                                         fontSize = 13.sp,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
@@ -410,18 +486,33 @@ private fun LyricsControlHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                DesktopIconButton(
-                    icon = DesktopReveraIcons.TranslateLyrics,
-                    contentDescription = if (translationEnabled) "Hide lyrics translation" else "Show lyrics translation",
-                    onClick = onToggleTranslation,
-                    active = translationEnabled,
-                    size = 28.dp,
-                    iconSize = 16.dp,
-                )
+                if (translating) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            color = palette.accent,
+                            strokeWidth = 2.dp,
+                            trackColor = palette.border,
+                            gapSize = 0.dp,
+                        )
+                    }
+                } else {
+                    DesktopIconButton(
+                        icon = DesktopReveraIcons.TranslateLyrics,
+                        contentDescription = if (translationEnabled) s.t("panel.lyrics_translate_hide") else s.t("panel.lyrics_translate_show"),
+                        onClick = onToggleTranslation,
+                        active = translationEnabled,
+                        size = 28.dp,
+                        iconSize = 16.dp,
+                    )
+                }
                 DesktopSwapIconButton(
                     targetState = sharedRecently,
                     iconFor = { copied -> if (copied) Icons.Rounded.Check else DesktopReveraIcons.Share },
-                    contentDescriptionFor = { copied -> if (copied) "Lyrics copied" else "Share lyrics" },
+                    contentDescriptionFor = { copied -> if (copied) s.t("panel.lyrics_copied") else s.t("hero.share") },
                     onClick = onShare,
                     active = sharedRecently,
                     enabled = canShare,
@@ -442,79 +533,5 @@ private fun LyricsControlHeader(
             color = if (transparent) Color.White.copy(alpha = 0.10f) else palette.border.copy(alpha = 0.7f),
             thickness = 1.dp,
         )
-    }
-}
-
-@Composable
-private fun LyricsStatusPlaceholder(
-    title: String,
-    message: String,
-    loading: Boolean,
-    onRetry: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    val palette = LocalReveraPalette.current
-    val s = LocalReveraStrings.current
-    Column(
-        modifier = modifier.padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        if (loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(28.dp),
-                color = palette.accent,
-                strokeWidth = 2.5.dp,
-                trackColor = palette.border,
-                gapSize = 0.dp,
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Rounded.Lyrics,
-                contentDescription = null,
-                tint = palette.textMuted,
-                modifier = Modifier.size(34.dp),
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-        Text(
-            text = title,
-            color = palette.textPrimary,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = message,
-            color = palette.textMuted,
-            fontSize = 12.sp,
-            textAlign = TextAlign.Center,
-            lineHeight = 18.sp,
-        )
-        if (onRetry != null) {
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier
-                    .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = onRetry)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(palette.accent.copy(alpha = 0.14f))
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = null,
-                    tint = palette.accent,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = s.t("common.retry"),
-                    color = palette.accent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
     }
 }

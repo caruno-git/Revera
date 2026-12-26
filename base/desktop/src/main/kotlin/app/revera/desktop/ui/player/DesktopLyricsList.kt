@@ -3,9 +3,11 @@ package app.revera.desktop.ui.player
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.VerticalScrollbar
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,12 +16,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -45,11 +51,14 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopLyricLine
 import app.revera.desktop.contracts.DesktopLyrics
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -66,8 +75,10 @@ internal fun LyricsSyncedList(
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier,
     positionMsProvider: () -> Long = { positionMs },
+    translatedLines: List<String>? = null,
 ) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val activeLineIndex by remember(lyrics, positionMsProvider) {
@@ -144,6 +155,7 @@ internal fun LyricsSyncedList(
                 val distance = if (lyrics.synced && activeLineIndex >= 0) abs(idx - activeLineIndex) else 0
                 DesktopSweptLyricRow(
                     line = line,
+                    translatedLine = translatedLines?.getOrNull(idx),
                     positionMs = 0L,
                     positionMsProvider = positionMsProvider,
                     distance = distance,
@@ -223,7 +235,7 @@ internal fun LyricsSyncedList(
                         modifier = Modifier.size(15.dp),
                     )
                     Text(
-                        text = "Sync to Current Line",
+                        text = s.t("panel.lyrics_sync_current"),
                         color = palette.textPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -245,4 +257,117 @@ internal fun findActiveLyricLineIndex(lines: List<DesktopLyricLine>, positionMs:
         }
     }
     return active
+}
+
+internal fun lyricsProviderLabel(id: String): String = when (id.lowercase()) {
+    "spotify" -> "Spotify"
+    "amll" -> "AMLL"
+    "betterlyrics" -> "BetterLyrics"
+    "lyricsplus" -> "LyricsPlus"
+    "lrcred" -> "lrc.red"
+    "kugou" -> "Kugou"
+    "lrclib" -> "LRCLIB"
+    "netease" -> "NetEase"
+    "genius" -> "Genius"
+    else -> id
+}
+
+@Composable
+internal fun LyricsStatusPlaceholder(
+    title: String,
+    message: String,
+    loading: Boolean,
+    onRetry: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
+) {
+    val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
+    Column(
+        modifier = modifier.padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(28.dp),
+                color = palette.accent,
+                strokeWidth = 2.5.dp,
+                trackColor = palette.border,
+                gapSize = 0.dp,
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.Lyrics,
+                contentDescription = null,
+                tint = palette.textMuted,
+                modifier = Modifier.size(34.dp),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = title,
+            color = palette.textPrimary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = message,
+            color = palette.textMuted,
+            fontSize = 12.sp,
+            textAlign = TextAlign.Center,
+            lineHeight = 18.sp,
+        )
+        if (onRetry != null || (secondaryActionLabel != null && onSecondaryAction != null)) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onRetry != null) {
+                    Row(
+                        modifier = Modifier
+                            .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = onRetry)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.accent.copy(alpha = 0.14f))
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = s.t("common.retry"),
+                            color = palette.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                if (secondaryActionLabel != null && onSecondaryAction != null) {
+                    Row(
+                        modifier = Modifier
+                            .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = onSecondaryAction)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = secondaryActionLabel,
+                            color = palette.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

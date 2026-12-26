@@ -11,6 +11,7 @@ kotlin {
 val appAssetsDir = rootProject.layout.projectDirectory.dir("app/src/main/assets")
 
 tasks.processResources {
+    mustRunAfter(":app:packageBuiltinExtensions")
     from(appAssetsDir.dir("builtin-extensions")) {
         into("builtin-extensions")
     }

@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopTrackSource
 import app.revera.desktop.ui.ByteBoundedBitmapLruCache
+import app.revera.desktop.ui.DesktopAppLanguage
 import app.revera.desktop.ui.DesktopArtworkLoader
 import app.revera.desktop.ui.DesktopStringsLoader
 import app.revera.desktop.ui.pages.DesktopTrackSortColumn
@@ -42,12 +43,14 @@ import kotlin.math.abs
 class DesktopLocalizationAndArtworkTest {
 
     @Test
-    fun englishAndRussianBundlesLoadWithFullKeyParity() {
+    fun allSeventyMobileLanguagesLoadWithFullKeyAndPlaceholderParity() {
         val enKeys = DesktopStringsLoader.englishKeys()
         val ruKeys = DesktopStringsLoader.russianKeys()
         assertTrue(enKeys.isNotEmpty(), "Expected English i18n keys to be loaded")
         assertTrue(ruKeys.isNotEmpty(), "Expected Russian i18n keys to be loaded")
         assertEquals(enKeys, ruKeys, "English and Russian i18n property bundles must contain identical keys")
+        assertEquals(70, DesktopAppLanguage.SUPPORTED_TAGS.size, "Expected exact 70 mobile Revera languages")
+        assertEquals(71, DesktopAppLanguage.AVAILABLE.size, "Expected System + 70 mobile languages")
 
         val en = DesktopStringsLoader.resolve("en")
         val ru = DesktopStringsLoader.resolve("ru")
@@ -56,10 +59,39 @@ class DesktopLocalizationAndArtworkTest {
         assertEquals("Settings", en.t("settings.title"))
         assertFalse(ru.t("settings.title").equals("Settings", ignoreCase = true))
 
-        val autoRu = DesktopStringsLoader.resolve("system", Locale.forLanguageTag("ru-RU"))
-        val autoEn = DesktopStringsLoader.resolve("system", Locale.US)
-        assertTrue(autoRu.isRussian)
-        assertFalse(autoEn.isRussian)
+        val placeholderRegex = Regex("""\{\d+}""")
+        for (tag in DesktopAppLanguage.SUPPORTED_TAGS) {
+            val keys = DesktopStringsLoader.keysFor(tag)
+            assertEquals(enKeys, keys, "Locale $tag must have identical keys to English")
+            val resolved = DesktopStringsLoader.resolve(tag)
+            assertEquals(tag, resolved.languageCode, "Expected resolved language code $tag")
+            assertTrue(DesktopAppLanguage.nativeName(tag).isNotBlank(), "Native name blank for $tag")
+            assertTrue(DesktopAppLanguage.englishName(tag).isNotBlank(), "English name blank for $tag")
+            for (k in enKeys) {
+                val value = resolved.t(k)
+                assertTrue(value.isNotBlank(), "Blank value for key=$k in locale=$tag")
+                val expectedPlaceholders = placeholderRegex.findAll(en.t(k)).map { it.value }.sorted().toList()
+                val actualPlaceholders = placeholderRegex.findAll(value).map { it.value }.sorted().toList()
+                assertEquals(expectedPlaceholders, actualPlaceholders, "Placeholder mismatch for key=$k in locale=$tag")
+            }
+        }
+
+        // Verify system locale auto-matching including regional & legacy ISO tags.
+        assertEquals("ru", DesktopStringsLoader.resolve("system", Locale.forLanguageTag("ru-RU")).languageCode)
+        assertEquals("en", DesktopStringsLoader.resolve("system", Locale.US).languageCode)
+        assertEquals("en-GB", DesktopStringsLoader.resolve("system", Locale.UK).languageCode)
+        assertEquals("uk", DesktopStringsLoader.resolve("system", Locale.forLanguageTag("uk-UA")).languageCode)
+        assertEquals("pt-BR", DesktopStringsLoader.resolve("system", Locale.forLanguageTag("pt-BR")).languageCode)
+        assertEquals("pt-PT", DesktopStringsLoader.resolve("system", Locale.forLanguageTag("pt-PT")).languageCode)
+        assertEquals("zh-TW", DesktopStringsLoader.resolve("system", Locale.forLanguageTag("zh-TW")).languageCode)
+        assertEquals("zh-HK", DesktopStringsLoader.resolve("system", Locale.forLanguageTag("zh-HK")).languageCode)
+        assertEquals("zh", DesktopStringsLoader.resolve("system", Locale.SIMPLIFIED_CHINESE).languageCode)
+        assertEquals("es-MX", DesktopStringsLoader.resolve("system", Locale.forLanguageTag("es-MX")).languageCode)
+        assertEquals("es-AR", DesktopStringsLoader.resolve("system", Locale.forLanguageTag("es-AR")).languageCode)
+        assertEquals("fr-CA", DesktopStringsLoader.resolve("system", Locale.CANADA_FRENCH).languageCode)
+        assertEquals("id", DesktopStringsLoader.resolve("system", Locale.forLanguageTag("in-ID")).languageCode)
+        assertEquals("he", DesktopStringsLoader.resolve("system", Locale.forLanguageTag("iw-IL")).languageCode)
+        assertEquals("nb", DesktopStringsLoader.resolve("system", Locale.forLanguageTag("no-NO")).languageCode)
     }
 
     @Test

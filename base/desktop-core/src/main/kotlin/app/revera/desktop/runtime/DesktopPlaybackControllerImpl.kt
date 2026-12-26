@@ -27,7 +27,6 @@ import app.revera.desktop.contracts.DesktopTrackSource
 import app.revera.desktop.host.DesktopAuthSessionManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,8 +55,13 @@ class DesktopPlaybackControllerImpl(
 
     override val dsp: StateFlow<DesktopDspConfig> = audioEngine.dspConfig
 
-    private val _lyrics = MutableStateFlow<DesktopLyricsState>(DesktopLyricsState.Idle)
-    override val lyrics: StateFlow<DesktopLyricsState> = _lyrics.asStateFlow()
+    private val lyricsController = DesktopLyricsStateController(
+        settingsStore = settingsStore,
+        lyricsResolver = lyricsResolver,
+        logger = logger,
+        scope = scope,
+    )
+    override val lyrics: StateFlow<DesktopLyricsState> = lyricsController.lyrics
 
     private val _devices = MutableStateFlow<List<Device>>(emptyList())
     override val devices: StateFlow<List<Device>> = _devices.asStateFlow()
@@ -87,8 +91,6 @@ class DesktopPlaybackControllerImpl(
     private val routingToExtension = AtomicBoolean(false)
     @Volatile
     private var windowVisible: Boolean = true
-    private var lyricsJob: Job? = null
-    private var lastLyricsTrackKey: String? = null
 
     fun setWindowVisible(visible: Boolean) {
         windowVisible = visible
@@ -299,12 +301,7 @@ class DesktopPlaybackControllerImpl(
     private fun activeRemoteSpeedFactor(): Float = audioEngine.dspConfig.value.speed.coerceIn(0.5f, 2.0f)
 
     override suspend fun refreshLyrics(preferredProvider: String?, force: Boolean) {
-        val track = _playback.value.currentTrack
-        if (track == null || track.isLive || track.source == DesktopTrackSource.LIVE_RADIO) {
-            clearLyricsToIdle()
-            return
-        }
-        loadLyricsFor(track, preferredProvider = preferredProvider, forceRefresh = force)
+        lyricsController.refresh(_playback.value.currentTrack, preferredProvider = preferredProvider, force = force)
     }
 
     override suspend fun setSleepTimerMinutes(minutes: Int?) = sleepTimer.setMinutes(minutes)
@@ -330,7 +327,7 @@ class DesktopPlaybackControllerImpl(
         )
 
     override fun close() {
-        lyricsJob?.cancel()
+        lyricsController.close()
         remoteVolumeSync.close()
         sleepTimer.close()
         jamCoordinator.close()
@@ -385,9 +382,7 @@ class DesktopPlaybackControllerImpl(
     }
 
     private fun clearLyricsToIdle() {
-        lyricsJob?.cancel()
-        lastLyricsTrackKey = null
-        _lyrics.value = DesktopLyricsState.Idle
+        lyricsController.clearToIdle()
     }
 
     private fun enrichTrackWithDownload(track: DesktopAudioTrack): DesktopAudioTrack =
@@ -541,25 +536,7 @@ class DesktopPlaybackControllerImpl(
     }
 
     private fun maybeFetchLyrics(track: DesktopAudioTrack?) {
-        if (track == null || track.isLive || track.source == DesktopTrackSource.LIVE_RADIO) { clearLyricsToIdle(); return }
-        val key = "${track.id}:${track.title}:${track.artist}"
-        if (key == lastLyricsTrackKey) return
-        lastLyricsTrackKey = key
-        loadLyricsFor(track, preferredProvider = null, forceRefresh = false)
-    }
-
-    private fun loadLyricsFor(track: DesktopAudioTrack, preferredProvider: String?, forceRefresh: Boolean) {
-        lyricsJob?.cancel()
-        val key = "${track.id}:${track.title}:${track.artist}"
-        _lyrics.value = DesktopLyricsState.Loading(key)
-        lyricsJob = scope.launch {
-            try {
-                val found = lyricsResolver.resolve(track, preferredProvider, forceRefresh)
-                _lyrics.value = if (found != null) DesktopLyricsState.Loaded(found, lyricsResolver.availableProviders())
-                else DesktopLyricsState.Unavailable(key, "No lyrics found across enabled providers")
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { _lyrics.value = DesktopLyricsState.Unavailable(key, e.message ?: "Lyrics lookup failed") }
-        }
+        lyricsController.onTrackChanged(track)
     }
 
     private suspend fun syncRemoteSpotifyVolume(player: Player) {

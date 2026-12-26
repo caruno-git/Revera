@@ -111,6 +111,7 @@ data class DesktopSettings(
     val perTrackSourceOverrides: Map<String, String> = emptyMap(),
     val wordSyncedLyrics: Boolean = true,
     val showLyricsTranslation: Boolean = true,
+    val lyricsTranslateLanguage: String = "system",
     val showLyricsRomanization: Boolean = false,
     val lyricsExtraSources: Boolean = false,
     val listenSyncEnabled: Boolean = true,

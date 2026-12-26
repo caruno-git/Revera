@@ -58,7 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopSettings
-import app.revera.desktop.ui.DesktopLanguageOption
+import app.revera.desktop.ui.DesktopAppLanguage
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
@@ -91,8 +91,8 @@ internal fun AppearanceLanguageAndScaleRows(
     val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
 
-    val selectedLanguage = remember(settings.language) {
-        DesktopLanguageOption.fromCode(settings.language)
+    val resolvedSystemNative = remember {
+        DesktopAppLanguage.nativeName(DesktopAppLanguage.matchSystemLocale(java.util.Locale.getDefault()))
     }
 
     var scaleFraction by remember(settings.uiScale) {
@@ -110,18 +110,11 @@ internal fun AppearanceLanguageAndScaleRows(
         icon = Icons.Rounded.Language,
         iconTint = Color(0xFF06B6D4),
     ) {
-        SettingsSegmentedPills(
-            options = DesktopLanguageOption.entries,
-            selected = selectedLanguage,
-            labelOf = { option ->
-                when (option) {
-                    DesktopLanguageOption.SYSTEM -> strings.t("lang.system")
-                    DesktopLanguageOption.ENGLISH -> strings.t("lang.en")
-                    DesktopLanguageOption.RUSSIAN -> strings.t("lang.ru")
-                }
-            },
-            onSelect = { option ->
-                scope.launch { services.settings.update { it.copy(language = option.code) } }
+        DesktopLanguagePickerButton(
+            selectedTag = settings.language,
+            systemSubtitle = strings.tf("settings.language_system_desc", resolvedSystemNative),
+            onSelect = { tag ->
+                scope.launch { services.settings.update { it.copy(language = tag) } }
             },
         )
     }

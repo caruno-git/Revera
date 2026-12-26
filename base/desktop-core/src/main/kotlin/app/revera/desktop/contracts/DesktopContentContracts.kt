@@ -162,19 +162,33 @@ data class DesktopLyrics(
     val colors: List<Int>? = null,
 )
 
+enum class DesktopLyricsTranslationNotice {
+    UNCHANGED,
+    UNAVAILABLE,
+}
+
 sealed interface DesktopLyricsState {
     data object Idle : DesktopLyricsState
 
-    data class Loading(val trackKey: String) : DesktopLyricsState
+    data class Loading(
+        val trackKey: String,
+        val selectedProvider: String? = null,
+    ) : DesktopLyricsState
 
     data class Loaded(
         val lyrics: DesktopLyrics,
         val availableProviders: List<String>,
+        val selectedProvider: String? = null,
+        val translating: Boolean = false,
+        val translatedLines: List<String>? = null,
+        val translationLanguage: String? = null,
+        val translationNotice: DesktopLyricsTranslationNotice? = null,
     ) : DesktopLyricsState
 
     data class Unavailable(
         val trackKey: String,
         val reason: String,
+        val selectedProvider: String? = null,
     ) : DesktopLyricsState
 }
 

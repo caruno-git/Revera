@@ -186,6 +186,7 @@ internal fun DesktopSweptLyricRow(
     liteGpuMode: Boolean,
     onClick: (() -> Unit)?,
     positionMsProvider: () -> Long = { positionMs },
+    translatedLine: String? = null,
 ) {
     val palette = LocalReveraPalette.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -305,7 +306,7 @@ internal fun DesktopSweptLyricRow(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        val translation = line.translation
+        val translation = translatedLine?.takeIf { it.isNotBlank() } ?: line.translation
         if (showTranslation && !translation.isNullOrBlank()) {
             Text(
                 text = translation,

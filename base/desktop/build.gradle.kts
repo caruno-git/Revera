@@ -15,7 +15,17 @@ kotlin {
 val appFontsDir = rootProject.layout.projectDirectory.dir("app/src/main/res/font")
 val nativeResourcesDir = layout.projectDirectory.dir("resources")
 val rawVersion = (rootProject.extra["reveraVersionName"] as String)
-val desktopPackageVersion = rawVersion.substringBefore('-').ifBlank { "1.1.0" }
+val desktopPackageVersion = rawVersion.substringBefore('-')
+    .split('.')
+    .mapNotNull { it.trim().toIntOrNull() }
+    .let { parts ->
+        when {
+            parts.isEmpty() -> "1.1.0"
+            parts.size == 1 -> "${parts[0]}.0.0"
+            parts.size == 2 -> "${parts[0]}.${parts[1]}.0"
+            else -> "${parts[0]}.${parts[1]}.${parts[2]}"
+        }
+    }
 val generatedVersionDir = layout.buildDirectory.dir("generated/revera-version")
 
 val generateDesktopVersionFile = tasks.register("generateDesktopVersionFile") {
