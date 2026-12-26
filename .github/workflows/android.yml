@@ -138,6 +138,11 @@ jobs:
             -PappVersionName="$VERSION" \
             -PappVersionCode="$VERSION_CODE" \
             -PupdateRepo="$GITHUB_REPOSITORY"
+          # Cars with Android Automotive OS have a build of their own: Revera-<version>-Automotive.apk.
+          ./gradlew :app:assembleRelease :app:collectApks -Pautomotive \
+            -PappVersionName="$VERSION" \
+            -PappVersionCode="$VERSION_CODE" \
+            -PupdateRepo="$GITHUB_REPOSITORY"
 
       - name: Verify release APKs
         run: |

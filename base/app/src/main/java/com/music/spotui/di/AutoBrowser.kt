@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.support.v4.media.MediaBrowserCompat.MediaItem
 import android.support.v4.media.MediaDescriptionCompat
 import app.myspoti.engine.R
+import app.myspoti.host.android.Car
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.ContextPageModel
@@ -95,7 +96,8 @@ object AutoBrowser {
                 tab(context, "home", R.string.aa_home, "aa_ic_home", STYLE_GRID),
                 tab(context, "library", R.string.aa_library, "aa_ic_library", STYLE_LIST),
                 if (com.music.spotui.data.api.Features.PODCASTS) tab(context, "podcasts", R.string.recents_filter_podcasts, "aa_ic_podcasts", STYLE_LIST) else null,
-                tab(context, "downloads", R.string.aa_downloads, "aa_ic_downloads", STYLE_LIST),
+                // A car itself hardly ever holds a download: no tab that stays empty there.
+                if (Car.isCar(context) && OfflineStore.tracks.isEmpty()) null else tab(context, "downloads", R.string.aa_downloads, "aa_ic_downloads", STYLE_LIST),
             )
             parentId == "library" -> return libraryTab(context)
             parentId == "downloads" -> return downloadsTab(context)
@@ -107,6 +109,10 @@ object AutoBrowser {
         if (!awaitPlayer()) throw AudioNotReady("browse $parentId")
         return when {
             parentId == "home" -> homeTab(context)
+            Car.isCar(context) && CarLibrary.lists(parentId) -> CarLibrary.read(parentId).take(MAX_ITEMS).map { e ->
+                if (e.isFolder) browsable(CarLibrary.FOLDER + e.folderUri, e.name, resource(context, "aa_ic_folder"), subtitle = e.subtitle)
+                else browsable(if (e.isPlaylist) "pl:${e.spotifyId}" else "al:${e.spotifyId}", e.name, art(e.coverUri), subtitle = e.subtitle)
+            }
             parentId == "playlists" || parentId == "albums" -> {
                 val wantPlaylists = parentId == "playlists"
                 val entries = (firstResult { Graph.api.getLibrary() } ?: emptyList())
@@ -115,7 +121,7 @@ object AutoBrowser {
                     browsable(if (wantPlaylists) "pl:${e.spotifyId}" else "al:${e.spotifyId}", e.name, art(e.coverUri), subtitle = e.subtitle)
                 }
             }
-            parentId == "artists" -> Graph.api.getFollowedArtists().filter { it.id.isNotBlank() }.take(MAX_ITEMS).map { a ->
+            parentId == "artists" -> Graph.api.getFollowedArtists().filter { it.id.isNotBlank() }.let { if (Car.isCar(context)) CarLibrary.sorted(it) else it }.take(MAX_ITEMS).map { a ->
                 browsable("ar:${a.id}|${a.name}", a.name, art(a.coverUri))
             }
             parentId == "podcasts" -> podcastsTab(context)
@@ -126,7 +132,7 @@ object AutoBrowser {
                 val (id, name) = parentId.removePrefix("ar:").split("|", limit = 2).let { it[0] to it.getOrElse(1) { "" } }
                 val overview = firstResult { Graph.api.getArtistOverview(name, id) } ?: return emptyList()
                 val songs = context.getString(R.string.aa_songs)
-                listOf(radioItem(context, "spotify:artist:$id", "", name)) +
+                (if (Car.isCar(context)) emptyList() else listOf(radioItem(context, "spotify:artist:$id", "", name))) +
                     overview.topTracks.map { playable("spotify:artist:$id", it.song, songs) } +
                     overview.popularReleases.filter { it.spotifyId.isNotBlank() }.take(12).map {
                         browsable("al:${it.spotifyId}", it.name, art(it.coverUri), subtitle = it.year, group = context.getString(R.string.aa_albums))
@@ -634,6 +640,8 @@ object AutoBrowser {
     private fun tracksOf(context: Context, page: ContextPageModel?): List<MediaItem> {
         page ?: return emptyList()
         pages[page.uri] = page
+        // A car's screen has room for a few rows: the songs at once. Shuffle and radio are on its player.
+        if (Car.isCar(context)) return page.tracks.take(MAX_ITEMS).map { playable(page.uri, it) }
         val first = page.tracks.firstOrNull()
         val songs = context.getString(R.string.aa_songs)
         val shuf = if (first != null && page.tracks.size > 1) listOf(shuffleItem(context, page)) else emptyList()

@@ -50,9 +50,9 @@ import com.music.spotui.ui.immersive.motion.ImmersiveMotion.PageFade as IFade
 fun MyNavHost(
     navHostController: NavHostController,
     modifier: Modifier = Modifier,
+    startDestination: String = Routes.Home.route,
 ) {
 
-    val startDestination = Routes.Home.route
     // The look (Settings > Display) is read through State objects: the graph builder and the
     // transitions keep the same lambdas, so a switch never rebuilds the graph (or the back stack).
     val immersiveState = androidx.compose.runtime.rememberUpdatedState(isImmersive())

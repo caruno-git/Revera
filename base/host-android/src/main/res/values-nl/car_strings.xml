@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="msp_car_sign_in_needed">Log in om te luisteren. Dit kan terwijl je geparkeerd staat.</string>
+    <string name="msp_car_sign_in">Inloggen</string>
+    <string name="msp_car_skip_podcasts">Vorige en volgende springen 15 s bij podcasts</string>
+</resources>

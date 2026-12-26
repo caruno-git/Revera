@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import app.myspoti.host.android.Car
 import com.music.spotui.di.Graph
 import com.music.spotui.di.LocalPlayer
 
@@ -28,8 +29,9 @@ enum class PrefetchMode(val key: String) {
         const val DEFAULT_DEPTH = 2
         val DEPTH_CHOICES = listOf(1, 2, 3)
 
-        fun parse(raw: String?): PrefetchMode =
-            entries.firstOrNull { it.key == raw } ?: WIFI_ONLY
+        /** Never chosen: in a car always, its own connection is mobile and drops on the way. */
+        fun parse(raw: String?, car: Boolean = false): PrefetchMode =
+            entries.firstOrNull { it.key == raw } ?: if (car) ALWAYS else WIFI_ONLY
 
         fun clampDepth(value: Int): Int = value.coerceIn(MIN_DEPTH, MAX_DEPTH)
     }
@@ -51,7 +53,7 @@ object PrefetchPref {
     val DEPTH_CHOICES = PrefetchMode.DEPTH_CHOICES
 
     var mode by mutableStateOf(
-        PrefetchMode.parse(Graph.app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MODE, null))
+        PrefetchMode.parse(Graph.app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MODE, null), Car.isCar(Graph.app))
     )
         private set
 

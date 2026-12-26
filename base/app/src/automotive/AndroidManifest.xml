@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Merged over src/main by -Pautomotive (build.gradle.kts): the build for cars running Android
+     Automotive OS. The car's own media app draws the library and the player from PlaybackService;
+     the app's screens open from its settings button, while parked, to sign in and change settings. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-feature android:name="android.hardware.type.automotive" android:required="true" />
+
+    <!-- A new version is installed by hand, as the first one; a car has no battery settings to ask
+         for, and downloads stay in the app's own storage. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" tools:node="remove" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:node="remove" />
+
+    <application android:appCategory="audio">
+        <!-- Android Auto's declaration, for a phone: this build runs in the car itself. -->
+        <meta-data android:name="com.google.android.gms.car.application" tools:node="remove" />
+        <meta-data
+            android:name="com.android.automotive"
+            android:resource="@xml/automotive_app_desc" />
+        <meta-data
+            android:name="com.google.android.gms.car.application.theme"
+            android:resource="@style/Theme.Revera.Car" />
+
+        <!-- No launcher entrance: the car lists the app as a media source, and opens this activity
+             with an explicit intent. -->
+        <activity android:name="app.myspoti.MainActivity">
+            <intent-filter tools:node="removeAll" />
+            <intent-filter>
+                <action android:name="android.intent.action.APPLICATION_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <activity-alias android:name="app.myspoti.engine.ui.LauncherGreen" tools:node="remove" />
+        <activity-alias android:name="app.myspoti.engine.ui.LauncherBlue" tools:node="remove" />
+        <activity-alias android:name="app.myspoti.engine.ui.LauncherPurple" tools:node="remove" />
+        <activity-alias android:name="app.myspoti.engine.ui.LauncherPink" tools:node="remove" />
+        <activity-alias android:name="app.myspoti.engine.ui.LauncherOrange" tools:node="remove" />
+
+        <receiver android:name="com.music.spotui.widget.NowPlayingWidget" tools:node="remove" />
+        <service android:name="com.music.spotui.wear.WearLinkService" tools:node="remove" />
+    </application>
+</manifest>

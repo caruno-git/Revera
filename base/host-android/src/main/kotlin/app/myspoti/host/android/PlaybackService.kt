@@ -136,6 +136,10 @@ interface PlaybackControls {
 interface MediaLibrary {
     suspend fun children(context: Context, parentId: String): List<MediaBrowserCompat.MediaItem>
     suspend fun search(query: String): List<MediaBrowserCompat.MediaItem>
+    /** The screen to sign in on when nothing can be browsed before that (a car); null when nothing is needed. */
+    fun signIn(context: Context): Intent? = null
+    /** The cover as local (content://) artwork, the only kind a car's own media screen shows. */
+    fun artwork(coverUrl: String?): Uri? = null
 }
 
 /**
@@ -146,6 +150,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
     private lateinit var session: MediaSessionCompat
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var foreground = false
+    private val car by lazy { Car.isCar(this) }
     private var lastCoverUrl: String? = null
     private var cover: Bitmap? = null
     private var coverJob: Job? = null
@@ -167,10 +172,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
             // Android Auto binds on a cold start, before the app has pushed any state: a
             // session without a playback state gives the car no play button, and no command
             // is ever sent (issue #41). Paused with the full action set: the car can play.
-            setPlaybackState(PlaybackStateCompat.Builder()
-                .setActions(ACTIONS)
-                .setState(PlaybackStateCompat.STATE_PAUSED, 0L, 0f)
-                .build())
+            setPlaybackState(idleState())
             isActive = true
         }
         sessionToken = session.sessionToken
@@ -360,7 +362,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, info.title)
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, info.artist)
             .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, info.album)
-            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM_ART_URI, info.coverUrl)
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM_ART_URI, (if (car) library?.artwork(info.coverUrl)?.toString() else null) ?: info.coverUrl)
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, info.durationMs)
             .apply {
                 // Both keys: the lock screen, the shade, Bluetooth and the car do not read the same one.
@@ -684,7 +686,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
     }
 
     private fun launchIntent(): PendingIntent? {
-        val intent = packageManager.getLaunchIntentForPackage(packageName) ?: return null
+        val intent = Car.entrance(this) ?: return null
         return PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
@@ -748,11 +750,18 @@ class PlaybackService : MediaBrowserServiceCompat() {
         })
     }
 
+    /** Paused, with everything the car may ask for: the state before the app pushed any. */
+    private fun idleState() = PlaybackStateCompat.Builder().setActions(ACTIONS).setState(PlaybackStateCompat.STATE_PAUSED, 0L, 0f).build()
+
+    private val carSignIn by lazy { CarSignIn(this, session) { library?.signIn(this) } }
+
     override fun onLoadChildren(parentId: String, result: Result<MutableList<MediaBrowserCompat.MediaItem>>) {
         // A client may subscribe to any id, not only the root it was given:
         // check the caller here too.
         if (parentId == EMPTY_ROOT_ID || !callerMayBrowse()) return result.sendResult(mutableListOf())
         if (parentId == RECENT_ROOT_ID) return result.sendResult(recentItems())
+        // No list at all is how the car's media app is told to show the session's error.
+        if (parentId == ROOT_ID && carSignIn.ask()) return result.sendResult(null)
         val lib = library ?: return result.sendResult(mutableListOf())
         result.detach()
         scope.launch {
@@ -822,9 +831,9 @@ class PlaybackService : MediaBrowserServiceCompat() {
         private const val LOCK_TIMEOUT_MS = 6 * 60 * 60 * 1000L
         private const val KEEP_PLAYING_KEY = "keep_playing_on_close"
 
-        /** The music goes on when the app is closed from the recent apps (off: it stops). */
+        /** The music goes on when the app is closed from the recent apps (off: it stops); by default in a car alone. */
         fun keepsPlayingOnClose(context: Context): Boolean =
-            context.getSharedPreferences(CLOSE_PREFS, Context.MODE_PRIVATE).getBoolean(KEEP_PLAYING_KEY, false)
+            context.getSharedPreferences(CLOSE_PREFS, Context.MODE_PRIVATE).getBoolean(KEEP_PLAYING_KEY, Car.isCar(context))
 
         fun setKeepsPlayingOnClose(context: Context, on: Boolean) =
             context.getSharedPreferences(CLOSE_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEEP_PLAYING_KEY, on).apply()
@@ -988,6 +997,15 @@ class PlaybackService : MediaBrowserServiceCompat() {
             activeQueueId = active
             instance?.applyQueue()
         }
+
+        /** The sign-in the library asks for ([MediaLibrary.signIn]) may have changed. */
+        fun signInChanged() {
+            instance?.let { svc -> svc.handler.post { svc.carSignIn.changed(svc.idleState()) } }
+            childrenChanged(listOf(ROOT_ID))
+        }
+
+        /** The car asks for the folders [ids] again: what they list, or its order, has changed. */
+        fun childrenChanged(ids: List<String>) = instance?.let { svc -> svc.handler.post { ids.forEach(svc::notifyChildrenChanged) } }
 
         /** Signed out: the notification and the media session go, nothing of the account stays. */
         fun end() {

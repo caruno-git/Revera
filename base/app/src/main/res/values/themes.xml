@@ -33,4 +33,10 @@
         <!-- Light status bar icons (white icons on dark background) -->
         <item name="android:windowLightStatusBar">false</item>
     </style>
+
+    <!-- What a car's own media screen colours the app's controls with. -->
+    <style name="Theme.Revera.Car">
+        <item name="android:colorAccent">@color/spotify_green</item>
+        <item name="colorAccent">@color/spotify_green</item>
+    </style>
 </resources>

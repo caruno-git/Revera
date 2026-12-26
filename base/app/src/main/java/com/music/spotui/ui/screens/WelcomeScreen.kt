@@ -516,7 +516,8 @@ private fun WelcomeActions(
             )
         }
 
-        Box(
+        // It needs both on one Wi-Fi network, which a car and a phone rarely share.
+        if (!com.music.spotui.ui.car.inCar()) Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()

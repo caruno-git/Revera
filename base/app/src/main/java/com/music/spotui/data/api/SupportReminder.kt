@@ -143,6 +143,8 @@ object SupportReminder {
     }
 
     private fun applyIconAliases(context: Context, value: Accent) {
+        // The car's build has no launcher icon, so none of these aliases.
+        if (app.myspoti.host.android.Car.isCar(context)) return
         val pm = context.packageManager
         for (a in Accent.entries) {
             val state = if (a == value) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED

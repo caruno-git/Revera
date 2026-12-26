@@ -343,6 +343,9 @@ class QueuePrefetcherTest {
         assertEquals(PrefetchMode.WIFI_ONLY, PrefetchMode.parse(null))
         assertEquals(PrefetchMode.WIFI_ONLY, PrefetchMode.parse("unknown"))
         assertEquals(PrefetchMode.OFF, PrefetchMode.parse("off"))
+        // A car preloads until told otherwise; a choice made there stands.
+        assertEquals(PrefetchMode.ALWAYS, PrefetchMode.parse(null, car = true))
+        assertEquals(PrefetchMode.OFF, PrefetchMode.parse("off", car = true))
         assertEquals(PrefetchMode.ALWAYS, PrefetchMode.parse("always"))
 
         assertEquals(1, PrefetchMode.clampDepth(0))
