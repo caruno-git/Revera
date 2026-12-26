@@ -54,7 +54,7 @@ import kotlin.math.ceil
 
 private const val HIGHLIGHT_WIDTH_DP = 0.80f
 private const val HIGHLIGHT_BLUR_DP = 0.40f
-private const val HIGHLIGHT_ALPHA = 0.88f
+private const val HIGHLIGHT_ALPHA = 0.38f
 
 val LocalDesktopBackdrop = compositionLocalOf<DesktopLayerBackdrop?> { null }
 val LocalDesktopOverlayInsets = compositionLocalOf { PaddingValues(0.dp) }
@@ -446,8 +446,9 @@ internal class DesktopBackdropGlassNode(
                 lastEffectRefraction = refraction
                 lastEffectShape = shape
                 lastEffectDir = layoutDirection
+                // Matte frosted material only: refraction warped content at panel edges.
                 cachedComposeEffect = DesktopLiquidGlassShaders.buildGlassImageFilter(
-                    this, shape, scaledSize, blurSigma, depth, minDp, scaleFactor, refraction,
+                    this, shape, scaledSize, blurSigma, depth, minDp, scaleFactor, refraction = false,
                 )?.asComposeRenderEffect()
             }
             layer.renderEffect = cachedComposeEffect

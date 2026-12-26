@@ -86,7 +86,8 @@ fun Modifier.reveraLiquidGlass(
 ): Modifier {
     val palette = LocalReveraPalette.current
     val backdrop = if (useBackdrop) LocalDesktopBackdrop.current else null
-    val effectiveLite = liteGpuMode || palette.liteGpuMode
+    // Frosted iOS-style material everywhere: a plain blur is cheap enough for Lite GPU mode too.
+    val liteShadowOff = liteGpuMode || palette.liteGpuMode
 
     val baseBody = tint ?: ReveraGlassBodyTint
     val glassBody = if (hovered || pressed) {
@@ -96,9 +97,9 @@ fun Modifier.reveraLiquidGlass(
         baseBody
     }
 
-    if (effectiveLite || backdrop == null) {
-        val fallbackBody = if (tint != null) glassBody else Color(0xE014141A)
-        val shadowMod = if (elevated && !effectiveLite) {
+    if (backdrop == null) {
+        val fallbackBody = if (tint != null) glassBody else Color(0xEB16161B)
+        val shadowMod = if (elevated && !liteShadowOff) {
             Modifier.shadow(
                 elevation = 14.dp,
                 shape = shape,
@@ -121,7 +122,7 @@ fun Modifier.reveraLiquidGlass(
         animationSpec = GlassPressSpec,
         label = "reveraGlassPressScale",
     )
-    val shadowMod = if (elevated) {
+    val shadowMod = if (elevated && !liteShadowOff) {
         Modifier.shadow(
             elevation = 18.dp,
             shape = shape,
