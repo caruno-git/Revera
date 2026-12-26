@@ -5,6 +5,10 @@ import app.myspoti.engine.R
 import com.music.spotui.data.api.GeniusMeaning
 import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.di.Graph
+import com.music.spotui.extensions.BuiltinExtensions
+import com.music.spotui.extensions.Extensions
+import com.music.spotui.extensions.InstalledExtension
+import com.music.spotui.extensions.Registry
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -26,8 +30,21 @@ class GeniusPrefTest {
     private val track = LyricsApi.Track("0000000000000000000000", "Song", "Artist", "Album", 200_000L)
     private val meaning = GeniusMeaning.Meaning("https://example.com/song", "Song", "Artist", "What it is about", emptyList())
 
-    @Before fun setUp() { Graph::class.java.getDeclaredField("app").apply { isAccessible = true }.set(null, app) }
-    @After fun tearDown() { GeniusPref.set(app, true); GeniusMeaning.current.value = null }
+    private lateinit var installed: Registry
+
+    @Before fun setUp() {
+        Graph::class.java.getDeclaredField("app").apply { isAccessible = true }.set(null, app)
+        installed = Extensions.registry.value
+        // Genius is a built-in extension: a source only once installed, which the app does at launch.
+        Extensions.update {
+            it.put(InstalledExtension(BuiltinExtensions.id("genius"), "Genius", "1.0.0", 1, "Revera", sha256 = "", granted = emptySet(), source = "builtin"))
+        }
+    }
+    @After fun tearDown() {
+        GeniusPref.set(app, true)
+        GeniusMeaning.current.value = null
+        Extensions.update { installed }
+    }
 
     @Test fun `on by default, Genius among the lyrics sources`() {
         assertTrue(app.getSharedPreferences("settings_prefs", 0).getBoolean("genius", true))
