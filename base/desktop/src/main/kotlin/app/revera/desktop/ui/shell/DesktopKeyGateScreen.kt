@@ -69,6 +69,7 @@ import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 
@@ -88,6 +89,7 @@ fun DesktopKeyGateScreen(
 
     var keyInput by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var openingGetKey by remember { mutableStateOf(false) }
     var feedbackError by remember { mutableStateOf<String?>(null) }
 
     val lockedState = keyState as? DesktopAccessKeyState.Locked
@@ -223,7 +225,7 @@ fun DesktopKeyGateScreen(
                             BasicTextField(
                                 value = keyInput,
                                 onValueChange = { next ->
-                                    keyInput = next.replace("\r", "").replace("\n", "").take(128)
+                                    keyInput = next.replace("\r", "").replace("\n", "").take(190)
                                     if (feedbackError != null) feedbackError = null
                                 },
                                 singleLine = true,
@@ -256,7 +258,7 @@ fun DesktopKeyGateScreen(
                             onClick = {
                                 val pasted = readTextFromDesktopClipboard()?.trim().orEmpty()
                                 if (pasted.isNotEmpty()) {
-                                    keyInput = pasted.replace("\r", "").replace("\n", "").take(128)
+                                    keyInput = pasted.replace("\r", "").replace("\n", "").take(190)
                                     feedbackError = null
                                 }
                             },
@@ -272,16 +274,27 @@ fun DesktopKeyGateScreen(
                         onClick = ::submitActivation,
                     )
 
-                    if (config.yotoLinkUrl.isNotBlank()) {
+                    if (config.hasGetKeyDestination()) {
                         KeyGateActionButton(
                             label = strings.t("keys.get_key_btn"),
                             icon = DesktopReveraIcons.External,
                             primary = false,
-                            busy = false,
-                            enabled = !busy,
+                            busy = openingGetKey,
+                            enabled = !busy && !openingGetKey,
                             onClick = {
-                                scope.launch(Dispatchers.IO) {
-                                    DesktopBrowserSessionHelper.openSystemBrowser(config.yotoLinkUrl, services.logger)
+                                if (openingGetKey || busy) return@KeyGateActionButton
+                                openingGetKey = true
+                                scope.launch {
+                                    try {
+                                        val targetUrl = services.accessKey.resolveGetKeyUrl()
+                                        if (!targetUrl.isNullOrBlank()) {
+                                            withContext(Dispatchers.IO) {
+                                                DesktopBrowserSessionHelper.openSystemBrowser(targetUrl, services.logger)
+                                            }
+                                        }
+                                    } finally {
+                                        openingGetKey = false
+                                    }
                                 }
                             },
                         )

@@ -44,9 +44,9 @@ class DesktopKeyGateUiTest {
     fun rendersKeyGateWhenLockedAndSettingsWhenActive(@TempDir tmpDir: File) {
         val lockedKeyService = FakeAccessKeyService(
             config = DesktopAccessKeyConfig(
-                serverUrl = "https://keys.caruno.wtf",
-                publicKeyB64 = "TEST_KEY",
-                yotoLinkUrl = "https://t.me/reveranebot?start=TTATX8",
+                pandaService = "revera-desktop",
+                pandaBaseUrl = "https://api.pandauth.com",
+                cutyApiToken = "test_cuty_token",
                 required = true,
             ),
             initialState = DesktopAccessKeyState.Locked(DesktopKeyLockReason.EXPIRED),
@@ -74,22 +74,22 @@ class DesktopKeyGateUiTest {
 
         val activeKeyService = FakeAccessKeyService(
             config = DesktopAccessKeyConfig(
-                serverUrl = "https://keys.caruno.wtf",
-                publicKeyB64 = "TEST_KEY",
-                yotoLinkUrl = "https://t.me/reveranebot?start=TTATX8",
+                pandaService = "revera-desktop",
+                pandaBaseUrl = "https://api.pandauth.com",
+                cutyApiToken = "test_cuty_token",
                 required = true,
             ),
             initialState = DesktopAccessKeyState.Active(
                 lease = DesktopKeyLease(
-                    version = 1,
-                    keyId = "RVRA-7K2A-9M4B-3P8C",
+                    version = DesktopKeyLease.CURRENT_VERSION,
+                    keyId = "PANDA-7k2A-9m4B-3p8C",
                     deviceId = "revera-test-device-1234",
-                    telegramUserId = "1234567890",
+                    serviceId = "revera-desktop",
                     issuedAt = 1_760_000_000_000L,
                     activatedAt = 1_760_000_000_000L,
                     expiresAt = 1_760_086_400_000L,
+                    lastVerifiedAt = 1_760_000_000_000L,
                     serverTime = 1_760_000_000_000L,
-                    publicKey = "TEST_KEY",
                     signature = "SIG",
                 ),
             ),

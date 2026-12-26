@@ -30,11 +30,30 @@ val desktopPackageVersion = rawVersion.substringBefore('-')
 val generatedVersionDir = layout.buildDirectory.dir("generated/revera-version")
 val generatedKeyConfigDir = layout.buildDirectory.dir("generated/revera-keys")
 
-val keyServerUrlProp = (findProperty("reveraKeyServerUrl") as String?) ?: System.getenv("REVERA_KEY_SERVER_URL") ?: "https://keys.caruno.wtf"
-val keyPublicKeyProp = (findProperty("reveraKeyPublicKey") as String?)
-    ?: System.getenv("REVERA_KEY_PUBLIC_KEY")
-    ?: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEs1YWdnbmzDRHdGynsFzdYzSwCpGs8kCWKpFJ/ofmFJnkYI6wMCBZSySWzahreAs58AYiwn7brPttd79drGCyGg=="
-val yotoLinkUrlProp = (findProperty("reveraYotoLinkUrl") as String?) ?: System.getenv("REVERA_YOTO_LINK_URL") ?: "https://t.me/reveranebot?start=TTATX8"
+// FILL: pass -PreveraPandaService=<service-id> (or REVERA_PANDA_SERVICE) from pandauth.com dashboard.
+val pandaServiceProp = (findProperty("reveraPandaService") as String?)
+    ?: System.getenv("REVERA_PANDA_SERVICE")
+    ?: ""
+val pandaBaseUrlProp = (findProperty("reveraPandaBaseUrl") as String?)
+    ?: System.getenv("REVERA_PANDA_BASE_URL")
+    ?: (findProperty("reveraKeyServerUrl") as String?)
+    ?: System.getenv("REVERA_KEY_SERVER_URL")
+    ?: "https://api.pandauth.com"
+val pandaGetKeyBaseUrlProp = (findProperty("reveraPandaGetKeyBaseUrl") as String?)
+    ?: System.getenv("REVERA_PANDA_GET_KEY_BASE_URL")
+    ?: "https://ads.pandauth.com/getkey"
+// FILL: optional Cuty.io Developer API token (cuty.io -> Tools -> Developer API) via -PreveraCutyApiToken=... or REVERA_CUTY_API_TOKEN.
+val cutyApiTokenProp = (findProperty("reveraCutyApiToken") as String?)
+    ?: System.getenv("REVERA_CUTY_API_TOKEN")
+    ?: ""
+val cutyQuickLinkBaseProp = (findProperty("reveraCutyQuickLinkBase") as String?)
+    ?: System.getenv("REVERA_CUTY_QUICK_LINK_BASE")
+    ?: "https://api.cuty.io/quick"
+val getKeyUrlProp = (findProperty("reveraGetKeyUrl") as String?)
+    ?: System.getenv("REVERA_GET_KEY_URL")
+    ?: (findProperty("reveraYotoLinkUrl") as String?)
+    ?: System.getenv("REVERA_YOTO_LINK_URL")
+    ?: ""
 val keyRequiredProp = (findProperty("reveraKeyRequired") as String?)
     ?: System.getenv("REVERA_KEY_REQUIRED")
     ?: "true"
@@ -58,22 +77,31 @@ val generateDesktopVersionFile = tasks.register("generateDesktopVersionFile") {
 
 val generateDesktopKeyConfigFile = tasks.register("generateDesktopKeyConfigFile") {
     val outDir = generatedKeyConfigDir
-    val serverUrl = keyServerUrlProp.trim()
-    val publicKey = keyPublicKeyProp.trim()
-    val yotoLink = yotoLinkUrlProp.trim()
+    val pandaService = pandaServiceProp.trim()
+    val pandaBaseUrl = pandaBaseUrlProp.trim()
+    val pandaGetKeyBaseUrl = pandaGetKeyBaseUrlProp.trim()
+    val cutyApiToken = cutyApiTokenProp.trim()
+    val cutyQuickLinkBase = cutyQuickLinkBaseProp.trim()
+    val getKeyUrl = getKeyUrlProp.trim()
     val required = keyRequiredProp.trim()
-    inputs.property("serverUrl", serverUrl)
-    inputs.property("publicKey", publicKey)
-    inputs.property("yotoLinkUrl", yotoLink)
+    inputs.property("pandaService", pandaService)
+    inputs.property("pandaBaseUrl", pandaBaseUrl)
+    inputs.property("pandaGetKeyBaseUrl", pandaGetKeyBaseUrl)
+    inputs.property("cutyApiToken", cutyApiToken)
+    inputs.property("cutyQuickLinkBase", cutyQuickLinkBase)
+    inputs.property("getKeyUrl", getKeyUrl)
     inputs.property("required", required)
     outputs.dir(outDir)
     doLast {
         val dir = outDir.get().asFile
         dir.mkdirs()
         val props = Properties().apply {
-            setProperty("serverUrl", serverUrl)
-            setProperty("publicKey", publicKey)
-            setProperty("yotoLinkUrl", yotoLink)
+            setProperty("pandaService", pandaService)
+            setProperty("pandaBaseUrl", pandaBaseUrl)
+            setProperty("pandaGetKeyBaseUrl", pandaGetKeyBaseUrl)
+            setProperty("cutyApiToken", cutyApiToken)
+            setProperty("cutyQuickLinkBase", cutyQuickLinkBase)
+            setProperty("getKeyUrl", getKeyUrl)
             setProperty("required", required)
         }
         dir.resolve("revera-keys.properties").outputStream().use { out ->

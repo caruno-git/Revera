@@ -83,14 +83,19 @@ internal fun AppSystemSettingsSection(
 
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         if (showIntegration && (services.accessKey.config.required || services.accessKey.config.isConfigured || accessKeyState is DesktopAccessKeyState.Active)) {
+            var openingGetKey by remember { mutableStateOf(false) }
             val activeState = accessKeyState as? DesktopAccessKeyState.Active
             val keyStatusDescription = when (val st = accessKeyState) {
                 is DesktopAccessKeyState.Active -> {
-                    val expiryFormatted = runCatching {
-                        DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-                            .withLocale(strings.locale)
-                            .format(Instant.ofEpochMilli(st.lease.expiresAt).atZone(ZoneId.systemDefault()))
-                    }.getOrElse { st.lease.expiresAt.toString() }
+                    val expiryFormatted = if (st.lease.lifetime || st.lease.expiresAt <= 0L) {
+                        "\u221E"
+                    } else {
+                        runCatching {
+                            DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+                                .withLocale(strings.locale)
+                                .format(Instant.ofEpochMilli(st.lease.expiresAt).atZone(ZoneId.systemDefault()))
+                        }.getOrElse { st.lease.expiresAt.toString() }
+                    }
                     val masked = DesktopKeyLeaseVerifier.maskKey(st.lease.keyId)
                     if (st.offlineGrace) {
                         strings.tf("keys.settings_active_offline", masked, expiryFormatted)
@@ -142,13 +147,25 @@ internal fun AppSystemSettingsSection(
                                 },
                             )
                         }
-                        if (services.accessKey.config.yotoLinkUrl.isNotBlank()) {
+                        if (services.accessKey.config.hasGetKeyDestination()) {
                             DesktopPrimaryButton(
                                 label = strings.t("keys.get_key_btn"),
                                 icon = DesktopReveraIcons.External,
+                                enabled = !openingGetKey,
                                 onClick = {
-                                    scope.launch(Dispatchers.IO) {
-                                        DesktopBrowserSessionHelper.openSystemBrowser(services.accessKey.config.yotoLinkUrl, services.logger)
+                                    if (openingGetKey) return@DesktopPrimaryButton
+                                    openingGetKey = true
+                                    scope.launch {
+                                        try {
+                                            val targetUrl = services.accessKey.resolveGetKeyUrl()
+                                            if (!targetUrl.isNullOrBlank()) {
+                                                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                                    DesktopBrowserSessionHelper.openSystemBrowser(targetUrl, services.logger)
+                                                }
+                                            }
+                                        } finally {
+                                            openingGetKey = false
+                                        }
                                     }
                                 },
                             )
