@@ -179,4 +179,8 @@
     <string name="download_retry_other_source">%1$s proberen</string>
     <string name="download_retrying_with_source">Opnieuw proberen met %1$s</string>
     <string name="download_open_extension_logs">Logboek</string>
+    <string name="settings_download_migrate_title">Bestaande downloads verplaatsen</string>
+    <string name="settings_download_migrate_detail">%1$d nummers (%2$s) staan nog buiten de gekozen map</string>
+    <string name="settings_download_migrate_progress">Downloads verplaatsen… %1$d / %2$d</string>
+    <string name="settings_download_migrate_done">%1$d nummers verplaatst (mislukt: %2$d)</string>
 </resources>

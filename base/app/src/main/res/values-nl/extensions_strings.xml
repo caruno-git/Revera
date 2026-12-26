@@ -239,4 +239,5 @@
     <string name="playback_no_audio_sources">Er zijn geen audiobronnen ingeschakeld. Voeg in Instellingen een audio-extensie toe of kies een Spotify-account.</string>
     <string name="playback_audio_sources_unavailable">De ingeschakelde audiobronnen zijn momenteel niet beschikbaar. Controleer hun status in de instellingen van de extensies.</string>
     <string name="extension_builtin">Ingebouwd</string>
+    <string name="action_provider_api">Muziekdienst leveren</string>
 </resources>
