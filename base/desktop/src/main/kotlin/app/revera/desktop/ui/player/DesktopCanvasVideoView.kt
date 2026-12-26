@@ -13,6 +13,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,9 +36,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
@@ -203,6 +207,9 @@ internal fun NowPlayingCanvasHeroCard(
     onOpenFullscreen: () -> Unit,
     onSwitchToCover: () -> Unit,
     modifier: Modifier = Modifier,
+    fullBleed: Boolean = false,
+    bottomFadeColor: Color = Color.Black,
+    topControlsPadding: Dp = 10.dp,
     bottomOverlay: @Composable BoxScope.() -> Unit,
 ) {
     val palette = LocalReveraPalette.current
@@ -213,74 +220,125 @@ internal fun NowPlayingCanvasHeroCard(
         animationSpec = tween(durationMillis = if (palette.liteGpuMode) 0 else CANVAS_FADE_MS, easing = FastOutSlowInEasing),
         label = "nowPlayingCanvasAlpha",
     )
-    val cardBorder = if (palette.isImmersive) palette.glassEdge else palette.border.copy(alpha = 0.65f)
-
-    Box(
-        modifier = modifier
+    val heroBoxModifier = if (fullBleed) {
+        modifier
+            .fillMaxWidth()
+            .aspectRatio(0.64f)
+    } else {
+        modifier
             .fillMaxWidth()
             .aspectRatio(0.68f)
             .clip(CanvasHeroShape)
             .background(palette.surfaceRaised)
-            .border(1.dp, cardBorder, CanvasHeroShape),
-    ) {
+    }
+
+    Box(modifier = heroBoxModifier) {
+        val mediaMaskModifier = if (fullBleed) {
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.00f to Color.Black,
+                            0.56f to Color.Black,
+                            0.78f to Color.Black.copy(alpha = 0.48f),
+                            0.93f to Color.Black.copy(alpha = 0.12f),
+                            1.00f to Color.Transparent,
+                        ),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+        } else {
+            Modifier.fillMaxSize()
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .reveraPressable(pressedScale = 0.99f, liteGpuMode = palette.liteGpuMode, onClick = onOpenFullscreen)
+                .reveraPressable(pressedScale = 0.992f, liteGpuMode = palette.liteGpuMode, onClick = onOpenFullscreen)
                 .pointerHoverIcon(PointerIcon.Hand),
             contentAlignment = Alignment.Center,
         ) {
-            if (coverBitmap != null) {
-                Image(
-                    bitmap = coverBitmap,
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    filterQuality = FilterQuality.Medium,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Icon(DesktopReveraIcons.ReveraLogo, title, tint = palette.textMuted, modifier = Modifier.size(56.dp))
-            }
+            Box(modifier = mediaMaskModifier, contentAlignment = Alignment.Center) {
+                if (coverBitmap != null) {
+                    Image(
+                        bitmap = coverBitmap,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.Medium,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(DesktopReveraIcons.ReveraLogo, title, tint = palette.textMuted, modifier = Modifier.size(56.dp))
+                }
 
-            DesktopCanvasVideoSurface(
-                canvas = canvas,
-                isPlaying = isPlaying,
-                contentDescription = title,
-                onFirstFrameReady = { firstFrameReady = true },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = videoAlpha },
-            )
+                DesktopCanvasVideoSurface(
+                    canvas = canvas,
+                    isPlaying = isPlaying,
+                    contentDescription = title,
+                    onFirstFrameReady = { firstFrameReady = true },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = videoAlpha },
+                )
+            }
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
-                        Brush.verticalGradient(
-                            0.00f to Color.Black.copy(alpha = 0.30f),
-                            0.22f to Color.Transparent,
-                            0.56f to Color.Black.copy(alpha = 0.28f),
-                            0.78f to Color.Black.copy(alpha = 0.78f),
-                            1.00f to Color.Black.copy(alpha = 0.94f),
-                        ),
+                        if (fullBleed) {
+                            Brush.verticalGradient(
+                                0.00f to Color.Black.copy(alpha = 0.46f),
+                                0.20f to Color.Transparent,
+                                0.56f to Color.Transparent,
+                                0.80f to Color.Black.copy(alpha = 0.40f),
+                                1.00f to Color.Transparent,
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                0.00f to Color.Black.copy(alpha = 0.45f),
+                                0.25f to Color.Transparent,
+                                0.60f to Color.Black.copy(alpha = 0.22f),
+                                0.85f to bottomFadeColor.copy(alpha = 0.88f),
+                                1.00f to bottomFadeColor,
+                            )
+                        },
                     ),
             )
         }
 
-        CanvasModeTogglePill(
-            icon = Icons.Rounded.Album,
-            label = s.t("canvas.show_cover"),
-            onClick = onSwitchToCover,
-            modifier = Modifier.align(Alignment.TopEnd).padding(10.dp),
-        )
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            content = bottomOverlay,
-        )
+        if (fullBleed) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CanvasModeTogglePill(
+                    icon = Icons.Rounded.Album,
+                    label = s.t("canvas.show_cover"),
+                    onClick = onSwitchToCover,
+                )
+                Box(modifier = Modifier.fillMaxWidth(), content = bottomOverlay)
+            }
+        } else {
+            CanvasModeTogglePill(
+                icon = Icons.Rounded.Album,
+                label = s.t("canvas.show_cover"),
+                onClick = onSwitchToCover,
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = topControlsPadding, end = 12.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                content = bottomOverlay,
+            )
+        }
     }
 }
 
