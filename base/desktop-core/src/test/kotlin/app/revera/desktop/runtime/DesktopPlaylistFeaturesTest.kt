@@ -4,8 +4,17 @@ package app.revera.desktop.runtime
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAuthState
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.awt.Color
+import java.awt.image.BufferedImage
+import java.io.ByteArrayInputStream
+import java.nio.file.Path
+import java.util.Random
+import javax.imageio.ImageIO
 
 class DesktopPlaylistFeaturesTest {
 
@@ -97,5 +106,34 @@ class DesktopPlaylistFeaturesTest {
                 accountHandle = "ytmusic",
             ).resolvedUserUri(),
         )
+    }
+
+    @Test
+    fun playlistCoverEncoderCenterCropsToSquare640JpegUnder256KiB(@TempDir tempDir: Path) {
+        val wideArgb = BufferedImage(1200, 800, BufferedImage.TYPE_INT_ARGB)
+        val rng = Random(42L)
+        for (y in 0 until wideArgb.height) {
+            for (x in 0 until wideArgb.width) {
+                val alpha = if (x < 40) 0 else 255
+                val rgb = Color(rng.nextInt(256), rng.nextInt(256), rng.nextInt(256), alpha).rgb
+                wideArgb.setRGB(x, y, rgb)
+            }
+        }
+        val pngFile = tempDir.resolve("cover.png").toFile()
+        ImageIO.write(wideArgb, "png", pngFile)
+
+        val encoded = DesktopPlaylistCoverEncoder.encodeFile(pngFile)
+        assertNotNull(encoded)
+        val jpeg = requireNotNull(encoded)
+        assertTrue(jpeg.size in 1_000..DesktopPlaylistCoverEncoder.MAX_JPEG_BYTES, "Expected JPEG <= 256 KiB, got ${jpeg.size}")
+        assertEquals(0xFF.toByte(), jpeg[0])
+        assertEquals(0xD8.toByte(), jpeg[1])
+
+        val decoded = ImageIO.read(ByteArrayInputStream(jpeg))
+        assertNotNull(decoded)
+        assertEquals(DesktopPlaylistCoverEncoder.TARGET_SIZE_PX, decoded.width)
+        assertEquals(DesktopPlaylistCoverEncoder.TARGET_SIZE_PX, decoded.height)
+
+        assertNull(DesktopPlaylistCoverEncoder.encodeFile(tempDir.resolve("missing.png").toFile()))
     }
 }

@@ -152,6 +152,8 @@ interface DesktopLibraryStore {
 
     suspend fun updatePlaylistDetails(uri: Uri, name: String, description: String) = renamePlaylist(uri, name)
 
+    suspend fun setPlaylistCover(uri: Uri, jpegBytes: ByteArray?) = Unit
+
     suspend fun setPlaylistPublic(uri: Uri, isPublic: Boolean) = Unit
 
     suspend fun setPlaylistPublished(uri: Uri, published: Boolean) = Unit

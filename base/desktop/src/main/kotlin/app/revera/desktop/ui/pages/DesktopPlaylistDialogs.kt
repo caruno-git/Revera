@@ -4,17 +4,25 @@ package app.revera.desktop.ui.pages
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -24,7 +32,11 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items as lazyRowItems
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -40,12 +52,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.myspoti.api.MediaKind
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopContextPage
 import app.revera.desktop.contracts.DesktopMediaItem
+import app.revera.desktop.runtime.DesktopPlaylistCoverEncoder
 import app.revera.desktop.runtime.buildDesktopShareUrl
 import app.revera.desktop.ui.DesktopArtworkLoader
 import app.revera.desktop.ui.DesktopNavigator
@@ -55,7 +77,16 @@ import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.ReveraStrings
 import app.revera.desktop.ui.shell.copyTextToDesktopClipboard
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.Image as SkiaImage
+import org.jetbrains.skia.Paint
+import org.jetbrains.skia.Rect
+import org.jetbrains.skia.SamplingMode
+import org.jetbrains.skia.Surface
+import java.io.File
 
 internal fun shareDesktopUri(uri: String, navigator: DesktopNavigator, strings: ReveraStrings) {
     val shareUrl = buildDesktopShareUrl(uri) ?: return
@@ -64,16 +95,156 @@ internal fun shareDesktopUri(uri: String, navigator: DesktopNavigator, strings: 
 }
 
 @Composable
+internal fun DesktopHeroEditableCover(
+    imageUrl: String?,
+    localPath: String?,
+    localCoverOverride: ImageBitmap?,
+    services: DesktopAppServices,
+    title: String,
+    shape: Shape,
+    kind: MediaKind,
+    canEditCover: Boolean,
+    onPickCover: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalReveraStrings.current
+    val coverHover = remember { MutableInteractionSource() }
+    val hovered by coverHover.collectIsHoveredAsState()
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .then(
+                if (canEditCover) {
+                    Modifier.hoverable(coverHover).pointerHoverIcon(PointerIcon.Hand).clickable(onClick = onPickCover)
+                } else Modifier,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (localCoverOverride != null) {
+            Image(localCoverOverride, title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+            DesktopArtworkBox(imageUrl, localPath, services, title, Modifier.fillMaxSize(), shape, kind, maxDimensionPx = 384)
+        }
+        if (canEditCover && hovered) {
+            Column(
+                modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(Icons.Rounded.PhotoCamera, strings.t("hero.change_cover"), tint = Color.White, modifier = Modifier.size(34.dp))
+                Spacer(Modifier.height(8.dp))
+                Text(strings.t("hero.change_cover"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+            }
+        }
+    }
+}
+
+internal sealed interface PlaylistCoverEdit {
+    data object Keep : PlaylistCoverEdit
+    data object Remove : PlaylistCoverEdit
+    class Replace(val jpeg: ByteArray, val preview: ImageBitmap) : PlaylistCoverEdit
+}
+
+private val PLAYLIST_COVER_EXTENSIONS = listOf("png", "jpg", "jpeg", "webp", "bmp", "gif")
+
+internal suspend fun pickAndEncodePlaylistCover(
+    services: DesktopAppServices,
+    pickerTitle: String,
+): Pair<ByteArray, ImageBitmap>? = withContext(Dispatchers.IO) {
+    val file = services.os.pickFile(pickerTitle, PLAYLIST_COVER_EXTENSIONS) ?: return@withContext null
+    encodePlaylistCoverForUi(file)
+}
+
+internal fun encodePlaylistCoverForUi(file: File): Pair<ByteArray, ImageBitmap>? {
+    if (!file.isFile || file.length() <= 0L) return null
+    val jvmJpeg = DesktopPlaylistCoverEncoder.encodeFile(file)
+    if (jvmJpeg != null) {
+        val preview = runCatching { SkiaImage.makeFromEncoded(jvmJpeg).toComposeImageBitmap() }.getOrNull()
+        if (preview != null) return jvmJpeg to preview
+    }
+    return encodePlaylistCoverViaSkia(file)
+}
+
+private fun encodePlaylistCoverViaSkia(file: File): Pair<ByteArray, ImageBitmap>? = runCatching {
+    val decoded = SkiaImage.makeFromEncoded(file.readBytes())
+    val size = DesktopPlaylistCoverEncoder.TARGET_SIZE_PX
+    val side = minOf(decoded.width, decoded.height).toFloat()
+    val cropX = (decoded.width - side) / 2f
+    val cropY = (decoded.height - side) / 2f
+    val surface = Surface.makeRasterN32Premul(size, size)
+    try {
+        val canvas = surface.canvas
+        canvas.clear(0xFF121212.toInt())
+        val paint = Paint().apply { isAntiAlias = true }
+        try {
+            canvas.drawImageRect(
+                decoded,
+                Rect.makeXYWH(cropX, cropY, side, side),
+                Rect.makeWH(size.toFloat(), size.toFloat()),
+                SamplingMode.MITCHELL,
+                paint,
+                true,
+            )
+        } finally {
+            paint.close()
+        }
+        val snapshot = surface.makeImageSnapshot()
+        try {
+            var quality = 90
+            var bytes = snapshot.encodeToData(EncodedImageFormat.JPEG, quality)?.bytes ?: return null
+            while (bytes.size > DesktopPlaylistCoverEncoder.MAX_JPEG_BYTES && quality > 30) {
+                quality -= 10
+                bytes = snapshot.encodeToData(EncodedImageFormat.JPEG, quality)?.bytes ?: break
+            }
+            bytes to snapshot.toComposeImageBitmap()
+        } finally {
+            snapshot.close()
+        }
+    } finally {
+        surface.close()
+        decoded.close()
+    }
+}.getOrNull()
+
+@Composable
 internal fun EditPlaylistDetailsDialog(
     initialName: String,
     initialDescription: String,
+    initialImageUrl: String?,
+    services: DesktopAppServices,
+    canEditCover: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, description: String) -> Unit,
+    onConfirm: (name: String, description: String, coverEdit: PlaylistCoverEdit) -> Unit,
 ) {
     val palette = LocalReveraPalette.current
     val strings = LocalReveraStrings.current
+    val scope = rememberCoroutineScope()
     var name by remember(initialName) { mutableStateOf(initialName) }
     var description by remember(initialDescription) { mutableStateOf(initialDescription) }
+    var coverEdit by remember(initialImageUrl) { mutableStateOf<PlaylistCoverEdit>(PlaylistCoverEdit.Keep) }
+    var pickingCover by remember { mutableStateOf(false) }
+    val coverHover = remember { MutableInteractionSource() }
+    val coverHovered by coverHover.collectIsHoveredAsState()
+
+    fun launchPicker() {
+        if (pickingCover) return
+        scope.launch {
+            pickingCover = true
+            try {
+                val picked = pickAndEncodePlaylistCover(services, strings.t("hero.change_cover"))
+                if (picked != null) {
+                    coverEdit = PlaylistCoverEdit.Replace(picked.first, picked.second)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep existing cover selection when decoding fails.
+            } finally {
+                pickingCover = false
+            }
+        }
+    }
+
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = palette.textPrimary,
         unfocusedTextColor = palette.textPrimary,
@@ -87,6 +258,82 @@ internal fun EditPlaylistDetailsDialog(
         title = { Text(strings.t("hero.edit_details"), color = palette.textPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (canEditCover) {
+                    val coverShape = RoundedCornerShape(6.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(104.dp)
+                                .clip(coverShape)
+                                .background(palette.surface)
+                                .hoverable(coverHover)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(enabled = !pickingCover) { launchPicker() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when (val current = coverEdit) {
+                                is PlaylistCoverEdit.Replace -> Image(
+                                    bitmap = current.preview,
+                                    contentDescription = strings.t("hero.change_cover"),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                PlaylistCoverEdit.Remove -> DesktopArtworkBox(
+                                    null,
+                                    null,
+                                    services,
+                                    name,
+                                    Modifier.fillMaxSize(),
+                                    coverShape,
+                                    MediaKind.PLAYLIST,
+                                )
+                                PlaylistCoverEdit.Keep -> DesktopArtworkBox(
+                                    initialImageUrl,
+                                    null,
+                                    services,
+                                    name,
+                                    Modifier.fillMaxSize(),
+                                    coverShape,
+                                    MediaKind.PLAYLIST,
+                                )
+                            }
+                            if (coverHovered) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PhotoCamera,
+                                        contentDescription = strings.t("hero.change_cover"),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DesktopSecondaryButton(
+                                label = strings.t("hero.change_cover"),
+                                icon = Icons.Rounded.PhotoCamera,
+                                enabled = !pickingCover,
+                                onClick = { launchPicker() },
+                            )
+                            val canRemove = (coverEdit is PlaylistCoverEdit.Replace) ||
+                                (coverEdit is PlaylistCoverEdit.Keep && !initialImageUrl.isNullOrBlank())
+                            if (canRemove) {
+                                DesktopSecondaryButton(
+                                    label = strings.t("hero.remove_cover"),
+                                    icon = Icons.Rounded.DeleteOutline,
+                                    enabled = !pickingCover,
+                                    onClick = { coverEdit = PlaylistCoverEdit.Remove },
+                                )
+                            }
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -109,8 +356,8 @@ internal fun EditPlaylistDetailsDialog(
         confirmButton = {
             DesktopPrimaryButton(
                 label = strings.t("common.save"),
-                enabled = name.trim().isNotEmpty(),
-                onClick = { onConfirm(name.trim(), description.trim()) },
+                enabled = name.trim().isNotEmpty() && !pickingCover,
+                onClick = { onConfirm(name.trim(), description.trim(), coverEdit) },
             )
         },
         dismissButton = { DesktopSecondaryButton(strings.t("common.cancel"), onClick = onDismiss) },

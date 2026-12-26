@@ -34,6 +34,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -100,6 +101,8 @@ fun DesktopContextDetailPage(
     var savedOverride by remember(route.uri) { mutableStateOf<Boolean?>(null) }
     var publicOverride by remember(route.uri) { mutableStateOf<Boolean?>(null) }
     var publishedOverride by remember(route.uri) { mutableStateOf<Boolean?>(null) }
+    var localCoverOverride by remember(route.uri) { mutableStateOf<ImageBitmap?>(null) }
+    var coverReplacedFromUrl by remember(route.uri) { mutableStateOf<String?>(null) }
     val authConnected = authState is DesktopAuthState.Connected
 
     LaunchedEffect(route.uri, refreshNonce, authConnected) {
@@ -112,6 +115,7 @@ fun DesktopContextDetailPage(
             savedOverride = null
             publicOverride = null
             publishedOverride = null
+            if (!loaded.imageUrl.isNullOrBlank() && loaded.imageUrl != coverReplacedFromUrl) localCoverOverride = null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -279,13 +283,43 @@ fun DesktopContextDetailPage(
                                     }
                                 }
                             },
-                            onUpdatePlaylistDetails = { nextName, nextDesc ->
+                            onUpdatePlaylistDetails = { nextName, nextDesc, coverEdit ->
                                 scope.launch {
                                     runTrackAction(navigator, "Could not update playlist details") {
-                                        services.library.updatePlaylistDetails(currentPage.uri, nextName, nextDesc); refreshNonce += 1
+                                        if (nextName != currentPage.title || nextDesc != currentPage.description.orEmpty()) {
+                                            services.library.updatePlaylistDetails(currentPage.uri, nextName, nextDesc)
+                                        }
+                                        when (coverEdit) {
+                                            is PlaylistCoverEdit.Replace -> {
+                                                coverReplacedFromUrl = currentPage.imageUrl
+                                                localCoverOverride = coverEdit.preview
+                                                services.library.setPlaylistCover(currentPage.uri, coverEdit.jpeg)
+                                            }
+                                            PlaylistCoverEdit.Remove -> {
+                                                coverReplacedFromUrl = null
+                                                localCoverOverride = null
+                                                services.library.setPlaylistCover(currentPage.uri, null)
+                                            }
+                                            PlaylistCoverEdit.Keep -> Unit
+                                        }
+                                        refreshNonce += 1
                                     }
                                 }
                             },
+                            localCoverOverride = localCoverOverride,
+                            onSetPlaylistCover = if (isSpotifyPlaylist && currentPage.editable) ({ jpeg, preview ->
+                                val prevOverride = localCoverOverride
+                                coverReplacedFromUrl = if (preview != null) currentPage.imageUrl else null
+                                localCoverOverride = preview
+                                scope.launch {
+                                    val ok = runTrackAction(navigator, "Could not update playlist cover") {
+                                        services.library.setPlaylistCover(currentPage.uri, jpeg)
+                                        refreshNonce += 1
+                                        true
+                                    }
+                                    if (ok != true) localCoverOverride = prevOverride
+                                }
+                            }) else null,
                             onDeletePlaylist = {
                                 scope.launch {
                                     runTrackAction(navigator, "Could not delete playlist") { services.library.deletePlaylist(currentPage.uri); navigator.back() }

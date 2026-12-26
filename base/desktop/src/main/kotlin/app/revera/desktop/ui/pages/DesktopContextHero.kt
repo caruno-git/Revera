@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -47,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -79,6 +82,8 @@ import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraGlyphSwap
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 private val HeroMenuShape = RoundedCornerShape(6.dp)
 private val HeroTooltipShape = RoundedCornerShape(4.dp)
@@ -127,13 +132,29 @@ internal fun DesktopContextHero(
     onTogglePublic: ((Boolean) -> Unit)? = null,
     onTogglePublished: ((Boolean) -> Unit)? = null,
     onInviteCollaborators: (() -> Unit)? = null,
-    onUpdatePlaylistDetails: ((name: String, description: String) -> Unit)? = null,
+    localCoverOverride: ImageBitmap? = null,
+    onSetPlaylistCover: ((ByteArray?, ImageBitmap?) -> Unit)? = null,
+    onUpdatePlaylistDetails: ((name: String, description: String, coverEdit: PlaylistCoverEdit) -> Unit)? = null,
     topInset: Dp = 0.dp,
 ) {
     val palette = LocalReveraPalette.current
     val strings = LocalReveraStrings.current
+    val scope = rememberCoroutineScope()
     val isLikedCollection = page.uri == LIKED_SONGS_URI || page.kind == MediaKind.COLLECTION
-    val bitmap = if (isLikedCollection) null else rememberDesktopArtwork(page.imageUrl ?: page.headerImageUrl, page.tracks.firstOrNull()?.localPath, services)
+    val canEditCover = page.editable && page.kind == MediaKind.PLAYLIST && !isLikedCollection && onSetPlaylistCover != null
+    val pickCoverDirectly: () -> Unit = {
+        scope.launch {
+            try {
+                val picked = pickAndEncodePlaylistCover(services, strings.t("hero.change_cover"))
+                if (picked != null) onSetPlaylistCover?.invoke(picked.first, picked.second)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Ignore canceled or unreadable image files.
+            }
+        }
+    }
+    val bitmap = localCoverOverride ?: if (isLikedCollection) null else rememberDesktopArtwork(page.imageUrl ?: page.headerImageUrl, page.tracks.firstOrNull()?.localPath, services)
     val dominant = remember(page.uri, bitmap, isLikedCollection, palette.surfaceRaised) {
         if (isLikedCollection) LIKED_SONGS_ACCENT else DesktopArtworkLoader.extractAccentColor(page.uri, bitmap) ?: palette.surfaceRaised
     }
@@ -178,7 +199,18 @@ internal fun DesktopContextHero(
                 if (isLikedCollection) {
                     DesktopLikedSongsCover(size = 208.dp, shape = artworkShape, modifier = artMod)
                 } else {
-                    DesktopArtworkBox(page.imageUrl ?: page.headerImageUrl, page.tracks.firstOrNull()?.localPath, services, displayTitle, artMod, artworkShape, page.kind, maxDimensionPx = 384)
+                    DesktopHeroEditableCover(
+                        imageUrl = page.imageUrl ?: page.headerImageUrl,
+                        localPath = page.tracks.firstOrNull()?.localPath,
+                        localCoverOverride = localCoverOverride,
+                        services = services,
+                        title = displayTitle,
+                        shape = artworkShape,
+                        kind = page.kind,
+                        canEditCover = canEditCover,
+                        onPickCover = pickCoverDirectly,
+                        modifier = artMod,
+                    )
                 }
                 Spacer(Modifier.width(24.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -321,6 +353,12 @@ internal fun DesktopContextHero(
                             if (page.kind == MediaKind.PLAYLIST && !isLikedCollection && onInviteCollaborators != null) {
                                 HeroMenuItem(strings.t("hero.invite_collaborators"), Icons.Rounded.PersonAdd, { overflowExpanded = false; onInviteCollaborators() })
                             }
+                            if (canEditCover) {
+                                HeroMenuItem(strings.t("hero.change_cover"), Icons.Rounded.PhotoCamera, { overflowExpanded = false; pickCoverDirectly() })
+                                if (!page.imageUrl.isNullOrBlank() || localCoverOverride != null) {
+                                    HeroMenuItem(strings.t("hero.remove_cover"), Icons.Rounded.DeleteOutline, { overflowExpanded = false; onSetPlaylistCover(null, null) })
+                                }
+                            }
                             HeroMenuItem(strings.t("hero.edit_details"), Icons.Rounded.Edit, { overflowExpanded = false; showRenameDialog = true })
                             HeroMenuItem(strings.t("hero.delete"), Icons.Rounded.DeleteOutline, { overflowExpanded = false; showDeleteDialog = true }, destructive = true)
                         }
@@ -334,11 +372,14 @@ internal fun DesktopContextHero(
         EditPlaylistDetailsDialog(
             initialName = page.title,
             initialDescription = page.description.orEmpty(),
+            initialImageUrl = page.imageUrl,
+            services = services,
+            canEditCover = canEditCover,
             onDismiss = { showRenameDialog = false },
-            onConfirm = { nextName, nextDesc ->
+            onConfirm = { nextName, nextDesc, coverEdit ->
                 showRenameDialog = false
                 if (onUpdatePlaylistDetails != null) {
-                    onUpdatePlaylistDetails(nextName, nextDesc)
+                    onUpdatePlaylistDetails(nextName, nextDesc, coverEdit)
                 } else {
                     onRenamePlaylist(nextName)
                 }

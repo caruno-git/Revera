@@ -15,6 +15,7 @@ import app.revera.desktop.runtime.DesktopLibraryMappers.toMediaItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 
 /** Builds a user-shareable web URL for a Spotify or YouTube Music URI, or null for local/private collections. */
 fun buildDesktopShareUrl(uri: Uri): String? {
@@ -58,6 +59,12 @@ internal object DesktopPlaylistMutations {
         val cleanName = name.trim()
         if (cleanName.isNotEmpty()) spotify.playlists.rename(key, cleanName)
         spotify.playlists.setDescription(key, description.trim())
+    }
+
+    suspend fun setCover(spotify: SpotifyApi, key: Uri, jpegBytes: ByteArray?) {
+        spotify.playlists.setCover(key, jpegBytes)
+        // Give Spotify's playlist metadata endpoint a brief moment to publish the new cover image URL.
+        delay(450L)
     }
 
     suspend fun setPublic(spotify: SpotifyApi, key: Uri, isPublic: Boolean) {

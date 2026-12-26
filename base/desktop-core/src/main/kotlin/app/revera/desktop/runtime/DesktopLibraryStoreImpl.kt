@@ -451,6 +451,10 @@ class DesktopLibraryStoreImpl(
         }
     }
 
+    override suspend fun setPlaylistCover(uri: Uri, jpegBytes: ByteArray?) = mutateSpotifyPlaylist("setPlaylistCover", uri) { sp, key ->
+        DesktopPlaylistMutations.setCover(sp, key, jpegBytes); refreshMyPlaylists(sp)
+    }
+
     override suspend fun setPlaylistPublic(uri: Uri, isPublic: Boolean) =
         mutateSpotifyPlaylist("setPlaylistPublic", uri) { sp, key -> DesktopPlaylistMutations.setPublic(sp, key, isPublic) }
 
