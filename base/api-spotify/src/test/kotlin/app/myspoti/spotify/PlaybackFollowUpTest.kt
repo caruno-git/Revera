@@ -30,12 +30,14 @@ class PlaybackFollowUpTest {
             val m = Regex("""Myspoti\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
             calls += m.groupValues[2] to m.groupValues[3]
             // The page's media element: standing still, this phone the active device (or not).
-            val value = if (m.groupValues[2] == "media.state") """{"paused":${mediaPaused},"muted":false,"level":1,"own":1,"time":0,"active":${mediaActive}}""" else "null"
+            val value = if (m.groupValues[2] == "media.state") """{"paused":${mediaPaused},"muted":false,"level":1,"own":1,"time":${if (mediaMoves) ++mediaTime else 0},"active":${mediaActive}}""" else "null"
             messages.emit("""{"type":"result","id":${m.groupValues[1]},"ok":true,"value":$value}""")
         }
         suspend fun post(json: String) = messages.emit(json)
         @Volatile var mediaActive = true
         @Volatile var mediaPaused = false
+        @Volatile var mediaMoves = false
+        private var mediaTime = 0
     }
 
     private val time = VirtualTime()
@@ -171,6 +173,30 @@ class PlaybackFollowUpTest {
         assertEquals(1, reloads, "reloaded once only")
         assertEquals(plays + 2, called("player.play"), "no fallback play: ${host.calls.map { it.first }}")
         assertFalse(host.calls.any { "pullToLocalDevice" in it.second }, "no transfer fallback")
+        watch.cancel()
+    }
+
+    // Reported (1.1.0): refused everything, then play pressed again minutes later: one refusal, nothing said.
+    @Test fun `a later refusal is told again until a song was heard`() = time.test {
+        host.post("""{"type":"ready"}""")
+        host.post(state(track("A")))
+        var told = 0
+        val watch = scope.launch { player.refusedAll.collect { told++ } }
+        host.post("""{"type":"refused","status":402,"late":true,"kind":"transfer"}""")
+        delay(500)
+        assertEquals(0, told, "one kind refused is not everything")
+        host.post("""{"type":"refused","status":402,"late":true,"kind":"resume"}""")
+        waitFor("told") { told == 1 }
+        delay(150_000)
+        host.post("""{"type":"refused","status":402,"late":true,"kind":"transfer"}""")
+        waitFor("told again") { told == 2 }
+        // A song is heard: the account is no longer refused everything.
+        host.mediaMoves = true
+        host.post(state(track("A")))
+        delay(150_000)
+        host.post("""{"type":"refused","status":402,"late":true,"kind":"transfer"}""")
+        delay(500)
+        assertEquals(2, told, "one refusal after a song played is not everything")
         watch.cancel()
     }
 

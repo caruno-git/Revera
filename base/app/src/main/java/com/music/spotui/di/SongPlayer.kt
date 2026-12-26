@@ -450,7 +450,8 @@ object SongPlayer {
         }
         scope.launch {
             MyspotiRuntime.spotify.player.refusedAll.collect {
-                android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.play_refused_all, android.widget.Toast.LENGTH_LONG).show()
+                val message = if (MyspotiRuntime.host.playServicesMissing) app.myspoti.engine.R.string.play_refused_no_play_services else app.myspoti.engine.R.string.play_refused_all
+                android.widget.Toast.makeText(Graph.app, message, android.widget.Toast.LENGTH_LONG).show()
             }
         }
         scope.launch {
