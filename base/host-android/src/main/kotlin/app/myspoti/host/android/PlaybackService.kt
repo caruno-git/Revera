@@ -74,9 +74,9 @@ data class NowPlayingInfo(
     fun sameMetadata(other: NowPlayingInfo) = id == other.id && title == other.title && artist == other.artist &&
         album == other.album && coverUrl == other.coverUrl && durationMs == other.durationMs
 
-    /** The notification shows the same (its text, its cover, its play / pause and 15 s buttons): not posted again. */
+    /** The notification shows the same (its text, its cover, its play / pause, like and 15 s buttons): not posted again. */
     fun sameNotification(other: NowPlayingInfo) = title == other.title && artist == other.artist && album == other.album &&
-        coverUrl == other.coverUrl && playing == other.playing && episode == other.episode
+        coverUrl == other.coverUrl && playing == other.playing && liked == other.liked && episode == other.episode
 
     /**
      * Where the system's extrapolation of [before] (published [elapsedMs] ago) puts the position
@@ -189,7 +189,11 @@ class PlaybackService : MediaBrowserServiceCompat() {
         // foreground after PAUSE_GRACE_MS, as after any pause.
         val info = current
         startForegroundSafely(build(info), always = true)
-        MediaButtonReceiver.handleIntent(session, intent)
+        if (intent?.action == INTENT_ACTION_LIKE) {
+            command("like", wake = false) { setLiked(!(current?.liked ?: false)) }
+        } else {
+            MediaButtonReceiver.handleIntent(session, intent)
+        }
         if (info != null) show(info)
         // The paused notification was swiped away: leave the foreground with it.
         if (info?.playing != true && isStop(intent)) {
@@ -657,6 +661,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
     private fun build(info: NowPlayingInfo?): Notification {
         val playing = info?.playing == true
+        val liked = info?.liked == true
         val episode = info?.episode == true
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.msp_ic_notification)
@@ -669,6 +674,9 @@ class PlaybackService : MediaBrowserServiceCompat() {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
             .setOngoing(playing)
+            .addAction(if (liked) R.drawable.msp_ic_liked else R.drawable.msp_ic_like,
+                getString(if (liked) R.string.msp_unlike else R.string.msp_like),
+                likeIntent())
             .addAction(if (episode) R.drawable.msp_ic_replay_15 else R.drawable.msp_ic_previous,
                 getString(if (episode) R.string.msp_back_15 else R.string.msp_previous),
                 MediaButtonReceiver.buildMediaButtonPendingIntent(this,
@@ -679,9 +687,14 @@ class PlaybackService : MediaBrowserServiceCompat() {
                 getString(if (episode) R.string.msp_forward_15 else R.string.msp_next),
                 MediaButtonReceiver.buildMediaButtonPendingIntent(this,
                     if (episode) PlaybackStateCompat.ACTION_FAST_FORWARD else PlaybackStateCompat.ACTION_SKIP_TO_NEXT))
-            .setStyle(MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(0, 1, 2))
+            .setStyle(MediaStyle().setMediaSession(session.sessionToken).setShowActionsInCompactView(1, 2, 3))
             .build()
     }
+
+    private fun likeIntent(): PendingIntent = PendingIntent.getForegroundService(
+        this, 1, Intent(this, PlaybackService::class.java).setAction(INTENT_ACTION_LIKE),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     private fun launchIntent(): PendingIntent? {
         val intent = packageManager.getLaunchIntentForPackage(packageName) ?: return null
@@ -847,6 +860,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
         private const val CHANNEL_ID = "playback"
         private const val NOTIFICATION_ID = 1
         private const val ACTION_LIKE = "like"
+        private const val INTENT_ACTION_LIKE = "app.myspoti.host.android.ACTION_LIKE"
         private const val ACTION_SHUFFLE = "shuffle"
         private const val ACTION_RADIO = "radio"
         private const val ACTION_REPEAT = "repeat"
