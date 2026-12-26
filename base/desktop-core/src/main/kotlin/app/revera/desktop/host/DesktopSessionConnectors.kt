@@ -38,6 +38,8 @@ internal interface SpotifyCdpSession {
 
     suspend fun applyCookies(cookies: List<PassCookie>)
 
+    suspend fun clearCookies() {}
+
     suspend fun exportCookies(): List<PassCookie>
 
     suspend fun navigate(url: String)
@@ -66,6 +68,8 @@ internal interface YtmCdpSession {
     suspend fun open()
 
     suspend fun refreshSignIn(): Boolean
+
+    suspend fun clearCookies() {}
 
     suspend fun signOut()
 
@@ -155,6 +159,10 @@ private class RealSpotifyCdpSession(
         DesktopPassReceiver.applyCookies(cdpHost, cookies)
     }
 
+    override suspend fun clearCookies() {
+        cdpHost.clearBrowserCookies()
+    }
+
     override suspend fun exportCookies(): List<PassCookie> =
         cdpHost.getCookies().map { (name, value) -> PassCookie(name = name, value = value) }
 
@@ -233,6 +241,10 @@ private class RealYtmCdpSession(
     }
 
     override suspend fun refreshSignIn(): Boolean = account.refreshSignIn()
+
+    override suspend fun clearCookies() {
+        pageHost.clearBrowserCookies()
+    }
 
     override suspend fun signOut() {
         account.signOut()

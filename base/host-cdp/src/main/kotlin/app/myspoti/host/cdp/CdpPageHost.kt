@@ -3,6 +3,7 @@ package app.myspoti.host.cdp
 
 import app.myspoti.web.PageHost
 import app.myspoti.web.SessionCookies
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -76,6 +77,17 @@ class CdpPageHost private constructor(
                     })
                 }
             }.awaitAll()
+        }
+    }
+
+    suspend fun clearBrowserCookies() {
+        send("Network.clearBrowserCookies", buildJsonObject {})
+        try {
+            send("Network.clearBrowserCache", buildJsonObject {})
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Optional cache clear.
         }
     }
 

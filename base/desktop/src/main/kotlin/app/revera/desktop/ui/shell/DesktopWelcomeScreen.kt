@@ -163,8 +163,8 @@ fun DesktopWelcomeScreen(
         }
     }
 
-    val startSpotifySignIn: () -> Unit = { launchSignIn("Spotify") { services.auth.signInSpotify(interactive = true) } }
-    val startYouTubeSignIn: () -> Unit = { launchSignIn("YouTube Music") { services.auth.signInYouTubeMusic(interactive = true) } }
+    val startSpotifySignIn: () -> Unit = { launchSignIn("Spotify") { services.auth.signInSpotify(interactive = true, freshLogin = true) } }
+    val startYouTubeSignIn: () -> Unit = { launchSignIn("YouTube Music") { services.auth.signInYouTubeMusic(interactive = true, freshLogin = true) } }
 
     val continueWithoutAccount: () -> Unit = {
         pendingCompletion = false

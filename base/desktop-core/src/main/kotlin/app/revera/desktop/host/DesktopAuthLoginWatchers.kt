@@ -258,12 +258,33 @@ internal suspend fun activatePassCookiesOnSession(
     }
 }
 
+internal suspend fun clearSpotifyCookiesSafely(session: SpotifyCdpSession, logger: DesktopLogger) {
+    try {
+        session.clearCookies()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logger.debug(WATCHER_TAG, "Spotify clearCookies skipped: ${e.message}")
+    }
+}
+
+internal suspend fun clearYtmCookiesSafely(session: YtmCdpSession, logger: DesktopLogger) {
+    try {
+        session.clearCookies()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logger.debug(WATCHER_TAG, "YouTube Music clearCookies skipped: ${e.message}")
+    }
+}
+
 internal suspend fun signOutActiveProvidersSafely(
     ytm: YtmCdpSession?,
     spotify: SpotifyCdpSession?,
     logger: DesktopLogger,
 ) {
     ytm?.let { activeYtm ->
+        clearYtmCookiesSafely(activeYtm, logger)
         try {
             activeYtm.signOut()
         } catch (e: CancellationException) {
@@ -273,6 +294,7 @@ internal suspend fun signOutActiveProvidersSafely(
         }
     }
     spotify?.let { activeSpotify ->
+        clearSpotifyCookiesSafely(activeSpotify, logger)
         try {
             activeSpotify.api.forgetAccount()
         } catch (e: CancellationException) {
@@ -283,9 +305,36 @@ internal suspend fun signOutActiveProvidersSafely(
     }
 }
 
+private val CHROMIUM_SESSION_ARTIFACTS = listOf(
+    "Default/Network/Cookies",
+    "Default/Network/Cookies-journal",
+    "Default/Cookies",
+    "Default/Cookies-journal",
+    "Default/Local Storage",
+    "Default/Session Storage",
+    "Default/IndexedDB",
+    "Default/Web Data",
+    "Default/Web Data-journal",
+    "Local State",
+)
+
 internal suspend fun deleteBrowserProfiles(rootDir: File, vararg subdirs: String) {
     withContext(Dispatchers.IO) {
-        subdirs.forEach { subdir -> File(rootDir, subdir).deleteRecursively() }
+        for (subdir in subdirs) {
+            val dir = File(rootDir, subdir)
+            if (!dir.exists()) continue
+            var attempt = 0
+            while (dir.exists() && attempt < 8) {
+                if (dir.deleteRecursively()) break
+                // Explicitly remove Chromium cookie/storage files when another cache file is transiently locked on Windows.
+                for (rel in CHROMIUM_SESSION_ARTIFACTS) {
+                    val artifact = File(dir, rel)
+                    if (artifact.exists()) artifact.deleteRecursively()
+                }
+                attempt += 1
+                if (dir.exists() && attempt < 8) delay(150L)
+            }
+        }
     }
 }
 

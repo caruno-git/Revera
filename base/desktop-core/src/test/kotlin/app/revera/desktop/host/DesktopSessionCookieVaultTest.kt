@@ -274,4 +274,81 @@ class DesktopSessionCookieVaultTest {
             }
         }
     }
+
+    @Test
+    fun `freshLogin clears saved vault cookies and profile session so account switching never reuses old account`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val paths = createTestPaths(tempDir)
+        val logger = RecordingDesktopLogger()
+        val settings = InMemorySettingsStore()
+        val cookieVault = DesktopSessionCookieVault(paths, logger)
+        cookieVault.saveSpotifyCookies(listOf(PassCookie("sp_dc", "old-account-cookie")))
+
+        // Seed stale Chromium profile cookie file to verify profile wipe before launching new login window.
+        val staleCookiesFile = File(paths.browserProfileDir, "$SPOTIFY_PROFILE_DIR/Default/Network/Cookies")
+        staleCookiesFile.parentFile.mkdirs()
+        staleCookiesFile.writeText("stale-sqlite-cookies")
+
+        val discovery = BrowserDiscovery(FakeBrowserEnvironment("Linux", executablePaths = setOf("/usr/bin/google-chrome")))
+        val httpClient = createTestHttpClient()
+        val handle = FakeBrowserProcessHandle(aliveInitially = true)
+        val launchedCommands = CopyOnWriteArrayList<List<String>>()
+        val applyCalled = AtomicBoolean(false)
+        val freshSession = FakeSpotifyCdpSession(
+            scope = scope,
+            connectedProfile = DesktopAuthState.Connected(
+                mode = DesktopAccountMode.SPOTIFY,
+                accountName = "Second Account",
+                accountHandle = "second",
+                isPremium = false,
+            ),
+            initialSignedIn = true,
+            initialExportedCookies = listOf(PassCookie("sp_dc", "old-account-cookie")),
+            onCookiesApplied = { applyCalled.set(true) },
+        )
+
+        ReadyCdpServer().use { cdpServer ->
+            val launcher = DesktopBrowserLauncher(
+                httpClient = httpClient,
+                logger = logger,
+                portAllocator = { cdpServer.port },
+                processStarter = { cmd ->
+                    launchedCommands += cmd
+                    handle
+                },
+                orphanCleaner = {},
+            )
+            val manager = createTestSessionManager(
+                paths = paths,
+                settingsStore = settings,
+                logger = logger,
+                scope = scope,
+                httpClient = httpClient,
+                browserDiscovery = discovery,
+                browserLauncher = launcher,
+                cdpConnector = FakeDesktopCdpConnector(spotifyFactory = { freshSession }),
+                cookieVault = cookieVault,
+            )
+            try {
+                val result = manager.signInSpotify(interactive = true, freshLogin = true)
+                assertTrue(result is DesktopAuthState.AwaitingLogin, "Expected fresh login prompt, got $result")
+                assertFalse(applyCalled.get(), "Old vault cookies must not be applied during fresh login")
+                assertTrue(cookieVault.loadSpotifyCookies().isEmpty(), "Vault cookies must be cleared on fresh login")
+                assertFalse(staleCookiesFile.exists(), "Stale Chromium profile cookies must be wiped before launch")
+                assertTrue(freshSession.clearCookiesCount.get() >= 1, "CDP clearCookies must run on fresh login")
+                assertTrue(SPOTIFY_LOGIN_URL in launchedCommands.last())
+
+                // Completing login with a new account saves the new account's cookie and connects it.
+                freshSession.completeInteractiveLogin(listOf(PassCookie("sp_dc", "second-account-cookie")))
+                val connected = manager.state.first { it is DesktopAuthState.Connected } as DesktopAuthState.Connected
+                assertEquals("Second Account", connected.accountName)
+                assertEquals(listOf("second-account-cookie"), cookieVault.loadSpotifyCookies().map { it.value })
+            } finally {
+                manager.close()
+                scope.cancel()
+            }
+        }
+    }
 }

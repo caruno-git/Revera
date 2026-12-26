@@ -161,8 +161,8 @@ internal fun createFakeDesktopServices(
             listOf(DesktopBrowserInfo(DesktopBrowserKind.CHROME, "Google Chrome", "C:\\Chrome\\chrome.exe")),
         )
         override suspend fun discoverBrowsers() = detectedBrowsers.value
-        override suspend fun signInSpotify(interactive: Boolean) = state.value
-        override suspend fun signInYouTubeMusic(interactive: Boolean) = state.value
+        override suspend fun signInSpotify(interactive: Boolean, freshLogin: Boolean) = state.value
+        override suspend fun signInYouTubeMusic(interactive: Boolean, freshLogin: Boolean) = state.value
         override suspend fun useNoAccountMode() = state.value
         override suspend fun startPassQrReceive(deviceName: String) = "orpheon://pass?v=1&a=192.168.1.20:41234&k=demo&t=demo&n=Revera"
         override suspend fun cancelPassQrReceive() = Unit

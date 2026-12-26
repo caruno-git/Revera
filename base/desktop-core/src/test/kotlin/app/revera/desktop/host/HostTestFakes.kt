@@ -254,6 +254,7 @@ internal class FakeSpotifyCdpSession(
     val navigatedUrls = CopyOnWriteArrayList<String>()
     val signInCheckCount = AtomicInteger(0)
     val exportCookiesCount = AtomicInteger(0)
+    val clearCookiesCount = AtomicInteger(0)
     val closedCount = AtomicInteger(0)
     private val currentCookies = CopyOnWriteArrayList<PassCookie>(initialExportedCookies)
 
@@ -274,6 +275,12 @@ internal class FakeSpotifyCdpSession(
         if (cookies.any { it.name == "sp_dc" && it.value.isNotBlank() }) {
             signedIn = true
         }
+    }
+
+    override suspend fun clearCookies() {
+        clearCookiesCount.incrementAndGet()
+        currentCookies.clear()
+        signedIn = false
     }
 
     override suspend fun exportCookies(): List<PassCookie> {

@@ -93,9 +93,9 @@ interface DesktopAuthSession : Closeable {
 
     suspend fun discoverBrowsers(): List<DesktopBrowserInfo>
 
-    suspend fun signInSpotify(interactive: Boolean = true): DesktopAuthState
+    suspend fun signInSpotify(interactive: Boolean = true, freshLogin: Boolean = false): DesktopAuthState
 
-    suspend fun signInYouTubeMusic(interactive: Boolean = true): DesktopAuthState
+    suspend fun signInYouTubeMusic(interactive: Boolean = true, freshLogin: Boolean = false): DesktopAuthState
 
     suspend fun useNoAccountMode(): DesktopAuthState
 

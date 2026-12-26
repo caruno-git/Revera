@@ -134,6 +134,17 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         return seen.entries.map { it.key to it.value }
     }
 
+    suspend fun clearBrowserCookies() {
+        send("Network.clearBrowserCookies", EMPTY_OBJECT)
+        try {
+            send("Network.clearBrowserCache", EMPTY_OBJECT)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Optional cache clear.
+        }
+    }
+
     suspend fun navigate(url: String) {
         send("Page.navigate", buildJsonObject { put("url", url) })
     }

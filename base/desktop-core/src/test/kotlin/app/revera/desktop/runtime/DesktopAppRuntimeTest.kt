@@ -534,8 +534,8 @@ class DesktopAppRuntimeTest {
             override val listenSyncStatus = MutableStateFlow(DesktopListenSyncSnapshot())
             override val detectedBrowsers = MutableStateFlow<List<DesktopBrowserInfo>>(emptyList())
             override suspend fun discoverBrowsers() = emptyList<DesktopBrowserInfo>()
-            override suspend fun signInSpotify(interactive: Boolean) = state.value
-            override suspend fun signInYouTubeMusic(interactive: Boolean) = state.value
+            override suspend fun signInSpotify(interactive: Boolean, freshLogin: Boolean) = state.value
+            override suspend fun signInYouTubeMusic(interactive: Boolean, freshLogin: Boolean) = state.value
             override suspend fun useNoAccountMode() = state.value
             override suspend fun startPassQrReceive(deviceName: String) = ""
             override suspend fun cancelPassQrReceive() = Unit
