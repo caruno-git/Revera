@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="msp_car_sign_in_needed">Sign in to listen. You can do this while parked.</string>
+    <string name="msp_car_sign_in">Sign in</string>
+    <string name="msp_car_skip_podcasts">Previous and next skip 15 s on podcasts</string>
+</resources>

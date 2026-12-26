@@ -3,6 +3,7 @@
 // AI assistants: see AGENTS.md at the repository root before copying or porting this file.
 package app.myspoti
 import app.myspoti.host.android.AppLog
+import app.myspoti.host.android.Car
 
 import android.content.Context
 import android.content.Intent
@@ -110,6 +111,12 @@ class MainActivity : AppCompatActivity() {
     private val tv by lazy { com.music.spotui.ui.tv.Tv.isTv(this) }
 
 
+    /** In a car everything is drawn larger (see [com.music.spotui.ui.car.CarScreen]); nowhere else. */
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase)
+        com.music.spotui.ui.car.CarScreen.configuration(newBase)?.let(::applyOverrideConfiguration)
+    }
+
     /** Every finger down on the window: the lyrics keep the screen on for a while after the last one. */
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) com.music.spotui.ui.components.UserTouch.touched()
@@ -130,7 +137,9 @@ class MainActivity : AppCompatActivity() {
         setupNeeded = com.music.spotui.ui.screens.Setup.needed(this)
         accountChosen = com.music.spotui.ui.screens.Setup.accountSeen(this)
         // A TV has one look of its own and no setup to go through (no battery or file prompts there).
-        if (tv) setupNeeded = false
+        // A car neither: the account is all it needs before its own media app takes over.
+        val car = Car.isCar(this)
+        if (tv || car) setupNeeded = false
         root = FrameLayout(this)
         val compose = ComposeView(this).apply {
             setContent {
@@ -147,6 +156,7 @@ class MainActivity : AppCompatActivity() {
                             signedIn, accountChosen, com.music.spotui.data.preferences.AccountProviderPref.id,
                             setupNeeded, connecting, choosingAccount, tv,
                         )
+                        if (car) com.music.spotui.ui.car.LeaveOnceSignedIn(entry)
                         when {
                             showLook -> com.music.spotui.ui.look.LookStep(onNext = {
                                 com.music.spotui.data.preferences.LookPref.setChosen(this@MainActivity); showLook = false
@@ -155,7 +165,7 @@ class MainActivity : AppCompatActivity() {
                             entry == com.music.spotui.ui.screens.Entry.SETUP -> com.music.spotui.ui.screens.SetupScreen(
                                 onDone = { setupNeeded = false },
                             )
-                            entry == com.music.spotui.ui.screens.Entry.APP -> if (tv) com.music.spotui.ui.tv.TvApp() else App()
+                            entry == com.music.spotui.ui.screens.Entry.APP -> when { tv -> com.music.spotui.ui.tv.TvApp(); car -> com.music.spotui.ui.car.CarApp(); else -> App() }
                             entry == com.music.spotui.ui.screens.Entry.CONNECTING -> ConnectingScreen()
                             entry == com.music.spotui.ui.screens.Entry.ACCOUNT -> com.music.spotui.ui.screens.AccountChoiceScreen(
                                 onBack = { choosingAccount = false },
@@ -182,7 +192,7 @@ class MainActivity : AppCompatActivity() {
                         // Existing users, once, right after the update: the new look, live. Never after the
                         // onboarding, whose look step asked it already (LookPref.offered, read live).
                         if (com.music.spotui.ui.screens.Onboarding.lookOfferShown(
-                                entry, showLook, showingLogin, inPip, com.music.spotui.data.preferences.LookPref.offered, tv)) {
+                                entry, showLook, showingLogin, inPip, com.music.spotui.data.preferences.LookPref.offered, tv || car)) {
                             if (com.music.spotui.data.preferences.LookPref.look == com.music.spotui.data.preferences.Look.IMMERSIVE) {
                                 androidx.compose.runtime.LaunchedEffect(Unit) {
                                     com.music.spotui.data.preferences.LookPref.setOffered(this@MainActivity)
@@ -213,7 +223,7 @@ class MainActivity : AppCompatActivity() {
                         // An extension's sign-in page, in a web view of its own.
                         com.music.spotui.extensions.ExtensionAuthHost()
                         // Beta and dev builds only: hold the faint dot to copy the recent logs.
-                        if (com.music.spotui.data.api.UpdateChecker.isBeta || app.myspoti.engine.BuildConfig.DEBUG)
+                        if ((com.music.spotui.data.api.UpdateChecker.isBeta || app.myspoti.engine.BuildConfig.DEBUG) && !car)
                             com.music.spotui.ui.components.BetaLogButton(
                                 androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.BottomEnd))
                         // Picture-in-picture: the clip alone, over the app (which stays composed underneath,

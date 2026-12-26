@@ -137,6 +137,7 @@ object LyricsApi {
     private val tier2Limiter = kotlinx.coroutines.sync.Semaphore(2)
 
     fun prefetch(track: Track, then: Track? = null) {
+        if (app.myspoti.host.android.Car.isCar(com.music.spotui.di.Graph.app)) return // a car shows no lyrics
         if (!wanted(track)) { after.remove(track.key); then?.let { prefetch(it) }; return }
         if (then != null) after[track.key] = then
         if (inFlight.containsKey(track.key)) return

@@ -84,12 +84,13 @@ fun SettingsScreen(navController: NavController) {
     androidx.activity.compose.BackHandler(enabled = sub != null) { sub = null }
     // One tab per group (see below); kept up here so a search hit can open one.
     var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
+    val car = com.music.spotui.ui.car.inCar() // Only what matters there: no volume, battery, calls or files to share of its own.
     // Settings' search: null while closed.
     var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     androidx.activity.compose.BackHandler(enabled = query != null) { query = null }
     Column(Modifier.fillMaxSize().background(com.music.spotui.ui.theme.PageFill).statusBarsPadding()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(4.dp)) {
-            IconButton(onClick = { if (sub != null) sub = null else navController.popBackStack() }) {
+            IconButton(onClick = { if (sub != null) sub = null else if (car) (ctx as? android.app.Activity)?.finish() else navController.popBackStack() }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.accessibility_navigate_back), tint = AppText)
             }
             Text(stringResource(when (sub) {
@@ -101,7 +102,7 @@ fun SettingsScreen(navController: NavController) {
                 else -> R.string.settings_title
             }),
                 color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            if (sub == null) IconButton(onClick = { query = if (query == null) "" else null }) {
+            if (sub == null && !car) IconButton(onClick = { query = if (query == null) "" else null }) {
                 Icon(androidx.compose.material.icons.Icons.Default.Search, contentDescription = stringResource(R.string.settings_search), tint = AppText)
             }
         }
@@ -179,15 +180,16 @@ fun SettingsScreen(navController: NavController) {
         // account, then the sources that play and download), then how it is listened to, then the app.
         val tabs = listOf(R.string.settings_section_playback, R.string.settings_sources_tab, R.string.settings_section_lyrics, R.string.settings_section_downloads,
             R.string.settings_tab_appearance, R.string.settings_tab_about, R.string.accounts_title, R.string.settings_section_library)
+        val order = if (car) TAB_ORDER - setOf(TAB_LYRICS, TAB_DOWNLOADS, TAB_LOOK) else TAB_ORDER
         androidx.compose.material3.ScrollableTabRow(
-            selectedTabIndex = TAB_ORDER.indexOf(tab).coerceAtLeast(0), containerColor = Color.Transparent, contentColor = AppText, edgePadding = 12.dp,
+            selectedTabIndex = order.indexOf(tab).coerceAtLeast(0), containerColor = Color.Transparent, contentColor = AppText, edgePadding = 12.dp,
             indicator = { positions ->
                 androidx.compose.material3.TabRowDefaults.SecondaryIndicator(
-                    Modifier.tabIndicatorOffset(positions[TAB_ORDER.indexOf(tab).coerceAtLeast(0)]), color = com.music.spotui.ui.theme.AppAccent)
+                    Modifier.tabIndicatorOffset(positions[order.indexOf(tab).coerceAtLeast(0)]), color = com.music.spotui.ui.theme.AppAccent)
             },
             divider = { HorizontalDivider(color = tone(0xFF2A2A2A)) },
         ) {
-            TAB_ORDER.forEach { i ->
+            order.forEach { i ->
                 androidx.compose.material3.Tab(
                     selected = tab == i, onClick = { tab = i },
                     text = { Text(stringResource(tabs[i]), fontSize = 14.sp, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal) },
@@ -202,26 +204,26 @@ fun SettingsScreen(navController: NavController) {
             val session by com.music.spotui.extensions.Extensions.sessionSource.collectAsStateWithLifecycle()
             if (tab == 0) {
             Section(R.string.settings_section_playback)
-            OptionRow(
+            if (!car) OptionRow(
                 label = stringResource(R.string.volume_pause_zero_title),
                 detail = stringResource(R.string.volume_pause_zero_detail),
                 checked = com.music.spotui.di.VolumePlayback.pauseAtZero,
                 onChecked = { com.music.spotui.di.VolumePlayback.setPause(it) },
             )
-            OptionRow(
+            if (!car) OptionRow(
                 label = stringResource(R.string.volume_resume_positive_title),
                 detail = stringResource(R.string.volume_resume_positive_detail),
                 checked = com.music.spotui.di.VolumePlayback.resumeAboveZero,
                 onChecked = { com.music.spotui.di.VolumePlayback.setResume(it) },
             )
-            OptionRow(
+            if (!car) OptionRow(
                 label = stringResource(R.string.lossless_wifi_only_title),
                 detail = stringResource(R.string.lossless_wifi_only_detail),
                 checked = com.music.spotui.data.preferences.LosslessWifiPref.on,
                 onChecked = { com.music.spotui.data.preferences.LosslessWifiPref.set(ctx, it) },
             )
             com.music.spotui.ui.components.ClassicPrefetchSettings()
-            OptionRow(
+            if (!car || com.music.spotui.extensions.Extensions.hasAudioSource()) OptionRow(
                 label = stringResource(R.string.wait_extensions_title),
                 detail = stringResource(R.string.wait_extensions_detail),
                 checked = com.music.spotui.data.preferences.ExtensionStartupPref.waitForExtensions,
@@ -252,7 +254,7 @@ fun SettingsScreen(navController: NavController) {
                 checked = com.music.spotui.data.preferences.YtmPlaylistAutoplayPref.on,
                 onChecked = { com.music.spotui.data.preferences.YtmPlaylistAutoplayPref.set(ctx, it) },
             )
-            OptionRow(
+            if (!car) OptionRow(
                 label = stringResource(R.string.music_during_calls_title),
                 detail = stringResource(R.string.music_during_calls_detail),
                 checked = com.music.spotui.data.preferences.MusicDuringCallsPref.on,
@@ -266,7 +268,7 @@ fun SettingsScreen(navController: NavController) {
             )
             TransitionsLink(onOpen = { sub = SUB_TRANSITIONS })
             // The local player's equalizer, speed and silence skipping (never Spotify's own songs).
-            Column(
+            if (!car) Column(
                 Modifier.fillMaxWidth().clickable { navController.navigate(com.music.spotui.ui.navigation.Routes.Equalizer.route) }
                     .padding(horizontal = 20.dp, vertical = 10.dp),
             ) {
@@ -284,7 +286,7 @@ fun SettingsScreen(navController: NavController) {
                 onChecked = { nativeAudio = it; com.music.spotui.di.NativeAudio.set(ctx, it) },
             )
             var keepPlaying by remember { mutableStateOf(app.myspoti.host.android.PlaybackService.keepsPlayingOnClose(ctx)) }
-            OptionRow(
+            if (!car) OptionRow(
                 label = stringResource(R.string.settings_keep_playing_title),
                 detail = stringResource(R.string.settings_keep_playing_detail),
                 checked = keepPlaying,
@@ -292,31 +294,31 @@ fun SettingsScreen(navController: NavController) {
             )
             var headsetSkip by remember { mutableStateOf(app.myspoti.host.android.PlaybackService.skipsOnEpisodes(ctx)) }
             OptionRow(
-                label = stringResource(R.string.settings_headset_skip_title),
+                label = stringResource(if (car) app.myspoti.host.android.R.string.msp_car_skip_podcasts else R.string.settings_headset_skip_title),
                 detail = stringResource(R.string.settings_headset_skip_detail),
                 checked = headsetSkip,
                 onChecked = { headsetSkip = it; app.myspoti.host.android.PlaybackService.setSkipsOnEpisodes(ctx, it) },
             )
-            Section(R.string.settings_section_data)
-            OptionRow(
+            if (!car) Section(R.string.settings_section_data)
+            if (!car) OptionRow(
                 label = stringResource(R.string.energy_saver_title),
                 detail = stringResource(R.string.energy_saver_summary),
                 checked = energy.manualSaver,
                 onChecked = app.myspoti.power.EnergySettings::setSaver,
             )
-            OptionRow(
+            if (!car) OptionRow(
                 label = stringResource(R.string.smooth_display_title),
                 detail = stringResource(R.string.smooth_display_summary),
                 checked = energy.smoothDisplay,
                 onChecked = app.myspoti.power.EnergySettings::setSmoothDisplay,
             )
-            OptionRow(
+            if (!car) OptionRow(
                 label = stringResource(R.string.thermal_guard_title),
                 detail = stringResource(if (energy.policy.thermalLimited) R.string.thermal_guard_active else R.string.thermal_guard_summary),
                 checked = energy.thermalGuard,
                 onChecked = app.myspoti.power.EnergySettings::setThermalGuard,
             )
-            OptionRow(
+            if (!car) OptionRow(
                 label = stringResource(R.string.data_saver_title),
                 detail = stringResource(R.string.data_saver_summary),
                 checked = com.music.spotui.data.DataSaver.enabled,
@@ -327,7 +329,7 @@ fun SettingsScreen(navController: NavController) {
             androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 exempt = app.myspoti.power.BatteryExemption.isExempt(ctx)
             }
-            OptionRow(
+            if (!car) OptionRow(
                 label = stringResource(R.string.background_playback_title),
                 detail = stringResource(if (exempt) R.string.background_playback_on else R.string.background_playback_off),
                 checked = exempt,
@@ -345,7 +347,7 @@ fun SettingsScreen(navController: NavController) {
                 Text(stringResource(R.string.background_playback_samsung), color = AppMuted, fontSize = 12.sp)
             }
             }
-            if (tab == TAB_LIBRARY) {
+            if (tab == TAB_LIBRARY && car) com.music.spotui.ui.car.LibrarySortRows() else if (tab == TAB_LIBRARY) {
             // What the library shows and what it tells about.
             Section(R.string.settings_section_library)
             OptionRow(
@@ -602,10 +604,10 @@ fun SettingsScreen(navController: NavController) {
             LanguageRow()
             }
             if (tab == TAB_SOURCES) {
-            ExtensionNetworkSettings()
+            if (!car) ExtensionNetworkSettings()
             // Audio switches are available even without installed third-party sources.
             SourcesBlock(app.myspoti.extensions.Action.AUDIO_SOURCE, navController)
-            if (com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.DOWNLOAD_SOURCE).isNotEmpty())
+            if (!car && com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.DOWNLOAD_SOURCE).isNotEmpty())
                 SourcesBlock(app.myspoti.extensions.Action.DOWNLOAD_SOURCE, navController)
             val overrideCount = com.music.spotui.extensions.TrackSourceOverrides.entries.size
             if (overrideCount > 0) {
@@ -650,11 +652,12 @@ fun SettingsScreen(navController: NavController) {
                 Text(stringResource(R.string.extensions_row_detail), color = AppMuted, fontSize = 12.sp)
             }
             }
+            if (car && tab == 5) StorageRows()
             if (tab == 5) {
             Section(R.string.settings_section_app)
-            AboutRow()
+            if (car) Text(stringResource(R.string.settings_about_version, app.myspoti.engine.BuildConfig.VERSION_NAME), color = AppText, fontSize = 16.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) else AboutRow()
             // A18: the launch check can be turned off; the manual check below keeps working.
-            OptionRow(
+            if (!car) OptionRow(
                 label = stringResource(R.string.settings_auto_update_title),
                 detail = stringResource(R.string.settings_auto_update_detail),
                 checked = com.music.spotui.data.preferences.AutoUpdateCheckPref.on,
@@ -675,7 +678,7 @@ fun SettingsScreen(navController: NavController) {
             // The report a tester hands us. The engine's log is otherwise reachable only through
             // adb logcat, which the person reporting the bug cannot run.
             val exportScope = androidx.compose.runtime.rememberCoroutineScope()
-            Column(
+            if (!car) Column(
                 Modifier.fillMaxWidth().clickable {
                     exportScope.launch {
                         val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -694,11 +697,11 @@ fun SettingsScreen(navController: NavController) {
             // The account provider: where the library is read from and extension plays are counted (one at a time),
             // with the counting itself right under it.
             AccountProviderRows()
-            Column(Modifier.fillMaxWidth().clickable { sub = "library-backup" }.padding(horizontal = 20.dp, vertical = 14.dp)) {
+            if (!car) Column(Modifier.fillMaxWidth().clickable { sub = "library-backup" }.padding(horizontal = 20.dp, vertical = 14.dp)) {
                 Text(stringResource(R.string.library_sync_title), color = AppText, fontSize = 16.sp)
                 Text(stringResource(R.string.library_sync_experimental), color = AppMuted, fontSize = 12.sp)
             }
-            if (com.music.spotui.data.preferences.AccountProviderPref.id != app.myspoti.api.account.AccountProviders.NONE)
+            if (com.music.spotui.data.preferences.AccountProviderPref.id != app.myspoti.api.account.AccountProviders.NONE && (!car || com.music.spotui.extensions.Extensions.hasAudioSource()))
                 OptionRow(
                     label = stringResource(R.string.settings_connect_mirror_title),
                     detail = stringResource(R.string.settings_connect_mirror_detail),
@@ -714,8 +717,8 @@ fun SettingsScreen(navController: NavController) {
                 modifier = Modifier.fillMaxWidth().clickable { com.music.spotui.di.SessionActions.logout(com.music.spotui.di.Graph.app) }
                     .padding(horizontal = 20.dp, vertical = 14.dp),
             )
+            if (car) return@Column // What follows needs the same Wi-Fi: the setup and the session passed to or from another device (a QR code).
             Divider()
-            // The setup and the session passed to or from another of the user's devices (a QR code, the same Wi-Fi).
             Section(R.string.pass_section)
             Column(Modifier.fillMaxWidth().clickable { passSend = true }.padding(horizontal = 20.dp, vertical = 12.dp)) {
                 Text(stringResource(R.string.pass_send), color = AppText, fontSize = 16.sp)
@@ -1338,7 +1341,7 @@ internal fun StorageRows() {
         checked = storage.clearMediaOnNewSession,
         onChecked = storage::chooseClearMediaOnNewSession,
     )
-    androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+    if (!com.music.spotui.ui.car.inCar()) androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
         Text(stringResource(R.string.settings_storage_media_cache), color = AppText, fontSize = 16.sp)
         val open = storage.mediaCacheMbOpen
         Text(

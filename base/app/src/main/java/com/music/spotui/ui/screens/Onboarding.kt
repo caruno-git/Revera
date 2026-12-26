@@ -43,6 +43,10 @@ object Onboarding {
     fun open(spotifySignedIn: Boolean, accountChosen: Boolean, provider: String, tv: Boolean): Boolean =
         spotifySignedIn || opensWithoutSpotify(accountChosen, provider, tv)
 
+    /** A car's media app has nothing to browse: no account in place, and none refused. Never on other devices. */
+    fun carNeedsSignIn(car: Boolean, spotifySignedIn: Boolean, accountChosen: Boolean, provider: String): Boolean =
+        car && !open(spotifySignedIn, accountChosen, provider, tv = false)
+
     fun entry(
         spotifySignedIn: Boolean, accountChosen: Boolean, provider: String, setupNeeded: Boolean,
         connecting: Boolean, choosingAccount: Boolean, tv: Boolean,

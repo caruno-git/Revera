@@ -169,8 +169,7 @@ object PassAndroid {
 
     /** Starts the app again, to read the settings, extensions and session it just took. */
     fun restart(c: Context) {
-        // A TV build only has a Leanback entrance.
-        val launch = (c.packageManager.getLaunchIntentForPackage(c.packageName) ?: c.packageManager.getLeanbackLaunchIntentForPackage(c.packageName))?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        val launch = app.myspoti.host.android.Car.entrance(c)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         Handler(Looper.getMainLooper()).postDelayed({
             launch?.let(c::startActivity)
             Runtime.getRuntime().exit(0)

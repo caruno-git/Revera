@@ -21,6 +21,9 @@ val lineageFile = rootProject.file("keystore/${keystoreProperties.getProperty("l
 // -PautomixLab: a test app with its own data, installed alongside every regular/dev build.
 val automixLab = findProperty("automixLab") != null
 
+// -Pautomotive: the build for cars running Android Automotive OS (src/automotive/AndroidManifest.xml).
+val automotive = findProperty("automotive") != null
+
 
 /** The ABIs a release has an APK for, and how they are named in it (UpdateChecker reads the same names). */
 val RELEASE_ABIS = listOf("arm64-v8a", "armeabi-v7a")
@@ -61,7 +64,7 @@ android {
         // CI release builds pass the tag's version (-PappVersionName / -PappVersionCode).
         versionCode = rootProject.extra["reveraVersionCode"] as Int
         versionName = version
-        buildConfigField("String", "UPDATE_BASE_URL", "\"${if (automixLab) "" else "https://dl.caruno.wtf:8443"}\"")
+        buildConfigField("String", "UPDATE_BASE_URL", "\"${if (automixLab || automotive) "" else "https://dl.caruno.wtf:8443"}\"")
         buildConfigField("String", "PROJECT_URL", "\"$projectUrl\"")
         buildConfigField("String", "APK_NAME", "\"$APK_NAME\"")
         val badgeServerUrl = (findProperty("badgeServerUrl") as String?) ?: System.getenv("MYSPOTI_BADGE_SERVER_URL") ?: "https://gta.caruno.wtf:8788"
@@ -69,7 +72,8 @@ android {
         buildConfigField("String", "BADGE_SERVER_URL", "\"$badgeServerUrl\"")
         buildConfigField("String", "BADGE_PUBLIC_KEY", "\"$badgePublicKey\"")
         // -Pabis=arm64-v8a: one APK for one phone (the test builds). Without it, the ABI splits below.
-        (findProperty("abis") as String?)?.let { ndk { abiFilters += it.split(",") } }
+        // A car's APK: arm64 alone, there is no other car.
+        (findProperty("abis") as String? ?: "arm64-v8a".takeIf { automotive })?.let { ndk { abiFilters += it.split(",") } }
         // On-device tests (codecs): ./gradlew connectedDebugAndroidTest
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -146,7 +150,7 @@ android {
     // universal one (both ABIs). x86 is left out: no phone or TV Myspoti targets runs it.
     splits {
         abi {
-            isEnable = findProperty("abis") == null
+            isEnable = findProperty("abis") == null && !automotive
             reset()
             include(*RELEASE_ABIS.toTypedArray())
             isUniversalApk = true
@@ -158,6 +162,8 @@ android {
                 excludes += "lib/x86_64/**"
             }
             excludes += "lib/x86/**"
+            // 39 MB with its model (below). Without them AutoMix finds the beats by the onsets alone (AutoMix.model).
+            if (automotive) excludes += "**/libonnxruntime*.so"
         }
         resources {
             // Strip JVM debug probes, Gradle tooling metadata, and unused protobuf schemas from APKs.
@@ -170,11 +176,18 @@ android {
             )
         }
     }
+    if (automotive) androidResources { ignoreAssetsPatterns += "beat-this-small0-int8.onnx" }
     compileOptions {
         // NewPipe uses Java 9–11 library APIs absent on Android 10–12L (e.g. toUnmodifiableList).
         isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+if (automotive) {
+    androidComponents {
+        onVariants { it.sources.manifests.addStaticManifestFile("src/automotive/AndroidManifest.xml") }
     }
 }
 
@@ -281,7 +294,7 @@ dependencies {
 
 
 }
-/** Both collectors produce ARMv8, ARMv7, universal and TV APKs with identical version/signing. */
+/** Both collectors produce ARMv8, ARMv7, universal and TV APKs with identical version/signing; with -Pautomotive, the car's beside them. */
 listOf("debug", "release").forEach { buildType ->
     val variant = buildType.replaceFirstChar { it.uppercase() }
     // AGP has no SigningConfig option for APK Signature Scheme v3 proof-of-rotation.
@@ -363,18 +376,20 @@ listOf("debug", "release").forEach { buildType ->
         val beta = version.contains("-beta")
         val app = when { findProperty("overDev") != null -> "$APK_NAME-dev"; beta -> "$APK_NAME-Beta"; else -> APK_NAME }
         // Copies: the configuration cache cannot keep a reference to the script's own values.
+        val car = automotive
         val abis = RELEASE_ABIS.toList()
         val abiNames = ABI_NAMES.toMap()
         val from = layout.buildDirectory.dir("outputs/apk/$buildType")
         val into = layout.buildDirectory.dir("$buildType-apks")
         doLast {
             val src = from.get().asFile
-            val dst = into.get().asFile.apply { deleteRecursively(); mkdirs() }
+            val dst = into.get().asFile.apply { if (!car) deleteRecursively(); mkdirs() }
             fun copy(name: String, to: String) {
                 val f = src.resolve(name)
                 if (!f.exists()) throw GradleException("$name missing: run assemble$variant without -Pabis first")
                 f.copyTo(dst.resolve(to), overwrite = true)
             }
+            if (car) return@doLast copy("app-$buildType.apk", "$app-$version-Automotive.apk")
             abis.forEach { abi ->
                 copy("app-$abi-$buildType.apk", "$app-$version-${abiNames.getValue(abi)}.apk")
             }
