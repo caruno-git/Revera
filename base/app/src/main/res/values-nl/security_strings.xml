@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="action_playback_mirror">Laat Spotify hier geluidloos meespelen; telt luisterbeurten mee voor je account</string>
+    <string name="action_attest">Bewijzen dat dit Revera is</string>
+    <string name="action_ui_style">Het uiterlijk wijzigen</string>
+    <string name="mirror_indicator">Spotify gespiegeld door %1$s</string>
+</resources>

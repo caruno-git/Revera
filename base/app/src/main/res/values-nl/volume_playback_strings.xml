@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="volume_pause_zero_title">Pauzeren bij volume nul</string>
+    <string name="volume_pause_zero_detail">Pauzeer het afspelen als het mediavolume nul bereikt.</string>
+    <string name="volume_resume_positive_title">Hervatten als het volume omhooggaat</string>
+    <string name="volume_resume_positive_detail">Hervat het afspelen dat door volume nul is gepauzeerd zodra het mediavolume omhooggaat.</string>
+</resources>

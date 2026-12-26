@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="immersive_shell_back">Terug</string>
+    <string name="immersive_shell_more">Meer opties</string>
+    <string name="immersive_shell_search_hint">Zoeken</string>
+    <string name="immersive_shell_search_clear">Zoekopdracht wissen</string>
+    <string name="immersive_shell_play">Afspelen</string>
+    <string name="immersive_shell_shuffle">Shuffle</string>
+    <string name="immersive_shell_see_all">Alles bekijken</string>
+    <string name="immersive_shell_now_playing">Wordt nu afgespeeld</string>
+</resources>

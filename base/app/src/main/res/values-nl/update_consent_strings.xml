@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="update_code_title">De code van %1$s is gewijzigd (%2$d regels, +%3$d/−%4$d)</string>
+    <string name="update_code_body">Deze extensie heeft krachtige rechten (kritieke acties of ruime netwerktoegang), dus nieuwe code wordt nooit uitgevoerd zonder jouw goedkeuring.</string>
+    <string name="update_code_files">Gewijzigde bestanden: %1$s</string>
+    <string name="update_code_update">Bijwerken</string>
+    <string name="update_code_later">Niet nu</string>
+    <string name="update_check_waiting">Update gevonden: die wordt over 24 uur vanzelf toegepast</string>
+    <string name="update_check_repo_changed">Update geweigerd: de repository heeft een andere eigenaar</string>
+    <string name="update_repo_changed_title">Repository heeft een andere eigenaar</string>
+    <string name="update_repo_changed_body">Deze repository is opnieuw geregistreerd of overgedragen onder dezelfde naam, dus de updates zijn geblokkeerd. Verwijder de extensie, of installeer die alleen opnieuw als je de nieuwe eigenaar vertrouwt.</string>
+    <string name="update_author_owner">door %1$s · repository van %2$s</string>
+    <string name="update_author_unverified">door %1$s · niet geverifieerd</string>
+</resources>

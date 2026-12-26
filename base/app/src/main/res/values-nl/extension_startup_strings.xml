@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wait_extensions_title">Wachten op extensies</string>
+    <string name="wait_extensions_detail">Aan: eerst worden de extensies gecontroleerd en Spotify wordt gebruikt als geen ervan audio levert. Uit: Spotify kan al spelen terwijl de extensies worden gecontroleerd en schakelt daarna over naar een beschikbare bron. Bij automatische nummerwissels kan het afspelen even pauzeren tijdens de controle. De volgorde van de bronnen blijft behouden.</string>
+</resources>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lossless_wifi_only_title">Lossless alleen via wifi</string>
+    <string name="lossless_wifi_only_detail">Buiten wifi wordt gecomprimeerde audio van extensies of Spotify gebruikt. Bronnen met een onbekend formaat worden overgeslagen. Een lossless stream wordt opnieuw geopend als de wifi-verbinding wegvalt. Gedownloade bestanden blijven ongewijzigd.</string>
+</resources>

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="msp_previous">Vorige</string>
+    <string name="msp_play">Afspelen</string>
+    <string name="msp_pause">Pauzeren</string>
+    <string name="msp_next">Volgende</string>
+    <string name="msp_like">Liken</string>
+    <string name="msp_unlike">Niet meer liken</string>
+    <string name="msp_shuffle_on">Shuffle aan</string>
+    <string name="msp_shuffle_off">Shuffle uit</string>
+    <string name="msp_channel_playback">Afspelen</string>
+    <string name="msp_back_15">15 seconden terug</string>
+    <string name="msp_forward_15">15 seconden vooruit</string>
+    <string name="msp_start_radio">Nummerradio starten</string>
+    <string name="msp_repeat_off">Herhalen uit</string>
+    <string name="msp_repeat_all">Playlist herhalen</string>
+    <string name="msp_repeat_one">Nummer herhalen</string>
+</resources>

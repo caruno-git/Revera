@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accounts_title">Accounts</string>
+    <string name="accounts_switch_row">Van account wisselen</string>
+    <string name="accounts_switch_row_detail">Je Spotify-accounts op deze telefoon</string>
+    <string name="accounts_add">Account toevoegen</string>
+    <string name="accounts_add_detail">Opent de inlogpagina van Spotify; de accounts hier blijven ingelogd</string>
+    <string name="accounts_add_single_detail">Logt dit account uit en opent de inlogpagina van Spotify</string>
+    <string name="accounts_not_signed_in">Niet ingelogd</string>
+    <string name="accounts_in_use">In gebruik</string>
+    <string name="accounts_plan_premium">Premium</string>
+    <string name="accounts_plan_free">Gratis</string>
+    <string name="accounts_switch_title">Overschakelen naar %1$s?</string>
+    <string name="accounts_switch_text">Het afspelen stopt. Downloads en de luistergeschiedenis horen bij hun eigen account; extensies blijven actief.</string>
+    <string name="accounts_switch_confirm">Wisselen</string>
+    <string name="accounts_remove">Verwijderen</string>
+    <string name="accounts_remove_title">%1$s verwijderen?</string>
+    <string name="accounts_remove_text">De inloggegevens en webgegevens worden van deze telefoon verwijderd, samen met de luistergeschiedenis. De downloads worden apart bewaard en komen terug als je het account weer toevoegt.</string>
+    <string name="accounts_footer">Elk account blijft ingelogd op deze telefoon. Bij het wisselen stopt het afspelen; downloads en de luistergeschiedenis horen bij hun account; extensies blijven actief.</string>
+    <string name="accounts_single_footer">De WebView van deze telefoon bewaart één account tegelijk: als je van account wisselt of er een toevoegt, wordt dit account uitgelogd en opent de inlogpagina van Spotify. Werk Android System WebView bij om meerdere accounts ingelogd te houden.</string>
+    <string name="accounts_back_to">Terug naar %1$s</string>
+</resources>

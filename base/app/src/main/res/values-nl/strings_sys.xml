@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sys_update_open_page">De releasepagina openen</string>
+    <string name="sys_update_conflict">Android weigerde deze versie over de geïnstalleerde app heen te zetten: die is met een andere sleutel ondertekend. Download de versie van de releasepagina en verwijder deze app eerst als Android daarom vraagt.</string>
+</resources>

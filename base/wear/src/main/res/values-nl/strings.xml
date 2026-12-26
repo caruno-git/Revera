@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Revera</string>
+    <string name="wear_no_phone">Open Revera op je telefoon terwijl je bent ingelogd en het horloge verbonden is.</string>
+    <string name="wear_loading">Laden…</string>
+    <string name="wear_nothing_playing">Er wordt niets afgespeeld</string>
+    <string name="wear_library">Jouw muziek</string>
+    <string name="wear_retry">Opnieuw proberen</string>
+    <string name="wear_failed">Dat is niet gelukt: %1$s</string>
+    <string name="wear_playing_channel">Afspelen</string>
+    <string name="wear_extensions_sync">Extensies van telefoon</string>
+    <string name="wear_extensions_count">%1$d op het horloge</string>
+    <string name="wear_extensions_synced">%1$d naar het horloge gekopieerd</string>
+    <string name="wear_previous">Vorige</string>
+    <string name="wear_play">Afspelen</string>
+    <string name="wear_pause">Pauzeren</string>
+    <string name="wear_next">Volgende</string>
+</resources>

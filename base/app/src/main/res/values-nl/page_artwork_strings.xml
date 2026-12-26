@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="action_artwork_provide">Afbeeldingen van artiesten en albums leveren</string>
+    <string name="header_font_artist">Lettertype van artiestentitel</string>
+    <string name="header_font_album">Lettertype van albumtitel</string>
+    <string name="header_font_default">Standaard van de app</string>
+    <string name="header_font_serif">Met schreef</string>
+    <string name="header_font_sans">Schreefloos</string>
+    <string name="header_font_mono">Vaste breedte</string>
+    <string name="header_font_custom">Geïmporteerd lettertype</string>
+    <string name="header_font_import">TTF / OTF importeren…</string>
+    <string name="header_font_importing">Importeren…</string>
+    <string name="header_font_invalid">Kon dit lettertype niet importeren. Kies een geldig TTF- of OTF-bestand van maximaal 8 MB.</string>
+</resources>

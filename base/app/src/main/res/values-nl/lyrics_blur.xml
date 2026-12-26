@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_lyrics_blur_title">Inactieve songtekst vervagen</string>
+    <string name="settings_lyrics_blur_detail">Vervaag inactieve regels en hun vertalingen in Immersive.</string>
+</resources>

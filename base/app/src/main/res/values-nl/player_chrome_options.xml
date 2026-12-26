@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chrome_handle">Sleepgreep van speler tonen</string>
+    <string name="chrome_handle_detail">Het veeggebaar blijft werken, ook als de greep verborgen is</string>
+    <string name="chrome_stats">Snelkoppeling naar statistieken</string>
+    <string name="chrome_stats_detail">Toon Statistieken voor nerds rechtsonder in de speler</string>
+    <string name="chrome_canvas">Vrij zicht op Canvas</string>
+    <string name="chrome_canvas_detail">Verberg de afspeelknoppen terwijl Canvas speelt; tik op de video om ze te tonen</string>
+    <string name="player_cover_fullscreen">Hoes op volledig scherm</string>
+    <string name="player_cover_fullscreen_detail">Vul de speler met de hoes; schakel uit om de grootte zelf in te stellen</string>
+    <string name="player_cover_size">Grootte van de hoes</string>
+    <string name="player_cover_size_detail">Pas de grootte van de hoes aan als die niet het volledige scherm vult</string>
+</resources>

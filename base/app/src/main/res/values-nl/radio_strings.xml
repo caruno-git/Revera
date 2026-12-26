@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="live_radio_title">Live radio</string>
+    <string name="live_radio_subtitle">Internetradiozenders uit de gratis gids radio-browser.info</string>
+    <string name="live_radio_search_hint">Zenders zoeken</string>
+    <string name="live_radio_popular">Populaire zenders</string>
+    <string name="live_radio_search_results">Zoekresultaten</string>
+    <string name="live_radio_favorites">Favorieten</string>
+    <string name="live_radio_favorite">Toevoegen aan favorieten</string>
+    <string name="live_radio_unfavorite">Verwijderen uit favorieten</string>
+    <string name="live_radio_no_results">Geen zenders gevonden</string>
+    <string name="live_radio_error">De radiogids kon niet worden bereikt. Controleer je verbinding en probeer het opnieuw.</string>
+    <string name="live_radio_settings_title">Live radio</string>
+    <string name="live_radio_settings_detail">Voegt een map Live radio toe aan je bibliotheek, onder Lokale bestanden. Zoekopdrachten gaan naar de gids radio-browser.info; het logo en de stream van elke zender komen van de eigen server van die zender.</string>
+    <string name="live_radio_reorder_hint">Sleep een zender aan de greep om die te verplaatsen</string>
+    <string name="live_radio_shuffle_none">Geen werkende zender gevonden. Probeer het opnieuw.</string>
+</resources>

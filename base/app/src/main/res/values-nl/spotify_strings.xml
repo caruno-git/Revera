@@ -137,11 +137,12 @@
     <string name="actions_picker_delete" formatted="false">Verwijderen</string>
     <string name="filter_and_sort_sort_section_title" formatted="false">Sorteren op</string>
     <string name="your_library_sort_order_alphabetical" formatted="false">Alfabetisch</string>
-    <string name="your_library_sort_order_creator" formatted="false">Maker</string>
+    <string name="your_library_sort_order_creator" formatted="false">Artiest</string>
     <string name="your_library_sort_order_custom" formatted="false">Aangepaste volgorde</string>
     <string name="settings_item_version_title" formatted="false">Versie</string>
     <string name="context_menu_go_to_song_radio" formatted="false">Ga naar nummerradio</string>
     <string name="find_in_context_edit_text_liked_songs_hint" formatted="false">Zoeken in gelikete nummers</string>
     <string name="find_in_context_edit_text_playlist_hint" formatted="false">Zoeken in playlist</string>
     <string name="assisted_curation_search_empty_view_no_result_title" formatted="false">Kan \'%1$s\' niet vinden</string>
+    <string name="lyrics_badge_content_description">Heeft songtekst</string>
 </resources>

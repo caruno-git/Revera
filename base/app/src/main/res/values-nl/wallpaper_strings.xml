@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wallpaper_detail">Een foto of video achter elke pagina</string>
+    <string name="wallpaper_value_off">Uit</string>
+    <string name="wallpaper_value_picture">Foto</string>
+    <string name="wallpaper_value_video">Video</string>
+    <string name="wallpaper_section_source">Kiezen</string>
+    <string name="wallpaper_phone">Van je telefoon</string>
+    <string name="wallpaper_phone_detail">Een foto of video; die wordt naar de app gekopieerd en werkt dus ook zonder verbinding</string>
+    <string name="wallpaper_link_title">Via een link</string>
+    <string name="wallpaper_link_detail">Een https-adres van een foto of video</string>
+    <string name="wallpaper_link_hint">https://…</string>
+    <string name="wallpaper_link_picture">Gebruiken als foto</string>
+    <string name="wallpaper_link_video">Gebruiken als video</string>
+    <string name="wallpaper_link_bad">Dat is geen https-adres op een openbare site.</string>
+    <string name="wallpaper_section_packs">Van je extensies</string>
+    <string name="wallpaper_packs_none">Extensies die achtergronden aanbieden, tonen ze hier.</string>
+    <string name="wallpaper_video_badge">Video</string>
+    <string name="wallpaper_picture_badge">Foto</string>
+    <string name="wallpaper_section_dim">Dimmen</string>
+    <string name="wallpaper_dim">Dimmen</string>
+    <string name="wallpaper_dim_value">%1$d%%</string>
+    <string name="wallpaper_dim_detail">De paginakleur ligt over de achtergrond, zodat de tekst goed leesbaar blijft.</string>
+    <string name="wallpaper_remove">De achtergrond verwijderen</string>
+    <string name="wallpaper_note">Video\'s spelen zonder geluid en stoppen als de app niet in beeld is of batterijbesparing aan staat. Spelers en hoezen op volledig scherm houden hun eigen uiterlijk.</string>
+    <string name="wallpaper_hidden_black">Verborgen zolang de zwarte achtergrond aan staat.</string>
+    <string name="wallpaper_hidden_extension">Verborgen: de extensie waar deze achtergrond van komt, staat uit.</string>
+    <string name="wallpaper_too_big">Dat bestand is te groot (maximaal 25 MB voor een foto, 250 MB voor een video).</string>
+    <string name="wallpaper_unsupported">Dat bestand is geen foto of video die de telefoon kan tonen.</string>
+    <string name="wallpaper_failed">Het bestand kon niet worden gelezen.</string>
+</resources>
