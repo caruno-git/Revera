@@ -40,17 +40,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -93,14 +90,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import app.myspoti.engine.R
 import com.music.spotui.data.api.Api
 import com.music.spotui.data.api.Features
-import com.music.spotui.data.entity.HomeSection
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.ContextPageModel
-import com.music.spotui.data.entity.HomeItem
 import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.data.entity.SearchResults
 import com.music.spotui.data.entity.SongsModel
-import com.music.spotui.data.entity.withoutDj
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.viewmodel.HomeViewModel
@@ -155,7 +149,7 @@ fun TvApp() {
                     is TvPage.Artist -> TvArtist(p, open, played)
                     is TvPage.Show -> TvShow(p, played)
                 }
-                tab == TvTab.Home -> TvHome(open)
+                tab == TvTab.Home -> TvHome(open, played)
                 tab == TvTab.Library -> TvLibrary(open)
                 tab == TvTab.Extensions -> TvExtensions()
                 tab == TvTab.Settings -> TvSettings(onBlackout = { blackout = true })
@@ -206,105 +200,15 @@ internal fun TvFrame(tab: TvTab, onSelect: (TvTab) -> Unit, page: @Composable ()
     }
 }
 
-/** Home: Spotify's shelves as rows of covers, the first one big. Artists and shows stay on the phone. */
+/** The home feed can contain both pages and directly playable tracks. */
 @Composable
-private fun TvHome(onOpen: (TvPage) -> Unit) {
+private fun TvHome(onOpen: (TvPage) -> Unit, onPlayed: () -> Unit) {
     val vm: HomeViewModel = viewModel()
     val home by vm.home.collectAsState()
-    val feed = (home as? Response.Success)?.data
-    when {
-        feed == null && home is Response.Loading -> TvShelfSkeleton(hero = true)
-        feed == null -> TvRetry { vm.retry() }
-        else -> TvHomeShelves(feed.greeting, feed.sections, onOpen)
-    }
-}
-
-/**
- * Home: the featured banner (the first shelf's first items, JetStream's FeaturedMoviesCarousel),
- * then the shelves as Jetcaster's Catalog: the first one in big cards, an untitled one named
- * [greeting]; each row gives the focus back to the card it last had (focusRestorer).
- */
-private data class TvHomeEntry(val item: HomeItem, val page: TvPage)
-private data class TvHomeSection(val title: String, val entries: List<TvHomeEntry>)
-
-@OptIn(ExperimentalComposeUiApi::class)
-@Composable
-internal fun TvHomeShelves(greeting: String, feedSections: List<HomeSection>, onOpen: (TvPage) -> Unit) {
-    val likedName = stringResource(R.string.collection_liked_songs_title)
-    val homeName = stringResource(R.string.navigationbar_musicappitems_home_title)
-    val albumKind = stringResource(R.string.album)
-    val playlistKind = stringResource(R.string.assisted_curation_search_playlist)
-    val artistKind = stringResource(R.string.artist_subtitle)
-    val podcastKind = stringResource(R.string.album_type_podcast)
-    val kinds = remember(albumKind, playlistKind, artistKind, podcastKind) {
-        TvKinds(albumKind, playlistKind, artistKind, podcastKind)
-    }
-    val sections = remember(feedSections, likedName) {
-        feedSections.withoutDj()
-            .mapNotNull { s ->
-                val resolved = s.items.mapNotNull { item -> item.page(likedName)?.let { TvHomeEntry(item, it) } }
-                if (resolved.isEmpty()) null else TvHomeSection(s.title, resolved)
-            }
-    }
-    val featured = remember(sections) { sections.firstOrNull()?.entries?.take(5).orEmpty() }
-    val heroItems = remember(featured, kinds) {
-        featured.map { (item, _) -> TvHeroItem(item.name, item.subtitleText(), kinds.of(item), item.imageUrl) }
-    }
-    val first = remember { FocusRequester() }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 16.dp, bottom = 60.dp), verticalArrangement = Arrangement.spacedBy(TvSpace.section - 12.dp)) {
-        if (heroItems.isNotEmpty()) item(key = "featured") {
-            TvHero(heroItems,
-                Modifier.padding(horizontal = TvSpace.start).focusRequester(first)) { i -> featured.getOrNull(i)?.page?.let(onOpen) }
-        }
-        itemsIndexed(sections, key = { i, s -> "$i:${s.title}" }) { i, section ->
-            val lead = i == 0
-            Column(Modifier.fillMaxWidth()) {
-                val title = section.title.ifBlank { greeting.ifBlank { homeName } }
-                TvSectionTitle(title, Modifier.padding(start = TvSpace.start))
-                LazyRow(Modifier.focusRestorer(), contentPadding = PaddingValues(horizontal = TvSpace.start, vertical = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(TvSpace.item)) {
-                    itemsIndexed(section.entries, key = { j, e -> "$j:${e.item.name}:${e.item.imageUrl}" }) { j, (item, page) ->
-                        val focus = if (heroItems.isEmpty() && lead && j == 0) Modifier.focusRequester(first) else Modifier
-                        if (lead) TvGradientCard(item.name, item.subtitleText(), item.imageUrl, TvSpace.cardMedium, focus) { onOpen(page) }
-                        else TvAlbumCard(item.name, item.subtitleText(), item.imageUrl, 156.dp, round = item is HomeItem.Artist, modifier = focus) { onOpen(page) }
-                    }
-                }
-            }
-        }
-    }
-    LaunchedEffect(sections.isNotEmpty()) { if (sections.isNotEmpty()) runCatching { delay(80); first.requestFocus() } }
-}
-
-/** The words over the featured banner: what kind of item it shows. */
-private class TvKinds(val album: String, val playlist: String, val artist: String, val show: String) {
-    fun of(item: HomeItem) = when (item) {
-        is HomeItem.Song -> ""
-        is HomeItem.Album -> album
-        is HomeItem.Playlist -> playlist
-        is HomeItem.Artist -> artist
-        is HomeItem.Show -> show
-    }
-}
-
-/** The page a Home card opens, or null for one the TV cannot open (a card with no id, a single episode). */
-private fun HomeItem.page(likedName: String): TvPage? = when (this) {
-    is HomeItem.Song -> null
-    is HomeItem.Album -> if (id.isBlank()) null else TvPage.Songs(LibraryEntry(id, name, artists.ifBlank { subtitle }, imageUrl, isPlaylist = false, uri = if (id.contains(':')) id else "spotify:album:$id"))
-    is HomeItem.Playlist -> when {
-        id == Api.HomeCache.LIKED_SONGS_ID -> TvPage.Songs(LibraryEntry("collection", likedName, "", imageUrl, isPlaylist = true, uri = LIKED))
-        id.isNotBlank() -> TvPage.Songs(LibraryEntry(id, name, subtitle, imageUrl, isPlaylist = true, uri = if (id.contains(':')) id else "spotify:playlist:$id"))
-        else -> null
-    }
-    is HomeItem.Artist -> if (id.isBlank()) null else TvPage.Artist(id, name)
-    is HomeItem.Show -> if (id.isBlank() || isEpisode || !Features.PODCASTS) null else TvPage.Show(uri.ifBlank { id }, name)
-}
-
-private fun HomeItem.subtitleText(): String = when (this) {
-    is HomeItem.Song -> song.singer
-    is HomeItem.Album -> artists.ifBlank { subtitle }
-    is HomeItem.Playlist -> subtitle
-    is HomeItem.Show -> subtitle
-    is HomeItem.Artist -> ""
+    TvHomeContent(home, vm::retry, { song, queue ->
+        play(song, null, queue)
+        onPlayed()
+    }, onOpen)
 }
 
 /** Liked Songs, then the playlists and albums of Your Library (a folder opens its own list of them). */
@@ -562,15 +466,18 @@ internal fun TvPillButton(icon: ImageVector, label: String, filled: Boolean, mod
 }
 
 @Composable
-internal fun TvRetry(onRetry: () -> Unit) {
+internal fun TvRetry(message: String? = null, onRetry: () -> Unit) {
     val focus = remember { FocusRequester() }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        TvPillButton(Icons.Default.Refresh, stringResource(R.string.retry_button), filled = false, modifier = Modifier.focusRequester(focus), onClick = onRetry)
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (message != null) Text(message, style = TvType.bodyLarge, color = TvOnSurface)
+            TvPillButton(Icons.Default.Refresh, stringResource(R.string.retry_button), filled = false, modifier = Modifier.focusRequester(focus), onClick = onRetry)
+        }
     }
     LaunchedEffect(Unit) { runCatching { delay(80); focus.requestFocus() } }
 }
 
-private const val LIKED = "spotify:collection:tracks"
+internal const val LIKED = "spotify:collection:tracks"
 
 /** A Library row the TV opens: a playlist, an album, an artist or (podcasts on) a show. */
 private fun LibraryEntry.opens() = ":playlist:" in uri || ":album:" in uri || ":artist:" in uri || uri == LIKED ||

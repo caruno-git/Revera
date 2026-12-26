@@ -20,6 +20,7 @@
     <string name="player_source_downloaded">Baixada</string>
     <string name="extension_change_write">Agora ela também pode enviar ao Spotify: %1$s</string>
     <string name="tv_tab_settings">Configurações</string>
+    <string name="tv_home_delayed">O serviço de música ainda não respondeu. Você pode aguardar ou tentar de novo.</string>
     <string name="tv_blackout_screen">Escurecer a tela</string>
     <string name="tv_blackout_summary">A tela fica preta e a música continua tocando. Aperte qualquer botão do controle para voltar.</string>
     <string name="tv_sleep_timer">Temporizador</string>

@@ -22,6 +22,7 @@
     <string name="player_source_downloaded">Downloaded</string>
     <string name="extension_change_write">Now also allowed to send to Spotify: %1$s</string>
     <string name="tv_tab_settings" tools:ignore="MissingTranslation">Settings</string>
+    <string name="tv_home_delayed" tools:ignore="MissingTranslation">Still waiting for the music service. You can wait or try again.</string>
     <string name="tv_blackout_screen" tools:ignore="MissingTranslation">Blackout screen</string>
     <string name="tv_blackout_summary" tools:ignore="MissingTranslation">Turn the TV screen black for the night while music keeps playing. Press any remote key to wake.</string>
     <string name="tv_sleep_timer" tools:ignore="MissingTranslation">Sleep timer</string>

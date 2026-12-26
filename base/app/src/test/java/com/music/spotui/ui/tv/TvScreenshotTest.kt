@@ -28,11 +28,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.AlbumsModel
 import com.music.spotui.data.entity.ArtistOverviewModel
 import com.music.spotui.data.entity.ArtistTrackUi
 import com.music.spotui.data.entity.ArtistsModel
 import com.music.spotui.data.entity.ContextPageModel
+import com.music.spotui.data.entity.HomeFeedModel
 import com.music.spotui.data.entity.HomeItem
 import com.music.spotui.data.entity.HomeSection
 import com.music.spotui.data.entity.LibraryEntry
@@ -102,6 +104,79 @@ class TvScreenshotTest {
 
     @Test fun homeFocused() = shoot("home-focused", { focus("Daily Mix 2") }) { homeContent() }
 
+    @Test fun homeWithSongsOnlyOpensTheSelectedTrackWithItsShelf() {
+        val tracks = songs.take(2)
+        val items = (tracks + songs.last().copy(url = "") + songs.last().copy(playable = false)).map { HomeItem.Song(it) }
+        val home = Response.Success(HomeFeedModel(sections = listOf(HomeSection("Tracks", items))))
+        var picked: Pair<SongsModel, List<SongsModel>>? = null
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            RemoteMode {
+                TvHomeContent(home, {}, { song, queue -> picked = song to queue }) {}
+            }
+        }
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNode(isFocused() and hasText("Midnight City")).assertIsDisplayed()
+        rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionRight) }
+        rule.mainClock.advanceTimeBy(1_200)
+        rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionCenter) }
+        rule.runOnIdle { assertEquals(tracks[1] to tracks, picked) }
+    }
+
+    @Test fun homeWithNoUsableItemsOffersRetry() {
+        val invalid = HomeItem.Song(songs.first().copy(url = ""))
+        val home = Response.Success(HomeFeedModel(sections = listOf(HomeSection("Empty", listOf(invalid)))))
+        var retries = 0
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            RemoteMode { TvHomeContent(home, { retries++ }, { _, _ -> }) {} }
+        }
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNode(isFocused() and hasText("Try again")).performKeyInput { pressKey(Key.DirectionCenter) }
+        rule.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test fun homeKeepsRetryFocusedDuringAutomaticRetries() {
+        val home = mutableStateOf<Response<HomeFeedModel>>(Response.Error("unavailable"))
+        var retries = 0
+        rule.mainClock.autoAdvance = false
+        rule.setContent { RemoteMode { TvHomeContent(home.value, { retries++ }, { _, _ -> }) {} } }
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNode(isFocused() and hasText("Try again")).assertIsDisplayed()
+        rule.runOnIdle {
+            home.value = Response.Loading()
+            Snapshot.sendApplyNotifications()
+        }
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNode(hasText("Still waiting for the music service.", substring = true)).assertIsDisplayed()
+        rule.onNode(isFocused() and hasText("Try again")).performKeyInput { pressKey(Key.DirectionCenter) }
+        rule.runOnIdle {
+            assertEquals(1, retries)
+            Snapshot.sendApplyNotifications()
+        }
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNode(hasText("Try again")).assertDoesNotExist()
+        rule.mainClock.advanceTimeBy(30_000)
+        rule.onNode(isFocused() and hasText("Try again")).assertIsDisplayed()
+    }
+
+    @Test fun homeWithSlowResponseOffersRetryAndStillAcceptsLateData() {
+        val home = mutableStateOf<Response<HomeFeedModel>>(Response.Loading())
+        rule.mainClock.autoAdvance = false
+        rule.setContent { RemoteMode { TvHomeContent(home.value, {}, { _, _ -> }) {} } }
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNode(hasText("Try again")).assertDoesNotExist()
+        rule.mainClock.advanceTimeBy(30_000)
+        rule.onNode(isFocused() and hasText("Try again")).assertIsDisplayed()
+        rule.runOnIdle {
+            home.value = Response.Success(HomeFeedModel(sections = listOf(HomeSection("", playlists(1, "Mix")))))
+            Snapshot.sendApplyNotifications()
+        }
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.onNode(hasText("Try again")).assertDoesNotExist()
+        rule.onNode(isFocused() and hasText("Mix 1")).assertIsDisplayed()
+    }
+
     @Test fun featuredShelfShrinksWhileTheLastItemIsFocused() {
         val first = TvHeroItem("First", "", "", "")
         val items = mutableStateOf(listOf(first, first.copy(title = "Second")))
@@ -129,11 +204,12 @@ class TvScreenshotTest {
     @Composable
     private fun homeContent() {
         TvFrame(TvTab.Home, {}) {
-            TvHomeShelves("Good evening", listOf(
+            val feed = HomeFeedModel("Good evening", listOf(
                 HomeSection("", playlists(6, "Daily Mix")),
                 HomeSection("Made for you", playlists(9, "Discover")),
                 HomeSection("Recently played", playlists(9, "Radio")),
-            )) {}
+            ))
+            TvHomeContent(Response.Success(feed), {}, { _, _ -> }) {}
         }
     }
 

@@ -137,6 +137,7 @@ internal fun TvNowPlaying(onArtist: (id: String, name: String) -> Unit, onBlacko
         },
         onDevices = { devices = true },
         onBlackout = onBlackout,
+        sleepEndsAt = com.music.spotui.di.SongPlayer.sleepEndsAt.value,
     ) { queue, modifier ->
         if (queue) ImmersiveQueuePanel(modifier, PaddingValues(vertical = 8.dp)) else ImmersiveLyricsPanel(modifier, PaddingValues(vertical = 8.dp))
     }
@@ -151,6 +152,7 @@ internal fun TvPlayerScreen(
     onArtist: () -> Unit,
     onDevices: () -> Unit,
     onBlackout: () -> Unit = {},
+    sleepEndsAt: Long? = null,
     panel: @Composable (queue: Boolean, Modifier) -> Unit,
 ) {
 
@@ -195,7 +197,6 @@ internal fun TvPlayerScreen(
             return@Box
         }
 
-        val sleepEndsAt by com.music.spotui.di.SongPlayer.sleepEndsAt
         Row(
             Modifier.align(Alignment.TopEnd).padding(end = 32.dp, top = 18.dp).graphicsLayer { alpha = 1f - idleState.value },
             horizontalArrangement = Arrangement.spacedBy(14.dp),

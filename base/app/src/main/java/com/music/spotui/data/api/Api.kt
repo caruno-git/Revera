@@ -162,7 +162,7 @@ class Api constructor(
         } catch (_: com.music.spotui.data.NoInternetConnection) { false }
 
     /**
-     * For reads that go straight to Spotify over HTTP (search): ready as soon as a token is in hand,
+     * For reads that go straight to Spotify over HTTP (Home and search): ready as soon as a token is in hand,
      * the one kept from the last launch included, without waiting for the page to load.
      */
     private suspend fun readyToRead(): Boolean =
@@ -435,7 +435,7 @@ class Api constructor(
         if (ytmChosen) { YtmScreens.home(facet).collect { emit(it) }; return@flow }
         val cached = if (facet.isEmpty()) HomeCache.home ?: diskHome() else HomeCache.facets[facet]
         cached?.let { emit(Response.Success(it)) } ?: emit(Response.Loading())
-        if (!ready()) { if (cached == null) emit(Response.Error(notSignedIn())); return@flow }
+        if (!readyToRead()) { if (cached == null) emit(Response.Error(notSignedIn())); return@flow }
         // Any facet Spotify offers: a top chip, or one opened beside it (Music > Following).
         runCatching { com.music.spotui.data.NetworkStatus.read { api.home.feed(facet, itemsPerShelf = 20) } }.fold(
             onSuccess = { feed ->
