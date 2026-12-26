@@ -261,7 +261,8 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
     /** Runs a system command on the app's player; a command with nobody to take it is logged, not lost silently. */
     private inline fun command(name: String, wake: Boolean = true, run: PlaybackControls.() -> Unit) {
-        AppLog.d("media session: $name")
+        val age = published?.let { android.os.SystemClock.elapsedRealtime() - publishedAt }
+        AppLog.d("media session: $name (${SessionCommandLog.details(this, session, age)})")
         if (wake) ensureStarted()
         val c = controls
         if (c == null) android.util.Log.w("Myspoti", "media session: $name dropped, the player is not attached yet") else c.run()
@@ -309,6 +310,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
         override fun onMediaButtonEvent(mediaButtonEvent: Intent): Boolean {
             // Skip forward / backward keys (some earbuds, cars) have no callback of their own.
             val event = androidx.core.content.IntentCompat.getParcelableExtra(mediaButtonEvent, Intent.EXTRA_KEY_EVENT, android.view.KeyEvent::class.java)
+            event?.let { SessionCommandLog.key(session, it) }?.let(AppLog::d)
             val mapped = event?.let { HeadsetButtons.commandOf(it.keyCode) }
             if (event != null && mapped != null) {
                 if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) headset(mapped)
