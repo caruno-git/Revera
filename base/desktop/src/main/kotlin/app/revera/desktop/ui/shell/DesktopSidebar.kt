@@ -3,14 +3,9 @@ package app.revera.desktop.ui.shell
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -30,8 +25,6 @@ import app.revera.desktop.ui.DesktopLibraryTab
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
-import app.revera.desktop.ui.LocalReveraStrings
-import app.revera.desktop.ui.look.DesktopReveraIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -59,12 +52,10 @@ internal data class SidebarBadge(
 fun DesktopSidebar(
     services: DesktopAppServices,
     navigator: DesktopNavigator,
-    onOpenAccountSwitcher: () -> Unit,
     modifier: Modifier = Modifier,
     expandedWidthDp: Dp = SidebarExpandedDefaultWidth,
 ) {
     val palette = LocalReveraPalette.current
-    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val settings by services.settings.settings.collectAsState()
     val currentRoute by navigator.currentRoute.collectAsState()
@@ -76,8 +67,6 @@ fun DesktopSidebar(
     val localLibrary by services.library.localLibrary.collectAsState()
     val whatsNew by services.library.whatsNew.collectAsState()
     val downloads by services.downloads.items.collectAsState()
-    val authState by services.auth.state.collectAsState()
-    val accountMode by services.auth.accountMode.collectAsState()
 
     val collapsed = settings.sidebarCollapsed
     val animatedWidth by animateDpAsState(
@@ -141,61 +130,13 @@ fun DesktopSidebar(
             .width(animatedWidth)
             .fillMaxHeight(),
     ) {
-        if (palette.isImmersive) {
-            ImmersiveSidebarHeader(
-                collapsed = collapsed,
-                onToggleCollapse = toggleCollapse,
-                onBrandClick = { navigator.navigate(DesktopRoute.Home) },
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                val homeSelected = currentRoute is DesktopRoute.Home
-                SidebarNavItem(
-                    label = strings.t("nav.home"),
-                    icon = if (homeSelected) DesktopReveraIcons.HomeFilled else DesktopReveraIcons.Home,
-                    selected = homeSelected,
-                    collapsed = collapsed,
-                    primary = true,
-                    onClick = { navigator.navigate(DesktopRoute.Home) },
-                )
-                SidebarNavItem(
-                    label = strings.t("nav.library"),
-                    icon = if (isLibrarySelected) DesktopReveraIcons.LibraryFilled else DesktopReveraIcons.Library,
-                    selected = isLibrarySelected,
-                    collapsed = collapsed,
-                    primary = true,
-                    onClick = { navigator.navigate(DesktopRoute.Library()) },
-                )
-            }
-            if (showDiscover) {
-                SidebarDiscoverBlock(
-                    collapsed = collapsed,
-                    currentRoute = currentRoute,
-                    settings = settings,
-                    whatsNewUnseen = whatsNew.unseenCount,
-                    navigator = navigator,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-                    .height(0.5.dp)
-                    .background(palette.separator),
-            )
-        } else {
-            ClassicLibraryCardHeader(
-                collapsed = collapsed,
-                librarySelected = isLibrarySelected,
-                onOpenLibrary = { navigator.navigate(DesktopRoute.Library()) },
-                onToggleCollapse = toggleCollapse,
-                onCreatePlaylist = { navigator.openCreatePlaylistDialog() },
-            )
-        }
+        ClassicLibraryCardHeader(
+            collapsed = collapsed,
+            librarySelected = isLibrarySelected,
+            onOpenLibrary = { navigator.navigate(DesktopRoute.Library()) },
+            onToggleCollapse = toggleCollapse,
+            onCreatePlaylist = { navigator.openCreatePlaylistDialog() },
+        )
 
         if (!collapsed) {
             SidebarFilterChipsRow(
@@ -215,7 +156,7 @@ fun DesktopSidebar(
                     searchExpanded = !searchExpanded
                 },
                 onQueryChange = { searchQuery = it },
-                showDiscoverShortcuts = !palette.isImmersive && showDiscover,
+                showDiscoverShortcuts = showDiscover,
                 settings = settings,
                 currentRoute = currentRoute,
                 whatsNewUnseen = whatsNew.unseenCount,
@@ -236,7 +177,7 @@ fun DesktopSidebar(
             downloadsCount = completedDownloadsCount,
             downloadBadge = downloadBadge,
             collapsed = collapsed,
-            isClassicCard = !palette.isImmersive,
+            isClassicCard = true,
             currentRoute = currentRoute,
             services = services,
             navigator = navigator,
@@ -246,18 +187,5 @@ fun DesktopSidebar(
                 .weight(1f)
                 .fillMaxWidth(),
         )
-
-        if (palette.isImmersive) {
-            SidebarAccountFooter(
-                authState = authState,
-                accountMode = accountMode,
-                onboardingCompleted = settings.onboardingCompleted,
-                settingsSelected = currentRoute is DesktopRoute.Settings,
-                collapsed = collapsed,
-                services = services,
-                onAccountClick = onOpenAccountSwitcher,
-                onSettingsClick = { navigator.navigate(DesktopRoute.Settings) },
-            )
-        }
     }
 }
