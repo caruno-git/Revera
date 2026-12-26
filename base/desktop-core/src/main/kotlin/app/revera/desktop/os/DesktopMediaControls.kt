@@ -64,7 +64,12 @@ object DesktopMediaControls {
                 coverArtExtractor = coverArtExtractor,
                 httpClient = httpClient,
             )
-            DesktopPlatform.LINUX -> LinuxMprisBridge(logger = logger)
+            DesktopPlatform.LINUX -> LinuxMprisBridge(
+                logger = logger,
+                cacheDir = cacheDir,
+                coverArtExtractor = coverArtExtractor,
+                httpClient = httpClient,
+            )
             DesktopPlatform.MACOS, DesktopPlatform.UNKNOWN -> NoOpMediaController()
         }
     }

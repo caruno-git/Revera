@@ -69,12 +69,17 @@ internal object DesktopLibraryMappers {
         return cachedOrLoaded.ifEmpty { null }
     }
 
-    fun Track.toAudioTrack(source: DesktopTrackSource): DesktopAudioTrack = DesktopAudioTrack(
+    fun Track.toAudioTrack(
+        source: DesktopTrackSource,
+        fallbackCoverUrl: String? = null,
+    ): DesktopAudioTrack = DesktopAudioTrack(
         id = uri.substringAfterLast(':'), uri = uri, title = name,
         artist = artists.joinToString(", ") { it.name }, artists = artists.map { it.name },
         primaryArtistUri = artists.firstOrNull()?.uri?.takeIf { it.isNotBlank() },
         album = album?.name.orEmpty(), albumUri = album?.uri?.takeIf { it.isNotBlank() },
-        durationMs = durationMs, coverUrl = album?.images?.best(640)?.url, source = source, addedAt = addedAt,
+        durationMs = durationMs,
+        coverUrl = album?.images?.best(640)?.url ?: fallbackCoverUrl,
+        source = source, addedAt = addedAt,
     )
 
     fun Episode.toAudioTrack(
@@ -437,18 +442,20 @@ internal object DesktopLibraryMappers {
         primaryArtistAvatarUrl: String? = null,
     ): DesktopContextPage {
         val primaryArtist = album.artists.firstOrNull()
+        val albumCoverUrl = album.images.best(640)?.url
         val cleanDate = sanitizeReleaseDate(album.releaseDate)
         val cleanLabel = album.label?.trim()?.takeIf { it.isNotEmpty() }
         return DesktopContextPage(
             uri = uri, kind = MediaKind.ALBUM, title = album.name,
             subtitle = album.artists.joinToString(", ") { it.name },
             description = listOfNotNull(cleanDate, cleanLabel).joinToString(" · ").ifBlank { null },
-            imageUrl = album.images.best(640)?.url, headerImageUrl = album.images.best(640)?.url,
+            imageUrl = albumCoverUrl, headerImageUrl = albumCoverUrl,
             primaryArtistUri = primaryArtist?.uri?.takeIf { it.isNotBlank() },
             primaryArtistName = primaryArtist?.name?.takeIf { it.isNotBlank() },
             primaryArtistAvatarUrl = primaryArtistAvatarUrl,
             releaseDate = cleanDate, label = cleanLabel,
-            tracks = tracks.map { it.toAudioTrack(source) }, trackUids = tracks.map { it.uid }, saved = saved,
+            tracks = tracks.map { it.toAudioTrack(source, fallbackCoverUrl = albumCoverUrl) },
+            trackUids = tracks.map { it.uid }, saved = saved,
         )
     }
 

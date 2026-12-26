@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
@@ -17,8 +18,10 @@ import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 @Serializable
 data class MprisMetadataPayload(
@@ -57,6 +60,11 @@ class LinuxMprisBridge(
             .redirectErrorStream(false)
             .start()
     },
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val cacheDir: File? = null,
+    coverArtExtractor: ((String) -> ByteArray?)? = null,
+    httpClient: OkHttpClient? = null,
+    artworkDownloader: ((String, File) -> File?)? = null,
 ) : OsMediaController {
 
     private val lock = Any()
@@ -65,12 +73,31 @@ class LinuxMprisBridge(
     private val available = AtomicBoolean(hasSessionBus(env))
     private val commandsFlow = MutableSharedFlow<DesktopMediaCommand>(extraBufferCapacity = 32)
     private val seekCommandsFlow = MutableSharedFlow<Long>(extraBufferCapacity = 16)
+    private val artworkCache = WindowsSmtcArtworkCache(
+        cacheDir = cacheDir,
+        logger = logger,
+        coverArtExtractor = coverArtExtractor,
+        httpClient = httpClient,
+        artworkDownloader = artworkDownloader,
+        typedExtensions = true,
+        localArtworkSubdir = WindowsSmtcArtworkCache.MPRIS_ARTWORK_DIR,
+        remoteArtworkSubdir = WindowsSmtcArtworkCache.MPRIS_ARTWORK_DIR,
+    )
+    private val artworkExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "revera-mpris-art").apply { isDaemon = true }
+    }
 
     private var process: Process? = null
     private var stdinWriter: BufferedWriter? = null
     private var readerThread: Thread? = null
     private var stderrThread: Thread? = null
     private var lastMetadata: DesktopMediaMetadata? = null
+    private var lastSentMetadata: DesktopMediaMetadata? = null
+    private var lastSentArtUrl: String? = null
+    private var lastSentPosMs: Long = 0L
+    private var lastSentAtMs: Long = 0L
+    private var pendingArtworkKey: String? = null
+    private var failedArtworkKey: String? = null
 
     override val supported: Boolean
         get() = !closed.get() && available.get()
@@ -123,17 +150,46 @@ class LinuxMprisBridge(
 
     override fun updateMetadata(metadata: DesktopMediaMetadata) {
         if (closed.get()) return
-        val payload = encodeMetadataPayload(metadata)
+        val nowMs = clockMs()
+        val cachedArtUri = artworkCache.resolveCachedImageFile(
+            coverUrl = metadata.coverUrl,
+            coverLocalPath = metadata.coverLocalPath,
+        )?.let(WindowsSmtcArtworkCache::toFileUri)
+        val artKey = artworkKeyFor(metadata)
+        var scheduleArtFetch = false
+
         synchronized(lock) {
             lastMetadata = metadata
-            if (!available.get()) return
-            writePayloadLocked(payload)
+            if (cachedArtUri != null && failedArtworkKey == artKey) {
+                failedArtworkKey = null
+            }
+            if (cachedArtUri == null &&
+                cacheDir != null &&
+                artKey.isNotEmpty() &&
+                artKey != pendingArtworkKey &&
+                artKey != failedArtworkKey
+            ) {
+                pendingArtworkKey = artKey
+                scheduleArtFetch = true
+            }
+            if (available.get() && stdinWriter != null) {
+                val payload = toMprisPayload(metadata, resolvedArtUrl = cachedArtUri)
+                val artChanged = payload.artUrl != lastSentArtUrl
+                if (artChanged || !shouldSkipUpdate(lastSentMetadata, lastSentPosMs, lastSentAtMs, metadata, nowMs)) {
+                    writePayloadLocked(encodeMprisPayload(payload), metadata, payload.artUrl, nowMs)
+                }
+            }
+        }
+
+        if (scheduleArtFetch) {
+            submitArtworkFetch(metadata, artKey)
         }
     }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         available.set(false)
+        artworkExecutor.shutdownNow()
         val procToStop: Process?
         val writerToClose: BufferedWriter?
         val outThread: Thread?
@@ -147,6 +203,10 @@ class LinuxMprisBridge(
             stdinWriter = null
             readerThread = null
             stderrThread = null
+            lastSentMetadata = null
+            lastSentArtUrl = null
+            pendingArtworkKey = null
+            failedArtworkKey = null
         }
 
         try {
@@ -159,6 +219,38 @@ class LinuxMprisBridge(
         }
         outThread?.interrupt()
         errThread?.interrupt()
+    }
+
+    private fun submitArtworkFetch(metadata: DesktopMediaMetadata, artKey: String) {
+        if (closed.get() || artworkExecutor.isShutdown) return
+        try {
+            artworkExecutor.execute {
+                if (closed.get()) return@execute
+                val fetched = artworkCache.fetchImageFile(metadata.coverUrl, metadata.coverLocalPath)
+                val nowMs = clockMs()
+                synchronized(lock) {
+                    if (pendingArtworkKey == artKey) {
+                        pendingArtworkKey = null
+                    }
+                    if (fetched == null) {
+                        failedArtworkKey = artKey
+                        return@synchronized
+                    }
+                    if (closed.get() || !available.get() || stdinWriter == null) return@synchronized
+                    val current = lastMetadata ?: return@synchronized
+                    if (artworkKeyFor(current) != artKey) return@synchronized
+                    val fetchedUri = WindowsSmtcArtworkCache.toFileUri(fetched)
+                    if (fetchedUri != lastSentArtUrl) {
+                        val payload = toMprisPayload(current, resolvedArtUrl = fetchedUri)
+                        writePayloadLocked(encodeMprisPayload(payload), current, payload.artUrl, nowMs)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            synchronized(lock) {
+                if (pendingArtworkKey == artKey) pendingArtworkKey = null
+            }
+        }
     }
 
     private fun readStdoutLoop(proc: Process) {
@@ -202,8 +294,36 @@ class LinuxMprisBridge(
                 available.set(event.available)
                 if (event.available) {
                     logger?.info(TAG, "Linux MPRIS2 service published at $BUS_NAME")
-                    synchronized(lock) {
-                        lastMetadata?.let { writePayloadLocked(encodeMetadataPayload(it)) }
+                    val nowMs = clockMs()
+                    val pending = synchronized(lock) { lastMetadata }
+                    if (pending != null) {
+                        val cachedArtUri = artworkCache.resolveCachedImageFile(
+                            coverUrl = pending.coverUrl,
+                            coverLocalPath = pending.coverLocalPath,
+                        )?.let(WindowsSmtcArtworkCache::toFileUri)
+                        val artKey = artworkKeyFor(pending)
+                        var scheduleArtFetch = false
+                        synchronized(lock) {
+                            lastMetadata?.let { current ->
+                                val currentKey = artworkKeyFor(current)
+                                val artUriForCurrent = if (currentKey == artKey) cachedArtUri else null
+                                val payload = toMprisPayload(current, resolvedArtUrl = artUriForCurrent)
+                                writePayloadLocked(encodeMprisPayload(payload), current, payload.artUrl, nowMs)
+                                if (artUriForCurrent == null &&
+                                    cacheDir != null &&
+                                    currentKey.isNotEmpty() &&
+                                    currentKey == artKey &&
+                                    currentKey != pendingArtworkKey &&
+                                    currentKey != failedArtworkKey
+                                ) {
+                                    pendingArtworkKey = currentKey
+                                    scheduleArtFetch = true
+                                }
+                            }
+                        }
+                        if (scheduleArtFetch) {
+                            submitArtworkFetch(pending, artKey)
+                        }
                     }
                 } else {
                     logger?.warn(TAG, "Linux MPRIS2 unavailable: ${event.reason ?: "D-Bus bindings missing"}")
@@ -218,15 +338,26 @@ class LinuxMprisBridge(
         }
     }
 
-    private fun writePayloadLocked(jsonLine: String) {
+    private fun writePayloadLocked(
+        jsonLine: String,
+        metadata: DesktopMediaMetadata,
+        artUrl: String?,
+        nowMs: Long,
+    ) {
         val writer = stdinWriter ?: return
         try {
             writer.write(jsonLine)
             writer.newLine()
             writer.flush()
+            lastSentMetadata = metadata
+            lastSentArtUrl = artUrl
+            lastSentPosMs = metadata.positionMs.coerceAtLeast(0L)
+            lastSentAtMs = nowMs
         } catch (e: IOException) {
             available.set(false)
             stdinWriter = null
+            lastSentMetadata = null
+            lastSentArtUrl = null
             logger?.warn(TAG, "Failed to write metadata update to Linux MPRIS2 helper", e)
         }
     }
@@ -248,6 +379,8 @@ class LinuxMprisBridge(
     companion object {
         const val BUS_NAME = "org.mpris.MediaPlayer2.revera"
         const val OBJECT_PATH = "/org/mpris/MediaPlayer2"
+        const val PAUSED_POSITION_TOLERANCE_MS = 1_000L
+        const val PLAYING_DRIFT_TOLERANCE_MS = 1_500L
         private const val TRACK_PATH_PREFIX = "/org/mpris/MediaPlayer2/Track/"
         private const val TAG = "LinuxMpris"
 
@@ -256,6 +389,12 @@ class LinuxMprisBridge(
         private val json = Json {
             ignoreUnknownKeys = true
             encodeDefaults = true
+        }
+
+        private fun artworkKeyFor(metadata: DesktopMediaMetadata): String {
+            val local = metadata.coverLocalPath?.trim().orEmpty()
+            val url = metadata.coverUrl?.trim().orEmpty()
+            return if (local.isEmpty() && url.isEmpty()) "" else "$local|$url"
         }
 
         fun hasSessionBus(env: (String) -> String? = System::getenv): Boolean {
@@ -273,18 +412,72 @@ class LinuxMprisBridge(
         }
 
         fun resolveArtUrl(coverLocalPath: String?, coverUrl: String?): String? {
-            val local = coverLocalPath?.trim()?.takeIf { it.isNotEmpty() }
-            if (local != null) {
-                return if (local.startsWith("file://", ignoreCase = true)) {
-                    local
+            resolveDirectLocalImageUri(coverLocalPath)?.let { return it }
+            val rawUrl = coverUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            if (rawUrl.startsWith("file:", ignoreCase = true)) {
+                return if (WindowsSmtcArtworkCache.hasImageExtension(rawUrl)) {
+                    WindowsSmtcArtworkCache.normalizeFileUri(rawUrl)
                 } else {
-                    File(local).toURI().toASCIIString()
+                    null
                 }
             }
-            return coverUrl?.trim()?.takeIf { it.isNotEmpty() }
+            if (rawUrl.startsWith("http://", ignoreCase = true) ||
+                rawUrl.startsWith("https://", ignoreCase = true) ||
+                rawUrl.startsWith("spotify:image:", ignoreCase = true)
+            ) {
+                return WindowsSmtcArtworkCache.resolveArtworkUrlCandidates(rawUrl).firstOrNull()
+            }
+            return resolveDirectLocalImageUri(rawUrl)
         }
 
-        fun toMprisPayload(metadata: DesktopMediaMetadata): MprisMetadataPayload {
+        private fun resolveDirectLocalImageUri(rawPath: String?): String? {
+            val local = rawPath?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            if (!WindowsSmtcArtworkCache.hasImageExtension(local)) return null
+            return if (local.startsWith("file:", ignoreCase = true)) {
+                WindowsSmtcArtworkCache.normalizeFileUri(local)
+            } else {
+                WindowsSmtcArtworkCache.toFileUri(File(local))
+            }
+        }
+
+        fun shouldSkipUpdate(
+            previous: DesktopMediaMetadata?,
+            lastSentPosMs: Long,
+            lastSentAtMs: Long,
+            current: DesktopMediaMetadata,
+            nowMs: Long,
+        ): Boolean {
+            if (previous == null) return false
+            val curDur = current.durationMs.coerceAtLeast(0L)
+            val prevDur = previous.durationMs.coerceAtLeast(0L)
+            if (previous.trackId != current.trackId ||
+                previous.title != current.title ||
+                previous.artist != current.artist ||
+                previous.album != current.album ||
+                previous.coverUrl != current.coverUrl ||
+                previous.coverLocalPath != current.coverLocalPath ||
+                prevDur != curDur ||
+                previous.isPlaying != current.isPlaying ||
+                previous.canNext != current.canNext ||
+                previous.canPrevious != current.canPrevious
+            ) {
+                return false
+            }
+            val curPos = current.positionMs.coerceAtLeast(0L)
+            if (!current.isPlaying) {
+                return abs(curPos - lastSentPosMs) < PAUSED_POSITION_TOLERANCE_MS
+            }
+            val elapsedMs = (nowMs - lastSentAtMs).coerceAtLeast(0L)
+            val expectedPosMs = (lastSentPosMs + elapsedMs).let { projected ->
+                if (curDur > 0L) projected.coerceAtMost(curDur) else projected
+            }
+            return abs(curPos - expectedPosMs) <= PLAYING_DRIFT_TOLERANCE_MS
+        }
+
+        fun toMprisPayload(
+            metadata: DesktopMediaMetadata,
+            resolvedArtUrl: String? = null,
+        ): MprisMetadataPayload {
             val playbackStatus = when {
                 metadata.isPlaying -> "Playing"
                 metadata.trackId.isBlank() && metadata.title.isBlank() -> "Stopped"
@@ -302,7 +495,7 @@ class LinuxMprisBridge(
                 title = metadata.title,
                 artists = artists,
                 album = metadata.album,
-                artUrl = resolveArtUrl(metadata.coverLocalPath, metadata.coverUrl),
+                artUrl = resolvedArtUrl ?: resolveArtUrl(metadata.coverLocalPath, metadata.coverUrl),
                 lengthUs = metadata.durationMs.coerceAtLeast(0L) * 1_000L,
                 positionUs = metadata.positionMs.coerceAtLeast(0L) * 1_000L,
                 canGoNext = metadata.canNext,
@@ -310,8 +503,13 @@ class LinuxMprisBridge(
             )
         }
 
-        fun encodeMetadataPayload(metadata: DesktopMediaMetadata): String =
-            json.encodeToString(MprisMetadataPayload.serializer(), toMprisPayload(metadata))
+        fun encodeMprisPayload(payload: MprisMetadataPayload): String =
+            json.encodeToString(MprisMetadataPayload.serializer(), payload)
+
+        fun encodeMetadataPayload(
+            metadata: DesktopMediaMetadata,
+            resolvedArtUrl: String? = null,
+        ): String = encodeMprisPayload(toMprisPayload(metadata, resolvedArtUrl))
 
         fun parseCommandName(name: String): DesktopMediaCommand? =
             when (name.trim().uppercase(Locale.ROOT)) {
@@ -365,187 +563,7 @@ class LinuxMprisBridge(
             PYTHON_MPRIS_SCRIPT,
         )
 
-        // Publishes org.mpris.MediaPlayer2.revera on the D-Bus session bus using python3-gi.
-        internal val PYTHON_MPRIS_SCRIPT = """
-            import json
-            import sys
-            import threading
-
-            def emit(payload):
-                sys.stdout.write(json.dumps(payload) + "\n")
-                sys.stdout.flush()
-
-            try:
-                from gi.repository import Gio, GLib
-            except Exception as exc:
-                emit({"type": "ready", "available": False, "reason": str(exc)})
-                sys.exit(0)
-
-            XML = '''<node>
-              <interface name="org.mpris.MediaPlayer2">
-                <method name="Raise"/>
-                <method name="Quit"/>
-                <property name="CanQuit" type="b" access="read"/>
-                <property name="CanRaise" type="b" access="read"/>
-                <property name="HasTrackList" type="b" access="read"/>
-                <property name="Identity" type="s" access="read"/>
-                <property name="DesktopEntry" type="s" access="read"/>
-                <property name="SupportedUriSchemes" type="as" access="read"/>
-                <property name="SupportedMimeTypes" type="as" access="read"/>
-              </interface>
-              <interface name="org.mpris.MediaPlayer2.Player">
-                <method name="Next"/>
-                <method name="Previous"/>
-                <method name="Pause"/>
-                <method name="PlayPause"/>
-                <method name="Stop"/>
-                <method name="Play"/>
-                <method name="Seek"><arg direction="in" name="Offset" type="x"/></method>
-                <method name="SetPosition">
-                  <arg direction="in" name="TrackId" type="o"/>
-                  <arg direction="in" name="Position" type="x"/>
-                </method>
-                <property name="PlaybackStatus" type="s" access="read"/>
-                <property name="Rate" type="d" access="readwrite"/>
-                <property name="Metadata" type="a{sv}" access="read"/>
-                <property name="Volume" type="d" access="readwrite"/>
-                <property name="Position" type="x" access="read"/>
-                <property name="MinimumRate" type="d" access="read"/>
-                <property name="MaximumRate" type="d" access="read"/>
-                <property name="CanGoNext" type="b" access="read"/>
-                <property name="CanGoPrevious" type="b" access="read"/>
-                <property name="CanPlay" type="b" access="read"/>
-                <property name="CanPause" type="b" access="read"/>
-                <property name="CanSeek" type="b" access="read"/>
-                <property name="CanControl" type="b" access="read"/>
-              </interface>
-            </node>'''
-
-            state = {
-                "playbackStatus": "Stopped",
-                "trackObjectPath": "/org/mpris/MediaPlayer2/Track/current",
-                "title": "",
-                "artists": [],
-                "album": "",
-                "artUrl": None,
-                "lengthUs": 0,
-                "positionUs": 0,
-                "canGoNext": True,
-                "canGoPrevious": True,
-            }
-            bus_ref = {"conn": None}
-            loop = GLib.MainLoop()
-
-            def build_metadata_dict():
-                meta = {
-                    "mpris:trackid": GLib.Variant("o", state["trackObjectPath"]),
-                    "mpris:length": GLib.Variant("x", int(state["lengthUs"])),
-                    "xesam:title": GLib.Variant("s", str(state["title"])),
-                    "xesam:artist": GLib.Variant("as", [str(a) for a in state["artists"]]),
-                    "xesam:album": GLib.Variant("s", str(state["album"])),
-                }
-                if state["artUrl"]:
-                    meta["mpris:artUrl"] = GLib.Variant("s", str(state["artUrl"]))
-                return meta
-
-            def get_prop(conn, sender, path, iface, prop):
-                if iface == "org.mpris.MediaPlayer2":
-                    root = {
-                        "CanQuit": GLib.Variant("b", True),
-                        "CanRaise": GLib.Variant("b", True),
-                        "HasTrackList": GLib.Variant("b", False),
-                        "Identity": GLib.Variant("s", "Revera"),
-                        "DesktopEntry": GLib.Variant("s", "revera"),
-                        "SupportedUriSchemes": GLib.Variant("as", []),
-                        "SupportedMimeTypes": GLib.Variant("as", []),
-                    }
-                    return root.get(prop)
-                if iface == "org.mpris.MediaPlayer2.Player":
-                    player = {
-                        "PlaybackStatus": GLib.Variant("s", state["playbackStatus"]),
-                        "Rate": GLib.Variant("d", 1.0),
-                        "Metadata": GLib.Variant("a{sv}", build_metadata_dict()),
-                        "Volume": GLib.Variant("d", 1.0),
-                        "Position": GLib.Variant("x", int(state["positionUs"])),
-                        "MinimumRate": GLib.Variant("d", 1.0),
-                        "MaximumRate": GLib.Variant("d", 1.0),
-                        "CanGoNext": GLib.Variant("b", bool(state["canGoNext"])),
-                        "CanGoPrevious": GLib.Variant("b", bool(state["canGoPrevious"])),
-                        "CanPlay": GLib.Variant("b", True),
-                        "CanPause": GLib.Variant("b", True),
-                        "CanSeek": GLib.Variant("b", True),
-                        "CanControl": GLib.Variant("b", True),
-                    }
-                    return player.get(prop)
-                return None
-
-            def on_method(conn, sender, path, iface, method, params, invocation):
-                if method == "Seek":
-                    offset_us = params.unpack()[0]
-                    target_ms = max(0, int((state["positionUs"] + offset_us) // 1000))
-                    emit({"type": "seek", "positionMs": target_ms})
-                elif method == "SetPosition":
-                    _, pos_us = params.unpack()
-                    emit({"type": "seek", "positionMs": max(0, int(pos_us // 1000))})
-                else:
-                    emit({"type": "command", "command": method})
-                invocation.return_value(None)
-
-            def apply_update(data):
-                state.update(data)
-                conn = bus_ref["conn"]
-                if conn is not None:
-                    changed = {
-                        "PlaybackStatus": GLib.Variant("s", state["playbackStatus"]),
-                        "Metadata": GLib.Variant("a{sv}", build_metadata_dict()),
-                        "CanGoNext": GLib.Variant("b", bool(state["canGoNext"])),
-                        "CanGoPrevious": GLib.Variant("b", bool(state["canGoPrevious"])),
-                    }
-                    conn.emit_signal(
-                        None,
-                        "$OBJECT_PATH",
-                        "org.freedesktop.DBus.Properties",
-                        "PropertiesChanged",
-                        GLib.Variant("(sa{sv}as)", ("org.mpris.MediaPlayer2.Player", changed, [])),
-                    )
-                return False
-
-            def stdin_reader():
-                for raw in sys.stdin:
-                    line = raw.strip()
-                    if not line:
-                        continue
-                    try:
-                        parsed = json.loads(line)
-                        GLib.idle_add(apply_update, parsed)
-                    except Exception:
-                        pass
-                GLib.idle_add(loop.quit)
-
-            def on_bus_acquired(conn, name):
-                bus_ref["conn"] = conn
-                node = Gio.DBusNodeInfo.new_for_xml(XML)
-                for iface_info in node.interfaces:
-                    conn.register_object("$OBJECT_PATH", iface_info, on_method, get_prop, None)
-
-            def on_name_acquired(conn, name):
-                emit({"type": "ready", "available": True})
-
-            def on_name_lost(conn, name):
-                if bus_ref["conn"] is None:
-                    emit({"type": "ready", "available": False, "reason": "Unable to acquire D-Bus name"})
-                loop.quit()
-
-            Gio.bus_own_name(
-                Gio.BusType.SESSION,
-                "$BUS_NAME",
-                Gio.BusNameOwnerFlags.NONE,
-                on_bus_acquired,
-                on_name_acquired,
-                on_name_lost,
-            )
-            threading.Thread(target=stdin_reader, daemon=True).start()
-            loop.run()
-        """.trimIndent()
+        internal val PYTHON_MPRIS_SCRIPT: String =
+            buildLinuxMprisPythonScript(BUS_NAME, OBJECT_PATH)
     }
 }

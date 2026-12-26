@@ -163,7 +163,11 @@ internal object DesktopPlaybackAdapters {
         if (!track.localPath.isNullOrBlank()) return track
         val offline = downloads.downloadedTrack(track.id) ?: return track
         val path = offline.outputPath?.takeIf { it.isNotBlank() } ?: return track
-        return track.copy(source = DesktopTrackSource.DOWNLOAD, localPath = path)
+        return track.copy(
+            source = DesktopTrackSource.DOWNLOAD,
+            localPath = path,
+            coverUrl = track.coverUrl?.takeIf { it.isNotBlank() } ?: offline.coverUrl?.takeIf { it.isNotBlank() },
+        )
     }
 
     suspend fun resolveStreamForEngine(
