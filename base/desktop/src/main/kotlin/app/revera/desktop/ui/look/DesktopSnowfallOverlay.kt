@@ -131,6 +131,10 @@ class DesktopSnowLedgeRegistry {
 
 val LocalSnowLedgeRegistry = compositionLocalOf<DesktopSnowLedgeRegistry?> { null }
 
+val LocalDesktopWindowShakeFeed = compositionLocalOf<DesktopWindowShakeFeed?> { null }
+
+val LocalDesktopSnowfallSimulation = compositionLocalOf<DesktopSnowfallSimulation?> { null }
+
 @Composable
 fun Modifier.snowLedge(
     id: String,
@@ -176,16 +180,26 @@ fun DesktopSnowfallOverlay(
 ) {
     if (!enabled) return
     val density = LocalDensity.current.density
+    val shakeFeed = LocalDesktopWindowShakeFeed.current
     val grainShaderBrush = remember { buildSnowGrainShaderBrush() }
     var frameTick by remember { mutableLongStateOf(0L) }
     val frontPath = remember { Path() }
     val crestPath = remember { Path() }
 
-    LaunchedEffect(enabled, liteGpuMode) {
+    LaunchedEffect(enabled, liteGpuMode, shakeFeed) {
         var lastNanos = 0L
         val minStepNanos = if (liteGpuMode) 33_333_333L else 16_000_000L
         while (true) {
             withFrameNanos { frameNanos ->
+                shakeFeed?.drain()?.let { impulse ->
+                    simulation.applyWindowShake(
+                        dvx = impulse.dvx * density,
+                        dvy = impulse.dvy * density,
+                        winVx = impulse.winVx * density,
+                        winVy = impulse.winVy * density,
+                        shakeEnergy = impulse.shakeEnergy * density,
+                    )
+                }
                 if (lastNanos == 0L) {
                     lastNanos = frameNanos
                     frameTick = frameNanos
@@ -217,6 +231,18 @@ fun DesktopSnowfallOverlay(
                 color = Color(0xFFF4F7FB).copy(alpha = alpha),
                 radius = r,
                 center = Offset(simulation.flakeX[i], simulation.flakeY[i]),
+            )
+        }
+
+        val burstCount = simulation.burstX.size
+        for (i in 0 until burstCount) {
+            val life = simulation.burstLife[i]
+            if (life <= 0f) continue
+            val fade = (life / 0.8f).coerceIn(0f, 1f)
+            drawCircle(
+                color = Color(0xFFF7F9FC).copy(alpha = simulation.burstAlpha[i] * fade),
+                radius = simulation.burstRadius[i] * density,
+                center = Offset(simulation.burstX[i], simulation.burstY[i]),
             )
         }
 

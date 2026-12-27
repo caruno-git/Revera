@@ -6,6 +6,7 @@ import app.revera.desktop.contracts.DesktopThemeMode
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.look.DesktopSnowfallSimulation
+import app.revera.desktop.ui.look.DesktopWindowShakeFeed
 import app.revera.desktop.ui.look.SnowLedgeTarget
 import org.jetbrains.skia.EncodedImageFormat
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -74,6 +75,114 @@ class DesktopSnowfallTest {
         for (i in sim.flakeX.indices) {
             assertTrue(sim.flakeX[i].isFinite() && sim.flakeY[i].isFinite())
         }
+    }
+
+    @Test
+    fun windowShakeImpartsInertiaDetachesDriftSnowAndSettles() {
+        val sim = DesktopSnowfallSimulation(flakeCount = 96, seed = 77L)
+        sim.configureViewport(1280f, 820f)
+        sim.syncLedges(
+            listOf(
+                SnowLedgeTarget(
+                    id = "player_bar",
+                    left = 0f,
+                    right = 1280f,
+                    topY = 738f,
+                    maxHeight = 58f,
+                    overhang = 5f,
+                    bottomDipCenter = false,
+                    seedScale = 0.85f,
+                ),
+            ),
+        )
+        val beforeDrift = sim.totalAccumulatedHeight()
+        sim.applyWindowShake(dvx = 1800f, dvy = -600f, winVx = 1800f, winVy = -600f)
+
+        var meanVx = 0f
+        for (v in sim.flakeVx) meanVx += v
+        meanVx /= sim.flakeVx.size
+        assertTrue(meanVx < -100f)
+        assertTrue(sim.totalAccumulatedHeight() < beforeDrift)
+        assertTrue(sim.activeBurstCount() > 0)
+
+        repeat(360) {
+            sim.step(1f / 60f)
+        }
+        for (i in sim.flakeX.indices) {
+            assertTrue(sim.flakeX[i].isFinite() && sim.flakeY[i].isFinite())
+        }
+        assertTrue(sim.activeBurstCount() == 0)
+    }
+
+    @Test
+    fun resizingAndTemporarilyHidingLedgePreservesWipedSnow() {
+        val sim = DesktopSnowfallSimulation(flakeCount = 64, seed = 13L)
+        sim.configureViewport(1280f, 820f)
+        val initialLedge = SnowLedgeTarget(
+            id = "player_bar",
+            left = 0f,
+            right = 1280f,
+            topY = 738f,
+            maxHeight = 58f,
+            overhang = 5f,
+            bottomDipCenter = false,
+            seedScale = 0.8f,
+        )
+        sim.syncLedges(listOf(initialLedge))
+        val field = sim.drifts.first()
+        for (i in 0 until field.binCount) {
+            field.brushAway(field.xForBin(i), 730f, radius = 40f, strength = 100f)
+        }
+        assertTrue(sim.totalAccumulatedHeight() < 1f)
+
+        sim.configureViewport(1920f, 1080f)
+        sim.syncLedges(
+            listOf(
+                initialLedge.copy(right = 1920f, topY = 998f),
+            ),
+        )
+        assertTrue(sim.totalAccumulatedHeight() < 1f)
+
+        sim.syncLedges(emptyList())
+        sim.configureViewport(960f, 640f)
+        sim.syncLedges(listOf(initialLedge.copy(right = 960f, topY = 558f)))
+        assertTrue(sim.totalAccumulatedHeight() < 1f)
+
+        sim.configureViewport(1280f, 820f)
+        sim.syncLedges(listOf(initialLedge))
+        assertTrue(sim.totalAccumulatedHeight() < 1f)
+    }
+
+    @Test
+    fun backAndForthShakeFeedPreservesAgitationEnergyAcrossCancellingImpulses() {
+        val feed = DesktopWindowShakeFeed()
+        feed.push(dvx = 1600f, dvy = 0f, winVx = 1600f, winVy = 0f)
+        feed.push(dvx = -1600f, dvy = 0f, winVx = 0f, winVy = 0f)
+        val drained = feed.drain()
+        assertTrue(drained != null && drained.shakeEnergy >= 3199f)
+
+        val sim = DesktopSnowfallSimulation(flakeCount = 64, seed = 55L)
+        sim.configureViewport(1280f, 820f)
+        sim.syncLedges(
+            listOf(
+                SnowLedgeTarget(
+                    id = "player_bar",
+                    left = 0f,
+                    right = 1280f,
+                    topY = 738f,
+                    maxHeight = 58f,
+                    overhang = 5f,
+                    bottomDipCenter = false,
+                    seedScale = 0.8f,
+                ),
+            ),
+        )
+        val before = sim.totalAccumulatedHeight()
+        if (drained != null) {
+            sim.applyWindowShake(drained.dvx, drained.dvy, drained.winVx, drained.winVy, drained.shakeEnergy)
+        }
+        assertTrue(sim.totalAccumulatedHeight() < before)
+        assertTrue(sim.activeBurstCount() > 0)
     }
 
     @Test

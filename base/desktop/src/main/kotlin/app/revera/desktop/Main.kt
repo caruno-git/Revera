@@ -35,6 +35,10 @@ import app.revera.desktop.os.NativeDesktopWindow
 import app.revera.desktop.os.sanitizeWindowBounds
 import app.revera.desktop.runtime.DesktopAppRuntime
 import app.revera.desktop.ui.DesktopNavigator
+import app.revera.desktop.ui.look.DesktopSnowfallSimulation
+import app.revera.desktop.ui.look.DesktopWindowShakeFeed
+import app.revera.desktop.ui.look.LocalDesktopSnowfallSimulation
+import app.revera.desktop.ui.look.LocalDesktopWindowShakeFeed
 import app.revera.desktop.ui.look.LocalDesktopWindowVisible
 import app.revera.desktop.ui.shell.handleDesktopKeyEvent
 import kotlinx.coroutines.Dispatchers
@@ -95,6 +99,8 @@ fun main() {
 
     application {
         val navigator = remember { DesktopNavigator() }
+        val windowShakeFeed = remember { DesktopWindowShakeFeed() }
+        val snowSimulation = remember { DesktopSnowfallSimulation() }
         val settings by services.settings.settings.collectAsState()
         val windowTitleFlow = remember(services.playback) {
             services.playback.playback
@@ -227,6 +233,31 @@ fun main() {
                         var flingState: WindowBounceState? = null
                         var lastTickNanos = System.nanoTime()
                         val ignoreUntilNanos = System.nanoTime() + 450_000_000L
+                        var lastMotionX = window.x
+                        var lastMotionY = window.y
+                        var lastMotionNanos = 0L
+                        var lastMotionVx = 0f
+                        var lastMotionVy = 0f
+
+                        fun recordWindowMotion(x: Int, y: Int, now: Long) {
+                            if (lastMotionNanos == 0L) {
+                                lastMotionX = x
+                                lastMotionY = y
+                                lastMotionNanos = now
+                                return
+                            }
+                            val dtSec = ((now - lastMotionNanos).coerceIn(4_000_000L, 120_000_000L)) / 1_000_000_000f
+                            val vx = ((x - lastMotionX) / dtSec).coerceIn(-4000f, 4000f)
+                            val vy = ((y - lastMotionY) / dtSec).coerceIn(-4000f, 4000f)
+                            val dvx = vx - lastMotionVx
+                            val dvy = vy - lastMotionVy
+                            windowShakeFeed.push(dvx, dvy, vx, vy)
+                            lastMotionX = x
+                            lastMotionY = y
+                            lastMotionNanos = now
+                            lastMotionVx = vx
+                            lastMotionVy = vy
+                        }
 
                         val moveListener = object : ComponentAdapter() {
                             override fun componentMoved(e: ComponentEvent) {
@@ -235,6 +266,9 @@ fun main() {
                                 if (windowState.placement != WindowPlacement.Floating) {
                                     dragSamples.clear()
                                     flingState = null
+                                    lastMotionNanos = 0L
+                                    lastMotionVx = 0f
+                                    lastMotionVy = 0f
                                     return
                                 }
                                 val x = window.x
@@ -247,6 +281,7 @@ fun main() {
                                 if (isOwnEcho) return
 
                                 flingState = null
+                                recordWindowMotion(x, y, now)
                                 dragSamples.addLast(WindowDragSample(x, y, window.width, window.height, now))
                                 while (dragSamples.size > 24) {
                                     dragSamples.removeFirst()
@@ -256,6 +291,9 @@ fun main() {
                             override fun componentResized(e: ComponentEvent) {
                                 dragSamples.clear()
                                 flingState = null
+                                lastMotionNanos = 0L
+                                lastMotionVx = 0f
+                                lastMotionVy = 0f
                             }
                         }
 
@@ -265,11 +303,23 @@ fun main() {
                             if (windowState.placement != WindowPlacement.Floating) {
                                 dragSamples.clear()
                                 flingState = null
+                                lastMotionVx = 0f
+                                lastMotionVy = 0f
                                 return@Timer
                             }
                             val now = System.nanoTime()
                             val active = flingState
                             if (active == null) {
+                                if (lastMotionNanos > 0L && now - lastMotionNanos >= 36_000_000L &&
+                                    (abs(lastMotionVx) > 40f || abs(lastMotionVy) > 40f)
+                                ) {
+                                    windowShakeFeed.push(-lastMotionVx, -lastMotionVy, 0f, 0f)
+                                    lastMotionVx = 0f
+                                    lastMotionVy = 0f
+                                    lastMotionX = window.x
+                                    lastMotionY = window.y
+                                    lastMotionNanos = now
+                                }
                                 if (dragSamples.isNotEmpty() &&
                                     now - dragSamples.last().timeNanos >= DesktopWindowBouncePhysics.RELEASE_SILENCE_NANOS
                                 ) {
@@ -290,8 +340,16 @@ fun main() {
                             lastTickNanos = now
                             val bounds = readUsableBounceBounds(window)
                             val next = DesktopWindowBouncePhysics.step(active, bounds, dtSec)
+                            val dvx = (next.vx - active.vx).toFloat()
+                            val dvy = (next.vy - active.vy).toFloat()
+                            windowShakeFeed.push(dvx, dvy, next.vx.toFloat(), next.vy.toFloat())
                             val nx = next.x.roundToInt()
                             val ny = next.y.roundToInt()
+                            lastMotionX = nx
+                            lastMotionY = ny
+                            lastMotionNanos = now
+                            lastMotionVx = next.vx.toFloat()
+                            lastMotionVy = next.vy.toFloat()
                             recentProgrammatic.addLast(Triple(nx, ny, now))
                             while (recentProgrammatic.size > 16) {
                                 recentProgrammatic.removeFirst()
@@ -335,7 +393,11 @@ fun main() {
                 }
 
                 if (windowVisible) {
-                    CompositionLocalProvider(LocalDesktopWindowVisible provides activelyVisible) {
+                    CompositionLocalProvider(
+                        LocalDesktopWindowVisible provides activelyVisible,
+                        LocalDesktopWindowShakeFeed provides windowShakeFeed,
+                        LocalDesktopSnowfallSimulation provides snowSimulation,
+                    ) {
                         ReveraDesktopRoot(
                             services = services,
                             navigator = navigator,

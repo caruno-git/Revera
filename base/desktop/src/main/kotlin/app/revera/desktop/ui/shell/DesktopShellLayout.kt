@@ -67,6 +67,7 @@ import app.revera.desktop.ui.look.DesktopSnowfallSimulation
 import app.revera.desktop.ui.look.DesktopWallpaperLayer
 import app.revera.desktop.ui.look.LocalDesktopBackdrop
 import app.revera.desktop.ui.look.LocalDesktopOverlayInsets
+import app.revera.desktop.ui.look.LocalDesktopSnowfallSimulation
 import app.revera.desktop.ui.look.ReveraPageTransition
 import app.revera.desktop.ui.look.desktopBackdropSource
 import app.revera.desktop.ui.look.rememberDesktopLayerBackdrop
@@ -262,7 +263,7 @@ fun DesktopAppShell(
 
                 val pageBackdrop = rememberDesktopLayerBackdrop()
                 val snowRegistry = remember { DesktopSnowLedgeRegistry() }
-                val snowSimulation = remember { DesktopSnowfallSimulation() }
+                val snowSimulation = LocalDesktopSnowfallSimulation.current ?: remember { DesktopSnowfallSimulation() }
                 val snowEnabledState by rememberUpdatedState(settings.snowfallEnabled)
                 val snowDensityState by rememberUpdatedState(scaledDensity.density)
                 val rightPanelOpen = rightPanel != DesktopRightPanel.NONE
