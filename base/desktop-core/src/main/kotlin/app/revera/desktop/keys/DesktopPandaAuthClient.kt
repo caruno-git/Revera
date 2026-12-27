@@ -438,6 +438,12 @@ internal class DesktopPandaAuthClient(
         private val LOCAL_DATE_TIME_FORMATTERS = listOf(
             DateTimeFormatter.ISO_LOCAL_DATE_TIME,
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT),
+            DateTimeFormatter.ofPattern("MM/dd/yy_HH:mm", Locale.ROOT),
+            DateTimeFormatter.ofPattern("MM/dd/yy_HH:mm:ss", Locale.ROOT),
+            DateTimeFormatter.ofPattern("MM/dd/yyyy_HH:mm", Locale.ROOT),
+            DateTimeFormatter.ofPattern("MM/dd/yyyy_HH:mm:ss", Locale.ROOT),
+            DateTimeFormatter.ofPattern("MM/dd/yy HH:mm", Locale.ROOT),
+            DateTimeFormatter.ofPattern("MM/dd/yyyy HH:mm", Locale.ROOT),
         )
         private val JS_DATE_FORMATTER = DateTimeFormatter.ofPattern(
             "EEE MMM dd yyyy HH:mm:ss 'GMT'Z",

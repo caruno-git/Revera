@@ -30,10 +30,9 @@ val desktopPackageVersion = rawVersion.substringBefore('-')
 val generatedVersionDir = layout.buildDirectory.dir("generated/revera-version")
 val generatedKeyConfigDir = layout.buildDirectory.dir("generated/revera-keys")
 
-// FILL: pass -PreveraPandaService=<service-id> (or REVERA_PANDA_SERVICE) from pandauth.com dashboard.
 val pandaServiceProp = (findProperty("reveraPandaService") as String?)
     ?: System.getenv("REVERA_PANDA_SERVICE")
-    ?: ""
+    ?: "reverakeys"
 val pandaBaseUrlProp = (findProperty("reveraPandaBaseUrl") as String?)
     ?: System.getenv("REVERA_PANDA_BASE_URL")
     ?: (findProperty("reveraKeyServerUrl") as String?)

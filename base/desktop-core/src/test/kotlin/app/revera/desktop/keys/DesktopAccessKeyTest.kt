@@ -467,4 +467,40 @@ class DesktopAccessKeyTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun parsesLivePandaAuthUnderscoreExpiryAndHwidMismatchPayloads() {
+        val nowMs = Instant.parse("2026-12-27T14:27:00Z").toEpochMilli()
+        val client = DesktopPandaAuthClient(OkHttpClient(), clock = { nowMs })
+
+        val successJson = json.parseToJsonElement(
+            """{"Authenticated_Status":"Success","Note":"Key validated successfully","Expire_Date":"12/28/26_14:27","Key_Premium":false}""",
+        ).jsonObject
+        val valid = client.parseValidationJson(
+            root = successJson,
+            httpCode = 200,
+            requestedKey = "REVERA-L1MY-H9QG-C3E7-R91O",
+            expectedHwid = "revera-smoke-hwid-1",
+            nowMs = nowMs,
+            serverTimeMs = nowMs,
+        )
+        assertTrue(valid is PandaValidationResult.Valid)
+        val ok = valid as PandaValidationResult.Valid
+        assertFalse(ok.isLifetime, "Panda MM/dd/yy_HH:mm expiry must not be treated as lifetime")
+        assertEquals(Instant.parse("2026-12-28T14:27:00Z").toEpochMilli(), ok.expiresAtMs)
+
+        val mismatchJson = json.parseToJsonElement(
+            """{"Authenticated_Status":"Failed","Note":"HWID mismatch","Expire_Date":"12/28/26_14:27","Key_Premium":false}""",
+        ).jsonObject
+        val mismatch = client.parseValidationJson(
+            root = mismatchJson,
+            httpCode = 200,
+            requestedKey = "REVERA-L1MY-H9QG-C3E7-R91O",
+            expectedHwid = "revera-smoke-hwid-2",
+            nowMs = nowMs,
+            serverTimeMs = nowMs,
+        )
+        assertTrue(mismatch is PandaValidationResult.Rejected)
+        assertEquals(DesktopKeyLockReason.BOUND_OTHER_DEVICE, (mismatch as PandaValidationResult.Rejected).reason)
+    }
 }
