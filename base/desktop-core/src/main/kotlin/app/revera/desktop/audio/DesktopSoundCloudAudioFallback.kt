@@ -18,86 +18,13 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.Locale
-import kotlin.math.abs
 
 /**
- * Shared title/artist/duration scoring used by both YouTube Music and SoundCloud built-in resolvers.
- */
-internal object TrackMatchScoring {
-    private val PAREN_BRACKET_REGEX = Regex("""\([^)]*\)|\[[^\]]*]""")
-    private val NON_WORD_REGEX = Regex("""[^a-z0-9\u0400-\u04ff]+""")
-    private val BASE_VARIANT_PENALTIES = listOf(
-        "remix", "slowed", "reverb", "nightcore", "sped up", "sped-up",
-        "karaoke", "instrumental", "cover", "8d", "bass boosted", "live", "acoustic",
-    )
-
-    fun normalizeText(raw: String): String =
-        raw.lowercase(Locale.ROOT)
-            .replace(PAREN_BRACKET_REGEX, " ")
-            .replace(NON_WORD_REGEX, " ")
-            .trim()
-
-    fun scoreCandidate(
-        track: TrackInfo,
-        candTitle: String,
-        candSubtitleOrArtist: String,
-        candDurationMs: Long,
-        extraPenaltyWords: List<String> = emptyList(),
-    ): Int {
-        val wantTitle = normalizeText(track.title)
-        val wantTitleTokens = wantTitle.split(' ').filter { it.length > 1 }.toSet()
-        val wantArtist = normalizeText(track.artists.firstOrNull() ?: track.artist.substringBefore(','))
-        val rawLowerTitle = track.title.lowercase(Locale.ROOT)
-
-        var score = 0
-        val normTitle = normalizeText(candTitle)
-        val normSub = normalizeText(candSubtitleOrArtist)
-        val candAllLower = "$candTitle $candSubtitleOrArtist".lowercase(Locale.ROOT)
-
-        if (wantTitle.isNotEmpty() && normTitle.isNotEmpty()) {
-            when {
-                normTitle == wantTitle -> score += 60
-                normTitle.contains(wantTitle) || wantTitle.contains(normTitle) -> score += 40
-                wantTitleTokens.isNotEmpty() -> {
-                    val candTokens = normTitle.split(' ').toSet()
-                    val matched = wantTitleTokens.count { it in candTokens }
-                    score += (matched * 35) / wantTitleTokens.size
-                }
-            }
-        }
-        if (wantArtist.isNotEmpty() && (normSub.contains(wantArtist) || normTitle.contains(wantArtist))) {
-            score += 35
-        }
-        if (track.durationMs > 0L && candDurationMs > 0L) {
-            val diffMs = abs(track.durationMs - candDurationMs)
-            score += when {
-                diffMs <= 3_500L -> 35
-                diffMs <= 8_000L -> 22
-                diffMs <= 18_000L -> 10
-                diffMs <= 35_000L -> -10
-                else -> -45
-            }
-        }
-        for (word in BASE_VARIANT_PENALTIES) {
-            if (word in candAllLower && word !in rawLowerTitle) {
-                score -= 30
-            }
-        }
-        for (word in extraPenaltyWords) {
-            if (word in candAllLower && word !in rawLowerTitle) {
-                score -= 30
-            }
-        }
-        return score
-    }
-}
-
-/**
- * Pure-JVM SoundCloud v2 public audio fallback resolver.
+ * Pure-JVM SoundCloud v2 public audio fallback resolver (Stage 2 of smart cascade for underground/indie).
  *
  * Auto-discovers a fresh public `client_id` from SoundCloud's homepage JS bundles (cached 12h),
- * searches `/search/tracks`, rejects 30s preview/SNIP tracks, prefers Symphonia-compatible
- * progressive MP3 streams, and falls back cleanly to HLS AAC playlists playable by [HlsLiveDecoder].
+ * searches `/search/tracks`, rejects 30s preview/SNIP tracks and off-duration/variant reuploads,
+ * prefers Symphonia-compatible progressive MP3 streams, and falls back cleanly to HLS AAC playlists.
  */
 class DesktopSoundCloudAudioFallback(
     private val httpClient: OkHttpClient,
@@ -352,7 +279,10 @@ class DesktopSoundCloudAudioFallback(
         private val SCRIPT_SRC_REGEX = Regex("""<script[^>]+src=["']([^"']+\.js(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE)
         private val CLIENT_ID_REGEX = Regex("""client_id\s*[:=]\s*["']([A-Za-z0-9_-]{16,64})["']""")
         private val PRESET_KBPS_REGEX = Regex("""(\d+)k""", RegexOption.IGNORE_CASE)
-        private val EXTRA_SC_PENALTIES = listOf("mashup", "bootleg", "remake", "extended")
+        private const val MIN_MATCH_SCORE = 50
+        private val EXTRA_SC_PENALTIES = listOf(
+            "mashup", "bootleg", "remake", "extended", "reupload", "edit",
+        )
 
         internal fun extractAssetScriptUrls(html: String, baseUrl: String): List<String> {
             val ordered = LinkedHashSet<String>()
@@ -423,23 +353,28 @@ class DesktopSoundCloudAudioFallback(
             candidates: List<SearchTrack>,
             preferCompact: Boolean = false,
         ): List<SearchTrack> {
-            val eligible = candidates.filter { cand ->
+            val scored = candidates.mapNotNull { cand ->
                 if (cand.policy.equals("SNIP", ignoreCase = true) ||
                     cand.policy.equals("BLOCK", ignoreCase = true)
                 ) {
-                    return@filter false
+                    return@mapNotNull null
                 }
                 val isPreviewByRequest = track.durationMs > MIN_FULL_DURATION_MS &&
                     cand.durationMs in 1L until MIN_FULL_DURATION_MS
                 val isTruncatedPreview = cand.fullDurationMs >= MIN_FULL_DURATION_MS &&
                     cand.durationMs in 1L until MIN_FULL_DURATION_MS
                 if (isPreviewByRequest || isTruncatedPreview) {
-                    return@filter false
+                    return@mapNotNull null
                 }
-                selectPlayableTranscodings(cand.transcodings, preferCompact).isNotEmpty()
-            }
-            if (eligible.size <= 1) return eligible
-            return eligible.sortedByDescending { cand ->
+                if (!TrackMatchScoring.isStrictDurationMatch(track.durationMs, cand.durationMs)) {
+                    return@mapNotNull null
+                }
+                if (!TrackMatchScoring.hasTitleOverlap(track, cand.title)) {
+                    return@mapNotNull null
+                }
+                if (selectPlayableTranscodings(cand.transcodings, preferCompact).isEmpty()) {
+                    return@mapNotNull null
+                }
                 val baseScore = TrackMatchScoring.scoreCandidate(
                     track = track,
                     candTitle = cand.title,
@@ -447,9 +382,11 @@ class DesktopSoundCloudAudioFallback(
                     candDurationMs = cand.durationMs,
                     extraPenaltyWords = EXTRA_SC_PENALTIES,
                 )
+                if (baseScore < MIN_MATCH_SCORE) return@mapNotNull null
                 val hasProgressiveMp3 = cand.transcodings.any { isProgressiveMp3(it) }
-                baseScore + if (hasProgressiveMp3) 10 else 0
+                cand to (baseScore + if (hasProgressiveMp3) 10 else 0)
             }
+            return scored.sortedByDescending { it.second }.map { it.first }
         }
 
         internal fun selectPlayableTranscodings(

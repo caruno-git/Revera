@@ -241,13 +241,15 @@ class DesktopDownloadManagerImpl(
             return listOf(id to fromAudio)
         }
 
-        if (builtinAudioResolver != null && (preferredSourceId == null || preferredSourceId == DesktopBuiltinAudioResolver.PROVIDER_ID)) {
+        val isBuiltinPreferred = DesktopBuiltinAudioResolver.isBuiltinProviderId(preferredSourceId)
+        if (builtinAudioResolver != null && (preferredSourceId == null || isBuiltinPreferred)) {
             val currentSettings = settingsStore.current()
             val fromBuiltin = try {
                 builtinAudioResolver.resolve(
                     track = trackInfo,
                     quality = currentSettings.audioQuality,
                     dataSaver = currentSettings.dataSaverEnabled,
+                    preferredProviderId = if (isBuiltinPreferred) preferredSourceId else null,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -256,7 +258,8 @@ class DesktopDownloadManagerImpl(
                 null
             }
             if (fromBuiltin != null) {
-                return listOf(DesktopBuiltinAudioResolver.PROVIDER_ID to fromBuiltin)
+                val resolvedId = fromBuiltin.providerId ?: DesktopBuiltinAudioResolver.PROVIDER_ID
+                return listOf(resolvedId to fromBuiltin)
             }
         }
 

@@ -3,6 +3,7 @@ package app.revera.desktop
 
 import app.revera.desktop.audio.DesktopBuiltinAudioResolver
 import app.revera.desktop.audio.DesktopLibrespotService
+import app.revera.desktop.audio.DesktopLosslessAudioResolver
 import app.revera.desktop.audio.DesktopSoundCloudAudioFallback
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAudioTrack
@@ -56,7 +57,14 @@ class DesktopTrackSourceSelectorTest {
             activeSourceName = "Spotify Direct",
         )
         assertEquals(
-            listOf(null, DesktopLibrespotService.PROVIDER_ID, "ext.qobuz", DesktopBuiltinAudioResolver.PROVIDER_ID),
+            listOf(
+                null,
+                DesktopLibrespotService.PROVIDER_ID,
+                "ext.qobuz",
+                DesktopLosslessAudioResolver.PROVIDER_ID,
+                DesktopSoundCloudAudioFallback.PROVIDER_ID,
+                DesktopBuiltinAudioResolver.PROVIDER_ID,
+            ),
             linkedOptions.map { it.sourceId },
         )
         assertEquals("Direct Spotify CDN · 320 kbps", linkedOptions[1].subtitle)
@@ -82,7 +90,13 @@ class DesktopTrackSourceSelectorTest {
             audioSourceIds = listOf("ext.qobuz"),
         )
         assertEquals(
-            listOf(null, "ext.qobuz", DesktopBuiltinAudioResolver.PROVIDER_ID),
+            listOf(
+                null,
+                "ext.qobuz",
+                DesktopLosslessAudioResolver.PROVIDER_ID,
+                DesktopSoundCloudAudioFallback.PROVIDER_ID,
+                DesktopBuiltinAudioResolver.PROVIDER_ID,
+            ),
             freeOptions.map { it.sourceId },
         )
     }
@@ -106,19 +120,29 @@ class DesktopTrackSourceSelectorTest {
         assertEquals("Qobuz · FLAC", formatTrackSourceBadgeLabel(qobuzTrack, installedExtensions, compact = false))
         assertEquals("Qobuz", formatTrackSourceBadgeLabel(qobuzTrack, installedExtensions, compact = true))
 
+        val builtinLossless = spotifyTrack.copy(
+            source = DesktopTrackSource.EXTENSION,
+            sourceExtensionId = DesktopLosslessAudioResolver.PROVIDER_ID,
+            codec = "flac",
+            bitDepth = 24,
+        )
+        assertEquals("Hi-Fi · 24-bit FLAC", formatTrackSourceBadgeLabel(builtinLossless, installedExtensions, compact = false))
+        assertEquals("Hi-Fi", formatTrackSourceBadgeLabel(builtinLossless, installedExtensions, compact = true))
+
         val builtinYtm = spotifyTrack.copy(
             source = DesktopTrackSource.EXTENSION,
             sourceExtensionId = DesktopBuiltinAudioResolver.PROVIDER_ID,
             codec = "aac",
         )
-        assertEquals("Built-in · AAC", formatTrackSourceBadgeLabel(builtinYtm, installedExtensions, compact = false))
-        assertEquals("Built-in", formatTrackSourceBadgeLabel(builtinYtm, installedExtensions, compact = true))
+        assertEquals("YT Music · AAC", formatTrackSourceBadgeLabel(builtinYtm, installedExtensions, compact = false))
+        assertEquals("YT Music", formatTrackSourceBadgeLabel(builtinYtm, installedExtensions, compact = true))
 
         val builtinSc = spotifyTrack.copy(
             source = DesktopTrackSource.EXTENSION,
             sourceExtensionId = DesktopSoundCloudAudioFallback.PROVIDER_ID,
             codec = "mp3",
         )
-        assertEquals("Built-in · MP3", formatTrackSourceBadgeLabel(builtinSc, installedExtensions, compact = false))
+        assertEquals("SoundCloud · MP3", formatTrackSourceBadgeLabel(builtinSc, installedExtensions, compact = false))
+        assertEquals("SoundCloud", formatTrackSourceBadgeLabel(builtinSc, installedExtensions, compact = true))
     }
 }

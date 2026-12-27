@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.audio.DesktopBuiltinAudioResolver
 import app.revera.desktop.audio.DesktopLibrespotService
+import app.revera.desktop.audio.DesktopLosslessAudioResolver
 import app.revera.desktop.audio.DesktopSoundCloudAudioFallback
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioTrack
@@ -80,14 +81,8 @@ internal data class DesktopTrackSourceOption(
 internal fun canSwitchTrackSource(track: DesktopAudioTrack): Boolean =
     track.localPath.isNullOrBlank() && !track.isLive
 
-internal fun normalizeTrackSourceId(sourceId: String?): String? {
-    val trimmed = sourceId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return if (trimmed == DesktopSoundCloudAudioFallback.PROVIDER_ID) {
-        DesktopBuiltinAudioResolver.PROVIDER_ID
-    } else {
-        trimmed
-    }
-}
+internal fun normalizeTrackSourceId(sourceId: String?): String? =
+    sourceId?.trim()?.takeIf { it.isNotEmpty() }
 
 internal fun resolveActiveSourceShortName(
     track: DesktopAudioTrack,
@@ -97,8 +92,9 @@ internal fun resolveActiveSourceShortName(
     return when {
         extId == DesktopLibrespotService.PROVIDER_ID ||
             track.streamUrl?.startsWith(DesktopLibrespotService.URI_SCHEME) == true -> "Spotify Direct"
-        extId == DesktopBuiltinAudioResolver.PROVIDER_ID ||
-            extId == DesktopSoundCloudAudioFallback.PROVIDER_ID -> "Built-in"
+        extId == DesktopLosslessAudioResolver.PROVIDER_ID -> "Hi-Fi Lossless"
+        extId == DesktopSoundCloudAudioFallback.PROVIDER_ID -> "SoundCloud"
+        extId == DesktopBuiltinAudioResolver.PROVIDER_ID -> "YT Music"
         extId != null -> extensions.firstOrNull { it.id == extId }?.name?.takeIf { it.isNotBlank() } ?: extId
         else -> null
     }
@@ -123,11 +119,18 @@ internal fun formatTrackSourceBadgeLabel(
         return if (kbps != null) "Spotify $kbps kbps" else "Spotify"
     }
 
-    if (extId == DesktopBuiltinAudioResolver.PROVIDER_ID ||
-        extId == DesktopSoundCloudAudioFallback.PROVIDER_ID
-    ) {
-        if (compact || codecUpper == null) return "Built-in"
-        return "Built-in · $codecUpper"
+    if (extId == DesktopLosslessAudioResolver.PROVIDER_ID) {
+        if (compact) return "Hi-Fi"
+        val depthPrefix = track.bitDepth?.takeIf { it > 16 }?.let { "$it-bit " }.orEmpty()
+        return if (codecUpper != null) "Hi-Fi · $depthPrefix$codecUpper" else "Hi-Fi"
+    }
+
+    if (extId == DesktopSoundCloudAudioFallback.PROVIDER_ID) {
+        return if (compact || codecUpper == null) "SoundCloud" else "SoundCloud · $codecUpper"
+    }
+
+    if (extId == DesktopBuiltinAudioResolver.PROVIDER_ID) {
+        return if (compact || codecUpper == null) "YT Music" else "YT Music · $codecUpper"
     }
 
     if (extId != null) {
@@ -153,9 +156,9 @@ internal fun buildTrackSourceOptions(
 
     val options = ArrayList<DesktopTrackSourceOption>(audioSourceIds.size + 3)
     val autoSubtitle = if (currentOverrideId == null && !activeSourceName.isNullOrBlank()) {
-        "Automatic · Using $activeSourceName"
+        "Smart Cascade · Using $activeSourceName"
     } else {
-        "Automatic source priority"
+        "Lossless → SoundCloud → YT Music"
     }
     options += DesktopTrackSourceOption(
         sourceId = null,
@@ -195,9 +198,19 @@ internal fun buildTrackSourceOptions(
     }
 
     options += DesktopTrackSourceOption(
+        sourceId = DesktopLosslessAudioResolver.PROVIDER_ID,
+        title = "Hi-Fi Lossless (FLAC)",
+        subtitle = "ISRC studio FLAC / 320 kbps",
+    )
+    options += DesktopTrackSourceOption(
+        sourceId = DesktopSoundCloudAudioFallback.PROVIDER_ID,
+        title = "SoundCloud",
+        subtitle = "Underground & original uploads",
+    )
+    options += DesktopTrackSourceOption(
         sourceId = DesktopBuiltinAudioResolver.PROVIDER_ID,
-        title = "Built-in (YouTube / SoundCloud)",
-        subtitle = "Fallback streaming engine",
+        title = "YouTube Music (Songs)",
+        subtitle = "Art Track fallback · strict duration",
     )
     return options
 }

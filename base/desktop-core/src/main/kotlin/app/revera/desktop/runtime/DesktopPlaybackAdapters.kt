@@ -10,7 +10,6 @@ import app.myspoti.api.sync.SyncTrack
 import app.myspoti.extensions.TrackInfo
 import app.revera.desktop.audio.DesktopBuiltinAudioResolver
 import app.revera.desktop.audio.DesktopLibrespotService
-import app.revera.desktop.audio.DesktopSoundCloudAudioFallback
 import app.revera.desktop.contracts.DesktopAudioEngine
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopDownloadManager
@@ -197,8 +196,7 @@ internal object DesktopPlaybackAdapters {
         val settings = settingsStore.current()
         val preferredExt = track.sourceExtensionId?.takeIf { it.isNotBlank() }
             ?: settings.perTrackSourceOverrides[track.id]?.takeIf { it.isNotBlank() }
-        val forceBuiltin = preferredExt == DesktopBuiltinAudioResolver.PROVIDER_ID ||
-            preferredExt == DesktopSoundCloudAudioFallback.PROVIDER_ID
+        val forceBuiltin = DesktopBuiltinAudioResolver.isBuiltinProviderId(preferredExt)
         val allowLibrespot = track.uri.startsWith("spotify:track:") &&
             librespotService?.isPremiumReady == true &&
             (preferredExt == null || preferredExt == DesktopLibrespotService.PROVIDER_ID)
@@ -241,6 +239,7 @@ internal object DesktopPlaybackAdapters {
                 track = trackInfo,
                 quality = settings.audioQuality,
                 dataSaver = settings.dataSaverEnabled,
+                preferredProviderId = if (forceBuiltin) preferredExt else null,
             ) ?: return downloaded
             downloaded.copy(
                 source = DesktopTrackSource.EXTENSION,

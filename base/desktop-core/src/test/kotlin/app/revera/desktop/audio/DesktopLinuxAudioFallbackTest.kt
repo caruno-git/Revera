@@ -256,7 +256,7 @@ class DesktopLinuxAudioFallbackTest {
             track = track,
             candidates = listOf(previewShort, snippedOnly, coverCandidate, fullMatch),
         )
-        assertEquals(listOf(4L, 3L), ranked.map { it.id })
+        assertEquals(listOf(4L), ranked.map { it.id })
     }
 
     @Test

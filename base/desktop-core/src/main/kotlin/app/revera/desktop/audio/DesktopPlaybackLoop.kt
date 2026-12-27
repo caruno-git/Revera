@@ -368,8 +368,9 @@ internal class DesktopPlaybackLoop(
         val metrics = dspChain.metrics()
         val resolvedSourceLabel = when (deck.track.sourceExtensionId) {
             DesktopLibrespotService.PROVIDER_ID -> "Spotify Direct (librespot)"
-            DesktopBuiltinAudioResolver.PROVIDER_ID -> "Built-in (YouTube Music)"
-            DesktopSoundCloudAudioFallback.PROVIDER_ID -> "Built-in (SoundCloud)"
+            DesktopLosslessAudioResolver.PROVIDER_ID -> "Hi-Fi Lossless (Qobuz)"
+            DesktopSoundCloudAudioFallback.PROVIDER_ID -> "SoundCloud"
+            DesktopBuiltinAudioResolver.PROVIDER_ID -> "YouTube Music (Songs)"
             else -> deck.track.source.badgeLabel
         }
         val stats = DesktopAudioStats(

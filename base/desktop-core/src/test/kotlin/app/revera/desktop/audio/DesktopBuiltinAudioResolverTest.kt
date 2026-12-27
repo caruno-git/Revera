@@ -103,11 +103,21 @@ class DesktopBuiltinAudioResolverTest {
         }
         server.use { srv ->
             val base = "http://127.0.0.1:${srv.port}"
+            val httpClient = createTestHttpClient()
+            val logger = RecordingDesktopLogger()
             val resolver = DesktopBuiltinAudioResolver(
-                httpClient = createTestHttpClient(),
-                logger = RecordingDesktopLogger(),
+                httpClient = httpClient,
+                logger = logger,
                 searchEndpointUrl = "$base/search",
                 playerEndpointUrl = "$base/player",
+                losslessResolver = null,
+                soundCloudFallback = DesktopSoundCloudAudioFallback(
+                    httpClient = httpClient,
+                    logger = logger,
+                    clientIdOverride = "stubClientId1234567890",
+                    homeUrl = "$base/sc-empty",
+                    apiBaseUrl = "$base/sc-empty",
+                ),
             )
             val track = TrackInfo(
                 id = "5sICkBXVmaCQk5aISGR3x1",
@@ -156,11 +166,21 @@ class DesktopBuiltinAudioResolverTest {
         }
         server.use { srv ->
             val base = "http://127.0.0.1:${srv.port}"
+            val httpClient = createTestHttpClient()
+            val logger = RecordingDesktopLogger()
             val resolver = DesktopBuiltinAudioResolver(
-                httpClient = createTestHttpClient(),
-                logger = RecordingDesktopLogger(),
+                httpClient = httpClient,
+                logger = logger,
                 searchEndpointUrl = "$base/search",
                 playerEndpointUrl = "$base/player",
+                losslessResolver = null,
+                soundCloudFallback = DesktopSoundCloudAudioFallback(
+                    httpClient = httpClient,
+                    logger = logger,
+                    clientIdOverride = "stubClientId1234567890",
+                    homeUrl = "$base/sc-empty",
+                    apiBaseUrl = "$base/sc-empty",
+                ),
             )
             val track = TrackInfo(
                 id = "5sICkBXVmaCQk5aISGR3x1",
@@ -207,11 +227,21 @@ class DesktopBuiltinAudioResolverTest {
         }
         server.use { srv ->
             baseUrl = "http://127.0.0.1:${srv.port}"
+            val httpClient = createTestHttpClient()
+            val logger = RecordingDesktopLogger()
             val resolver = DesktopBuiltinAudioResolver(
-                httpClient = createTestHttpClient(),
-                logger = RecordingDesktopLogger(),
+                httpClient = httpClient,
+                logger = logger,
                 searchEndpointUrl = "$baseUrl/search",
                 playerEndpointUrl = "$baseUrl/player",
+                losslessResolver = null,
+                soundCloudFallback = DesktopSoundCloudAudioFallback(
+                    httpClient = httpClient,
+                    logger = logger,
+                    clientIdOverride = "stubClientId1234567890",
+                    homeUrl = "$baseUrl/sc-empty",
+                    apiBaseUrl = "$baseUrl/sc-empty",
+                ),
             )
             val track = TrackInfo(
                 id = "5sICkBXVmaCQk5aISGR3x1",
@@ -266,6 +296,7 @@ class DesktopBuiltinAudioResolverTest {
                 logger = logger,
                 searchEndpointUrl = "$baseUrl/search",
                 playerEndpointUrl = "$baseUrl/player",
+                losslessResolver = null,
                 soundCloudFallback = scFallback,
             )
             val track = TrackInfo(

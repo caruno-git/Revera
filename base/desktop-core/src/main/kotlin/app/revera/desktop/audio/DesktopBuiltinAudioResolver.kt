@@ -13,29 +13,24 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.util.Locale
 
 /**
- * Built-in pure-HTTP audio stream resolver powered by YouTube Music InnerTube search + player APIs
- * (plus clear Spotify podcast passthrough URLs).
+ * Built-in pure-HTTP smart audio cascade for Free users (and fallback when extensions/Premium are unavailable):
+ * 1. Lossless Hi-Fi via ISRC / strict match (Qobuz FLAC / 320 kbps)
+ * 2. SoundCloud v2 (underground / indie originals, strictly filtered against previews & variants)
+ * 3. YouTube Music Songs-only (Art Tracks only, no music videos, strict duration tolerance)
  *
- * Ensures Spotify, YouTube Music, and catalog tracks play out-of-the-box through Revera Desktop's
- * native Rust Symphonia + 32-bit DSP audio engine with zero Chromium processes and zero mandatory
- * third-party extensions. User-installed audio extensions (e.g. Qobuz, Tidal) take priority ahead
- * of this built-in fallback.
+ * Direct `ytmusic:track:` URIs resolve immediately via YouTube Music, and Spotify podcasts use clear passthrough.
  */
 class DesktopBuiltinAudioResolver(
     private val httpClient: OkHttpClient,
@@ -45,6 +40,8 @@ class DesktopBuiltinAudioResolver(
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val searchEndpointUrl: String = YTM_SEARCH_URL,
     private val playerEndpointUrl: String = YT_PLAYER_URL,
+    private val losslessResolver: DesktopLosslessAudioResolver? =
+        DesktopLosslessAudioResolver(httpClient = httpClient, logger = logger, clockMs = clockMs),
     private val soundCloudFallback: DesktopSoundCloudAudioFallback =
         DesktopSoundCloudAudioFallback(httpClient = httpClient, logger = logger, clockMs = clockMs),
 ) {
@@ -93,6 +90,7 @@ class DesktopBuiltinAudioResolver(
                 streamCache.remove("$vid:false")
             }
         }
+        losslessResolver?.invalidateStream(track)
         soundCloudFallback.invalidateStream(track)
     }
 
@@ -100,11 +98,12 @@ class DesktopBuiltinAudioResolver(
         track: TrackInfo,
         quality: DesktopAudioQuality = DesktopAudioQuality.AUTO,
         dataSaver: Boolean = false,
+        preferredProviderId: String? = null,
     ): AudioStream? {
         val startedMs = clockMs()
         val eventId = debugMonitor?.beginEvent(
             kind = DesktopDebugEventKind.HOOK,
-            source = PROVIDER_ID,
+            source = preferredProviderId ?: PROVIDER_ID,
             summary = "Resolve ${track.title}",
             detail = "${track.artist} (${track.uri})",
         ) ?: -1L
@@ -119,29 +118,32 @@ class DesktopBuiltinAudioResolver(
 
             val preferCompact = dataSaver || quality == DesktopAudioQuality.LOW
             val directVideoId = extractDirectVideoId(track)
-            val candidateIds = if (directVideoId != null) {
-                listOf(directVideoId)
-            } else {
-                findVideoIdsCached(track)
+
+            if (preferredProviderId == DesktopLosslessAudioResolver.PROVIDER_ID) {
+                val stream = losslessResolver?.resolve(track, quality, dataSaver)
+                finishCascadeResult(eventId, stream, "lossless", "No Lossless Hi-Fi match", startedMs)
+                return stream
+            }
+            if (preferredProviderId == DesktopSoundCloudAudioFallback.PROVIDER_ID) {
+                val stream = soundCloudFallback.resolve(track, preferCompact)
+                finishCascadeResult(eventId, stream, "soundcloud", "No SoundCloud match", startedMs)
+                return stream
+            }
+            if (preferredProviderId == PROVIDER_ID || directVideoId != null) {
+                val stream = resolveYouTubeMusicSongs(track, directVideoId, preferCompact)
+                finishCascadeResult(eventId, stream, "ytmusic", "No YouTube Music Song match", startedMs)
+                return stream
             }
 
-            for (vid in candidateIds.take(MAX_PLAYER_CANDIDATES)) {
-                val cacheKey = "$vid:$preferCompact"
-                peekCachedStream(cacheKey)?.let { cached ->
-                    finishDebug(eventId, DesktopDebugEventStatus.CACHE_HIT, "vid=$vid (${cached.codec})", clockMs() - startedMs)
-                    return cached
-                }
-                val stream = resolvePlayerStream(vid, preferCompact)
-                if (stream != null) {
-                    putCachedStream(cacheKey, stream)
-                    finishDebug(
-                        eventId,
-                        DesktopDebugEventStatus.OK,
-                        "vid=$vid ${stream.codec ?: "aac"} ${stream.sampleRate ?: 44100}Hz",
-                        clockMs() - startedMs,
-                    )
-                    return stream
-                }
+            // Smart cascade: 1. Lossless (ISRC / Qobuz) -> 2. SoundCloud v2 -> 3. YouTube Music (Songs only).
+            losslessResolver?.resolve(track, quality, dataSaver)?.let { hifiStream ->
+                finishDebug(
+                    eventId,
+                    DesktopDebugEventStatus.OK,
+                    "lossless ${hifiStream.codec ?: "flac"} ${hifiStream.bitDepth ?: 16}bit/${hifiStream.sampleRate ?: 44100}Hz",
+                    clockMs() - startedMs,
+                )
+                return hifiStream
             }
 
             soundCloudFallback.resolve(track, preferCompact)?.let { scStream ->
@@ -154,8 +156,17 @@ class DesktopBuiltinAudioResolver(
                 return scStream
             }
 
-            val detail = if (candidateIds.isEmpty()) "No YouTube Music or SoundCloud match" else "No playable audio stream"
-            finishDebug(eventId, DesktopDebugEventStatus.ERROR, detail, clockMs() - startedMs)
+            resolveYouTubeMusicSongs(track, directVideoId = null, preferCompact = preferCompact)?.let { ytStream ->
+                finishDebug(
+                    eventId,
+                    DesktopDebugEventStatus.OK,
+                    "ytmusic-song ${ytStream.codec ?: "aac"} ${ytStream.sampleRate ?: 44100}Hz",
+                    clockMs() - startedMs,
+                )
+                return ytStream
+            }
+
+            finishDebug(eventId, DesktopDebugEventStatus.ERROR, "No Lossless, SoundCloud, or YT Music Song match", clockMs() - startedMs)
             return null
         } catch (e: CancellationException) {
             throw e
@@ -164,6 +175,47 @@ class DesktopBuiltinAudioResolver(
             finishDebug(eventId, DesktopDebugEventStatus.ERROR, e.message ?: e.javaClass.simpleName, clockMs() - startedMs)
             return null
         }
+    }
+
+    private fun finishCascadeResult(
+        eventId: Long,
+        stream: AudioStream?,
+        tag: String,
+        errorDetail: String,
+        startedMs: Long,
+    ) {
+        if (stream != null) {
+            finishDebug(
+                eventId,
+                DesktopDebugEventStatus.OK,
+                "$tag ${stream.codec ?: "audio"} ${stream.sampleRate ?: 44100}Hz",
+                clockMs() - startedMs,
+            )
+        } else {
+            finishDebug(eventId, DesktopDebugEventStatus.ERROR, errorDetail, clockMs() - startedMs)
+        }
+    }
+
+    private suspend fun resolveYouTubeMusicSongs(
+        track: TrackInfo,
+        directVideoId: String?,
+        preferCompact: Boolean,
+    ): AudioStream? {
+        val candidateIds = if (directVideoId != null) {
+            listOf(directVideoId)
+        } else {
+            findVideoIdsCached(track)
+        }
+        for (vid in candidateIds.take(MAX_PLAYER_CANDIDATES)) {
+            val cacheKey = "$vid:$preferCompact"
+            peekCachedStream(cacheKey)?.let { return it }
+            val stream = resolvePlayerStream(vid, preferCompact)
+            if (stream != null) {
+                putCachedStream(cacheKey, stream)
+                return stream
+            }
+        }
+        return null
     }
 
     private suspend fun resolveSpotifyEpisodePassthrough(track: TrackInfo): AudioStream? {
@@ -196,10 +248,8 @@ class DesktopBuiltinAudioResolver(
         val query = buildSearchQuery(track)
         if (query.isBlank()) return emptyList()
 
-        var candidates = searchYtm(query, songsOnly = true)
-        if (candidates.isEmpty()) {
-            candidates = searchYtm(query, songsOnly = false)
-        }
+        // Strictly Songs / Art Track filter only (never fall back to music videos).
+        val candidates = searchYtm(query, songsOnly = true)
         val ranked = rankCandidates(track, candidates).map { it.videoId }.distinct()
         if (ranked.isNotEmpty()) {
             synchronized(cacheLock) {
@@ -238,7 +288,7 @@ class DesktopBuiltinAudioResolver(
     private suspend fun resolvePlayerStream(videoId: String, preferCompact: Boolean): AudioStream? {
         val hlsCandidates = ArrayList<HlsManifestCandidate>(2)
         val seenHlsUrls = HashSet<String>()
-        for (profile in PLAYER_CLIENTS) {
+        for (profile in DesktopYouTubeMusicParser.PLAYER_CLIENTS) {
             val payload = buildJsonObject {
                 putJsonObject("context") {
                     putJsonObject("client") {
@@ -348,18 +398,6 @@ class DesktopBuiltinAudioResolver(
         }
     }
 
-    private data class InnerTubePlayerClient(
-        val clientName: String,
-        val clientVersion: String,
-        val clientId: String,
-        val userAgent: String,
-        val deviceMake: String? = null,
-        val deviceModel: String? = null,
-        val osName: String? = null,
-        val osVersion: String? = null,
-        val androidSdkVersion: Int? = null,
-    )
-
     companion object {
         const val PROVIDER_ID = "revera.builtin.ytmusic"
         private const val TAG = "BuiltinAudioResolver"
@@ -376,201 +414,39 @@ class DesktopBuiltinAudioResolver(
 
         private val JSON_MEDIA_TYPE = "application/json".toMediaType()
         private val json = Json { ignoreUnknownKeys = true }
-        private val VIDEO_ID_REGEX = Regex("""^[A-Za-z0-9_-]{11}$""")
-        private val DURATION_REGEX = Regex("""(\d+):(\d{2})(?::(\d{2}))?""")
 
-        private fun clientProfile(
-            name: String,
-            version: String,
-            id: String,
-            ua: String,
-            make: String,
-            model: String,
-            osName: String,
-            osVersion: String,
-            sdk: Int? = null,
-        ) = InnerTubePlayerClient(name, version, id, ua, make, model, osName, osVersion, sdk)
+        fun isBuiltinProviderId(providerId: String?): Boolean =
+            providerId == PROVIDER_ID ||
+                providerId == DesktopSoundCloudAudioFallback.PROVIDER_ID ||
+                providerId == DesktopLosslessAudioResolver.PROVIDER_ID
 
-        private val PLAYER_CLIENTS = listOf(
-            clientProfile(
-                "IOS_PRODUCER", "0.147.945", "92",
-                "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-                "Apple", "iPhone16,2", "iPhone", "18.3.2.22D82",
-            ),
-            clientProfile(
-                "VISIONOS", "1.02", "101",
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-                "Apple", "RealityDevice17,1", "visionOS", "26.5.23O471",
-            ),
-            clientProfile(
-                "IOS", "21.26.4", "5",
-                "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-                "Apple", "iPhone16,2", "iPhone", "18.3.2.22D82",
-            ),
-            clientProfile(
-                "ANDROID_VR", "1.65.10", "28",
-                "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                "Oculus", "Quest 3", "Android", "12L", sdk = 32,
-            ),
-        )
+        internal fun extractDirectVideoId(track: TrackInfo): String? =
+            DesktopYouTubeMusicParser.extractDirectVideoId(track)
 
-        internal fun extractDirectVideoId(track: TrackInfo): String? {
-            if (track.uri.startsWith("ytmusic:track:")) {
-                val id = track.uri.removePrefix("ytmusic:track:").trim()
-                if (VIDEO_ID_REGEX.matches(id)) return id
-            }
-            if (track.uri.startsWith("https://music.youtube.com/watch") || track.uri.startsWith("https://www.youtube.com/watch")) {
-                val v = track.uri.substringAfter("v=", "").substringBefore('&').trim()
-                if (VIDEO_ID_REGEX.matches(v)) return v
-            }
-            return null
-        }
+        internal fun buildSearchQuery(track: TrackInfo): String =
+            DesktopYouTubeMusicParser.buildSearchQuery(track)
 
-        internal fun buildSearchQuery(track: TrackInfo): String {
-            val primaryArtist = track.artists.firstOrNull()?.trim().orEmpty()
-                .ifBlank { track.artist.substringBefore(',').trim() }
-            val title = track.title.trim()
-            return listOf(primaryArtist, title).filter { it.isNotBlank() }.joinToString(" ")
-        }
+        internal fun parseSearchCandidates(root: JsonObject): List<SearchCandidate> =
+            DesktopYouTubeMusicParser.parseSearchCandidates(root)
 
-        internal fun parseSearchCandidates(root: JsonObject): List<SearchCandidate> {
-            val out = ArrayList<SearchCandidate>()
-            val seen = HashSet<String>()
-            fun walk(node: JsonElement) {
-                when (node) {
-                    is JsonArray -> node.forEach(::walk)
-                    is JsonObject -> {
-                        val renderer = node["musicResponsiveListItemRenderer"] as? JsonObject
-                        if (renderer != null) {
-                            extractRendererCandidate(renderer)?.let { cand ->
-                                if (seen.add(cand.videoId)) out += cand
-                            }
-                        }
-                        node.values.forEach(::walk)
-                    }
-                    else -> Unit
-                }
-            }
-            walk(root)
-            return out
-        }
+        internal fun rankCandidates(track: TrackInfo, candidates: List<SearchCandidate>): List<SearchCandidate> =
+            DesktopYouTubeMusicParser.rankCandidates(track, candidates)
 
-        private fun extractRendererCandidate(renderer: JsonObject): SearchCandidate? {
-            val videoId = findFirstVideoId(renderer) ?: return null
-            val columns = (renderer["flexColumns"] as? JsonArray).orEmpty()
-            val colTexts = columns.mapNotNull { col ->
-                val textObj = ((col as? JsonObject)
-                    ?.get("musicResponsiveListItemFlexColumnRenderer") as? JsonObject)
-                    ?.get("text") as? JsonObject
-                runsText(textObj).takeIf { it.isNotBlank() }
-            }
-            val title = colTexts.firstOrNull().orEmpty()
-            val subtitle = colTexts.drop(1).joinToString(" · ")
-            val durationMs = parseDurationMs(subtitle)
-            return SearchCandidate(videoId = videoId, title = title, subtitle = subtitle, durationMs = durationMs)
-        }
+        internal fun parseAudioFormats(root: JsonObject): List<AudioFormatCandidate> =
+            DesktopYouTubeMusicParser.parseAudioFormats(root)
 
-        private fun findFirstVideoId(node: JsonElement): String? {
-            when (node) {
-                is JsonArray -> node.forEach { findFirstVideoId(it)?.let { id -> return id } }
-                is JsonObject -> {
-                    val direct = node.str("videoId")
-                    if (direct != null && VIDEO_ID_REGEX.matches(direct)) return direct
-                    node.values.forEach { findFirstVideoId(it)?.let { id -> return id } }
-                }
-                else -> Unit
-            }
-            return null
-        }
-
-        internal fun rankCandidates(track: TrackInfo, candidates: List<SearchCandidate>): List<SearchCandidate> {
-            if (candidates.size <= 1) return candidates
-            return candidates.sortedByDescending { cand ->
-                TrackMatchScoring.scoreCandidate(
-                    track = track,
-                    candTitle = cand.title,
-                    candSubtitleOrArtist = cand.subtitle,
-                    candDurationMs = cand.durationMs,
-                )
-            }
-        }
-
-        internal fun parseAudioFormats(root: JsonObject): List<AudioFormatCandidate> {
-            val adaptive = ((root["streamingData"] as? JsonObject)?.get("adaptiveFormats") as? JsonArray).orEmpty()
-            val out = ArrayList<AudioFormatCandidate>(adaptive.size)
-            for (elem in adaptive) {
-                val obj = elem as? JsonObject ?: continue
-                val mime = obj.str("mimeType").orEmpty()
-                if (!mime.startsWith("audio/", ignoreCase = true)) continue
-                val url = obj.str("url")?.takeIf { it.startsWith("https://") || it.startsWith("http://") } ?: continue
-                val itag = (obj["itag"] as? JsonPrimitive)?.intOrNull ?: 0
-                val bitrate = (obj["averageBitrate"] as? JsonPrimitive)?.intOrNull
-                    ?: (obj["bitrate"] as? JsonPrimitive)?.intOrNull ?: 0
-                out += AudioFormatCandidate(
-                    itag = itag,
-                    url = url,
-                    mimeType = mime,
-                    bitrate = bitrate,
-                    sampleRateHz = obj.str("audioSampleRate")?.toIntOrNull(),
-                    durationMs = obj.str("approxDurationMs")?.toLongOrNull(),
-                )
-            }
-            return out
-        }
-
-        /**
-         * Rust Symphonia decodes MP4/AAC (`mp4a.*`) and Ogg Vorbis natively, while Opus is not
-         * compiled into `orpheon_audio`. Prefer `audio/mp4` AAC streams (itag 141/140/139).
-         */
         internal fun selectSymphoniaCompatibleFormat(
             formats: List<AudioFormatCandidate>,
             preferCompact: Boolean,
-        ): AudioFormatCandidate? {
-            if (formats.isEmpty()) return null
-            val mp4Aac = formats.filter {
-                val m = it.mimeType.lowercase(Locale.ROOT)
-                m.contains("audio/mp4") || m.contains("mp4a")
-            }
-            if (mp4Aac.isNotEmpty()) {
-                return if (preferCompact) {
-                    mp4Aac.firstOrNull { it.itag == 139 } ?: mp4Aac.minByOrNull { it.bitrate }
-                } else {
-                    mp4Aac.maxByOrNull { it.bitrate }
-                }
-            }
-            val vorbis = formats.filter { it.mimeType.lowercase(Locale.ROOT).contains("vorbis") }
-            if (vorbis.isNotEmpty()) {
-                return if (preferCompact) vorbis.minByOrNull { it.bitrate } else vorbis.maxByOrNull { it.bitrate }
-            }
-            return null
-        }
+        ): AudioFormatCandidate? = DesktopYouTubeMusicParser.selectSymphoniaCompatibleFormat(formats, preferCompact)
 
-        internal fun inferCodecLabel(mimeType: String): String {
-            val m = mimeType.lowercase(Locale.ROOT)
-            return when {
-                m.contains("mp4a") || m.contains("aac") || m.contains("audio/mp4") -> "aac"
-                m.contains("vorbis") -> "vorbis"
-                m.contains("flac") -> "flac"
-                else -> "audio"
-            }
-        }
+        internal fun inferCodecLabel(mimeType: String): String =
+            DesktopYouTubeMusicParser.inferCodecLabel(mimeType)
 
-        internal fun parseDurationMs(text: String): Long {
-            val m = DURATION_REGEX.find(text) ?: return 0L
-            val a = m.groupValues[1].toLongOrNull() ?: return 0L
-            val b = m.groupValues[2].toLongOrNull() ?: return 0L
-            val c = m.groupValues[3].toLongOrNull()
-            return if (c != null) (a * 3600L + b * 60L + c) * 1000L else (a * 60L + b) * 1000L
-        }
+        internal fun parseDurationMs(text: String): Long =
+            DesktopYouTubeMusicParser.parseDurationMs(text)
 
         internal fun normalizeText(raw: String): String = TrackMatchScoring.normalizeText(raw)
-
-        private fun runsText(obj: JsonObject?): String {
-            if (obj == null) return ""
-            obj.str("simpleText")?.let { return it }
-            val runs = (obj["runs"] as? JsonArray).orEmpty()
-            return runs.mapNotNull { (it as? JsonObject)?.str("text") }.joinToString("")
-        }
 
         private fun JsonObject.str(key: String): String? =
             (this[key] as? JsonPrimitive)?.contentOrNull
