@@ -161,6 +161,7 @@ If you want to support development and hosting costs, you can donate via [DALink
 ### Contributors
 
 - **carunodev** ([@caruno-git](https://github.com/caruno-git))
+- **Komarov** ([@itkomarov](https://github.com/itkomarov))
 - **Not-a-dude** ([@Not-a-dude](https://github.com/Not-a-dude))
 - **DgM** ([@doggywatty](https://github.com/doggywatty))
 
