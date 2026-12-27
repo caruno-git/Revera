@@ -368,6 +368,14 @@ class DesktopAppRuntime private constructor(
                 httpClient = httpClient,
             )
 
+            val autoplayRecommender = DesktopAutoplayRecommender(
+                auth = auth,
+                library = library,
+                builtinAudioResolver = builtinAudioResolver,
+                httpClient = httpClient,
+                logger = logger,
+            )
+
             val audioEngine = DesktopAudioEngineImpl(
                 paths = paths,
                 settingsStore = settingsStore,
@@ -400,6 +408,9 @@ class DesktopAppRuntime private constructor(
                         quality = current.audioQuality,
                         dataSaver = current.dataSaverEnabled,
                     )
+                },
+                autoplayProvider = { seedTrack, excludeKeys ->
+                    autoplayRecommender.recommend(seedTrack, excludeKeys)
                 },
             )
 

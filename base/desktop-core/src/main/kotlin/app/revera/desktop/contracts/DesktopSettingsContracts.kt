@@ -168,6 +168,7 @@ data class DesktopSettings(
     val debugModeEnabled: Boolean = false,
     val showCanvasVideos: Boolean = true,
     val snowfallEnabled: Boolean = true,
+    val autoplayEnabled: Boolean = true,
 )
 
 interface DesktopSettingsStore {

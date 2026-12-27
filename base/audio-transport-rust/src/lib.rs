@@ -423,22 +423,37 @@ mod desktop_jni {
         }));
     }
 
+    fn extract_panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+        if let Some(s) = payload.downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = payload.downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "unexpected native panic".to_string()
+        }
+    }
+
     #[no_mangle]
     pub extern "system" fn Java_app_revera_desktop_audio_DesktopLibrespotNative_connectCachedNative(
         mut env: JNIEnv,
         _class: JClass,
         cache_dir: JString,
     ) -> jstring {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let dir: String = if cache_dir.is_null() {
-                String::new()
-            } else {
-                env.get_string(&cache_dir).map(Into::into).unwrap_or_default()
-            };
-            let out = desktop_librespot::connect_cached(&dir);
-            env.new_string(out).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
-        }))
-        .unwrap_or(std::ptr::null_mut())
+        let dir: String = if cache_dir.is_null() {
+            String::new()
+        } else {
+            env.get_string(&cache_dir).map(Into::into).unwrap_or_default()
+        };
+        let out = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            desktop_librespot::connect_cached(&dir)
+        })) {
+            Ok(json) => json,
+            Err(payload) => {
+                let msg = extract_panic_message(payload);
+                desktop_librespot::format_panic_status(&dir, &msg)
+            }
+        };
+        env.new_string(out).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
     }
 
     #[no_mangle]
@@ -448,21 +463,26 @@ mod desktop_jni {
         cache_dir: JString,
         access_token: JString,
     ) -> jstring {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let dir: String = if cache_dir.is_null() {
-                String::new()
-            } else {
-                env.get_string(&cache_dir).map(Into::into).unwrap_or_default()
-            };
-            let token: String = if access_token.is_null() {
-                String::new()
-            } else {
-                env.get_string(&access_token).map(Into::into).unwrap_or_default()
-            };
-            let out = desktop_librespot::connect_access_token(&dir, &token);
-            env.new_string(out).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
-        }))
-        .unwrap_or(std::ptr::null_mut())
+        let dir: String = if cache_dir.is_null() {
+            String::new()
+        } else {
+            env.get_string(&cache_dir).map(Into::into).unwrap_or_default()
+        };
+        let token: String = if access_token.is_null() {
+            String::new()
+        } else {
+            env.get_string(&access_token).map(Into::into).unwrap_or_default()
+        };
+        let out = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            desktop_librespot::connect_access_token(&dir, &token)
+        })) {
+            Ok(json) => json,
+            Err(payload) => {
+                let msg = extract_panic_message(payload);
+                desktop_librespot::format_panic_status(&dir, &msg)
+            }
+        };
+        env.new_string(out).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
     }
 
     #[no_mangle]
@@ -471,16 +491,21 @@ mod desktop_jni {
         _class: JClass,
         cache_dir: JString,
     ) -> jstring {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let dir: String = if cache_dir.is_null() {
-                String::new()
-            } else {
-                env.get_string(&cache_dir).map(Into::into).unwrap_or_default()
-            };
-            let out = desktop_librespot::status(&dir);
-            env.new_string(out).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
-        }))
-        .unwrap_or(std::ptr::null_mut())
+        let dir: String = if cache_dir.is_null() {
+            String::new()
+        } else {
+            env.get_string(&cache_dir).map(Into::into).unwrap_or_default()
+        };
+        let out = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            desktop_librespot::status(&dir)
+        })) {
+            Ok(json) => json,
+            Err(payload) => {
+                let msg = extract_panic_message(payload);
+                desktop_librespot::format_panic_status(&dir, &msg)
+            }
+        };
+        env.new_string(out).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
     }
 
     #[no_mangle]

@@ -319,4 +319,86 @@ class DesktopLibrespotServiceTest {
         premiumService.close()
         freeService.close()
     }
+
+    @Test
+    fun oauthCallbackReportsRealFailureInsteadOfFalseConnectedPage(@TempDir tmpDir: Path) = runBlocking {
+        val tokenServer = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        val tokenPort = tokenServer.localPort
+        val callbackPort = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+
+        val tokenJob = async(Dispatchers.IO) {
+            tokenServer.use { srv ->
+                srv.accept().use { sock ->
+                    val reader = BufferedReader(InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8))
+                    var contentLen = 0
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                            contentLen = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                        }
+                    }
+                    if (contentLen > 0) reader.read(CharArray(contentLen))
+                    val json = """{"access_token":"tok-bad","token_type":"Bearer","expires_in":3600}"""
+                    val bytes = json.toByteArray(StandardCharsets.UTF_8)
+                    val out = sock.getOutputStream()
+                    out.write(
+                        ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
+                            .toByteArray(StandardCharsets.US_ASCII),
+                    )
+                    out.write(bytes)
+                    out.flush()
+                }
+            }
+        }
+
+        val failingBackend = object : DesktopLibrespotBackend {
+            override val isAvailable: Boolean = true
+            override fun connectCached(cacheDir: String): String = status(cacheDir)
+            override fun connectAccessToken(cacheDir: String, accessToken: String): String =
+                """{"connected":false,"premium":false,"username":"","hasSavedCredentials":false,"error":"Spotify AP rejected token"}"""
+            override fun status(cacheDir: String): String =
+                """{"connected":false,"premium":false,"username":"","hasSavedCredentials":false,"error":"Spotify AP rejected token"}"""
+            override fun disconnect(cacheDir: String, clearSaved: Boolean) = Unit
+            override fun openTrackDecoder(trackUri: String, preferredBitrateKbps: Int): PcmAudioDecoder? = null
+            override fun lastError(): String = "Spotify AP rejected token"
+        }
+
+        val http = OkHttpClient()
+        val service = DesktopLibrespotService(
+            paths = testPaths(File(tmpDir.toFile(), "oauth-fail")),
+            httpClient = http,
+            logger = noopLogger,
+            backend = failingBackend,
+            tokenUrl = "http://127.0.0.1:$tokenPort/api/token",
+            callbackPort = callbackPort,
+        )
+
+        val launched = AtomicBoolean(false)
+        val authJob = async(Dispatchers.IO) {
+            service.authorizeInteractive {
+                launched.set(true)
+                true
+            }
+        }
+        while (!launched.get()) delay(20)
+
+        var callbackBody = ""
+        http.newCall(Request.Builder().url("http://127.0.0.1:$callbackPort/login?code=fail-code").get().build())
+            .execute()
+            .use { resp ->
+                assertEquals(200, resp.code)
+                callbackBody = resp.body.string()
+            }
+
+        val status = authJob.await()
+        tokenJob.await()
+
+        assertFalse(status.connected)
+        assertTrue(status.lastError.orEmpty().contains("Spotify AP rejected token"))
+        assertTrue(callbackBody.contains("Authorization Failed"))
+        assertTrue(callbackBody.contains("Spotify AP rejected token"))
+        assertFalse(callbackBody.contains("Revera Connected"))
+        service.close()
+    }
 }

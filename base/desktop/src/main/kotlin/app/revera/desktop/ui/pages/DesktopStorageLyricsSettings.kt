@@ -129,6 +129,18 @@ internal fun AudioAndLyricsSettingsSection(
 
                 SettingsRowDivider()
                 SettingsToggleRow(
+                    title = "Autoplay Similar Tracks",
+                    description = "Keep playing recommended music automatically when a playlist or queue ends.",
+                    icon = DesktopReveraIcons.Radio,
+                    iconTint = Color(0xFFEC4899),
+                    checked = settings.autoplayEnabled,
+                    onCheckedChange = { enabled ->
+                        scope.launch { services.settings.update { it.copy(autoplayEnabled = enabled) } }
+                    },
+                )
+
+                SettingsRowDivider()
+                SettingsToggleRow(
                     title = "Listen Sync",
                     description = "Keep playback state and history synced with your account.",
                     icon = Icons.Rounded.Sync,

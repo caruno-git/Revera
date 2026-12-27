@@ -166,6 +166,44 @@ internal class DesktopQueueState(
         return nextIndex(manualSkip = false)
     }
 
+    fun remainingUpcomingCount(): Int {
+        if (items.isEmpty() || currentIndex !in items.indices) return 0
+        if (shuffle && order.size == items.size) {
+            val pos = order.indexOf(currentIndex)
+            return if (pos >= 0) (order.size - 1 - pos).coerceAtLeast(0) else 0
+        }
+        return (items.size - 1 - currentIndex).coerceAtLeast(0)
+    }
+
+    /**
+     * Appends autoplay recommendation tracks to the tail of the queue without reshuffling
+     * already-played items, preserving current shuffle progression.
+     * Returns the index of the first newly appended upcoming track, or null if empty.
+     */
+    fun appendAutoplay(tracks: List<DesktopAudioTrack>): Int? {
+        if (tracks.isEmpty()) return null
+        val prevSize = items.size
+        items.addAll(tracks)
+        if (currentIndex !in items.indices) {
+            currentIndex = 0
+            rebuildShuffleOrder()
+            return 0
+        }
+        if (shuffle && order.size == prevSize) {
+            val newIndices = ArrayList<Int>(tracks.size)
+            for (i in prevSize until items.size) {
+                newIndices += i
+            }
+            newIndices.shuffle(random)
+            val combined = ArrayList<Int>(items.size)
+            combined.addAll(order)
+            combined.addAll(newIndices)
+            order = combined
+            return newIndices.firstOrNull()
+        }
+        return prevSize
+    }
+
     private fun rebuildShuffleOrder() {
         if (!shuffle || items.isEmpty()) {
             order = emptyList()

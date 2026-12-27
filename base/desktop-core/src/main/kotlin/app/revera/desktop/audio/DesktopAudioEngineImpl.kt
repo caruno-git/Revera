@@ -13,6 +13,7 @@ import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.contracts.DesktopSettingsStore
 import app.revera.desktop.runtime.DesktopDebugMonitorImpl
+import app.revera.desktop.runtime.DesktopPlaybackAdapters
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -37,8 +38,8 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class DesktopAudioEngineImpl(
     paths: DesktopPaths,
-    settingsStore: DesktopSettingsStore,
-    logger: DesktopLogger,
+    private val settingsStore: DesktopSettingsStore,
+    private val logger: DesktopLogger,
     scope: CoroutineScope,
     httpClient: OkHttpClient,
     private val streamResolver: suspend (DesktopAudioTrack, Boolean) -> DesktopAudioTrack = { track, _ -> track },
@@ -46,9 +47,11 @@ class DesktopAudioEngineImpl(
     private val debugMonitor: DesktopDebugMonitorImpl? = null,
     private val streamInvalidator: ((DesktopAudioTrack) -> Unit)? = null,
     private val librespotOpener: ((String) -> PcmAudioDecoder)? = null,
+    autoplayProvider: (suspend (DesktopAudioTrack, Set<String>) -> List<DesktopAudioTrack>)? = null,
 ) : DesktopAudioEngine {
     private val engineJob = SupervisorJob(scope.coroutineContext[Job])
     private val engineScope = CoroutineScope(scope.coroutineContext + engineJob)
+    private val autoplayCoordinator = autoplayProvider?.let { DesktopEngineAutoplayCoordinator(engineScope, logger, it) }
     private val streamCache = DesktopStreamCache(paths.streamCacheDir)
     private val streamSource = StreamMediaSource(httpClient, streamCache, librespotOpener = librespotOpener)
     private val prefetcher = DesktopQueuePrefetcher(
@@ -84,38 +87,21 @@ class DesktopAudioEngineImpl(
     private val dspConfigVersion = AtomicLong(0L)
     private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
 
-    @Volatile
-    private var activeSink: AudioOutputSink? = null
-
-    @Volatile
-    private var volumeLevel: Float = 0.85f
-
-    @Volatile
-    private var mutedFlag: Boolean = false
-
+    @Volatile private var activeSink: AudioOutputSink? = null
+    @Volatile private var volumeLevel: Float = 0.85f
+    @Volatile private var mutedFlag: Boolean = false
     private var playbackJob: Job? = null
 
     private val loopHost = object : PlaybackLoopHost {
-        override val isClosed: Boolean
-            get() = closed.get()
-        override val isPlayingWanted: AtomicBoolean
-            get() = this@DesktopAudioEngineImpl.isPlayingWanted
-        override val pendingSeekMs: AtomicLong
-            get() = this@DesktopAudioEngineImpl.pendingSeekMs
-        override val dspConfigVersion: AtomicLong
-            get() = this@DesktopAudioEngineImpl.dspConfigVersion
-        override val wakeSignal: Channel<Unit>
-            get() = this@DesktopAudioEngineImpl.wakeSignal
-
+        override val isClosed: Boolean get() = closed.get()
+        override val isPlayingWanted: AtomicBoolean get() = this@DesktopAudioEngineImpl.isPlayingWanted
+        override val pendingSeekMs: AtomicLong get() = this@DesktopAudioEngineImpl.pendingSeekMs
+        override val dspConfigVersion: AtomicLong get() = this@DesktopAudioEngineImpl.dspConfigVersion
+        override val wakeSignal: Channel<Unit> get() = this@DesktopAudioEngineImpl.wakeSignal
         override fun currentDspConfig(): DesktopDspConfig = _dspConfig.value
-
         override fun currentVolume(): Float = volumeLevel
-
         override fun isMuted(): Boolean = mutedFlag
-
-        override fun onActiveSinkChanged(sink: AudioOutputSink?) {
-            activeSink = sink
-        }
+        override fun onActiveSinkChanged(sink: AudioOutputSink?) { activeSink = sink }
 
         override suspend fun openDeck(queueIndex: Int, track: DesktopAudioTrack): OpenPlaybackDeck {
             val openStartNs = System.nanoTime()
@@ -144,7 +130,7 @@ class DesktopAudioEngineImpl(
                         track.copy(
                             streamUrl = null,
                             dashManifest = null,
-                            sourceExtensionId = DesktopBuiltinAudioResolver.PROVIDER_ID,
+                            sourceExtensionId = DesktopPlaybackAdapters.CASCADE_FALLBACK_PROVIDER_ID,
                         ),
                         false,
                     )
@@ -203,14 +189,18 @@ class DesktopAudioEngineImpl(
                 queueState.skipTo(deck.queueIndex)
                 queueState.replaceAt(deck.queueIndex, deck.track)
                 triggerPrefetchLocked()
+                triggerAutoplayPrefillLocked()
             }
         }
 
-        override suspend fun advanceToNextTrack(): QueuedTrackTarget? = controlMutex.withLock {
-            val nextIdx = queueState.nextIndex(manualSkip = false) ?: return@withLock null
-            queueState.skipTo(nextIdx)
-            val track = queueState.queue.getOrNull(nextIdx) ?: return@withLock null
-            QueuedTrackTarget(nextIdx, track)
+        override suspend fun advanceToNextTrack(): QueuedTrackTarget? {
+            val immediate = controlMutex.withLock {
+                val nextIdx = queueState.nextIndex(manualSkip = false) ?: return@withLock null
+                queueState.skipTo(nextIdx)
+                queueState.queue.getOrNull(nextIdx)?.let { QueuedTrackTarget(nextIdx, it) }
+            }
+            if (immediate != null) return immediate
+            return resolveEndOfQueueWithAutoplay(manualSkip = false)
         }
 
         override fun prefetchedCount(): Int = prefetcher.prefetchedCount()
@@ -218,36 +208,19 @@ class DesktopAudioEngineImpl(
         override fun publishPlaying(deck: OpenPlaybackDeck, stats: DesktopAudioStats, positionMs: Long) {
             _state.update {
                 it.copy(
-                    currentTrack = deck.track,
-                    isPlaying = isPlayingWanted.get(),
-                    isBuffering = false,
-                    positionMs = positionMs,
-                    durationMs = deck.track.durationMs,
-                    queueIndex = deck.queueIndex,
-                    error = null,
-                    stats = stats,
+                    currentTrack = deck.track, isPlaying = isPlayingWanted.get(), isBuffering = false,
+                    positionMs = positionMs, durationMs = deck.track.durationMs,
+                    queueIndex = deck.queueIndex, error = null, stats = stats,
                 )
             }
         }
 
         override fun publishTrackEnded(finalPositionMs: Long) {
-            _state.update {
-                it.copy(
-                    isPlaying = false,
-                    isBuffering = false,
-                    positionMs = finalPositionMs,
-                )
-            }
+            _state.update { it.copy(isPlaying = false, isBuffering = false, positionMs = finalPositionMs) }
         }
 
         override fun publishError(message: String) {
-            _state.update {
-                it.copy(
-                    isPlaying = false,
-                    isBuffering = false,
-                    error = message,
-                )
-            }
+            _state.update { it.copy(isPlaying = false, isBuffering = false, error = message) }
         }
     }
 
@@ -267,7 +240,9 @@ class DesktopAudioEngineImpl(
         if (closed.get()) return
         controlMutex.withLock {
             prefetcher.consume(track.id)
+            val alreadyQueued = queueState.queue.any { it.id == track.id }
             val idx = queueState.selectOrReplaceWithTrack(track)
+            if (!alreadyQueued) autoplayCoordinator?.onQueueChanged()
             startAtIndexLocked(idx, positionMs.coerceAtLeast(0L), autoPlay = true)
         }
     }
@@ -279,6 +254,7 @@ class DesktopAudioEngineImpl(
                 clearStateLocked()
                 return
             }
+            autoplayCoordinator?.onQueueChanged()
             val idx = queueState.setQueue(tracks, startIndex)
             startAtIndexLocked(idx, initialPositionMs = 0L, autoPlay = play)
         }
@@ -321,6 +297,7 @@ class DesktopAudioEngineImpl(
                     )
                 }
                 triggerPrefetchLocked()
+                triggerAutoplayPrefillLocked()
             }
         }
     }
@@ -336,6 +313,7 @@ class DesktopAudioEngineImpl(
                     )
                 }
                 triggerPrefetchLocked()
+                triggerAutoplayPrefillLocked()
             }
         }
     }
@@ -407,10 +385,18 @@ class DesktopAudioEngineImpl(
 
     override suspend fun next() {
         if (closed.get()) return
-        controlMutex.withLock {
-            val target = queueState.nextIndex(manualSkip = true) ?: return
+        val started = controlMutex.withLock {
+            val target = queueState.nextIndex(manualSkip = true) ?: return@withLock false
             queueState.skipTo(target)
             startAtIndexLocked(target, initialPositionMs = 0L, autoPlay = true)
+            true
+        }
+        if (started) return
+        val autoplayTarget = resolveEndOfQueueWithAutoplay(manualSkip = true) ?: return
+        controlMutex.withLock {
+            if (queueState.queue.getOrNull(autoplayTarget.queueIndex)?.id == autoplayTarget.track.id) {
+                startAtIndexLocked(autoplayTarget.queueIndex, initialPositionMs = 0L, autoPlay = true)
+            }
         }
     }
 
@@ -453,6 +439,7 @@ class DesktopAudioEngineImpl(
             queueState.setShuffle(enabled)
             _state.update { it.copy(shuffle = enabled) }
             triggerPrefetchLocked()
+            triggerAutoplayPrefillLocked()
         }
     }
 
@@ -460,6 +447,7 @@ class DesktopAudioEngineImpl(
         controlMutex.withLock {
             queueState.repeat = mode
             _state.update { it.copy(repeat = mode) }
+            triggerAutoplayPrefillLocked()
         }
     }
 
@@ -474,6 +462,7 @@ class DesktopAudioEngineImpl(
             playbackJob?.cancel()
             playbackJob = null
             wakeSignal.close()
+            autoplayCoordinator?.close()
             prefetcher.close()
             engineJob.cancel()
             try {
@@ -495,18 +484,13 @@ class DesktopAudioEngineImpl(
         playbackJob = null
         wakeSignal.trySend(Unit)
         queueState.clear()
+        autoplayCoordinator?.onQueueChanged()
         prefetcher.clear()
         _state.update {
             it.copy(
-                currentTrack = null,
-                isPlaying = false,
-                isBuffering = false,
-                positionMs = 0L,
-                durationMs = 0L,
-                queue = emptyList(),
-                queueIndex = -1,
-                error = null,
-                stats = DesktopAudioStats(),
+                currentTrack = null, isPlaying = false, isBuffering = false,
+                positionMs = 0L, durationMs = 0L, queue = emptyList(),
+                queueIndex = -1, error = null, stats = DesktopAudioStats(),
             )
         }
     }
@@ -519,6 +503,51 @@ class DesktopAudioEngineImpl(
         )
     }
 
+    private fun triggerAutoplayPrefillLocked() {
+        val coord = autoplayCoordinator ?: return
+        val seed = queueState.currentTrack ?: return
+        coord.maybePrefill(
+            seedTrack = seed,
+            remainingUpcoming = queueState.remainingUpcomingCount(),
+            repeat = queueState.repeat,
+            autoplayEnabled = settingsStore.current().autoplayEnabled,
+            queueSnapshot = queueState.queue,
+        ) { expectedGen, fetched ->
+            controlMutex.withLock { appendAutoplayTracksLocked(expectedGen, fetched) }
+        }
+    }
+
+    private fun appendAutoplayTracksLocked(expectedGen: Long, fetched: List<DesktopAudioTrack>): Boolean {
+        val coord = autoplayCoordinator ?: return false
+        if (closed.get() || coord.currentGeneration() != expectedGen || queueState.repeat != Repeat.OFF) return false
+        if (!settingsStore.current().autoplayEnabled) return false
+        val fresh = DesktopEngineAutoplayCoordinator.filterFresh(fetched, queueState.queue)
+        if (fresh.isEmpty()) return false
+        queueState.appendAutoplay(fresh) ?: return false
+        _state.update { it.copy(queue = queueState.queue, queueIndex = queueState.currentIndex) }
+        triggerPrefetchLocked()
+        return true
+    }
+
+    private suspend fun resolveEndOfQueueWithAutoplay(manualSkip: Boolean): QueuedTrackTarget? {
+        val coord = autoplayCoordinator ?: return null
+        val (seed, expectedGen, snapshot) = controlMutex.withLock {
+            if (closed.get() || queueState.repeat != Repeat.OFF || !settingsStore.current().autoplayEnabled) {
+                return null
+            }
+            val current = queueState.currentTrack?.takeUnless { it.isLive } ?: return null
+            Triple(current, coord.currentGeneration(), queueState.queue)
+        }
+        val fetched = coord.awaitOrFetch(seed, expectedGen, snapshot)
+        return controlMutex.withLock {
+            if (closed.get() || coord.currentGeneration() != expectedGen) return@withLock null
+            if (fetched.isNotEmpty()) appendAutoplayTracksLocked(expectedGen, fetched)
+            val nextIdx = queueState.nextIndex(manualSkip = manualSkip) ?: return@withLock null
+            queueState.skipTo(nextIdx)
+            queueState.queue.getOrNull(nextIdx)?.let { QueuedTrackTarget(nextIdx, it) }
+        }
+    }
+
     private fun startAtIndexLocked(index: Int, initialPositionMs: Long, autoPlay: Boolean) {
         val track = queueState.queue.getOrNull(index) ?: return
         val previousJob = playbackJob
@@ -526,21 +555,15 @@ class DesktopAudioEngineImpl(
         pendingSeekMs.set(DesktopPlaybackLoop.NO_SEEK)
         isPlayingWanted.set(autoPlay)
         wakeSignal.trySend(Unit)
-
         _state.update {
             it.copy(
-                currentTrack = track,
-                isPlaying = autoPlay,
-                isBuffering = true,
-                positionMs = initialPositionMs,
-                durationMs = track.durationMs,
-                queue = queueState.queue,
-                queueIndex = index,
-                error = null,
+                currentTrack = track, isPlaying = autoPlay, isBuffering = true,
+                positionMs = initialPositionMs, durationMs = track.durationMs,
+                queue = queueState.queue, queueIndex = index, error = null,
             )
         }
         triggerPrefetchLocked()
-
+        triggerAutoplayPrefillLocked()
         playbackJob = engineScope.launch(audioDispatcher) {
             previousJob?.join()
             playbackLoop.run(index, track, initialPositionMs)

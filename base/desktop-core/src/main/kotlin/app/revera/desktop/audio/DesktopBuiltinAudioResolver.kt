@@ -5,6 +5,7 @@ import app.myspoti.extensions.AudioStream
 import app.myspoti.extensions.TrackInfo
 import app.myspoti.spotify.SpotifyApi
 import app.revera.desktop.contracts.DesktopAudioQuality
+import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopDebugEventKind
 import app.revera.desktop.contracts.DesktopDebugEventStatus
 import app.revera.desktop.contracts.DesktopLogger
@@ -129,7 +130,7 @@ class DesktopBuiltinAudioResolver(
                 finishCascadeResult(eventId, stream, "soundcloud", "No SoundCloud match", startedMs)
                 return stream
             }
-            if (preferredProviderId == PROVIDER_ID || directVideoId != null) {
+            if (preferredProviderId == PROVIDER_ID) {
                 val stream = resolveYouTubeMusicSongs(track, directVideoId, preferCompact)
                 finishCascadeResult(eventId, stream, "ytmusic", "No YouTube Music Song match", startedMs)
                 return stream
@@ -156,7 +157,7 @@ class DesktopBuiltinAudioResolver(
                 return scStream
             }
 
-            resolveYouTubeMusicSongs(track, directVideoId = null, preferCompact = preferCompact)?.let { ytStream ->
+            resolveYouTubeMusicSongs(track, directVideoId = directVideoId, preferCompact = preferCompact)?.let { ytStream ->
                 finishDebug(
                     eventId,
                     DesktopDebugEventStatus.OK,
@@ -234,6 +235,12 @@ class DesktopBuiltinAudioResolver(
 
     private fun videoIdCacheKey(track: TrackInfo): String =
         "${normalizeText(track.artist)}|${normalizeText(track.title)}|${track.durationMs / 2_000L}"
+
+    internal suspend fun findPrimaryYtmVideoId(track: TrackInfo): String? =
+        extractDirectVideoId(track) ?: findVideoIdsCached(track).firstOrNull()
+
+    internal suspend fun findRelatedSoundCloudTracks(track: TrackInfo, limit: Int = 15): List<DesktopAudioTrack> =
+        soundCloudFallback.findRelatedTracks(track, limit)
 
     private suspend fun findVideoIdsCached(track: TrackInfo): List<String> {
         val key = videoIdCacheKey(track)

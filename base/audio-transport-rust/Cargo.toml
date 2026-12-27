@@ -33,6 +33,7 @@ symphonia = { version = "0.5", default-features = false, features = [
     "opt-simd",
 ] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+url = "2"
 
 [profile.release]
 codegen-units = 1

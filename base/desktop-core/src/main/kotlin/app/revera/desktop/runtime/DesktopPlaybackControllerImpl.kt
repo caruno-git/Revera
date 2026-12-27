@@ -305,7 +305,11 @@ class DesktopPlaybackControllerImpl(
 
     private suspend fun publishPlaybackState(state: DesktopPlaybackState) {
         _playback.value = state
-        DesktopPlaybackAdapters.toOsMediaMetadata(state, usingRemoteSpotify = false)?.let(os::updateMediaState)
+        DesktopPlaybackAdapters.toOsMediaMetadata(
+            state = state,
+            usingRemoteSpotify = false,
+            canAutoplay = settingsStore.current().autoplayEnabled && state.currentTrack?.isLive != true,
+        )?.let(os::updateMediaState)
         lyricsController.onTrackChanged(state.currentTrack)
         localPlayTracker.onPlaybackObserved(state)?.let(::recordLocalPlayAsync)
         if (sleepTimer.onPlaybackObserved(state)) {

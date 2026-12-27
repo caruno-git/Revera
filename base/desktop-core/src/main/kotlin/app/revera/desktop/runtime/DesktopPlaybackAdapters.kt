@@ -26,6 +26,8 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal object DesktopPlaybackAdapters {
+    internal const val CASCADE_FALLBACK_PROVIDER_ID = "revera.builtin.cascade"
+
     fun toLocalNow(state: DesktopPlaybackState, speed: Float): LocalNow? {
         val current = state.currentTrack ?: return null
         if (current.source != DesktopTrackSource.EXTENSION) return null
@@ -59,7 +61,11 @@ internal object DesktopPlaybackAdapters {
         )
     }
 
-    fun toOsMediaMetadata(state: DesktopPlaybackState, usingRemoteSpotify: Boolean): DesktopMediaMetadata? {
+    fun toOsMediaMetadata(
+        state: DesktopPlaybackState,
+        usingRemoteSpotify: Boolean,
+        canAutoplay: Boolean = false,
+    ): DesktopMediaMetadata? {
         val track = state.currentTrack ?: return null
         val isSpotify = usingRemoteSpotify || track.source == DesktopTrackSource.SPOTIFY_WEB
         return DesktopMediaMetadata(
@@ -72,7 +78,7 @@ internal object DesktopPlaybackAdapters {
             durationMs = state.durationMs,
             positionMs = state.positionMs,
             isPlaying = state.isPlaying,
-            canNext = state.queue.size > 1 || state.repeat != Repeat.OFF || isSpotify,
+            canNext = state.queue.size > 1 || state.repeat != Repeat.OFF || isSpotify || canAutoplay,
             canPrevious = state.queue.size > 1 || state.positionMs > 0L || state.repeat != Repeat.OFF || isSpotify,
         )
     }
@@ -194,10 +200,16 @@ internal object DesktopPlaybackAdapters {
             return downloaded
         }
         val settings = settingsStore.current()
-        val preferredExt = track.sourceExtensionId?.takeIf { it.isNotBlank() }
-            ?: settings.perTrackSourceOverrides[track.id]?.takeIf { it.isNotBlank() }
+        val skipLibrespot = track.sourceExtensionId == CASCADE_FALLBACK_PROVIDER_ID
+        val preferredExt = if (skipLibrespot) {
+            null
+        } else {
+            track.sourceExtensionId?.takeIf { it.isNotBlank() }
+                ?: settings.perTrackSourceOverrides[track.id]?.takeIf { it.isNotBlank() }
+        }
         val forceBuiltin = DesktopBuiltinAudioResolver.isBuiltinProviderId(preferredExt)
-        val allowLibrespot = track.uri.startsWith("spotify:track:") &&
+        val allowLibrespot = !skipLibrespot &&
+            track.uri.startsWith("spotify:track:") &&
             librespotService?.isPremiumReady == true &&
             (preferredExt == null || preferredExt == DesktopLibrespotService.PROVIDER_ID)
         if (allowLibrespot) {

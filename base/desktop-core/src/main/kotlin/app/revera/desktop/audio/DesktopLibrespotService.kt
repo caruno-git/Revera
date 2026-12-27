@@ -213,14 +213,14 @@ class DesktopLibrespotService internal constructor(
                 .build()
                 .toString()
             val authUrl = buildAuthorizeUrl(redirectUri, pkce.challenge)
-            val code = withContext(Dispatchers.IO) {
-                awaitOAuthCode(callbackPort) {
+            val connected = withContext(Dispatchers.IO) {
+                awaitAndCompleteOAuth(callbackPort, pkce.verifier, redirectUri) {
                     if (!openUrl(authUrl)) {
                         logger.warn(TAG, "Could not auto-open browser for Spotify 320 kbps login: $authUrl")
                     }
                 }
             }
-            if (code.isNullOrBlank()) {
+            if (connected == null) {
                 val cancelled = _status.value.copy(
                     authorizing = false,
                     lastError = if (authCancelled.get()) null else "Spotify 320 kbps authorization timed out.",
@@ -228,19 +228,11 @@ class DesktopLibrespotService internal constructor(
                 _status.value = cancelled
                 return@withLock cancelled
             }
-            val accessToken = withContext(Dispatchers.IO) {
-                exchangeCodeForToken(code, pkce.verifier, redirectUri)
-            }
-            val connected = withContext(Dispatchers.IO) {
-                cacheDir.mkdirs()
-                val raw = backend.connectAccessToken(cacheDir.absolutePath, accessToken)
-                parseStatus(raw, nativeAvailable = true)
-            }
             _status.value = connected
             if (connected.connected) {
                 logger.info(TAG, "librespot authorized (premium=${connected.premium}, user=${connected.username})")
             } else {
-                logger.warn(TAG, "librespot connect failed: ${connected.lastError}")
+                logger.warn(TAG, "librespot connect failed: ${connected.lastError ?: "unknown error"}")
             }
             connected
         } catch (e: CancellationException) {
@@ -308,7 +300,12 @@ class DesktopLibrespotService internal constructor(
     private fun hasSavedCredentialsFile(): Boolean =
         File(File(cacheDir, "creds"), "credentials.json").isFile
 
-    private fun awaitOAuthCode(port: Int, onListening: () -> Unit): String? {
+    private fun awaitAndCompleteOAuth(
+        port: Int,
+        verifier: String,
+        redirectUri: String,
+        onListening: () -> Unit,
+    ): DesktopLibrespotStatus? {
         val server = ServerSocket(port, 8, InetAddress.getByName("127.0.0.1")).apply {
             reuseAddress = true
             soTimeout = 500
@@ -330,18 +327,48 @@ class DesktopLibrespotService internal constructor(
                     val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
                     val requestLine = reader.readLine().orEmpty()
                     val path = requestLine.split(' ').getOrNull(1).orEmpty()
+                    if (path.startsWith("/favicon")) {
+                        writeEmptyNotFound(client)
+                        return@use
+                    }
                     val code = extractQueryParam(path, "code")
                     val error = extractQueryParam(path, "error")
-                    val ok = !code.isNullOrBlank()
-                    writeCallbackResponse(client, ok = ok, error = error)
-                    if (ok) return code
-                    if (!error.isNullOrBlank()) throw IOException("Spotify authorization rejected: $error")
+                    if (code.isNullOrBlank()) {
+                        writeCallbackResponse(client, ok = false, detail = error ?: "cancelled")
+                        if (!error.isNullOrBlank()) throw IOException("Spotify authorization rejected: $error")
+                        return@use
+                    }
+                    val result = try {
+                        val accessToken = exchangeCodeForToken(code, verifier, redirectUri)
+                        cacheDir.mkdirs()
+                        val raw = backend.connectAccessToken(cacheDir.absolutePath, accessToken)
+                        parseStatus(raw, nativeAvailable = true)
+                    } catch (e: Exception) {
+                        val msg = e.message?.takeIf { it.isNotBlank() } ?: "Spotify connection failed."
+                        writeCallbackResponse(client, ok = false, detail = msg)
+                        throw e
+                    }
+                    val detail = when {
+                        result.isPremiumReady -> "Direct Spotify 320 kbps audio is linked (${result.username}). You can close this tab and return to Revera."
+                        result.connected && !result.premium -> "Spotify Free account linked (${result.username}). Revera will play via Lossless / SoundCloud / YouTube Music."
+                        else -> result.lastError ?: "Spotify Access Point connection failed."
+                    }
+                    writeCallbackResponse(client, ok = result.connected, detail = detail)
+                    return result
                 }
             }
             return null
         } finally {
             activeServer.compareAndSet(server, null)
             runCatching { server.close() }
+        }
+    }
+
+    private fun writeEmptyNotFound(client: java.net.Socket) {
+        runCatching {
+            val out = client.getOutputStream()
+            out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+            out.flush()
         }
     }
 
@@ -372,9 +399,12 @@ class DesktopLibrespotService internal constructor(
 
     private fun parseStatus(raw: String?, nativeAvailable: Boolean): DesktopLibrespotStatus {
         if (raw.isNullOrBlank()) {
+            val fallbackError = backend.lastError().takeIf { it.isNotBlank() }
+                ?: if (nativeAvailable) "Native librespot returned an empty response." else null
             return DesktopLibrespotStatus(
                 nativeAvailable = nativeAvailable,
                 hasSavedCredentials = hasSavedCredentialsFile(),
+                lastError = fallbackError,
             )
         }
         return runCatching {
@@ -420,18 +450,14 @@ class DesktopLibrespotService internal constructor(
             .build()
             .toString()
 
-    private fun writeCallbackResponse(client: java.net.Socket, ok: Boolean, error: String?) {
-        val title = if (ok) "Revera Connected" else "Authorization Cancelled"
-        val bodyMsg = if (ok) {
-            "Direct Spotify 320 kbps audio is linked. You can close this tab and return to Revera."
-        } else {
-            "Authorization did not complete (${error ?: "cancelled"}). You can close this tab."
-        }
+    private fun writeCallbackResponse(client: java.net.Socket, ok: Boolean, detail: String) {
+        val title = if (ok) "Revera Connected" else "Authorization Failed"
+        val escaped = detail.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         val html = "<!doctype html><html><head><meta charset='utf-8'><title>$title</title></head>" +
             "<body style='background:#0f0f13;color:#f3f3f7;font-family:system-ui,sans-serif;display:flex;" +
             "align-items:center;justify-content:center;min-height:100vh;margin:0'>" +
             "<div style='max-width:420px;padding:28px;border-radius:16px;background:#191922;border:1px solid #2b2b38'>" +
-            "<h2 style='margin:0 0 10px'>$title</h2><p style='margin:0;color:#b8b8c8;line-height:1.5'>$bodyMsg</p>" +
+            "<h2 style='margin:0 0 10px'>$title</h2><p style='margin:0;color:#b8b8c8;line-height:1.5'>$escaped</p>" +
             "</div></body></html>"
         val htmlBytes = html.toByteArray(StandardCharsets.UTF_8)
         val headers = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +

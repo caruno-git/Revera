@@ -113,6 +113,36 @@ fn is_session_premium(session: &Session) -> bool {
     !streaming.contains("shuffle-mode")
 }
 
+fn detect_env_proxy() -> Option<url::Url> {
+    for key in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        let Ok(raw) = std::env::var(key) else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let candidate = if trimmed.contains("://") {
+            trimmed.to_string()
+        } else {
+            format!("http://{trimmed}")
+        };
+        if let Ok(parsed) = url::Url::parse(&candidate) {
+            if matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some() {
+                return Some(parsed);
+            }
+        }
+    }
+    None
+}
+
 fn connect_with_credentials(
     cache_dir: &Path,
     credentials: Credentials,
@@ -136,22 +166,33 @@ fn connect_with_credentials(
     let tmp_dir = cache_dir.join("tmp");
     let _ = std::fs::create_dir_all(&tmp_dir);
     cfg.tmp_dir = tmp_dir;
+    if let Some(proxy_url) = detect_env_proxy() {
+        cfg.proxy = Some(proxy_url);
+    }
 
-    let session = Session::new(cfg, Some(cache));
+    // librespot-core 0.8 Session::new captures tokio::runtime::Handle::current(),
+    // so construction and connect must run inside our Tokio runtime context.
     let connect_res = rt.block_on(async {
-        tokio::time::timeout(
+        let session = Session::new(cfg, Some(cache));
+        match tokio::time::timeout(
             CONNECT_TIMEOUT,
             session.connect(credentials, persist_credentials),
         )
         .await
+        {
+            Ok(Ok(())) => Ok(session),
+            Ok(Err(e)) => Err(format!("{e}")),
+            Err(_) => Err("Spotify Access Point connection timed out".to_string()),
+        }
     });
 
     match connect_res {
-        Ok(Ok(())) => {
+        Ok(session) => {
             let username = session.username();
             let premium = is_session_premium(&session);
             if let Ok(mut guard) = manager().lock() {
                 if let Some(prev) = guard.session.take() {
+                    let _enter = rt.enter();
                     prev.shutdown();
                 }
                 guard.session = Some(session);
@@ -168,17 +209,22 @@ fn connect_with_credentials(
                 "",
             )
         }
-        Ok(Err(e)) => {
-            let err = format!("{e}");
-            set_last_error(err.clone());
-            format_status_json(false, false, "", has_saved_credentials(cache_dir), &err)
-        }
-        Err(_) => {
-            let err = "Spotify Access Point connection timed out".to_string();
+        Err(err) => {
             set_last_error(err.clone());
             format_status_json(false, false, "", has_saved_credentials(cache_dir), &err)
         }
     }
+}
+
+pub fn format_panic_status(cache_dir_str: &str, panic_msg: &str) -> String {
+    let err = format!("librespot native panic: {panic_msg}");
+    set_last_error(err.clone());
+    let has_saved = if cache_dir_str.trim().is_empty() {
+        false
+    } else {
+        has_saved_credentials(Path::new(cache_dir_str))
+    };
+    format_status_json(false, false, "", has_saved, &err)
 }
 
 pub fn connect_cached(cache_dir_str: &str) -> String {
@@ -243,7 +289,12 @@ pub fn status(cache_dir_str: &str) -> String {
 pub fn disconnect(cache_dir_str: &str, clear_saved: bool) {
     if let Ok(mut guard) = manager().lock() {
         if let Some(session) = guard.session.take() {
-            session.shutdown();
+            if let Ok(rt) = runtime() {
+                let _enter = rt.enter();
+                session.shutdown();
+            } else {
+                session.shutdown();
+            }
         }
         guard.username.clear();
         guard.premium = false;

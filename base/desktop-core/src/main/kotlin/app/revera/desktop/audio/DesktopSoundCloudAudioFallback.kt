@@ -3,7 +3,9 @@ package app.revera.desktop.audio
 
 import app.myspoti.extensions.AudioStream
 import app.myspoti.extensions.TrackInfo
+import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopLogger
+import app.revera.desktop.contracts.DesktopTrackSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -53,6 +55,7 @@ class DesktopSoundCloudAudioFallback(
         val policy: String,
         val trackAuthorization: String?,
         val transcodings: List<Transcoding>,
+        val artworkUrl: String? = null,
     )
 
     private val lock = Any()
@@ -74,18 +77,26 @@ class DesktopSoundCloudAudioFallback(
         val cacheKey = "${trackCacheKey(track)}:$preferCompact"
         peekCachedStream(cacheKey)?.let { return it }
 
-        val query = DesktopBuiltinAudioResolver.buildSearchQuery(track)
-        if (query.isBlank()) return null
-
         var clientId = obtainClientId(forceRefresh = false) ?: return null
-        var searchResult = searchTracks(query, clientId)
-        if ((searchResult.statusCode == 401 || searchResult.statusCode == 403) && clientIdOverride.isNullOrBlank()) {
-            clientId = obtainClientId(forceRefresh = true) ?: return null
-            searchResult = searchTracks(query, clientId)
+        val directTrackId = extractDirectTrackId(track)
+        val ranked: List<SearchTrack> = if (directTrackId != null) {
+            var directResp = fetchTrackById(directTrackId, clientId)
+            if ((directResp.statusCode == 401 || directResp.statusCode == 403) && clientIdOverride.isNullOrBlank()) {
+                clientId = obtainClientId(forceRefresh = true) ?: return null
+                directResp = fetchTrackById(directTrackId, clientId)
+            }
+            listOfNotNull(directResp.json?.let(::parseTrackObject)).ifEmpty { emptyList() }
+        } else {
+            val query = DesktopBuiltinAudioResolver.buildSearchQuery(track)
+            if (query.isBlank()) return null
+            var searchResult = searchTracks(query, clientId)
+            if ((searchResult.statusCode == 401 || searchResult.statusCode == 403) && clientIdOverride.isNullOrBlank()) {
+                clientId = obtainClientId(forceRefresh = true) ?: return null
+                searchResult = searchTracks(query, clientId)
+            }
+            val body = searchResult.json ?: return null
+            filterAndRankTracks(track, parseSearchTracks(body), preferCompact)
         }
-        val body = searchResult.json ?: return null
-        val candidates = parseSearchTracks(body)
-        val ranked = filterAndRankTracks(track, candidates, preferCompact)
         if (ranked.isEmpty()) return null
 
         for (candidate in ranked.take(MAX_CANDIDATES_TO_TRY)) {
@@ -99,6 +110,56 @@ class DesktopSoundCloudAudioFallback(
             }
         }
         return null
+    }
+
+    /**
+     * Queries SoundCloud v2 related tracks for [track] so underground/indie playlists
+     * continue playing similar tracks even when Spotify/YouTube Music lack recommendations.
+     */
+    suspend fun findRelatedTracks(track: TrackInfo, limit: Int = 15): List<DesktopAudioTrack> {
+        val query = DesktopBuiltinAudioResolver.buildSearchQuery(track)
+        if (query.isBlank()) return emptyList()
+        var clientId = obtainClientId(forceRefresh = false) ?: return emptyList()
+        var searchResult = searchTracks(query, clientId)
+        if ((searchResult.statusCode == 401 || searchResult.statusCode == 403) && clientIdOverride.isNullOrBlank()) {
+            clientId = obtainClientId(forceRefresh = true) ?: return emptyList()
+            searchResult = searchTracks(query, clientId)
+        }
+        val body = searchResult.json ?: return emptyList()
+        val seed = filterAndRankTracks(track, parseSearchTracks(body), preferCompact = false).firstOrNull()
+            ?: return emptyList()
+
+        val relBase = "${apiBaseUrl.trimEnd('/')}/tracks/${seed.id}/related".toHttpUrlOrNull() ?: return emptyList()
+        val relUrl = relBase.newBuilder()
+            .addQueryParameter("client_id", clientId)
+            .addQueryParameter("limit", limit.coerceIn(5, 30).toString())
+            .build()
+        val relJson = executeJson(relUrl.toString()).json ?: return emptyList()
+        val related = parseSearchTracks(relJson)
+        return related.asSequence()
+            .filter { cand ->
+                !cand.policy.equals("SNIP", ignoreCase = true) &&
+                    !cand.policy.equals("BLOCK", ignoreCase = true) &&
+                    cand.durationMs >= 45_000L &&
+                    cand.title.isNotBlank() &&
+                    selectPlayableTranscodings(cand.transcodings, preferCompact = false).isNotEmpty()
+            }
+            .take(limit)
+            .map { cand ->
+                val cleanArtist = cand.artist.ifBlank { track.artist }
+                DesktopAudioTrack(
+                    id = "sc_${cand.id}",
+                    uri = "soundcloud:track:${cand.id}",
+                    title = cand.title,
+                    artist = cleanArtist,
+                    artists = listOfNotNull(cleanArtist.takeIf { it.isNotBlank() }),
+                    album = "",
+                    durationMs = cand.fullDurationMs.takeIf { it > 0L } ?: cand.durationMs,
+                    coverUrl = cand.artworkUrl,
+                    source = DesktopTrackSource.EXTENSION,
+                )
+            }
+            .toList()
     }
 
     private suspend fun obtainClientId(forceRefresh: Boolean): String? {
@@ -136,6 +197,13 @@ class DesktopSoundCloudAudioFallback(
     }
 
     private data class JsonResponse(val statusCode: Int, val json: JsonObject?)
+
+    private suspend fun fetchTrackById(trackId: Long, clientId: String): JsonResponse {
+        val base = "${apiBaseUrl.trimEnd('/')}/tracks/$trackId".toHttpUrlOrNull()
+            ?: return JsonResponse(0, null)
+        val url = base.newBuilder().addQueryParameter("client_id", clientId).build()
+        return executeJson(url.toString())
+    }
 
     private suspend fun searchTracks(query: String, clientId: String): JsonResponse {
         val base = "${apiBaseUrl.trimEnd('/')}/search/tracks".toHttpUrlOrNull()
@@ -301,51 +369,63 @@ class DesktopSoundCloudAudioFallback(
         internal fun extractClientIdFromJs(js: String): String? =
             CLIENT_ID_REGEX.find(js)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
 
+        internal fun extractDirectTrackId(track: TrackInfo): Long? {
+            if (!track.uri.startsWith("soundcloud:track:")) return null
+            return track.uri.removePrefix("soundcloud:track:").trim().toLongOrNull()
+        }
+
         internal fun parseSearchTracks(root: JsonObject): List<SearchTrack> {
             val collection = (root["collection"] as? JsonArray).orEmpty()
             val out = ArrayList<SearchTrack>(collection.size)
             for (elem in collection) {
                 val obj = elem as? JsonObject ?: continue
-                val id = (obj["id"] as? JsonPrimitive)?.longOrNull ?: continue
-                val title = obj.str("title").orEmpty()
-                if (title.isBlank()) continue
-                val userObj = obj["user"] as? JsonObject
-                val artist = userObj?.str("username").orEmpty()
-                val durationMs = (obj["duration"] as? JsonPrimitive)?.longOrNull ?: 0L
-                val fullDurationMs = (obj["full_duration"] as? JsonPrimitive)?.longOrNull ?: durationMs
-                val policy = obj.str("policy").orEmpty()
-                val trackAuth = obj.str("track_authorization")
-                val transcodingsArr = ((obj["media"] as? JsonObject)?.get("transcodings") as? JsonArray).orEmpty()
-                val transcodings = transcodingsArr.mapNotNull { tElem ->
-                    val tObj = tElem as? JsonObject ?: return@mapNotNull null
-                    val url = tObj.str("url")?.takeIf {
-                        it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
-                    } ?: return@mapNotNull null
-                    val fmt = tObj["format"] as? JsonObject
-                    val protocol = fmt?.str("protocol").orEmpty()
-                    val mimeType = fmt?.str("mime_type").orEmpty()
-                    val snipped = (tObj["snipped"] as? JsonPrimitive)?.booleanOrNull ?: false
-                    val preset = tObj.str("preset").orEmpty()
-                    Transcoding(
-                        url = url,
-                        protocol = protocol,
-                        mimeType = mimeType,
-                        snipped = snipped,
-                        preset = preset,
-                    )
-                }
-                out += SearchTrack(
-                    id = id,
-                    title = title,
-                    artist = artist,
-                    durationMs = durationMs,
-                    fullDurationMs = fullDurationMs,
-                    policy = policy,
-                    trackAuthorization = trackAuth,
-                    transcodings = transcodings,
-                )
+                parseTrackObject(obj)?.let { out += it }
             }
             return out
+        }
+
+        internal fun parseTrackObject(obj: JsonObject): SearchTrack? {
+            val id = (obj["id"] as? JsonPrimitive)?.longOrNull ?: return null
+            val title = obj.str("title").orEmpty()
+            if (title.isBlank()) return null
+            val userObj = obj["user"] as? JsonObject
+            val artist = userObj?.str("username").orEmpty()
+            val durationMs = (obj["duration"] as? JsonPrimitive)?.longOrNull ?: 0L
+            val fullDurationMs = (obj["full_duration"] as? JsonPrimitive)?.longOrNull ?: durationMs
+            val policy = obj.str("policy").orEmpty()
+            val trackAuth = obj.str("track_authorization")
+            val transcodingsArr = ((obj["media"] as? JsonObject)?.get("transcodings") as? JsonArray).orEmpty()
+            val transcodings = transcodingsArr.mapNotNull { tElem ->
+                val tObj = tElem as? JsonObject ?: return@mapNotNull null
+                val url = tObj.str("url")?.takeIf {
+                    it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+                } ?: return@mapNotNull null
+                val fmt = tObj["format"] as? JsonObject
+                val protocol = fmt?.str("protocol").orEmpty()
+                val mimeType = fmt?.str("mime_type").orEmpty()
+                val snipped = (tObj["snipped"] as? JsonPrimitive)?.booleanOrNull ?: false
+                val preset = tObj.str("preset").orEmpty()
+                Transcoding(
+                    url = url,
+                    protocol = protocol,
+                    mimeType = mimeType,
+                    snipped = snipped,
+                    preset = preset,
+                )
+            }
+            val artworkUrl = obj.str("artwork_url")?.replace("-large", "-t500x500")
+                ?: userObj?.str("avatar_url")?.replace("-large", "-t500x500")
+            return SearchTrack(
+                id = id,
+                title = title,
+                artist = artist,
+                durationMs = durationMs,
+                fullDurationMs = fullDurationMs,
+                policy = policy,
+                trackAuthorization = trackAuth,
+                transcodings = transcodings,
+                artworkUrl = artworkUrl,
+            )
         }
 
         internal fun filterAndRankTracks(
