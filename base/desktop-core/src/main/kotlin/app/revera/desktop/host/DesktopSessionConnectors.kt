@@ -11,12 +11,21 @@ import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopPaths
+import app.revera.desktop.contracts.DesktopSettingsStore
 import app.revera.desktop.os.AtomicFileStore
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import java.io.File
@@ -59,6 +68,8 @@ internal interface DesktopDirectSessionConnector {
         cookies: List<PassCookie>,
         httpClient: OkHttpClient,
         parentScope: CoroutineScope,
+        tvAuth: DesktopSpotifyTvAuth? = null,
+        initialTvToken: SpotifyTvTokenSet? = null,
     ): DesktopSpotifySession
 
     suspend fun connectYouTubeMusic(
@@ -80,6 +91,8 @@ internal class DefaultDesktopDirectSessionConnector(
         cookies: List<PassCookie>,
         httpClient: OkHttpClient,
         parentScope: CoroutineScope,
+        tvAuth: DesktopSpotifyTvAuth?,
+        initialTvToken: SpotifyTvTokenSet?,
     ): DesktopSpotifySession {
         val apiJob = SupervisorJob(parentScope.coroutineContext[Job])
         val apiScope = CoroutineScope(parentScope.coroutineContext + apiJob)
@@ -93,6 +106,8 @@ internal class DefaultDesktopDirectSessionConnector(
             logger = logger,
             scope = apiScope,
             initialCookies = cookies,
+            tvAuth = tvAuth,
+            initialTvToken = initialTvToken,
         )
         val api = SpotifyApi(
             host = host,
@@ -146,7 +161,7 @@ private class RealDirectSpotifySession(
     override suspend fun exportCookies(): List<PassCookie> = host.exportCookies()
 
     override suspend fun isSignedIn(): Boolean {
-        if (!host.hasSessionCookie()) return false
+        if (!host.hasSessionCredentials()) return false
         return api.isSignedIn()
     }
 
@@ -269,3 +284,35 @@ internal fun buildDefaultAuthHttpClient(): OkHttpClient = OkHttpClient.Builder()
     .readTimeout(30, TimeUnit.SECONDS)
     .pingInterval(30, TimeUnit.SECONDS)
     .build()
+
+internal fun launchSlimChromiumLifecycleObserver(
+    scope: CoroutineScope,
+    settingsStore: DesktopSettingsStore,
+    authStateFlow: StateFlow<DesktopAuthState>,
+    cookieVault: DesktopSessionCookieVault,
+    host: DesktopSlimChromiumAudioHost,
+) {
+    scope.launch {
+        combine(
+            settingsStore.settings.map {
+                Triple(it.slimChromiumSpotifyAudio, it.adBlockEnabled, it.browserExecutableOverride)
+            }.distinctUntilChanged(),
+            authStateFlow,
+        ) { (slimEnabled, adBlockEnabled, browserOverride), authState ->
+            Pair(Triple(slimEnabled, adBlockEnabled, browserOverride), authState)
+        }.collectLatest { (cfg, authState) ->
+            val connectedSpotify = authState as? DesktopAuthState.Connected
+            if (cfg.first && connectedSpotify != null && connectedSpotify.mode == DesktopAccountMode.SPOTIFY) {
+                val cookies = withContext(Dispatchers.IO) { cookieVault.loadSpotifyCookies() }
+                host.start(
+                    cookies = cookies,
+                    browserOverride = cfg.third,
+                    adBlockEnabled = cfg.second,
+                    isPremiumAccount = connectedSpotify.isPremium,
+                )
+            } else {
+                host.stop(clearProfileCookies = false)
+            }
+        }
+    }
+}

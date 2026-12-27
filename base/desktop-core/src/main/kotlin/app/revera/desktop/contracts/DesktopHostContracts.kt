@@ -43,6 +43,12 @@ sealed interface DesktopAuthState {
         val hostAddress: String,
     ) : DesktopAuthState
 
+    data class AwaitingSpotifyTvPair(
+        val userCode: String,
+        val verificationUrl: String,
+        val forFreeTvPlayback: Boolean = true,
+    ) : DesktopAuthState
+
     data class Connected(
         val mode: DesktopAccountMode,
         val accountName: String,
@@ -124,6 +130,11 @@ interface DesktopAuthSession : Closeable {
     suspend fun discoverBrowsers(): List<DesktopBrowserInfo>
 
     suspend fun signInSpotify(interactive: Boolean = true, freshLogin: Boolean = false): DesktopAuthState
+
+    suspend fun signInSpotifyTv(freshLogin: Boolean = false, enableTvPlayback: Boolean = true): DesktopAuthState =
+        signInSpotify(interactive = true, freshLogin = freshLogin)
+
+    suspend fun cancelSpotifyTvSignIn() {}
 
     suspend fun signInYouTubeMusic(interactive: Boolean = true, freshLogin: Boolean = false): DesktopAuthState
 

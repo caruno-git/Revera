@@ -258,6 +258,17 @@ class DesktopLibrespotService internal constructor(
         }
     }
 
+    suspend fun connectWithAccessToken(accessToken: String): DesktopLibrespotStatus = lock.withLock {
+        if (closed.get() || !backend.isAvailable || accessToken.isBlank()) return@withLock _status.value
+        val raw = withContext(Dispatchers.IO) {
+            cacheDir.mkdirs()
+            backend.connectAccessToken(cacheDir.absolutePath, accessToken)
+        }
+        val parsed = parseStatus(raw, nativeAvailable = true)
+        _status.value = parsed
+        parsed
+    }
+
     suspend fun disconnect(clearSaved: Boolean) = lock.withLock {
         cancelAuth()
         if (backend.isAvailable) {

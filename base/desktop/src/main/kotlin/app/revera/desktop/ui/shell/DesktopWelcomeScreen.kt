@@ -106,6 +106,7 @@ fun DesktopWelcomeScreen(
     var cookieImporting by remember { mutableStateOf(false) }
     var cookieError by remember { mutableStateOf<String?>(null) }
     var useSpotifyTv by remember { mutableStateOf(services.settings.current().slimChromiumSpotifyAudio) }
+    var tvCodeCopied by remember { mutableStateOf(false) }
 
     val parts = remember(palette.liteGpuMode) { List(3) { Animatable(if (palette.liteGpuMode) 1f else 0f) } }
     LaunchedEffect(palette.liteGpuMode) {
@@ -161,6 +162,12 @@ fun DesktopWelcomeScreen(
             uriCopied = false
         }
     }
+    LaunchedEffect(tvCodeCopied) {
+        if (tvCodeCopied) {
+            delay(2_200L)
+            tvCodeCopied = false
+        }
+    }
 
     fun launchSignIn(label: String, block: suspend () -> Unit) {
         pendingCompletion = true
@@ -177,13 +184,18 @@ fun DesktopWelcomeScreen(
     }
 
     val startSpotifySignIn: () -> Unit = {
-        pasteMode = DesktopAccountMode.SPOTIFY
+        pasteMode = null
+        qrExpanded = false
         cookieError = null
         val chosenTv = useSpotifyTv
         launchSignIn("Spotify") {
-            services.settings.update { it.copy(slimChromiumSpotifyAudio = chosenTv) }
-            services.auth.signInSpotify(interactive = true, freshLogin = true)
+            services.auth.signInSpotifyTv(freshLogin = true, enableTvPlayback = chosenTv)
         }
+    }
+    val startSpotifyManualCookie: () -> Unit = {
+        qrExpanded = false
+        pasteMode = DesktopAccountMode.SPOTIFY
+        cookieError = null
     }
     val startYouTubeSignIn: () -> Unit = {
         pasteMode = DesktopAccountMode.YTMUSIC
@@ -273,7 +285,9 @@ fun DesktopWelcomeScreen(
     }
 
     val waitingForWindow = signInStarted &&
-        (authState is DesktopAuthState.LaunchingBrowser || authState is DesktopAuthState.AwaitingLogin)
+        (authState is DesktopAuthState.LaunchingBrowser ||
+            authState is DesktopAuthState.AwaitingLogin ||
+            authState is DesktopAuthState.AwaitingSpotifyTvPair)
 
     Row(
         modifier = modifier
@@ -355,7 +369,7 @@ fun DesktopWelcomeScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             WelcomeTextLink(label = strings.t("welcome.offline_link"), onClick = continueWithoutAccount)
@@ -363,10 +377,38 @@ fun DesktopWelcomeScreen(
                                 label = strings.t("welcome.phone_link"),
                                 onClick = { if (qrExpanded) cancelQrReceive() else startQrReceive() },
                             )
+                            WelcomeTextLink(
+                                label = "Cookie",
+                                onClick = startSpotifyManualCookie,
+                            )
+                        }
+
+                        val tvPairState = authState as? DesktopAuthState.AwaitingSpotifyTvPair
+                        AnimatedVisibility(
+                            visible = tvPairState != null && !qrExpanded,
+                            enter = expandVertically(tween(220)) + fadeIn(tween(200)),
+                            exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
+                        ) {
+                            tvPairState?.let { pair ->
+                                WelcomeSpotifyTvPairCard(
+                                    userCode = pair.userCode,
+                                    verificationUrl = pair.verificationUrl,
+                                    forFreeTvPlayback = pair.forFreeTvPlayback,
+                                    codeCopied = tvCodeCopied,
+                                    onOpenPairUrl = {
+                                        app.revera.desktop.host.DesktopBrowserSessionHelper.openSystemBrowser(pair.verificationUrl)
+                                    },
+                                    onCopyCode = { if (copyTextToDesktopClipboard(pair.userCode)) tvCodeCopied = true },
+                                    onCancel = {
+                                        signInStarted = false
+                                        scope.launch { services.auth.cancelSpotifyTvSignIn() }
+                                    },
+                                )
+                            }
                         }
 
                         AnimatedVisibility(
-                            visible = pasteMode != null && !qrExpanded,
+                            visible = pasteMode != null && tvPairState == null && !qrExpanded,
                             enter = expandVertically(tween(220)) + fadeIn(tween(200)),
                             exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
                         ) {
@@ -419,6 +461,7 @@ fun DesktopWelcomeScreen(
 private fun DesktopAuthState.isSpotifyFlow(): Boolean = when (this) {
     is DesktopAuthState.LaunchingBrowser -> mode == DesktopAccountMode.SPOTIFY
     is DesktopAuthState.AwaitingLogin -> mode == DesktopAccountMode.SPOTIFY
+    is DesktopAuthState.AwaitingSpotifyTvPair -> true
     else -> true
 }
 

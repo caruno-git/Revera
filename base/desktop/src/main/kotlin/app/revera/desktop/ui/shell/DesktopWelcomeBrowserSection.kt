@@ -17,9 +17,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -261,6 +263,89 @@ internal fun WelcomeSessionPasteSection(
                 label = "Browser Helper",
                 icon = Icons.Rounded.OpenInBrowser,
                 onClick = onOpenHelper,
+            )
+        }
+    }
+}
+
+/**
+ * 1-click Spotify TV (`spotify.com/pair`) confirmation card shown right on the welcome screen —
+ * no DevTools F12 or manual `sp_dc` cookie copying required.
+ */
+@Composable
+internal fun WelcomeSpotifyTvPairCard(
+    userCode: String,
+    verificationUrl: String,
+    forFreeTvPlayback: Boolean,
+    codeCopied: Boolean,
+    onOpenPairUrl: () -> Unit,
+    onCopyCode: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(WelcomeCardShape)
+            .background(palette.surface)
+            .border(1.dp, palette.accent.copy(alpha = 0.65f), WelcomeCardShape)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Rounded.Tv, contentDescription = null, tint = palette.accent, modifier = Modifier.size(17.dp))
+            Text(
+                text = if (forFreeTvPlayback) "Spotify TV Sign-In (128k AAC)" else "Spotify Sign-In",
+                color = palette.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.accent)
+        }
+        Text(
+            text = "Click Agree on spotify.com/pair in your browser. Revera finishes signing in automatically.",
+            color = palette.textSecondary,
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(WelcomeButtonShape)
+                .background(palette.page)
+                .border(1.dp, palette.border, WelcomeButtonShape)
+                .padding(vertical = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = userCode,
+                color = palette.accent,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 4.sp,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CompactActionChip(
+                label = "Open spotify.com/pair",
+                icon = Icons.Rounded.OpenInBrowser,
+                onClick = onOpenPairUrl,
+            )
+            CompactActionChip(
+                label = if (codeCopied) "Copied" else "Copy Code",
+                icon = Icons.Rounded.ContentCopy,
+                onClick = onCopyCode,
+            )
+            CompactActionChip(
+                label = strings.t("common.cancel"),
+                onClick = onCancel,
             )
         }
     }

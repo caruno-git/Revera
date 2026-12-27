@@ -74,6 +74,7 @@ internal fun AuthProgressBanner(
     when (authState) {
         DesktopAuthState.SignedOut,
         is DesktopAuthState.AwaitingPassQr,
+        is DesktopAuthState.AwaitingSpotifyTvPair,
         -> Unit
 
         is DesktopAuthState.LaunchingBrowser -> {

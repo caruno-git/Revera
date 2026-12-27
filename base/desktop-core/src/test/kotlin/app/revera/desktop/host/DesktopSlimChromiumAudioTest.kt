@@ -169,6 +169,24 @@ class DesktopSlimChromiumAudioTest {
             assertEquals("tv_refresh_2", refreshed.refreshToken)
             assertEquals("tv_refresh_2", auth.loadRefreshToken())
 
+            // Verify DirectSpotifyBridgeHost authenticates directly from saved TV OAuth without sp_dc.
+            val bridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val directHost = DirectSpotifyBridgeHost(
+                tokenProvider = SpotifyDirectTokenProvider(createTestHttpClient(), null, RecordingDesktopLogger()),
+                logger = RecordingDesktopLogger(),
+                scope = bridgeScope,
+                initialCookies = emptyList(),
+                tvAuth = auth,
+                initialTvToken = refreshed,
+            )
+            try {
+                assertFalse(directHost.hasSessionCookie())
+                assertTrue(directHost.hasSessionCredentials())
+            } finally {
+                directHost.close()
+                bridgeScope.cancel()
+            }
+
             auth.clearRefreshToken()
             assertNull(auth.loadRefreshToken())
         } finally {

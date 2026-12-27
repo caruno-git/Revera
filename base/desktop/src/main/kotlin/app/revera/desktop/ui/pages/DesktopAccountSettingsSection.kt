@@ -516,6 +516,11 @@ private fun AuthStatusBlock(
             )
         }
 
+        is DesktopAuthState.AwaitingSpotifyTvPair -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            DesktopStatusTag(label = "Spotify TV Code: ${authState.userCode}", color = palette.accent)
+            Text(text = "Approve pairing at ${authState.verificationUrl} in your browser.", color = palette.textSecondary, fontSize = 12.sp)
+        }
+
         is DesktopAuthState.AwaitingPassQr -> Row(
             modifier = Modifier
                 .fillMaxWidth()

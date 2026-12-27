@@ -35,10 +35,21 @@ internal class DirectSpotifyBridgeHost(
     private val scope: CoroutineScope,
     initialCookies: List<PassCookie> = emptyList(),
     private val opsProvider: () -> GqlOps = { GqlOps.bundled() },
+    private val tvAuth: DesktopSpotifyTvAuth? = null,
+    initialTvToken: SpotifyTvTokenSet? = null,
 ) : BridgeHost, Closeable {
 
     private val cookieLock = Any()
     private var cookies: List<PassCookie> = DesktopSessionCookieVault.sanitizeCookies(initialCookies)
+    private var cachedTvToken: DirectSpotifyWebToken? = initialTvToken?.let { tok ->
+        DirectSpotifyWebToken(
+            accessToken = tok.accessToken,
+            expiresAtMs = System.currentTimeMillis() + tok.expiresInSec * 1_000L,
+            clientId = DesktopSpotifyTvBridgeScript.SPOTIFY_TV_CLIENT_ID,
+            appVersion = SpotifyDirectTokenProvider.DEFAULT_APP_VERSION,
+            isAnonymous = false,
+        )
+    }
     private val pageGeneration = AtomicInteger(-1)
     @Volatile private var spotifyHttp: SpotifyHttp? = null
 
@@ -68,6 +79,7 @@ internal class DirectSpotifyBridgeHost(
     fun clearCookies() {
         synchronized(cookieLock) {
             cookies = emptyList()
+            cachedTvToken = null
         }
         router.forgetUser()
     }
@@ -77,6 +89,11 @@ internal class DirectSpotifyBridgeHost(
     fun hasSessionCookie(): Boolean = synchronized(cookieLock) {
         cookies.any { it.name == "sp_dc" && it.value.isNotBlank() }
     }
+
+    fun hasSessionCredentials(): Boolean =
+        hasSessionCookie() ||
+            synchronized(cookieLock) { cachedTvToken != null } ||
+            !tvAuth?.loadRefreshToken().isNullOrBlank()
 
     override suspend fun evaluate(script: String) {
         val genMatch = PAGE_GEN_REGEX.find(script)
@@ -121,8 +138,7 @@ internal class DirectSpotifyBridgeHost(
     private suspend fun dispatch(method: String, args: JsonObject): JsonElement = when (method) {
         "bridge.version" -> JsonPrimitive(1)
         "token.get" -> {
-            val currentCookies = exportCookies()
-            val token = tokenProvider.fetchToken(currentCookies)
+            val token = resolveActiveToken()
             buildJsonObject {
                 put("accessToken", token.accessToken)
                 put("expiresAtMs", token.expiresAtMs)
@@ -156,6 +172,31 @@ internal class DirectSpotifyBridgeHost(
     override fun close() {
         pageGeneration.set(-1)
         router.forgetUser()
+    }
+
+    private suspend fun resolveActiveToken(): DirectSpotifyWebToken {
+        val currentCookies = exportCookies()
+        if (currentCookies.any { it.name == "sp_dc" && it.value.isNotBlank() }) {
+            return tokenProvider.fetchToken(currentCookies)
+        }
+        val now = System.currentTimeMillis()
+        synchronized(cookieLock) { cachedTvToken }
+            ?.takeIf { it.expiresAtMs - now > 120_000L }
+            ?.let { return it }
+        val refresh = tvAuth?.loadRefreshToken()?.takeIf { it.isNotBlank() }
+        if (tvAuth != null && refresh != null) {
+            val refreshed = tvAuth.refreshAccessToken(refresh)
+            val wrapped = DirectSpotifyWebToken(
+                accessToken = refreshed.accessToken,
+                expiresAtMs = System.currentTimeMillis() + refreshed.expiresInSec * 1_000L,
+                clientId = DesktopSpotifyTvBridgeScript.SPOTIFY_TV_CLIENT_ID,
+                appVersion = SpotifyDirectTokenProvider.DEFAULT_APP_VERSION,
+                isAnonymous = false,
+            )
+            synchronized(cookieLock) { cachedTvToken = wrapped }
+            return wrapped
+        }
+        return tokenProvider.fetchToken(currentCookies)
     }
 
     internal data class ParsedBridgeCall(
