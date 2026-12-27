@@ -7,6 +7,8 @@ import app.myspoti.api.Repeat
 import app.myspoti.api.Uri
 import app.revera.desktop.audio.DesktopBuiltinAudioResolver
 import app.revera.desktop.audio.DesktopLibrespotService
+import app.revera.desktop.audio.DesktopLosslessAudioResolver
+import app.revera.desktop.audio.DesktopSoundCloudAudioFallback
 import app.revera.desktop.contracts.DesktopAbLoopState
 import app.revera.desktop.contracts.DesktopAudioEngine
 import app.revera.desktop.contracts.DesktopAudioTrack
@@ -158,18 +160,57 @@ class DesktopPlaybackControllerImpl(
     }
 
     override suspend fun playWithSource(track: DesktopAudioTrack, sourceExtensionId: String?) {
-        slimBridge.deactivateAndPause()
         val resumePos = if (_playback.value.currentTrack?.id == track.id) {
             _playback.value.positionMs.coerceAtLeast(0L)
         } else {
             0L
         }
         val normalizedSourceId = sourceExtensionId?.takeIf { it.isNotBlank() }
-        settingsStore.update { current ->
-            val updated = if (normalizedSourceId == null) current.perTrackSourceOverrides - track.id
-            else current.perTrackSourceOverrides + (track.id to normalizedSourceId)
-            current.copy(perTrackSourceOverrides = updated)
+
+        if (normalizedSourceId == DesktopSlimChromiumAudioHost.PROVIDER_ID) {
+            if (!track.uri.startsWith("spotify:")) {
+                throw IllegalStateException("Spotify TV only supports Spotify tracks")
+            }
+            if (!settingsStore.current().slimChromiumSpotifyAudio) {
+                settingsStore.update { it.copy(slimChromiumSpotifyAudio = true) }
+            }
+            slimChromiumHost?.awaitReady(timeoutMs = 20_000L)
+            val played = slimBridge.tryPlay(
+                uri = track.uri,
+                startTrackUri = null,
+                order = null,
+                positionMs = resumePos,
+                waitTimeoutMs = 20_000L,
+            )
+            if (!played) {
+                val st = slimChromiumHost?.status?.value
+                val reason = st?.lastError?.takeIf { it.isNotBlank() }
+                    ?: if (st?.pairingRequired == true) "Pair Spotify TV at spotify.com/pair first"
+                    else "Spotify TV audio engine is not ready yet"
+                throw IllegalStateException(reason)
+            }
+            settingsStore.update { current ->
+                current.copy(perTrackSourceOverrides = current.perTrackSourceOverrides + (track.id to normalizedSourceId))
+            }
+            localPlayTracker.onExplicitPlayStarting(track)?.let(::recordLocalPlayAsync)
+            if (_playback.value.currentTrack?.uri != track.uri) abLoopController.clear()
+            return
         }
+
+        if (normalizedSourceId == null) {
+            settingsStore.update { current ->
+                current.copy(perTrackSourceOverrides = current.perTrackSourceOverrides - track.id)
+            }
+            val clearedTrack = track.copy(sourceExtensionId = null)
+            if (slimBridge.shouldRouteTrack(clearedTrack) &&
+                slimBridge.tryPlay(track.uri, null, null, positionMs = resumePos)
+            ) {
+                localPlayTracker.onExplicitPlayStarting(clearedTrack)?.let(::recordLocalPlayAsync)
+                if (_playback.value.currentTrack?.uri != track.uri) abLoopController.clear()
+                return
+            }
+        }
+
         val overridden = track.copy(
             sourceExtensionId = normalizedSourceId,
             streamUrl = null,
@@ -181,9 +222,37 @@ class DesktopPlaybackControllerImpl(
             bitDepth = null,
             bitrateKbps = null,
         )
-        localPlayTracker.onExplicitPlayStarting(overridden)?.let(::recordLocalPlayAsync)
-        if (_playback.value.currentTrack?.uri != overridden.uri) abLoopController.clear()
-        audioEngine.playTrack(overridden, positionMs = resumePos)
+        val trackToPlay = if (normalizedSourceId != null && builtinAudioResolver != null) {
+            val resolved = resolveStreamForEngine(overridden, ahead = false)
+            val hasMedia = !resolved.localPath.isNullOrBlank() ||
+                !resolved.streamUrl.isNullOrBlank() ||
+                !resolved.dashManifest.isNullOrBlank()
+            if (!hasMedia) {
+                throw IllegalStateException("Track is not available on ${formatSourceLabel(normalizedSourceId)}")
+            }
+            resolved
+        } else {
+            overridden
+        }
+
+        slimBridge.deactivateAndPause()
+        settingsStore.update { current ->
+            val updated = if (normalizedSourceId == null) current.perTrackSourceOverrides - track.id
+            else current.perTrackSourceOverrides + (track.id to normalizedSourceId)
+            current.copy(perTrackSourceOverrides = updated)
+        }
+        localPlayTracker.onExplicitPlayStarting(trackToPlay)?.let(::recordLocalPlayAsync)
+        if (_playback.value.currentTrack?.uri != trackToPlay.uri) abLoopController.clear()
+        audioEngine.playTrack(trackToPlay, positionMs = resumePos)
+    }
+
+    private fun formatSourceLabel(sourceId: String): String = when (sourceId) {
+        DesktopLibrespotService.PROVIDER_ID -> "Spotify Direct"
+        DesktopSlimChromiumAudioHost.PROVIDER_ID -> "Spotify TV"
+        DesktopLosslessAudioResolver.PROVIDER_ID -> "Hi-Fi Lossless"
+        DesktopSoundCloudAudioFallback.PROVIDER_ID -> "SoundCloud"
+        DesktopBuiltinAudioResolver.PROVIDER_ID -> "YouTube Music"
+        else -> extensions.extensions.value.firstOrNull { it.id == sourceId }?.name?.ifBlank { sourceId } ?: sourceId
     }
 
     override suspend fun playRadioStation(station: DesktopRadioStation) {

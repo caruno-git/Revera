@@ -28,7 +28,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,185 +47,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.revera.desktop.audio.DesktopBuiltinAudioResolver
-import app.revera.desktop.audio.DesktopLibrespotService
-import app.revera.desktop.audio.DesktopLosslessAudioResolver
-import app.revera.desktop.audio.DesktopSoundCloudAudioFallback
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioTrack
-import app.revera.desktop.contracts.DesktopAuthState
-import app.revera.desktop.contracts.DesktopExtensionRecord
-import app.revera.desktop.contracts.DesktopLibrespotStatus
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.reveraPressable
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 private val SourceMenuShape = RoundedCornerShape(10.dp)
 private val SourcePillShape = RoundedCornerShape(6.dp)
-
-@Immutable
-internal data class DesktopTrackSourceOption(
-    val sourceId: String?,
-    val title: String,
-    val subtitle: String? = null,
-    val requiresLibrespotAuth: Boolean = false,
-    val isAuthorizing: Boolean = false,
-)
-
-internal fun canSwitchTrackSource(track: DesktopAudioTrack): Boolean =
-    track.localPath.isNullOrBlank() && !track.isLive
-
-internal fun normalizeTrackSourceId(sourceId: String?): String? =
-    sourceId?.trim()?.takeIf { it.isNotEmpty() }
-
-internal fun resolveActiveSourceShortName(
-    track: DesktopAudioTrack,
-    extensions: List<DesktopExtensionRecord>,
-): String? {
-    val extId = track.sourceExtensionId?.trim()?.takeIf { it.isNotEmpty() }
-    return when {
-        extId == DesktopLibrespotService.PROVIDER_ID ||
-            track.streamUrl?.startsWith(DesktopLibrespotService.URI_SCHEME) == true -> "Spotify Direct"
-        extId == DesktopLosslessAudioResolver.PROVIDER_ID -> "Hi-Fi Lossless"
-        extId == DesktopSoundCloudAudioFallback.PROVIDER_ID -> "SoundCloud"
-        extId == DesktopBuiltinAudioResolver.PROVIDER_ID -> "YT Music"
-        extId != null -> extensions.firstOrNull { it.id == extId }?.name?.takeIf { it.isNotBlank() } ?: extId
-        else -> null
-    }
-}
-
-internal fun formatTrackSourceBadgeLabel(
-    track: DesktopAudioTrack,
-    extensions: List<DesktopExtensionRecord>,
-    compact: Boolean = false,
-): String {
-    if (track.isLive) return "LIVE"
-    if (!track.localPath.isNullOrBlank()) return track.qualityBadge()
-
-    val extId = track.sourceExtensionId?.trim()?.takeIf { it.isNotEmpty() }
-    val codecUpper = track.codec?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
-
-    if (extId == DesktopLibrespotService.PROVIDER_ID ||
-        track.streamUrl?.startsWith(DesktopLibrespotService.URI_SCHEME) == true
-    ) {
-        if (compact) return "Spotify"
-        val kbps = track.bitrateKbps?.takeIf { it > 0 }
-        return if (kbps != null) "Spotify $kbps kbps" else "Spotify"
-    }
-
-    if (extId == DesktopLosslessAudioResolver.PROVIDER_ID) {
-        if (compact) return "Hi-Fi"
-        val depthPrefix = track.bitDepth?.takeIf { it > 16 }?.let { "$it-bit " }.orEmpty()
-        return if (codecUpper != null) "Hi-Fi · $depthPrefix$codecUpper" else "Hi-Fi"
-    }
-
-    if (extId == DesktopSoundCloudAudioFallback.PROVIDER_ID) {
-        return if (compact || codecUpper == null) "SoundCloud" else "SoundCloud · $codecUpper"
-    }
-
-    if (extId == DesktopBuiltinAudioResolver.PROVIDER_ID) {
-        return if (compact || codecUpper == null) "YT Music" else "YT Music · $codecUpper"
-    }
-
-    if (extId != null) {
-        val extName = extensions.firstOrNull { it.id == extId }?.name?.takeIf { it.isNotBlank() }
-            ?: extId.substringAfterLast('.').replaceFirstChar { it.titlecase(Locale.ROOT) }
-        if (compact || codecUpper == null) return extName
-        return "$extName · $codecUpper"
-    }
-
-    return track.qualityBadge()
-}
-
-internal fun buildTrackSourceOptions(
-    track: DesktopAudioTrack,
-    authState: DesktopAuthState,
-    librespotStatus: DesktopLibrespotStatus,
-    extensions: List<DesktopExtensionRecord>,
-    audioSourceIds: List<String>,
-    currentOverrideId: String? = null,
-    activeSourceName: String? = null,
-): List<DesktopTrackSourceOption> {
-    if (!canSwitchTrackSource(track)) return emptyList()
-
-    val options = ArrayList<DesktopTrackSourceOption>(audioSourceIds.size + 3)
-    val autoSubtitle = if (currentOverrideId == null && !activeSourceName.isNullOrBlank()) {
-        "Smart Cascade · Using $activeSourceName"
-    } else {
-        "Lossless → SoundCloud → YT Music"
-    }
-    options += DesktopTrackSourceOption(
-        sourceId = null,
-        title = "Auto (Best)",
-        subtitle = autoSubtitle,
-    )
-
-    val hasSpotifyPremium = (authState as? DesktopAuthState.Connected)?.isPremium == true ||
-        librespotStatus.isPremiumReady
-    val isSpotifyTrack = track.uri.startsWith("spotify:track:")
-    if (hasSpotifyPremium && isSpotifyTrack && (librespotStatus.isPremiumReady || librespotStatus.nativeAvailable)) {
-        val subtitle = when {
-            librespotStatus.isPremiumReady -> "Direct Spotify CDN · 320 kbps"
-            librespotStatus.authorizing -> "Authorizing in browser…"
-            else -> "Click to authorize 320 kbps"
-        }
-        options += DesktopTrackSourceOption(
-            sourceId = DesktopLibrespotService.PROVIDER_ID,
-            title = "Spotify Direct (320 kbps)",
-            subtitle = subtitle,
-            requiresLibrespotAuth = !librespotStatus.isPremiumReady,
-            isAuthorizing = librespotStatus.authorizing,
-        )
-    }
-
-    val enabledById = extensions.filter { it.enabled }.associateBy { it.id }
-    val seenIds = HashSet<String>()
-    for (id in audioSourceIds) {
-        if (!seenIds.add(id)) continue
-        val ext = enabledById[id] ?: continue
-        val extSubtitle = ext.author.takeIf { it.isNotBlank() }?.let { "Extension · $it" } ?: "Audio extension"
-        options += DesktopTrackSourceOption(
-            sourceId = ext.id,
-            title = ext.name.ifBlank { ext.id },
-            subtitle = extSubtitle,
-        )
-    }
-
-    options += DesktopTrackSourceOption(
-        sourceId = DesktopLosslessAudioResolver.PROVIDER_ID,
-        title = "Hi-Fi Lossless (FLAC)",
-        subtitle = "ISRC studio FLAC / 320 kbps",
-    )
-    options += DesktopTrackSourceOption(
-        sourceId = DesktopSoundCloudAudioFallback.PROVIDER_ID,
-        title = "SoundCloud",
-        subtitle = "Underground & original uploads",
-    )
-    options += DesktopTrackSourceOption(
-        sourceId = DesktopBuiltinAudioResolver.PROVIDER_ID,
-        title = "YouTube Music (Songs)",
-        subtitle = "Art Track fallback · strict duration",
-    )
-    return options
-}
-
-internal fun buildTrackSourceOptionsSnapshot(
-    track: DesktopAudioTrack,
-    services: DesktopAppServices,
-    audioSourceIds: List<String>,
-): List<DesktopTrackSourceOption> = buildTrackSourceOptions(
-    track = track,
-    authState = services.auth.state.value,
-    librespotStatus = services.auth.librespotStatus.value,
-    extensions = services.extensions.extensions.value,
-    audioSourceIds = audioSourceIds,
-    currentOverrideId = normalizeTrackSourceId(services.settings.current().perTrackSourceOverrides[track.id]),
-)
 
 @Composable
 internal fun DesktopTrackSourceSubmenuItems(
@@ -238,20 +69,24 @@ internal fun DesktopTrackSourceSubmenuItems(
     val palette = LocalReveraPalette.current
     val authState by services.auth.state.collectAsState()
     val librespotStatus by services.auth.librespotStatus.collectAsState()
+    val slimChromiumStatus by services.auth.slimChromiumStatus.collectAsState()
     val extensions by services.extensions.extensions.collectAsState()
     val settings by services.settings.settings.collectAsState()
-    val currentOverride = normalizeTrackSourceId(settings.perTrackSourceOverrides[track.id])
+    val rawOverride = normalizeTrackSourceId(settings.perTrackSourceOverrides[track.id])
     val options = buildTrackSourceOptions(
         track = track,
         authState = authState,
         librespotStatus = librespotStatus,
         extensions = extensions,
         audioSourceIds = audioSourceIds,
-        currentOverrideId = currentOverride,
+        currentOverrideId = rawOverride,
+        slimChromiumStatus = slimChromiumStatus,
+        slimChromiumEnabled = settings.slimChromiumSpotifyAudio,
     )
+    val effectiveSelected = resolveEffectiveSelectedSourceId(rawOverride, options)
     val itemColors = MenuDefaults.itemColors(textColor = palette.textPrimary, leadingIconColor = palette.textSecondary)
     for (option in options) {
-        val isSelected = normalizeTrackSourceId(option.sourceId) == currentOverride
+        val isSelected = normalizeTrackSourceId(option.sourceId) == effectiveSelected
         DropdownMenuItem(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -283,33 +118,6 @@ internal fun DesktopTrackSourceSubmenuItems(
     }
 }
 
-internal suspend fun executeTrackSourceSelection(
-    track: DesktopAudioTrack,
-    option: DesktopTrackSourceOption,
-    services: DesktopAppServices,
-    navigator: DesktopNavigator,
-) {
-    try {
-        if (option.requiresLibrespotAuth) {
-            val res = services.auth.authorizeLibrespot()
-            if (res.isPremiumReady) {
-                navigator.showStatus("Direct Spotify 320 kbps linked")
-                services.playback.playWithSource(track, DesktopLibrespotService.PROVIDER_ID)
-            } else if (res.connected && !res.premium) {
-                navigator.showStatus("Free account detected — using built-in engine")
-            } else {
-                res.lastError?.takeIf { it.isNotBlank() }?.let(navigator::showStatus)
-            }
-            return
-        }
-        services.playback.playWithSource(track, option.sourceId)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        navigator.showStatus(e.message?.takeIf { it.isNotBlank() } ?: "Failed to switch audio source")
-    }
-}
-
 @Composable
 internal fun DesktopTrackSourceSelector(
     track: DesktopAudioTrack,
@@ -328,6 +136,7 @@ internal fun DesktopTrackSourceSelector(
     val scope = rememberCoroutineScope()
     val authState by services.auth.state.collectAsState()
     val librespotStatus by services.auth.librespotStatus.collectAsState()
+    val slimChromiumStatus by services.auth.slimChromiumStatus.collectAsState()
     val extensions by services.extensions.extensions.collectAsState()
     val settings by services.settings.settings.collectAsState()
     val audioSourceIds = remember(extensions) { services.extensions.audioSourceIds() }
@@ -346,7 +155,7 @@ internal fun DesktopTrackSourceSelector(
     var switching by remember(track.id) { mutableStateOf(false) }
     val busy = switching || librespotStatus.authorizing
 
-    val currentOverrideId = normalizeTrackSourceId(settings.perTrackSourceOverrides[track.id])
+    val rawOverrideId = normalizeTrackSourceId(settings.perTrackSourceOverrides[track.id])
     val activeSourceName = remember(track, extensions) { resolveActiveSourceShortName(track, extensions) }
     val options = remember(
         track.uri,
@@ -355,9 +164,11 @@ internal fun DesktopTrackSourceSelector(
         track.isLive,
         authState,
         librespotStatus,
+        slimChromiumStatus,
+        settings.slimChromiumSpotifyAudio,
         extensions,
         audioSourceIds,
-        currentOverrideId,
+        rawOverrideId,
         activeSourceName,
     ) {
         buildTrackSourceOptions(
@@ -366,10 +177,13 @@ internal fun DesktopTrackSourceSelector(
             librespotStatus = librespotStatus,
             extensions = extensions,
             audioSourceIds = audioSourceIds,
-            currentOverrideId = currentOverrideId,
+            currentOverrideId = rawOverrideId,
             activeSourceName = activeSourceName,
+            slimChromiumStatus = slimChromiumStatus,
+            slimChromiumEnabled = settings.slimChromiumSpotifyAudio,
         )
     }
+    val effectiveOverrideId = resolveEffectiveSelectedSourceId(rawOverrideId, options)
 
     val labelColor = when {
         menuExpanded || statsActive -> palette.accent
@@ -482,7 +296,7 @@ internal fun DesktopTrackSourceSelector(
                     modifier = Modifier.widthIn(min = 236.dp, max = 304.dp),
                 ) {
                     options.forEach { option ->
-                        val isSelected = normalizeTrackSourceId(option.sourceId) == currentOverrideId
+                        val isSelected = normalizeTrackSourceId(option.sourceId) == effectiveOverrideId
                         DropdownMenuItem(
                             text = {
                                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {

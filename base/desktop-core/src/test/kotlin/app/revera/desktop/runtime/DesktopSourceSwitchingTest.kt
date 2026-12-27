@@ -12,6 +12,7 @@ import app.myspoti.ytmusic.YtmAccount
 import app.revera.desktop.audio.DesktopBuiltinAudioResolver
 import app.revera.desktop.audio.DesktopLibrespotBackend
 import app.revera.desktop.audio.DesktopLibrespotService
+import app.revera.desktop.audio.DesktopLosslessAudioResolver
 import app.revera.desktop.audio.PcmAudioDecoder
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAudioEngine
@@ -290,6 +291,69 @@ class DesktopSourceSwitchingTest {
             assertEquals(0L, fakeEngine.lastPlayPositionMs)
             assertEquals(DesktopBuiltinAudioResolver.PROVIDER_ID, fakeEngine.lastPlayedTrack?.sourceExtensionId)
             assertTrue(settingsStore.current().perTrackSourceOverrides[otherTrack.id] == DesktopBuiltinAudioResolver.PROVIDER_ID)
+        } finally {
+            controller.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun playWithSourceRejectsUnavailableExplicitSourceWithoutClobberingCurrentPlayback(@TempDir tmpDir: Path) = runBlocking {
+        val paths = createPaths(tmpDir.toFile())
+        val settingsStore = InMemorySettingsStore()
+        val currentTrack = DesktopAudioTrack(
+            id = "7BtajZvJRI3xAFNFbRb2HJ",
+            uri = "spotify:track:7BtajZvJRI3xAFNFbRb2HJ",
+            title = "we were in the bar",
+            artist = "overtonight",
+            durationMs = 138_000L,
+            source = DesktopTrackSource.EXTENSION,
+            sourceExtensionId = DesktopBuiltinAudioResolver.PROVIDER_ID,
+            streamUrl = "https://existing.example.invalid/stream.m4a",
+        )
+        val fakeEngine = FakeRecordingAudioEngine(
+            DesktopPlaybackState(currentTrack = currentTrack, isPlaying = true, positionMs = 12_000L),
+        )
+        val emptyHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(404)
+                    .message("Not Found")
+                    .body("{}".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val emptyResolver = DesktopBuiltinAudioResolver(
+            httpClient = emptyHttp,
+            logger = logger,
+            searchEndpointUrl = "https://mock.revera.invalid/search",
+            playerEndpointUrl = "https://mock.revera.invalid/player",
+            losslessResolver = null,
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = DesktopPlaybackControllerImpl(
+            settingsStore = settingsStore,
+            auth = StubAuthSession(),
+            library = StubLibraryStore(),
+            extensions = RecordingExtensionHost(),
+            downloads = EmptyDownloadManager(),
+            lyricsResolver = StubLyricsResolver(),
+            audioEngine = fakeEngine,
+            os = StubOsIntegration(paths),
+            logger = logger,
+            scope = scope,
+            builtinAudioResolver = emptyResolver,
+        )
+        try {
+            val err = runCatching {
+                controller.playWithSource(currentTrack, DesktopLosslessAudioResolver.PROVIDER_ID)
+            }.exceptionOrNull()
+            assertTrue(err is IllegalStateException, "Expected clear failure when explicit source has no match")
+            assertTrue(err?.message.orEmpty().contains("Hi-Fi Lossless"))
+            assertNull(fakeEngine.lastPlayedTrack, "Current playback must not be stopped when explicit source misses")
+            assertFalse(settingsStore.current().perTrackSourceOverrides.containsKey(currentTrack.id))
         } finally {
             controller.close()
             scope.cancel()

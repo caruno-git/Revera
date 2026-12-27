@@ -131,15 +131,17 @@ internal fun AudioAndLyricsSettingsSection(
                 SettingsRowDivider()
                 val slimStatusDetail = when {
                     !settings.slimChromiumSpotifyAudio ->
-                        "Runs Spotify TV (vidaa · 128 kbps AAC) in a stripped hidden Chromium worker (images & ads blocked) for native Spotify Free playback."
+                        "Runs Spotify TV (128 kbps AAC) headlessly with zero visible browser window and no Chrome required (uses built-in OS engine or auto-downloads)."
                     slimChromium.ready ->
-                        "Active (${slimChromium.browserName.ifBlank { "Chromium" }}) · Spotify TV (vidaa) 128 kbps AAC audio."
+                        "Active · Spotify TV (128 kbps AAC, headless via ${slimChromium.browserName.ifBlank { "Built-in Engine" }})."
+                    slimChromium.downloadingRuntime ->
+                        "Downloading self-contained Spotify TV engine (${slimChromium.downloadProgressPercent}%)…"
                     !slimChromium.pairingCode.isNullOrBlank() ->
                         "Approve code ${slimChromium.pairingCode} at spotify.com/pair in your browser to link Spotify TV."
                     slimChromium.starting ->
-                        "Starting slim ${slimChromium.browserName.ifBlank { "Chromium" }} Spotify TV worker…"
+                        "Starting headless Spotify TV engine…"
                     !slimChromium.lastError.isNullOrBlank() ->
-                        slimChromium.lastError ?: "Spotify TV worker unavailable"
+                        slimChromium.lastError ?: "Spotify TV engine unavailable"
                     else ->
                         "Enabled — connects automatically when signed in to a Spotify Free account."
                 }

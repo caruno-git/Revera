@@ -53,6 +53,19 @@ internal object DesktopSpotifyTvBridgeScript {
     } catch (e) { void e; }
   };
 
+  try {
+    const origMediaPlay = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function() {
+      if (!window.__reveraAdMuted) {
+        try {
+          this.muted = desiredVolume <= 0.0005;
+          this.volume = desiredVolume;
+        } catch (e) { void e; }
+      }
+      return origMediaPlay.apply(this, arguments);
+    };
+  } catch (e) { void e; }
+
   const mapTrack = raw => {
     if (!raw || typeof raw !== 'object' || !raw.uri) return null;
     const meta = (raw.metadata && typeof raw.metadata === 'object') ? raw.metadata : {};
@@ -253,12 +266,27 @@ internal object DesktopSpotifyTvBridgeScript {
       const opts = {};
       if (trackUri && typeof trackUri === 'string') opts.trackURI = trackUri;
       const isTrackUri = typeof uri === 'string' && (uri.startsWith('spotify:track:') || uri.startsWith('spotify:episode:'));
-      if (list.length > 1 && isTrackUri) {
-        await h.playTracks(list, '@local', { trackURI: trackUri || uri });
-      } else if (isTrackUri) {
-        await h.playTracks([uri], '@local', {});
-      } else {
-        await h.playURI(uri, '@local', opts);
+      const runPlay = async () => {
+        if (list.length > 1 && isTrackUri) {
+          await h.playTracks(list, '@local', { trackURI: trackUri || uri });
+        } else if (isTrackUri) {
+          await h.playTracks([uri], '@local', {});
+        } else {
+          await h.playURI(uri, '@local', opts);
+        }
+      };
+      try {
+        await runPlay();
+      } catch (err) {
+        const msg = String((err && err.message) || err || '');
+        if (msg.includes('NO_DEVICE') || msg.includes('DEVICE') || msg.includes('404')) {
+          try {
+            if (typeof h.transfer === 'function') await h.transfer('@local', { paused: false });
+          } catch (e) { void e; }
+          await runPlay();
+        } else {
+          throw err;
+        }
       }
       applyElementVolume(desiredVolume);
       return true;
@@ -311,10 +339,12 @@ internal object DesktopSpotifyTvBridgeScript {
     setVolume: async level => {
       const clamped = Math.max(0, Math.min(1, Number(level)));
       applyElementVolume(clamped);
-      try {
-        const h = await ensureHarmony();
-        if (typeof h.setVolume === 'function') await h.setVolume(clamped);
-      } catch (e) { void e; }
+      // Fire-and-forget Harmony volume sync: h.setVolume can stall on TV profiles when idle.
+      ensureHarmony().then(h => {
+        if (h && typeof h.setVolume === 'function') {
+          Promise.resolve(h.setVolume(clamped)).catch(() => {});
+        }
+      }).catch(() => {});
       return clamped;
     },
     setSpeed: async speed => {

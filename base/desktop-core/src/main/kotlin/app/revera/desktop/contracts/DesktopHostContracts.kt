@@ -8,10 +8,11 @@ import kotlinx.coroutines.flow.StateFlow
 import java.io.Closeable
 
 enum class DesktopBrowserKind(val displayName: String) {
-    CHROME("Google Chrome"),
-    CHROMIUM("Chromium"),
+    EMBEDDED("Built-in Engine"),
     EDGE("Microsoft Edge"),
     BRAVE("Brave"),
+    CHROME("Google Chrome"),
+    CHROMIUM("Chromium"),
     CUSTOM("Custom Browser"),
 }
 
@@ -113,6 +114,8 @@ data class DesktopSlimChromiumStatus(
     val pairingCode: String? = null,
     val pairingUrl: String? = null,
     val lastError: String? = null,
+    val downloadingRuntime: Boolean = false,
+    val downloadProgressPercent: Int = 0,
 )
 
 interface DesktopAuthSession : Closeable {

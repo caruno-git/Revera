@@ -10,6 +10,7 @@ import app.revera.desktop.contracts.DesktopDebugEventKind
 import app.revera.desktop.contracts.DesktopDebugEventStatus
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopPaths
+import app.revera.desktop.contracts.DesktopPlatform
 import app.revera.desktop.contracts.DesktopSlimChromiumStatus
 import app.revera.desktop.os.NativeDesktopWindow
 import app.revera.desktop.runtime.DesktopDebugMonitorImpl
@@ -22,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -32,11 +34,6 @@ import okhttp3.Request
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.net.URI
-import java.nio.file.Files
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -55,10 +52,16 @@ class DesktopSlimChromiumAudioHost internal constructor(
     parentScope: CoroutineScope,
     private val debugMonitor: DesktopDebugMonitorImpl? = null,
     private val browserFinder: (String?) -> DesktopBrowserInfo? = { override ->
-        DesktopSlimBrowserDiscovery.findPreferredBrowser(overridePath = override)
+        DesktopSlimBrowserDiscovery.findPreferredBrowser(
+            overridePath = override,
+            managedRuntimeRoot = File(paths.dataDir, "runtime"),
+        )
     },
-    private val nativeWindowHidingSupported: () -> Boolean = { NativeDesktopWindow.supportsNativeWindowHiding },
-    private val windowVisibilityController: (Long, Boolean) -> Boolean = NativeDesktopWindow::setProcessWindowsVisible,
+    private val runtimeProvisioner: DesktopSlimRuntimeProvisioner? = DesktopSlimRuntimeProvisioner(
+        httpClient = httpClient,
+        runtimeRoot = File(paths.dataDir, "runtime"),
+        logger = logger,
+    ),
     private val childLifecycleBinder: (Long) -> Boolean = NativeDesktopWindow::bindChildProcessToParent,
     private val tvAuth: DesktopSpotifyTvAuth = DesktopSpotifyTvAuth(httpClient, paths, logger),
     private val directTokenProvider: SpotifyDirectTokenProvider = SpotifyDirectTokenProvider(
@@ -81,6 +84,16 @@ class DesktopSlimChromiumAudioHost internal constructor(
 
     val isReady: Boolean
         get() = _tvPlayer.value?.ready?.value == true
+
+    suspend fun awaitReady(timeoutMs: Long = 15_000L): Boolean {
+        if (isReady) return true
+        val cur = _status.value
+        if (!cur.starting && !cur.downloadingRuntime) return isReady
+        withTimeoutOrNull(timeoutMs) {
+            _status.first { it.ready || (!it.starting && !it.downloadingRuntime) }
+        }
+        return isReady
+    }
 
     private var activeProcess: Process? = null
     private var activeCdpHost: CdpHost? = null
@@ -115,11 +128,27 @@ class DesktopSlimChromiumAudioHost internal constructor(
             return@withLock false
         }
 
-        val browser = withContext(Dispatchers.IO) { browserFinder(browserOverride) }
+        var browser = withContext(Dispatchers.IO) { browserFinder(browserOverride) }
+        if (browser == null && runtimeProvisioner != null) {
+            _status.value = DesktopSlimChromiumStatus(
+                enabled = true,
+                running = false,
+                starting = true,
+                browserName = "Built-in Engine",
+                downloadingRuntime = true,
+                downloadProgressPercent = 0,
+            )
+            browser = runtimeProvisioner.ensureInstalled { pct ->
+                val cur = _status.value
+                if (cur.downloadingRuntime) {
+                    _status.value = cur.copy(downloadProgressPercent = pct.coerceIn(0, 100))
+                }
+            }
+        }
         if (browser == null) {
             _status.value = DesktopSlimChromiumStatus(
                 enabled = true,
-                lastError = "No Chromium browser (Chrome, Edge, Brave, or Chromium) found on this machine.",
+                lastError = "Spotify TV audio engine could not be initialized. Check internet connection or install Microsoft Edge / Chromium.",
             )
             return@withLock false
         }
@@ -134,14 +163,13 @@ class DesktopSlimChromiumAudioHost internal constructor(
 
         try {
             val port = withContext(Dispatchers.IO) {
-                prepareProfileDirectory(profileDir)
-                allocateLoopbackPort()
+                DesktopSlimChromiumProcess.prepareProfileDirectory(profileDir)
+                DesktopSlimChromiumProcess.allocateLoopbackPort()
             }
-            val args = buildSlimCommand(
+            val args = DesktopSlimChromiumProcess.buildSlimCommand(
                 browser = browser,
                 profileDir = profileDir,
                 port = port,
-                useHiddenAppWindow = nativeWindowHidingSupported(),
             )
             val proc = withContext(Dispatchers.IO) {
                 ProcessBuilder(args)
@@ -152,11 +180,7 @@ class DesktopSlimChromiumAudioHost internal constructor(
             activeProcess = proc
             runCatching { childLifecycleBinder(proc.pid()) }
 
-            if (nativeWindowHidingSupported()) {
-                hostScope.launch(Dispatchers.IO) { hideBrowserWindow(proc.pid()) }
-            }
-
-            val cdpUrl = loopbackUri(port).toString()
+            val cdpUrl = DesktopSlimChromiumProcess.loopbackUri(port).toString()
             if (!waitForCdpEndpoint(port, proc)) {
                 throw IOException("${browser.name} did not expose CDP debugging port within ${CDP_READY_TIMEOUT_MS / 1000}s")
             }
@@ -370,7 +394,7 @@ class DesktopSlimChromiumAudioHost internal constructor(
         _tvPlayer.value = null
         runCatching { activeCdpHost?.close() }
         activeCdpHost = null
-        terminateProcess(activeProcess)
+        DesktopSlimChromiumProcess.terminateProcess(activeProcess)
         activeProcess = null
         hostJob.cancel()
         _status.value = DesktopSlimChromiumStatus()
@@ -441,7 +465,7 @@ class DesktopSlimChromiumAudioHost internal constructor(
         val proc = activeProcess
         activeProcess = null
         if (proc != null) {
-            withContext(Dispatchers.IO) { terminateProcess(proc) }
+            withContext(Dispatchers.IO) { DesktopSlimChromiumProcess.terminateProcess(proc) }
         }
         if (clearProfileCookies) {
             withContext(Dispatchers.IO) { runCatching { profileDir.deleteRecursively() } }
@@ -450,7 +474,7 @@ class DesktopSlimChromiumAudioHost internal constructor(
 
     private suspend fun waitForCdpEndpoint(port: Int, proc: Process): Boolean {
         val deadline = System.currentTimeMillis() + CDP_READY_TIMEOUT_MS
-        val url = loopbackUri(port, "/json/version").toString()
+        val url = DesktopSlimChromiumProcess.loopbackUri(port, "/json/version").toString()
         while (System.currentTimeMillis() < deadline) {
             if (!proc.isAlive) return false
             val ok = withContext(Dispatchers.IO) {
@@ -466,127 +490,20 @@ class DesktopSlimChromiumAudioHost internal constructor(
         return false
     }
 
-    private suspend fun hideBrowserWindow(pid: Long) {
-        for (attempt in 0 until HIDE_ATTEMPTS) {
-            if (windowVisibilityController(pid, false)) return
-            delay(HIDE_DELAY_MS)
-        }
-    }
-
     companion object {
+        const val PROVIDER_ID: String = "revera.builtin.spotify.tv"
         private const val TAG = "SpotifyTvChromiumAudio"
         private const val SPOTIFY_COOKIE_DOMAIN = ".spotify.com"
         private const val CDP_READY_TIMEOUT_MS = 18_000L
         private const val TV_BOOT_TIMEOUT_MS = 18_000L
         private const val HARMONY_READY_TIMEOUT_MS = 15_000L
         private const val CDP_POLL_INTERVAL_MS = 150L
-        private const val HIDE_ATTEMPTS = 8
-        private const val HIDE_DELAY_MS = 120L
-        private const val PROCESS_GRACE_MS = 1_500L
-        private const val DISK_CACHE_BYTES = 8_388_608
-        private const val MEDIA_CACHE_BYTES = 16_777_216
-        private const val V8_MAX_OLD_SPACE_MB = 96
-
-        private const val DISABLED_FEATURES =
-            "SpareRendererForSitePerProcess,BackForwardCache,OptimizationGuideModelDownloading," +
-                "OptimizationHintsFetching,MediaRouter,DialMediaRouteProvider,Translate," +
-                "InterestFeedContentSuggestions,CalculateNativeWinOcclusion," +
-                "HeavyAdIntervention,AutofillServerCommunication," +
-                "CertificateTransparencyComponentUpdater,HardwareMediaKeyHandling"
-
-        private val TRANSIENT_CACHE_DIRS = listOf(
-            "Crashpad", "BrowserMetrics", "GrShaderCache", "ShaderCache",
-            "GPUCache", "Default/GPUCache", "Default/Code Cache",
-        )
-        private val LOCK_FILES = listOf("SingletonLock", "SingletonSocket", "SingletonCookie", "lockfile")
 
         internal fun buildSlimCommand(
             browser: DesktopBrowserInfo,
             profileDir: File,
             port: Int,
-            useHiddenAppWindow: Boolean,
-        ): List<String> {
-            val args = ArrayList<String>(36)
-            args += browser.executablePath
-            args += "--user-data-dir=${profileDir.absolutePath}"
-            args += "--remote-debugging-port=$port"
-            args += "--no-first-run"
-            args += "--no-default-browser-check"
-            args += "--disable-gpu"
-            args += "--disable-gpu-shader-disk-cache"
-            args += "--aggressive-cache-discard"
-            args += "--wm-window-animations-disabled"
-            args += "--animation-duration-scale=0"
-            args += "--disable-extensions"
-            args += "--disable-component-extensions-with-background-pages"
-            args += "--disable-default-apps"
-            args += "--disable-sync"
-            args += "--disable-background-networking"
-            args += "--disable-domain-reliability"
-            args += "--disable-client-side-phishing-detection"
-            args += "--disable-breakpad"
-            args += "--disable-crash-reporter"
-            args += "--no-pings"
-            args += "--disable-notifications"
-            args += "--disable-speech-api"
-            args += "--disable-plugins-discovery"
-            args += "--disable-features=$DISABLED_FEATURES"
-            args += "--renderer-process-limit=1"
-            args += "--disk-cache-size=$DISK_CACHE_BYTES"
-            args += "--media-cache-size=$MEDIA_CACHE_BYTES"
-            args += "--js-flags=--max-old-space-size=$V8_MAX_OLD_SPACE_MB"
-            args += "--blink-settings=imagesEnabled=false"
-            args += "--disable-background-timer-throttling"
-            args += "--autoplay-policy=no-user-gesture-required"
-            args += "--disable-backgrounding-occluded-windows"
-            args += "--disable-renderer-backgrounding"
-            args += "--disable-blink-features=AutomationControlled"
-            // Never pass --mute-audio=false; Chromium treats presence of mute-audio as muted.
-            if (useHiddenAppWindow) {
-                args += "--window-position=-32000,-32000"
-                args += "--window-size=320,180"
-                args += "--app=about:blank"
-            } else {
-                args += "--headless=new"
-                args += "about:blank"
-            }
-            return args
-        }
-
-        private fun prepareProfileDirectory(dir: File) {
-            if (!dir.exists()) dir.mkdirs()
-            for (rel in TRANSIENT_CACHE_DIRS) {
-                val target = File(dir, rel)
-                if (target.exists()) runCatching { target.deleteRecursively() }
-            }
-            for (lock in LOCK_FILES) {
-                runCatching { Files.deleteIfExists(File(dir, lock).toPath()) }
-            }
-        }
-
-        private fun allocateLoopbackPort(): Int =
-            ServerSocket(0, 0, InetAddress.getLoopbackAddress()).use { sock ->
-                sock.reuseAddress = true
-                sock.localPort
-            }
-
-        private fun loopbackUri(port: Int, path: String? = null): URI =
-            URI("http", null, InetAddress.getLoopbackAddress().hostAddress, port, path, null, null)
-
-        private fun terminateProcess(proc: Process?) {
-            if (proc == null || !proc.isAlive) return
-            runCatching { proc.descendants().forEach { it.destroy() } }
-            runCatching { proc.destroy() }
-            val exited = try {
-                proc.waitFor(PROCESS_GRACE_MS, TimeUnit.MILLISECONDS)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                false
-            }
-            if (!exited && proc.isAlive) {
-                runCatching { proc.descendants().forEach { it.destroyForcibly() } }
-                runCatching { proc.destroyForcibly() }
-            }
-        }
+            platform: DesktopPlatform = DesktopSlimBrowserDiscovery.detectPlatform(),
+        ): List<String> = DesktopSlimChromiumProcess.buildSlimCommand(browser, profileDir, port, platform)
     }
 }

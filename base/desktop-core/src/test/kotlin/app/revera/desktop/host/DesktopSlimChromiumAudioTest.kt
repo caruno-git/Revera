@@ -8,6 +8,7 @@ import app.myspoti.pass.PassCookie
 import app.revera.desktop.contracts.DesktopBrowserInfo
 import app.revera.desktop.contracts.DesktopBrowserKind
 import app.revera.desktop.contracts.DesktopPaths
+import app.revera.desktop.contracts.DesktopPlatform
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,11 +28,14 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class DesktopSlimChromiumAudioTest {
 
@@ -57,14 +61,14 @@ class DesktopSlimChromiumAudioTest {
     }
 
     @Test
-    fun discoveryFindsInstalledChromiumOnWindowsLinuxAndHonorsOverride() {
-        val winFound = DesktopSlimBrowserDiscovery.findPreferredBrowser(
+    fun discoveryPrefersEdgeOnWindowsOverChromeAndHonorsOverride() {
+        val winEdgeOverChrome = DesktopSlimBrowserDiscovery.findPreferredBrowser(
             osName = "Windows 11",
-            env = { key -> if (key == "PROGRAMFILES") """C:\Program Files""" else null },
-            isExecutable = { it.endsWith("msedge.exe", ignoreCase = true) },
+            env = { key -> if (key == "PROGRAMFILES" || key == "PROGRAMFILES(X86)") """C:\Program Files""" else null },
+            isExecutable = { it.endsWith("msedge.exe", ignoreCase = true) || it.endsWith("chrome.exe", ignoreCase = true) },
         )
-        assertNotNull(winFound)
-        assertEquals(DesktopBrowserKind.EDGE, winFound?.kind)
+        assertNotNull(winEdgeOverChrome)
+        assertEquals(DesktopBrowserKind.EDGE, winEdgeOverChrome?.kind)
 
         val linuxFound = DesktopSlimBrowserDiscovery.findPreferredBrowser(
             osName = "Linux",
@@ -84,23 +88,86 @@ class DesktopSlimChromiumAudioTest {
     }
 
     @Test
-    fun slimCommandUsesStrippedFlagsNeverPassesMuteAudioAndAdaptsByPlatform(@TempDir tmpDir: Path) {
-        val browser = DesktopBrowserInfo(DesktopBrowserKind.CHROME, "Google Chrome", "/usr/bin/google-chrome")
+    fun slimCommandAlwaysRunsHeadlessNeverShowsWindowAndStripsHeadlessUa(@TempDir tmpDir: Path) {
+        val browser = DesktopBrowserInfo(DesktopBrowserKind.EDGE, "Microsoft Edge", "/usr/bin/msedge")
         val profile = File(tmpDir.toFile(), "profile")
 
-        val winArgs = DesktopSlimChromiumAudioHost.buildSlimCommand(browser, profile, port = 41234, useHiddenAppWindow = true)
+        val winArgs = DesktopSlimChromiumAudioHost.buildSlimCommand(browser, profile, port = 41234, platform = DesktopPlatform.WINDOWS)
+        assertTrue(winArgs.contains("--headless=new"))
+        assertFalse(winArgs.any { it.startsWith("--app=") })
+        assertTrue(winArgs.any { it.startsWith("--user-agent=") && !it.contains("HeadlessChrome") })
         assertTrue(winArgs.contains("--disable-gpu"))
         assertTrue(winArgs.contains("--disable-extensions"))
         assertTrue(winArgs.contains("--blink-settings=imagesEnabled=false"))
         assertTrue(winArgs.contains("--renderer-process-limit=1"))
         assertTrue(winArgs.contains("--autoplay-policy=no-user-gesture-required"))
-        assertTrue(winArgs.contains("--app=about:blank"))
         assertFalse(winArgs.any { it.contains("mute-audio", ignoreCase = true) })
 
-        val linuxArgs = DesktopSlimChromiumAudioHost.buildSlimCommand(browser, profile, port = 41234, useHiddenAppWindow = false)
+        val linuxArgs = DesktopSlimChromiumAudioHost.buildSlimCommand(browser, profile, port = 41234, platform = DesktopPlatform.LINUX)
         assertTrue(linuxArgs.contains("--headless=new"))
         assertTrue(linuxArgs.contains("about:blank"))
+        assertTrue(linuxArgs.any { it.startsWith("--user-agent=") && it.contains("X11; Linux") })
         assertFalse(linuxArgs.any { it.contains("mute-audio", ignoreCase = true) })
+    }
+
+    @Test
+    fun runtimeProvisionerDownloadsExtractsAndDiscoversEmbeddedEngine(@TempDir tmpDir: Path) = runBlocking {
+        val isWin = DesktopSlimBrowserDiscovery.detectPlatform() == DesktopPlatform.WINDOWS
+        val exeName = if (isWin) "brave.exe" else "brave"
+        val suffix = DesktopSlimRuntimeProvisioner.selectAssetSuffix(
+            DesktopSlimBrowserDiscovery.detectPlatform(),
+            System.getProperty("os.arch").orEmpty(),
+        )
+        assertNotNull(suffix)
+
+        val zipBytes = ByteArrayOutputStream().use { baos ->
+            ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(ZipEntry("brave-portable/$exeName"))
+                zos.write("dummy-engine-binary".toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            baos.toByteArray()
+        }
+
+        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        val port = server.address.port
+        val dlUrl = loopbackUrl(port, "/download/brave-v1.0.0-$suffix")
+        server.createContext("/releases/latest") { ex ->
+            val body = """{"tag_name":"v1.0.0","assets":[{"name":"brave-v1.0.0-$suffix","browser_download_url":"$dlUrl"}]}"""
+                .toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/download/brave-v1.0.0-$suffix") { ex ->
+            ex.sendResponseHeaders(200, zipBytes.size.toLong())
+            ex.responseBody.use { it.write(zipBytes) }
+        }
+        server.start()
+        try {
+            val runtimeRoot = File(tmpDir.toFile(), "runtime")
+            val provisioner = DesktopSlimRuntimeProvisioner(
+                httpClient = createTestHttpClient(),
+                runtimeRoot = runtimeRoot,
+                logger = RecordingDesktopLogger(),
+                releaseApiUrl = loopbackUrl(port, "/releases/latest"),
+            )
+            assertNull(provisioner.findInstalled())
+            val progressSeen = ArrayList<Int>()
+            val installed = provisioner.ensureInstalled { progressSeen += it }
+            assertNotNull(installed)
+            assertEquals(DesktopBrowserKind.EMBEDDED, installed?.kind)
+            assertTrue(File(installed?.executablePath.orEmpty()).isFile)
+            assertTrue(progressSeen.contains(100))
+
+            val discovered = DesktopSlimBrowserDiscovery.findPreferredBrowser(
+                managedRuntimeRoot = runtimeRoot,
+                isExecutable = { File(it).isFile },
+            )
+            assertNotNull(discovered)
+            assertEquals(DesktopBrowserKind.EMBEDDED, discovered?.kind)
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test
@@ -247,6 +314,7 @@ class DesktopSlimChromiumAudioTest {
             logger = RecordingDesktopLogger(),
             parentScope = scope,
             browserFinder = { null },
+            runtimeProvisioner = null,
         )
         try {
             assertFalse(host.start(emptyList(), null, adBlockEnabled = true))
@@ -254,7 +322,7 @@ class DesktopSlimChromiumAudioTest {
             assertFalse(host.status.value.running)
 
             assertFalse(host.start(listOf(PassCookie("sp_dc", "test-cookie")), null, adBlockEnabled = true))
-            assertTrue(host.status.value.lastError.orEmpty().contains("Chromium", ignoreCase = true))
+            assertTrue(host.status.value.lastError.orEmpty().contains("Spotify TV", ignoreCase = true))
             assertFalse(host.status.value.running)
 
             host.stop()

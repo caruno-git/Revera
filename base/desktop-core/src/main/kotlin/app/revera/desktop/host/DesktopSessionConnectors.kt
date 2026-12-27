@@ -7,6 +7,7 @@ import app.myspoti.spotify.AccountPlan
 import app.myspoti.spotify.SpotifyApi
 import app.myspoti.spotify.gql.ClientTokenStore
 import app.myspoti.ytmusic.YtmAccount
+import app.revera.desktop.audio.DesktopLibrespotService
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopLogger
@@ -284,6 +285,25 @@ internal fun buildDefaultAuthHttpClient(): OkHttpClient = OkHttpClient.Builder()
     .readTimeout(30, TimeUnit.SECONDS)
     .pingInterval(30, TimeUnit.SECONDS)
     .build()
+
+internal suspend fun pruneSpotifySourceOverrides(
+    settingsStore: DesktopSettingsStore,
+    includeSpotifyTv: Boolean,
+    resetAccountMode: Boolean = false,
+) {
+    settingsStore.update { current ->
+        val cleaned = current.perTrackSourceOverrides.filterValues { id ->
+            id != DesktopLibrespotService.PROVIDER_ID &&
+                (!includeSpotifyTv || id != DesktopSlimChromiumAudioHost.PROVIDER_ID)
+        }
+        val nextMode = if (resetAccountMode) DesktopAccountMode.NONE else current.accountMode
+        if (cleaned.size == current.perTrackSourceOverrides.size && nextMode == current.accountMode) {
+            current
+        } else {
+            current.copy(accountMode = nextMode, perTrackSourceOverrides = cleaned)
+        }
+    }
+}
 
 internal fun launchSlimChromiumLifecycleObserver(
     scope: CoroutineScope,

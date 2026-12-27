@@ -10,12 +10,16 @@ import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopExtensionRecord
 import app.revera.desktop.contracts.DesktopLibrespotStatus
+import app.revera.desktop.contracts.DesktopSlimChromiumStatus
 import app.revera.desktop.contracts.DesktopTrackSource
+import app.revera.desktop.host.DesktopSlimChromiumAudioHost
 import app.revera.desktop.ui.player.buildTrackSourceOptions
 import app.revera.desktop.ui.player.canSwitchTrackSource
 import app.revera.desktop.ui.player.formatTrackSourceBadgeLabel
+import app.revera.desktop.ui.player.resolveEffectiveSelectedSourceId
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -60,6 +64,7 @@ class DesktopTrackSourceSelectorTest {
             listOf(
                 null,
                 DesktopLibrespotService.PROVIDER_ID,
+                DesktopSlimChromiumAudioHost.PROVIDER_ID,
                 "ext.qobuz",
                 DesktopLosslessAudioResolver.PROVIDER_ID,
                 DesktopSoundCloudAudioFallback.PROVIDER_ID,
@@ -69,7 +74,8 @@ class DesktopTrackSourceSelectorTest {
         )
         assertEquals("Direct Spotify CDN · 320 kbps", linkedOptions[1].subtitle)
         assertFalse(linkedOptions[1].requiresLibrespotAuth)
-        assertEquals("Qobuz", linkedOptions[2].title)
+        assertEquals("Spotify TV (128k AAC)", linkedOptions[2].title)
+        assertEquals("Qobuz", linkedOptions[3].title)
 
         val unlinkedOptions = buildTrackSourceOptions(
             track = spotifyTrack,
@@ -88,16 +94,27 @@ class DesktopTrackSourceSelectorTest {
             librespotStatus = unlinkedStatus,
             extensions = installedExtensions,
             audioSourceIds = listOf("ext.qobuz"),
+            slimChromiumStatus = DesktopSlimChromiumStatus(enabled = true, running = true, ready = true),
+            slimChromiumEnabled = true,
         )
         assertEquals(
             listOf(
                 null,
+                DesktopSlimChromiumAudioHost.PROVIDER_ID,
                 "ext.qobuz",
                 DesktopLosslessAudioResolver.PROVIDER_ID,
                 DesktopSoundCloudAudioFallback.PROVIDER_ID,
                 DesktopBuiltinAudioResolver.PROVIDER_ID,
             ),
             freeOptions.map { it.sourceId },
+        )
+        assertEquals("Spotify TV · 128 kbps AAC", freeOptions[1].subtitle)
+        assertTrue(freeOptions[0].subtitle.orEmpty().contains("Spotify TV"))
+        // Stale Premium override on a Free account falls back to Auto (null) for checkmark selection.
+        assertNull(resolveEffectiveSelectedSourceId(DesktopLibrespotService.PROVIDER_ID, freeOptions))
+        assertEquals(
+            DesktopSlimChromiumAudioHost.PROVIDER_ID,
+            resolveEffectiveSelectedSourceId(DesktopSlimChromiumAudioHost.PROVIDER_ID, freeOptions),
         )
     }
 
@@ -136,6 +153,15 @@ class DesktopTrackSourceSelectorTest {
         )
         assertEquals("YT Music · AAC", formatTrackSourceBadgeLabel(builtinYtm, installedExtensions, compact = false))
         assertEquals("YT Music", formatTrackSourceBadgeLabel(builtinYtm, installedExtensions, compact = true))
+
+        val spotifyTvTrack = spotifyTrack.copy(
+            source = DesktopTrackSource.SPOTIFY_WEB,
+            sourceExtensionId = DesktopSlimChromiumAudioHost.PROVIDER_ID,
+            codec = "AAC",
+            bitrateKbps = 128,
+        )
+        assertEquals("Spotify TV · AAC", formatTrackSourceBadgeLabel(spotifyTvTrack, installedExtensions, compact = false))
+        assertEquals("Spotify TV", formatTrackSourceBadgeLabel(spotifyTvTrack, installedExtensions, compact = true))
 
         val builtinSc = spotifyTrack.copy(
             source = DesktopTrackSource.EXTENSION,

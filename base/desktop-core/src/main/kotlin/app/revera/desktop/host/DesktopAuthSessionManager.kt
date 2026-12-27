@@ -228,6 +228,7 @@ class DesktopAuthSessionManager internal constructor(
         }
         librespotService?.disconnect(clearSaved = true)
         slimChromiumHost?.stop(clearProfileCookies = true)
+        pruneSpotifySourceOverrides(settingsStore, includeSpotifyTv = true)
     }
 
     private suspend fun executeSpotifyTvSignInLocked(enableTvPlayback: Boolean): DesktopAuthState = try {
@@ -424,7 +425,7 @@ class DesktopAuthSessionManager internal constructor(
             librespotService?.disconnect(clearSaved = true)
             slimChromiumHost?.stop(clearProfileCookies = true)
             teardownActiveSessionLocked("signed out")
-            settingsStore.update { it.copy(accountMode = DesktopAccountMode.NONE) }
+            pruneSpotifySourceOverrides(settingsStore, includeSpotifyTv = true, resetAccountMode = true)
             _accountMode.value = DesktopAccountMode.NONE
             _state.value = DesktopAuthState.SignedOut
             stateBeforePassQr = null
@@ -517,6 +518,8 @@ class DesktopAuthSessionManager internal constructor(
         listenSyncBridge.bindSpotify(session.api)
         if (connected.isPremium && librespotService != null) {
             sessionScope.launch { runCatching { librespotService.tryConnectCached() } }
+        } else if (!connected.isPremium) {
+            pruneSpotifySourceOverrides(settingsStore, includeSpotifyTv = false)
         }
         logger.info(TAG, "Connected Spotify account '${connected.accountName}' directly over HTTPS (premium=${connected.isPremium})")
         return publishConnectedState(DesktopAccountMode.SPOTIFY, connected, spotify = session.api, ytm = null)

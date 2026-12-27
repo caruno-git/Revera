@@ -314,15 +314,17 @@ internal fun AccountSettingsSection(
                     SettingsRowDivider(insetStart = 16.dp)
                     val slimDesc = when {
                         !settings.slimChromiumSpotifyAudio ->
-                            "Play Spotify Free via lightweight Spotify TV (vidaa · 128 kbps AAC) in a stripped hidden Chromium worker instead of external fallback sources."
+                            "Play Spotify Free via built-in headless Spotify TV (128 kbps AAC) — zero visible browser window, no Chrome required."
                         slimChromium.ready ->
-                            "Active via ${slimChromium.browserName.ifBlank { "Chromium" }} · Spotify TV (vidaa) 128 kbps AAC."
+                            "Active · Spotify TV (128 kbps AAC, headless via ${slimChromium.browserName.ifBlank { "Built-in Engine" }})."
+                        slimChromium.downloadingRuntime ->
+                            "Downloading self-contained Spotify TV engine (${slimChromium.downloadProgressPercent}%)…"
                         !slimChromium.pairingCode.isNullOrBlank() ->
                             "Approve code ${slimChromium.pairingCode} at spotify.com/pair in your browser to link Spotify TV."
                         slimChromium.starting ->
-                            "Starting slim ${slimChromium.browserName.ifBlank { "Chromium" }} Spotify TV worker…"
+                            "Starting headless Spotify TV engine…"
                         !slimChromium.lastError.isNullOrBlank() ->
-                            slimChromium.lastError ?: "Spotify TV worker unavailable"
+                            slimChromium.lastError ?: "Spotify TV engine unavailable"
                         else ->
                             "Waiting for Spotify session or TV pairing…"
                     }

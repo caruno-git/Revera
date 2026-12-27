@@ -64,29 +64,48 @@ internal class DesktopSlimChromiumPlaybackBridge(
 
     fun shouldRouteTrack(track: DesktopAudioTrack): Boolean {
         val settings = settingsStore.current()
-        if (!settings.slimChromiumSpotifyAudio || host?.isReady != true) return false
+        if (!settings.slimChromiumSpotifyAudio || !canUseHostNowOrWait()) return false
         if (librespotService?.isPremiumReady == true) return false
         if (!track.uri.startsWith("spotify:") || !track.localPath.isNullOrBlank()) return false
-        if (!track.sourceExtensionId.isNullOrBlank()) return false
-        return settings.perTrackSourceOverrides[track.id].isNullOrBlank()
+        val effectiveOverride = track.sourceExtensionId?.takeIf { it.isNotBlank() }
+            ?: settings.perTrackSourceOverrides[track.id]?.takeIf { it.isNotBlank() }
+        return isEligibleOverride(effectiveOverride)
     }
 
     fun shouldRouteContext(uri: Uri, startTrackUri: Uri?): Boolean {
         val settings = settingsStore.current()
-        if (!settings.slimChromiumSpotifyAudio || host?.isReady != true) return false
+        if (!settings.slimChromiumSpotifyAudio || !canUseHostNowOrWait()) return false
         if (librespotService?.isPremiumReady == true) return false
         if (!uri.startsWith("spotify:")) return false
         val trackId = startTrackUri?.substringAfterLast(':')?.takeIf { it.isNotBlank() }
-        return trackId == null || settings.perTrackSourceOverrides[trackId].isNullOrBlank()
+        val overrideId = trackId?.let { settings.perTrackSourceOverrides[it]?.takeIf { v -> v.isNotBlank() } }
+        return isEligibleOverride(overrideId)
     }
 
-    suspend fun tryPlay(uri: Uri, startTrackUri: Uri?, order: List<Uri>?): Boolean {
-        val player: DesktopSpotifyTvPlayer = host?.tvPlayer?.value?.takeIf { it.ready.value } ?: return false
+    suspend fun tryPlay(
+        uri: Uri,
+        startTrackUri: Uri?,
+        order: List<Uri>?,
+        positionMs: Long = 0L,
+        waitTimeoutMs: Long = READY_WAIT_TIMEOUT_MS,
+    ): Boolean {
+        val h = host ?: return false
+        if (!h.isReady && (h.status.value.starting || h.status.value.downloadingRuntime)) {
+            h.awaitReady(waitTimeoutMs)
+        }
+        val player: DesktopSpotifyTvPlayer = h.tvPlayer.value?.takeIf { it.ready.value } ?: return false
         return try {
             audioEngine.pause()
             active.set(true)
             remoteClock.clearSeekHold()
-            player.play(uri, trackUri = startTrackUri, order = order)
+            val cur = playbackProvider()
+            runCatching { player.setVolume(if (cur.muted) 0.0 else cur.volume.toDouble()) }
+            player.play(
+                contextUri = uri,
+                trackUri = startTrackUri,
+                positionMs = positionMs.takeIf { it > 0L },
+                order = order,
+            )
             true
         } catch (e: CancellationException) {
             throw e
@@ -95,6 +114,19 @@ internal class DesktopSlimChromiumPlaybackBridge(
             active.set(false)
             false
         }
+    }
+
+    private fun canUseHostNowOrWait(): Boolean {
+        val h = host ?: return false
+        val st = h.status.value
+        return h.isReady || st.starting || st.downloadingRuntime
+    }
+
+    private fun isEligibleOverride(overrideId: String?): Boolean {
+        if (overrideId.isNullOrBlank()) return true
+        if (overrideId == DesktopSlimChromiumAudioHost.PROVIDER_ID) return true
+        if (overrideId == DesktopLibrespotService.PROVIDER_ID && librespotService?.isPremiumReady != true) return true
+        return false
     }
 
     suspend fun deactivateAndPause() {
@@ -175,11 +207,18 @@ internal class DesktopSlimChromiumPlaybackBridge(
                 val curDsp = audioEngine.dspConfig.value
                 val spd = curDsp.speed.coerceIn(0.5f, 2.0f)
                 val base = mapRemoteSpotifyPlaybackState(remote, cur.volume, cur.muted)
+                val stampedTrack = base.currentTrack?.copy(
+                    sourceExtensionId = DesktopSlimChromiumAudioHost.PROVIDER_ID,
+                    codec = "AAC",
+                    bitrateKbps = 128,
+                )
                 val mapped = base.copy(
+                    currentTrack = stampedTrack,
                     stats = base.stats.copy(
                         sourceLabel = "Spotify TV (128k AAC)",
                         codec = "AAC",
                         bitrateKbps = 128,
+                        decoderBackend = "Built-in Spotify TV",
                         speedFactor = spd,
                         pitchFactor = if (curDsp.linkPitchToSpeed) spd else 1.0f,
                     ),
@@ -202,5 +241,6 @@ internal class DesktopSlimChromiumPlaybackBridge(
 
     companion object {
         private const val TAG = "SpotifyTvPlayback"
+        private const val READY_WAIT_TIMEOUT_MS = 12_000L
     }
 }
