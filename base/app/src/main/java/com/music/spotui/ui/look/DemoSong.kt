@@ -145,16 +145,16 @@ val LookMeshPalettes: List<MeshPalette> = listOf(
 /** Invented names for the home page's tiles. */
 val DemoShelf = listOf("Night Drive", "Slow Hours", "Sunday Club", "Low Tide", "City Lights", "Late Bloom", "Paper Moons", "Blue Static")
 
+private val DemoTilePalettes = listOf(
+    Color(0xFF1E88E5) to Color(0xFF00E5A8), Color(0xFFFF7043) to Color(0xFFFFD54F),
+    Color(0xFF7E57C2) to Color(0xFFFF4F8B), Color(0xFF00897B) to Color(0xFFB2FF59),
+    Color(0xFFD81B60) to Color(0xFFFF9E80), Color(0xFF3949AB) to Color(0xFF80DEEA),
+    Color(0xFF6D4C41) to Color(0xFFFFB74D), Color(0xFF263238) to Color(0xFF4DD0E1),
+)
 /** A tile of the demo home page: a drawn cover in one of a few made-up palettes. */
 @Composable
 fun DemoTile(seed: Int, modifier: Modifier = Modifier) {
-    val palettes = listOf(
-        Color(0xFF1E88E5) to Color(0xFF00E5A8), Color(0xFFFF7043) to Color(0xFFFFD54F),
-        Color(0xFF7E57C2) to Color(0xFFFF4F8B), Color(0xFF00897B) to Color(0xFFB2FF59),
-        Color(0xFFD81B60) to Color(0xFFFF9E80), Color(0xFF3949AB) to Color(0xFF80DEEA),
-        Color(0xFF6D4C41) to Color(0xFFFFB74D), Color(0xFF263238) to Color(0xFF4DD0E1),
-    )
-    val (a, b) = palettes[seed % palettes.size]
+    val (a, b) = DemoTilePalettes[seed % DemoTilePalettes.size]
     Canvas(modifier) {
         drawRect(Brush.linearGradient(listOf(a, b), start = Offset.Zero, end = Offset(size.width, size.height)))
         val r = size.minDimension

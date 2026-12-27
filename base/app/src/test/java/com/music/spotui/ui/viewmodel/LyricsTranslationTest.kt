@@ -7,7 +7,6 @@ import com.music.spotui.data.entity.LyricLine
 import com.music.spotui.data.entity.Lyrics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -37,12 +36,8 @@ class LyricsTranslationTest {
     private fun model(lyrics: Lyrics, request: (List<String>, String) -> LyricTranslate.Result?): LyricsViewModel =
         LyricsViewModel(request, dispatcher, notices::add).also {
             store.put("lyrics", it)
-            state(it).value = LyricsViewModel.State.Loaded(lyrics, sourceLanguage = lyrics.language)
+            it.seedStateForTest(LyricsViewModel.State.Loaded(lyrics, sourceLanguage = lyrics.language))
         }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun state(vm: LyricsViewModel) = vm.javaClass.getDeclaredField("_state")
-        .apply { isAccessible = true }.get(vm) as MutableStateFlow<LyricsViewModel.State>
 
     private fun loaded(vm: LyricsViewModel) = vm.state.value as LyricsViewModel.State.Loaded
 
@@ -124,7 +119,7 @@ class LyricsTranslationTest {
         }
         vm.toggleTranslation("en")
         val next = LyricsViewModel.State.Loaded(Lyrics(listOf(LyricLine(0, "Another song")), synced = false))
-        state(vm).value = next
+        vm.seedStateForTest(next)
         advanceUntilIdle()
         assertEquals(next, vm.state.value)
     }

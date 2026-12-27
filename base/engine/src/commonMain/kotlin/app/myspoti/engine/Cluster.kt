@@ -44,7 +44,7 @@ data class Cluster(
                 trackUri = track?.text("uri")?.takeIf { it.isNotEmpty() },
                 contextUri = ps?.text("context_uri")?.takeIf { it.isNotEmpty() },
                 // is_playing stays true while paused: is_paused says it.
-                paused = !playing || ps?.bool("is_paused") == true,
+                paused = !playing || ps.bool("is_paused") == true,
                 positionMs = ps?.long("position_as_of_timestamp") ?: 0L,
                 timestampMs = ps?.long("timestamp") ?: c.long("timestamp") ?: 0L,
                 durationMs = ps?.long("duration") ?: 0L,

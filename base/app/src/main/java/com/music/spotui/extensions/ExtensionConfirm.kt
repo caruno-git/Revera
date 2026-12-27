@@ -21,21 +21,15 @@ import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.tone
 import app.myspoti.extensions.Consent
+import app.myspoti.extensions.ProtectedSurface
 import app.myspoti.extensions.RawGrant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 
-/**
- * The question an extension's destructive Spotify call waits on ("X wants to remove from the
- * library."). The extension's own thread waits; the dialog is drawn over every screen by
- * [ExtensionConfirmHost]. No answer (the sandbox's 120 s), dismissing it, or a later question
- * replacing it: refused.
- */
+/** Dialog prompts for destructive extension Spotify writes and playback/welcome notices. */
 object ExtensionConfirm {
     /** [offer]: a `raw.request` write, which may be allowed for good ("Always"). */
     class Question(val extensionId: String, val text: String, val offer: RawGrant?, internal val answer: CompletableDeferred<Consent>)
-
-    /** The questions waiting, oldest first; the first one is shown. */
     val waiting = MutableStateFlow<List<Question>>(emptyList())
 
     suspend fun ask(extensionId: String, text: String): Boolean = ask(extensionId, text, null) != Consent.REFUSE
@@ -43,9 +37,7 @@ object ExtensionConfirm {
     suspend fun ask(extensionId: String, text: String, offer: RawGrant?): Consent {
         val q = Question(extensionId, text, offer, CompletableDeferred())
         synchronized(this) { waiting.value = waiting.value + q }
-        return try {
-            q.answer.await()
-        } finally {
+        return try { q.answer.await() } finally {
             q.answer.complete(Consent.REFUSE)
             synchronized(this) { waiting.value = waiting.value - q }
         }
@@ -57,6 +49,14 @@ object ExtensionConfirm {
         q.answer.complete(consent)
         synchronized(this) { waiting.value = waiting.value - q }
     }
+
+    /** Dismisses and refuses any pending prompts belonging to a stopped extension. */
+    internal fun cancel(extensionId: String) {
+        val dropped = synchronized(this) {
+            waiting.value.partition { it.extensionId == extensionId }.also { (d, k) -> if (d.isNotEmpty()) waiting.value = k }.first
+        }
+        dropped.forEach { it.answer.complete(Consent.REFUSE) }
+    }
 }
 
 @Composable
@@ -65,7 +65,7 @@ fun ExtensionConfirmHost() {
     WelcomeNotice()
     val waiting by ExtensionConfirm.waiting.collectAsState()
     val q = waiting.firstOrNull() ?: return
-    ProtectedSurfaceEffect(app.myspoti.extensions.ProtectedSurface.CONFIRM)
+    ProtectedSurfaceEffect(ProtectedSurface.CONFIRM)
     AlertDialog(
         onDismissRequest = { ExtensionConfirm.answer(q, false) },
         containerColor = tone(0xFF282828),

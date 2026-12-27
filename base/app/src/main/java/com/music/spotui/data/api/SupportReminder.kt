@@ -91,7 +91,7 @@ object SupportReminder {
 
     fun init(context: Context) {
         val p = prefs(context)
-        storedLevel = runCatching { Level.valueOf(p.getString("level", "NONE")!!) }.getOrDefault(Level.NONE)
+        storedLevel = runCatching { Level.valueOf(p.getString("level", null) ?: "NONE") }.getOrDefault(Level.NONE)
         // One accent used to serve both looks: whoever picked one keeps it for each look.
         if (p.contains(KEY_ACCENT) && !p.contains(KEY_ACCENT_CLASSIC) && !p.contains(KEY_ACCENT_IMMERSIVE)) {
             val old = p.getString(KEY_ACCENT, "green")

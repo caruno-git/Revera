@@ -60,6 +60,7 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.desktopScrollbarStyle
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork

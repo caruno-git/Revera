@@ -13,13 +13,22 @@ Log lines that mean trouble (call timeouts, stalls, a frozen page) fail the scen
 provoked them. Ads that come up are waited out; one heard (element not muted) is a failure.
 Exit code 0 when every scenario passes.
 """
-import argparse, json, os, re, shlex, subprocess, sys, threading, time, urllib.request
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import adb_device  # noqa: E402
 import cdp  # noqa: E402
+import playback_scenarios as _scenarios  # noqa: E402
 
 ADB = cdp.ADB
-PKG = "app.orpheon.beta.dev"
+PKG = adb_device.DEFAULT_DEBUG_PKG
 OTHERS = ["app.orpheon.beta", "app.myspoti", "com.spotify.music"]
 PLAYLIST = "spotify:playlist:5G7gcsU1CbvqYJYFawDRZa"
 BAD = [
@@ -48,30 +57,13 @@ if HEADLESS:
 
 
 def adb(*args, check=True, timeout=60):
-    cmd = [ADB] + (["-s", SERIAL] if SERIAL else []) + list(args)
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    if check and r.returncode:
-        raise RuntimeError(f"adb {' '.join(args)}: {r.stderr.strip()}")
-    return r.stdout.strip()
+    return adb_device.run_adb(*args, serial=SERIAL, check=check, timeout=timeout, adb_bin=ADB)
 
 
 # ── page (CDP) ────────────────────────────────────────────────────────────────
 
 def page_socket():
-    ps = adb("shell", "ps", "-A", "-o", "PID,NAME")
-    unix = adb("shell", "cat", "/proc/net/unix")
-    pid = next((l.split()[0] for l in ps.splitlines()[1:] if l.split()[-1] == PKG
-                and f"webview_devtools_remote_{l.split()[0]}" in unix), "")
-    if not pid:
-        raise RuntimeError("app not running")
-    adb("forward", f"tcp:{cdp.PORT}", f"localabstract:webview_devtools_remote_{pid}")
-    pages = json.load(urllib.request.urlopen(f"http://127.0.0.1:{cdp.PORT}/json", timeout=5))
-    cands = [p for p in pages if p.get("type") == "page" and "open.spotify.com" in p.get("url", "")]
-    page = next((p for p in cands if '"height":800' in p.get("description", "")), cands[0] if cands else None)
-    if not page:
-        raise RuntimeError("no open.spotify.com page")
-    s = cdp.ws_connect(page["webSocketDebuggerUrl"])
-    return s
+    return adb_device.open_spotify_page_ws([PKG], serial=SERIAL, port=cdp.PORT, adb_bin=ADB, timeout=5)
 
 
 def evaluate(expr, timeout=12):
@@ -156,8 +148,8 @@ class Log:
         # This app's lines only: the other Myspoti builds on the phone (beta, stable, side builds)
         # log under the same tags, and a frozen one in the background failed every scenario here.
         uid = re.search(r"uid:(\d+)", adb("shell", "pm", "list", "packages", "-U", PKG, check=False))
-        cmd = [ADB] + (["-s", SERIAL] if SERIAL else []) + ["logcat", "-v", "time"] + \
-              ([f"--uid={uid.group(1)}"] if uid else []) + ["-s", "Myspoti:*", "MspPlayer:*", "AndroidRuntime:E"]
+        log_args = ["logcat", "-v", "time"] + ([f"--uid={uid.group(1)}"] if uid else []) + ["-s", "Myspoti:*", "MspPlayer:*", "AndroidRuntime:E"]
+        cmd = adb_device.adb_cmd(log_args, serial=SERIAL, adb_bin=ADB)
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, errors="replace")
         threading.Thread(target=self._read, daemon=True).start()
 
@@ -173,8 +165,12 @@ class Log:
 
     def stop(self, path):
         self.proc.kill()
+        try:
+            self.proc.wait(timeout=5)
+        except Exception:
+            pass
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(self.lines) + "\n")
 
 
@@ -299,10 +295,7 @@ def key(code):
 
 
 def test(cmd, **extras):
-    args = ["shell", "am", "broadcast", "-a", "app.myspoti.TEST", "-p", PKG, "--es", "cmd", cmd]
-    for k, v in extras.items():
-        args += (["--el", k, str(v)] if isinstance(v, int) else ["--es", k, shlex.quote(v)])
-    adb(*args)
+    adb_device.send_test_broadcast(cmd, pkg=PKG, serial=SERIAL, extras=extras, adb_bin=ADB)
 
 
 NEXT, PREV, PLAY, PAUSE, HOME, SLEEP, WAKE = 87, 88, 126, 127, 3, 223, 224
@@ -323,211 +316,6 @@ def wait_ready(timeout=60):
 def seek_to(r, ms):
     test("seek", ms=ms)
     wait_for(lambda p: p["pos"] is not None and abs(p["pos"] - ms) < 4000, 8, f"seek to {ms}")
-
-
-# ── scenarios ─────────────────────────────────────────────────────────────────
-
-def s_play_playlist(r, ctx):
-    tracks = evaluate(f"""(async () => {{
-      const p = await window.Myspoti.call(-1, 'service.call', {{service: 'PlaylistAPI', method: 'getContents', args: [{json.dumps(ctx['playlist'])}, {{limit: 12}}]}});
-      return p.items.filter(i => i.isPlayable).map(i => i.uri);
-    }})()""")
-    ctx["tracks"] = tracks
-    test("play", track=tracks[0] + "|", context=ctx["playlist"])
-    r.healthy(tracks[0], "play playlist", settle=15)
-
-
-def s_next(r, ctx):
-    p = probe()
-    exp = p["next"]
-    key(NEXT)
-    r.healthy(exp, "next")
-
-
-def s_rapid_next(r, ctx):
-    p = probe()
-    exp = p["upcoming"][4] if len(p["upcoming"]) > 4 else None
-    key([NEXT] * 5)
-    r.healthy(exp, "rapid next x5", settle=15)
-
-
-def s_rapid_swipe(r, ctx):
-    # Reported (beta.9): fast taps on the player's "next" left the screen on the second song
-    # for seconds while the page went on. The app's own button path, then what the app shows.
-    p = probe()
-    exp = p["upcoming"][4] if len(p["upcoming"]) > 4 else None
-    for _ in range(5):
-        test("swipenext")
-        time.sleep(0.12)
-    r.healthy(exp, "rapid swipe next x5", settle=15)
-    same_on_screen(r, "after the taps")
-
-
-def s_previous_start(r, ctx):
-    p = probe()
-    if not p.get("previous"):
-        key(NEXT)
-        r.healthy(p.get("next"), "next before previous")
-        p = probe()
-    exp = p["previous"]
-    seek_to(r, 0)
-    time.sleep(1.5)
-    key(PREV)
-    r.healthy(exp, "previous at 0:02")
-
-
-def s_previous_middle(r, ctx):
-    p = probe()
-    cur = p["track"]["uri"]
-    seek_to(r, 60_000)
-    key(PREV)
-    b = r.healthy(cur, "previous at 1:00")
-    if b["pos"] > 10_000:
-        raise Fail(f"previous at 1:00 did not restart the song (at {b['pos']} ms)")
-
-
-def s_seek(r, ctx):
-    cur = probe()["track"]["uri"]
-    seek_to(r, 90_000)
-    b = r.healthy(cur, "seek")
-    if not 88_000 < b["pos"] < 100_000:
-        raise Fail(f"seek: at {b['pos']} ms, expected ~90 s")
-
-
-def s_pause_resume(r, ctx):
-    cur = probe()["track"]["uri"]
-    key(PAUSE)
-    p = wait_for(lambda p: p.get("paused"), 6, "pause")
-    time.sleep(3)
-    q = probe()
-    if not q.get("paused") or abs((q["pos"] or 0) - (p["pos"] or 0)) > 1500:
-        raise Fail(f"pause did not hold ({p['pos']} -> {q['pos']}, paused={q.get('paused')})")
-    if isinstance(q.get("media"), dict) and not q["media"]["paused"]:
-        raise Fail("pause: media element still playing")
-    key(PLAY)
-    r.healthy(cur, "resume")
-
-
-def s_song_end(r, ctx):
-    p = probe()
-    exp, cur = p["next"], p["track"]["uri"]
-    seek_to(r, p["track"]["durationMs"] - 6000)
-    wait_for(lambda q: q["track"] and q["track"]["uri"] != cur, 25, "song end into the next one")
-    r.healthy(exp, "song end")
-
-
-def s_background(r, ctx):
-    key(HOME)
-    time.sleep(1)
-    key(SLEEP)
-    try:
-        start = time.time()
-        while time.time() - start < 180:
-            time.sleep(30)
-            r.healthy(None, f"screen off {int(time.time() - start)}s", allow_track_change=True)
-    finally:
-        key(WAKE)
-
-
-def s_cold_start(r, ctx):
-    cur = probe()["track"]["uri"]
-    adb("shell", "am", "force-stop", PKG)
-    time.sleep(1)
-    launch()
-    # Tapped as soon as the mini player shows: before the page is ready.
-    time.sleep(2.5)
-    test("resume")
-    r.healthy(cur, "cold start then play", settle=60)
-
-
-def s_reload(r, ctx):
-    cur = probe()["track"]["uri"]
-    fire("location.reload()")
-    time.sleep(3)
-    r.healthy(cur, "page reloaded mid-song", settle=45)
-
-
-def s_frozen(r, ctx):
-    cur = probe()["track"]["uri"]
-    # The page's main thread blocked for 30 s, as a frozen renderer.
-    fire("(() => { const end = Date.now() + 30000; while (Date.now() < end) {} })()")
-    time.sleep(32)
-    r.healthy(cur, "frozen page recovered", settle=60)
-
-
-def s_mute(r, ctx):
-    cur = probe()["track"]["uri"]
-    # Muted and read in one page call: a mute the app did not ask for is undone by its own
-    # silence watchdog ("no silence until a restart") within a tick, so a separate probe could
-    # read the restored level and fail a mute that worked (seen once in 6 runs).
-    p = evaluate("""(async () => {
-      const n = await window.Myspoti.call(-1, 'media.quiet', {on: true});
-      return {n, media: await window.Myspoti.call(-1, 'media.state', {})};
-    })()""")
-    n = p.get("n")
-    if not isinstance(p.get("media"), dict) or p["media"]["volume"] > 0.01:
-        raise Fail(f"media.quiet on: element not silenced ({n} set, {p.get('media')})")
-    # Silenced, a song that restarts must still play (Chromium pauses muted hidden media).
-    seek_to(r, 0)
-    time.sleep(2.5)
-    q = probe()
-    if q.get("paused") or (isinstance(q.get("media"), dict) and q["media"]["paused"]):
-        bridge("media.quiet", {"on": False})
-        raise Fail("silenced song paused after a restart")
-    bridge("media.quiet", {"on": False})
-    r.healthy(cur, "unmute")
-
-
-def s_pull_back(r, ctx):
-    devices = bridge("service.call", {"service": "ConnectDevicesAPI", "method": "getDevices", "args": []})
-    remote = next((d for d in devices if not d.get("isLocal")), None)
-    started = False
-    if not remote:
-        # The Spotify app on this phone, signed in to the same account, as the other device.
-        adb("shell", "monkey", "-p", "com.spotify.music", "-c", "android.intent.category.LAUNCHER", "1", check=False)
-        started = True
-        end = time.time() + 25
-        while not remote and time.time() < end:
-            time.sleep(2)
-            devices = bridge("service.call", {"service": "ConnectDevicesAPI", "method": "getDevices", "args": []})
-            remote = next((d for d in devices if not d.get("isLocal")), None)
-    try:
-        if not remote:
-            r.notes.append("pull back: no other device on the account, skipped")
-            return
-        pull_back_from(r, remote)
-    finally:
-        if started:
-            adb("shell", "am", "force-stop", "com.spotify.music", check=False)
-
-
-def pull_back_from(r, remote):
-    cur = probe()["track"]["uri"]
-    bridge("service.call", {"service": "ConnectTransferAPI", "method": "transferPlayback", "args": [remote["id"], {"playOnTransfer": True}]}, timeout=20)
-    # Play is tapped from the notification, the Spotify app still in front, as soon as it has
-    # playback (the free app leaves Spotify Connect a few seconds later).
-    end = time.time() + 6
-    taken = False
-    while not taken and time.time() < end:
-        time.sleep(0.4)
-        devices = bridge("service.call", {"service": "ConnectDevicesAPI", "method": "getDevices", "args": []})
-        taken = any(d.get("isActive") and not d.get("isLocal") for d in devices)
-    if not taken:
-        r.notes.append(f"pull back: {remote['name']} did not take playback (offline?), skipped")
-        test("resume")
-        r.healthy(None, "pull back (no transfer)", settle=20, allow_track_change=True)
-        return
-    test("resume")
-    r.healthy(None, f"pull back from {remote['name']}", settle=20, allow_track_change=True)
-    devices = bridge("service.call", {"service": "ConnectDevicesAPI", "method": "getDevices", "args": []})
-    if not any(d.get("isActive") and d.get("isLocal") for d in devices):
-        raise Fail("pull back: this phone is not the active device")
-    # The 'taken by' line is NOT required: a resume sent while the other device still holds playback
-    # makes the page claim playback here, and then no pull back is needed at all. What matters is the
-    # outcome — this phone active, the sound playing — which is what the checks above assert. Keep the
-    # line only as a note, so the fast path stays visible in the report instead of failing the run.
-    if not any("taken by" in l for l in r.log.lines[-400:]):
-        r.notes.append(f"pull back from {remote['name']}: the resume claimed playback (no pull-back line)")
 
 
 def ui_title():
@@ -562,17 +350,6 @@ FAKE_AD = """(() => { try {
 } catch (e) { return String(e && e.stack || e).slice(0, 600); } })()"""
 
 
-def s_ad_taps(r, ctx):
-    r.healthy(None, "before the ad", allow_track_change=True)
-    p = probe()
-    exp = p["upcoming"][2] if len(p["upcoming"]) > 2 else None
-    fake_ad()
-    time.sleep(0.2)
-    key([NEXT] * 3)  # three fast taps while the ad is on
-    r.healthy(exp, "3 nexts during an ad", settle=40)
-    same_on_screen(r, "after the ad")
-
-
 def fake_ad():
     for _ in range(5):
         res = evaluate(FAKE_AD)
@@ -583,66 +360,9 @@ def fake_ad():
     raise Fail("could not fake an ad in the page")
 
 
-def s_ad_previous(r, ctx):
-    r.healthy(None, "before the ad", allow_track_change=True)
-    cur = probe()["track"]["uri"]
-    seek_to(r, 60_000)
-    fake_ad()
-    time.sleep(0.2)
-    key(PREV)  # refused by the page during an ad: kept, never a seek on the ad
-    b = r.healthy(cur, "previous during an ad", settle=40)
-    if b["pos"] > 15_000:
-        raise Fail(f"previous during an ad: the song did not start over (at {b['pos']} ms)")
-    same_on_screen(r, "after the ad")
-
-
-def s_ad_pick(r, ctx):
-    # Reported (beta.9): a song picked, an ad in its place, then the old queue went on.
-    r.healthy(None, "before the pick", allow_track_change=True)
-    p = probe()
-    tracks = ctx.get("tracks") or []
-    exp = next((t for t in reversed(tracks) if t != p["track"]["uri"] and t not in p["upcoming"][:2]), None)
-    if not exp:
-        raise Fail("no other song to pick")
-    test("play", track=exp + "|", context=ctx["playlist"])
-    time.sleep(0.15)
-    fake_ad()
-    r.healthy(exp, "song picked, then an ad", settle=45)
-    same_on_screen(r, "after the ad")
-
-
-def s_reload_taps(r, ctx):
-    p = probe()
-    exp = p["upcoming"][1] if len(p["upcoming"]) > 1 else None
-    fire("location.reload()")
-    time.sleep(0.3)
-    key([NEXT] * 2)  # two fast taps while the page reloads
-    r.healthy(exp, "2 nexts during a reload", settle=45)
-    same_on_screen(r, "after the reload")
-
-
-SCENARIOS = [
-    ("play_playlist", s_play_playlist, ()),
-    ("next", s_next, ()),
-    ("rapid_next", s_rapid_next, ()),
-    ("rapid_swipe", s_rapid_swipe, ()),
-    ("previous_start", s_previous_start, ()),
-    ("previous_middle", s_previous_middle, ()),
-    ("seek", s_seek, ()),
-    ("pause_resume", s_pause_resume, ()),
-    ("song_end", s_song_end, ()),
-    ("mute", s_mute, ()),
-    ("reload", s_reload, ()),
-    ("reload_taps", s_reload_taps, ("transport failed",)),
-    ("ad_taps", s_ad_taps, ()),
-    ("ad_previous", s_ad_previous, ()),
-    # The fake ad hides the picked song from the app, which asks for it again: provoked.
-    ("ad_pick", s_ad_pick, ("play not taken",)),
-    ("frozen", s_frozen, ("call timeout", "page not answering", "command failed", "transport failed")),
-    ("background", s_background, ()),
-    ("cold_start", s_cold_start, ()),
-    ("pull_back", s_pull_back, ()),
-]
+# Re-export scenario functions and SCENARIOS table for direct imports and CLI runs.
+_SCENARIO_FUNCS, SCENARIOS = _scenarios.build_scenarios(sys.modules[__name__])
+globals().update(_SCENARIO_FUNCS)
 
 
 def main():

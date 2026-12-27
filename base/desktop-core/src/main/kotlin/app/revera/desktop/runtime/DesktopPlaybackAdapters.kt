@@ -28,6 +28,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object DesktopPlaybackAdapters {
     internal const val CASCADE_FALLBACK_PROVIDER_ID = "revera.builtin.cascade"
 
+    fun toExtensionTrackInfo(track: DesktopAudioTrack): TrackInfo = TrackInfo(
+        id = track.id, uri = track.uri, title = track.title, artist = track.artist,
+        artists = track.artists, album = track.album, durationMs = track.durationMs,
+        isrc = track.isrc, cover = track.coverUrl,
+    )
+
     fun toLocalNow(state: DesktopPlaybackState, speed: Float): LocalNow? {
         val current = state.currentTrack ?: return null
         if (current.source != DesktopTrackSource.EXTENSION) return null
@@ -228,17 +234,7 @@ internal object DesktopPlaybackAdapters {
                 bitrateKbps = kbps,
             )
         }
-        val trackInfo = TrackInfo(
-            id = track.id,
-            uri = track.uri,
-            title = track.title,
-            artist = track.artist,
-            artists = track.artists,
-            album = track.album,
-            durationMs = track.durationMs,
-            isrc = track.isrc,
-            cover = track.coverUrl,
-        )
+        val trackInfo = toExtensionTrackInfo(track)
         routingToExtension.set(true)
         return try {
             val extensionPref = if (preferredExt == DesktopLibrespotService.PROVIDER_ID) null else preferredExt

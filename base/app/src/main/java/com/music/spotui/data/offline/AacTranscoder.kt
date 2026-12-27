@@ -25,6 +25,7 @@ object AacTranscoder {
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
         var muxer: MediaMuxer? = null
+        var muxTrack = -1
         try {
             extractor.setDataSource(input.path)
             val track = (0 until extractor.trackCount).firstOrNull {
@@ -38,7 +39,7 @@ object AacTranscoder {
             val sampleRate = inRate / step
             val channels = inFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtMost(2)
 
-            decoder = MediaCodec.createDecoderByType(inFormat.getString(MediaFormat.KEY_MIME)!!).apply {
+            decoder = MediaCodec.createDecoderByType(inFormat.getString(MediaFormat.KEY_MIME) ?: throw IOException("missing audio MIME type")).apply {
                 configure(inFormat, null, null, 0); start()
             }
             val outFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels).apply {
@@ -55,7 +56,6 @@ object AacTranscoder {
             var inputDone = false
             var decodeDone = false
             var encodeDone = false
-            var muxTrack = -1
             var pcmEncoding = android.media.AudioFormat.ENCODING_PCM_16BIT
             var decodedChannels = channels
             var framesFed = 0L
@@ -74,7 +74,7 @@ object AacTranscoder {
                             muxer.start()
                         }
                         o >= 0 -> {
-                            val buf = encoder.getOutputBuffer(o)!!
+                            val buf = encoder.getOutputBuffer(o) ?: run { encoder.releaseOutputBuffer(o, false); throw IOException("null encoder output buffer") }
                             if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) info.size = 0
                             if (info.size > 0 && muxTrack >= 0) {
                                 buf.position(info.offset); buf.limit(info.offset + info.size)
@@ -93,7 +93,7 @@ object AacTranscoder {
                 if (!inputDone) {
                     val i = decoder.dequeueInputBuffer(TIMEOUT_US)
                     if (i >= 0) {
-                        val buf = decoder.getInputBuffer(i)!!
+                        val buf = decoder.getInputBuffer(i) ?: throw IOException("null decoder input buffer")
                         val n = extractor.readSampleData(buf, 0)
                         if (n < 0) {
                             decoder.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -112,7 +112,7 @@ object AacTranscoder {
                         if (f.containsKey(MediaFormat.KEY_PCM_ENCODING)) pcmEncoding = f.getInteger(MediaFormat.KEY_PCM_ENCODING)
                         decodedChannels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                     } else if (o >= 0) {
-                        val buf = decoder.getOutputBuffer(o)!!
+                        val buf = decoder.getOutputBuffer(o) ?: run { decoder.releaseOutputBuffer(o, false); throw IOException("null decoder output buffer") }
                         buf.position(info.offset); buf.limit(info.offset + info.size)
                         pending = toPcm16(buf, pcmEncoding, decodedChannels, channels, step)
                         pendingOffset = 0
@@ -125,7 +125,7 @@ object AacTranscoder {
                 if (pcm != null) {
                     val i = encoder.dequeueInputBuffer(TIMEOUT_US)
                     if (i >= 0) {
-                        val buf = encoder.getInputBuffer(i)!!
+                        val buf = encoder.getInputBuffer(i) ?: throw IOException("null encoder input buffer")
                         val n = minOf(buf.capacity(), pcm.size - pendingOffset)
                         buf.clear(); buf.put(pcm, pendingOffset, n)
                         val pts = framesFed * 1_000_000L / sampleRate
@@ -142,7 +142,7 @@ object AacTranscoder {
         } finally {
             runCatching { decoder?.stop() }; runCatching { decoder?.release() }
             runCatching { encoder?.stop() }; runCatching { encoder?.release() }
-            runCatching { muxer?.stop() }; runCatching { muxer?.release() }
+            if (muxTrack >= 0) runCatching { muxer?.stop() }; runCatching { muxer?.release() }
             extractor.release()
         }
     }
@@ -159,7 +159,7 @@ object AacTranscoder {
      * [outChannels] channels, every [step] frames averaged into one (a plain low-pass).
      */
     internal fun toPcm16(buf: ByteBuffer, encoding: Int, inChannels: Int, outChannels: Int, step: Int = 1): ByteArray {
-        val b = buf.slice().order(ByteOrder.nativeOrder())
+        val b = if (inChannels <= 0 || outChannels <= 0 || step <= 0) return ByteArray(0) else buf.slice().order(ByteOrder.nativeOrder())
         // The usual case (CD FLAC, 16-bit stereo): the decoder's bytes are already what the encoder takes.
         if (step == 1 && inChannels == outChannels &&
             encoding != android.media.AudioFormat.ENCODING_PCM_FLOAT && encoding != android.media.AudioFormat.ENCODING_PCM_32BIT &&

@@ -1,20 +1,16 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.runtime
 
-import app.myspoti.api.Jam
-import app.myspoti.api.JamAvailability
 import app.myspoti.api.JamSession
+import app.myspoti.api.NowPlaying
 import app.myspoti.api.PlayerState
 import app.revera.desktop.contracts.DesktopAbLoopState
 import app.revera.desktop.contracts.DesktopAudioStats
 import app.revera.desktop.contracts.DesktopAudioTrack
-import app.revera.desktop.contracts.DesktopAuthSession
 import app.revera.desktop.contracts.DesktopJamMember
 import app.revera.desktop.contracts.DesktopJamSnapshot
-import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.contracts.DesktopTrackSource
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -23,8 +19,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -233,147 +227,6 @@ internal class DesktopAbLoopController(
     }
 }
 
-/**
- * Observes Spotify Jam session state and delegates Jam lifecycle actions safely.
- */
-internal class DesktopJamCoordinator(
-    private val auth: DesktopAuthSession,
-    private val logger: DesktopLogger,
-    private val scope: CoroutineScope,
-) {
-    private val _jam = MutableStateFlow(DesktopJamSnapshot())
-    val jam: StateFlow<DesktopJamSnapshot> = _jam.asStateFlow()
-
-    @Volatile private var availabilityKnown: Boolean = false
-    @Volatile private var cachedInviteSessionId: String? = null
-    @Volatile private var cachedInviteUrl: String? = null
-    private var observeJob: Job? = null
-
-    fun startObserving() {
-        observeJob?.cancel()
-        observeJob = scope.launch {
-            auth.spotifyApi.collectLatest { api ->
-                if (api == null) {
-                    availabilityKnown = false
-                    clearInviteCache()
-                    _jam.value = DesktopJamSnapshot()
-                    return@collectLatest
-                }
-                availabilityKnown = probeAvailability(api.jam)
-                api.jam.session.collect { session ->
-                    val inviteUrl = resolveInviteUrl(api.jam, session)
-                    _jam.value = mapJamSession(session, availabilityKnown || session != null, inviteUrl)
-                }
-            }
-        }
-    }
-
-    suspend fun refreshJam() = runJamAction("Failed to refresh Jam", "Sign in to Spotify to use Jam") { jamApi ->
-        jamApi.refresh()
-        availabilityKnown = jamApi.availability() == JamAvailability.AVAILABLE
-        val session = jamApi.session.value
-        val inviteUrl = resolveInviteUrl(jamApi, session)
-        _jam.value = mapJamSession(session, available = availabilityKnown || session != null, inviteUrl = inviteUrl)
-    }
-
-    suspend fun startJam() = runJamAction("Failed to start Jam", "Sign in to Spotify to start a Jam") { jamApi ->
-        val session = jamApi.start()
-        availabilityKnown = true
-        val inviteUrl = resolveInviteUrl(jamApi, session)
-        _jam.value = mapJamSession(session, available = true, inviteUrl = inviteUrl)
-    }
-
-    suspend fun joinJam(token: String) {
-        val cleanToken = extractJamJoinToken(token)
-        if (cleanToken.isEmpty()) {
-            _jam.update { it.copy(error = "Enter a Jam join token or invite link") }
-            return
-        }
-        runJamAction("Failed to join Jam", "Sign in to Spotify to join a Jam") { jamApi ->
-            val session = jamApi.join(cleanToken)
-            val inviteUrl = resolveInviteUrl(jamApi, session)
-            _jam.value = mapJamSession(session, available = true, inviteUrl = inviteUrl)
-        }
-    }
-
-    suspend fun leaveJam() = runJamAction("Failed to leave Jam", null) { jamApi ->
-        jamApi.leave()
-        clearInviteCache()
-        _jam.value = mapJamSession(jamApi.session.value, available = availabilityKnown, inviteUrl = null)
-    }
-
-    suspend fun endJam() = runJamAction("Failed to end Jam", null) { jamApi ->
-        jamApi.end()
-        clearInviteCache()
-        _jam.value = mapJamSession(jamApi.session.value, available = availabilityKnown, inviteUrl = null)
-    }
-
-    fun close() {
-        observeJob?.cancel()
-        observeJob = null
-    }
-
-    private suspend fun runJamAction(
-        fallbackError: String,
-        signedOutError: String?,
-        action: suspend (Jam) -> Unit,
-    ) {
-        val api = auth.spotifyApi.value
-        if (api == null) {
-            _jam.value = DesktopJamSnapshot(available = false, error = signedOutError)
-            return
-        }
-        try {
-            action(api.jam)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger.warn(TAG, "$fallbackError: ${e.message}", e)
-            _jam.update { it.copy(error = e.message ?: fallbackError) }
-        }
-    }
-
-    private suspend fun probeAvailability(jam: Jam): Boolean = try {
-        jam.availability() == JamAvailability.AVAILABLE
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        logger.debug(TAG, "Jam availability check skipped: ${e.message}")
-        false
-    }
-
-    private suspend fun resolveInviteUrl(jam: Jam, session: JamSession?): String? {
-        if (session == null) {
-            clearInviteCache()
-            return null
-        }
-        session.inviteLink?.takeIf { it.isNotBlank() }?.let { return it }
-        if (cachedInviteSessionId == session.id && !cachedInviteUrl.isNullOrBlank()) return cachedInviteUrl
-        val fetched = try {
-            jam.inviteLink()?.takeIf { it.isNotBlank() }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        }
-        val resolved = fetched ?: session.joinToken?.takeIf { it.isNotBlank() }?.let {
-            "https://open.spotify.com/socialsession/$it"
-        }
-        cachedInviteSessionId = session.id
-        cachedInviteUrl = resolved
-        return resolved
-    }
-
-    private fun clearInviteCache() {
-        cachedInviteSessionId = null
-        cachedInviteUrl = null
-    }
-
-    companion object {
-        private const val TAG = "DesktopJam"
-    }
-}
-
 internal fun mapJamSession(
     session: JamSession?,
     available: Boolean,
@@ -499,6 +352,27 @@ internal class DesktopLocalPlayTracker(
     }
 }
 
+internal fun NowPlaying.toRemoteSpotifyAudioTrack(
+    sourceExtensionId: String? = null,
+    codec: String? = null,
+    bitrateKbps: Int? = null,
+): DesktopAudioTrack = DesktopAudioTrack(
+    id = uri.substringAfterLast(':'),
+    uri = uri,
+    title = name,
+    artist = artists.joinToString(", ") { it.name },
+    artists = artists.map { it.name },
+    primaryArtistUri = artists.firstOrNull()?.uri?.takeIf { it.isNotBlank() },
+    album = album?.name.orEmpty(),
+    albumUri = album?.uri?.takeIf { it.isNotBlank() },
+    durationMs = durationMs,
+    coverUrl = imageUrl,
+    source = DesktopTrackSource.SPOTIFY_WEB,
+    sourceExtensionId = sourceExtensionId,
+    codec = codec,
+    bitrateKbps = bitrateKbps,
+)
+
 internal fun mapRemoteSpotifyPlaybackState(
     remote: PlayerState,
     volume: Float,
@@ -506,21 +380,7 @@ internal fun mapRemoteSpotifyPlaybackState(
     nowMs: Long = System.currentTimeMillis(),
 ): DesktopPlaybackState {
     val item = remote.item
-    val track = item?.let { np ->
-        DesktopAudioTrack(
-            id = np.uri.substringAfterLast(':'),
-            uri = np.uri,
-            title = np.name,
-            artist = np.artists.joinToString(", ") { it.name },
-            artists = np.artists.map { it.name },
-            primaryArtistUri = np.artists.firstOrNull()?.uri?.takeIf { it.isNotBlank() },
-            album = np.album?.name.orEmpty(),
-            albumUri = np.album?.uri?.takeIf { it.isNotBlank() },
-            durationMs = np.durationMs,
-            coverUrl = np.imageUrl,
-            source = DesktopTrackSource.SPOTIFY_WEB,
-        )
-    }
+    val track = item?.toRemoteSpotifyAudioTrack()
     val speed = remote.speed.takeIf { it.isFinite() && it > 0.0 }?.toFloat() ?: 1.0f
     val stats = DesktopAudioStats(
         sourceLabel = "Spotify Web Player", codec = "Web Audio", decoderBackend = "Chromium CDP",

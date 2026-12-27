@@ -231,10 +231,10 @@ object PodcastDownloader {
                 Log.i(TAG, "${r.title}: ${e.message}")
                 toast(e.messageRes)
                 OfflineStatus.Unavailable(reason = e.message)
-            } catch (t: Throwable) {
-                Log.w(TAG, "${r.title} failed", t)
+            } catch (e: Exception) {
+                Log.w(TAG, "${r.title} failed", e)
                 toast(app.myspoti.engine.R.string.podcast_download_failed)
-                OfflineStatus.Failed(reason = t.message)
+                OfflineStatus.Failed(reason = e.message)
             }
             synchronized(pending) { pending.remove(r.trackId); savePending() }
             if (outcome != null) setStatus(r.trackId, outcome)
@@ -276,10 +276,10 @@ object PodcastDownloader {
                 }
             } else null
             try {
-                runInterruptible(Dispatchers.IO) { OfflineDownloader.rangedDownload(url, tmp, total) }
+                OfflineDownloader.rangedDownload(url, tmp, total)
             } finally {
                 watcher?.cancel()
-                setStatus(r.trackId, OfflineStatus.Downloading(-1f))
+                if (currentCoroutineContext().isActive) setStatus(r.trackId, OfflineStatus.Downloading(-1f))
             }
             currentCoroutineContext().ensureActive()
 
@@ -303,7 +303,7 @@ object PodcastDownloader {
             val cover = runCatching {
                 val c = File(OfflineStore.coverDir, "$base.jpg")
                 fetchCover(r.coverUrl, c)
-                c.name
+                if (c.isFile && c.length() > 0L) c.name else ""
             }.getOrDefault("")
             OfflineTrack(
                 trackId = r.trackId, title = r.title, artist = r.artist, album = r.album,
@@ -366,35 +366,35 @@ object PodcastDownloader {
     private class Probe(val bytes: Long, val type: String, val finalUrl: String)
 
     /** HEAD with HTTPS-only, public-host redirects followed: the content type, size, and final URL. */
-    private fun probe(url: String): Probe = try {
-        var current = url.toHttpUrlOrNull()?.takeIf(::isSafeHttpsUrl)
-            ?: throw IOException("Unsafe podcast URL")
-        var redirects = 0
-        while (true) {
-            val req = okhttp3.Request.Builder()
-                .url(current)
-                .head()
-                .header("User-Agent", OfflineDownloader.DownloadUa)
-                .header("Accept", "*/*")
-                .build()
-            http.newCall(req).execute().use { resp ->
-                if (resp.code in 301..308 && resp.code != 304) {
-                    if (++redirects > MAX_REDIRECTS) throw IOException("Too many redirects")
-                    val loc = resp.header("Location") ?: throw IOException("Missing redirect location")
-                    val next = current.resolve(loc) ?: throw IOException("Invalid redirect URL")
-                    if (!isSafeHttpsUrl(next)) throw IOException("Refused redirect to non-HTTPS or local host")
-                    current = next
-                    return@use
+    private fun probe(url: String): Probe {
+        try {
+            var current = url.toHttpUrlOrNull()?.takeIf(::isSafeHttpsUrl)
+                ?: throw IOException("Unsafe podcast URL")
+            var redirects = 0
+            while (true) {
+                val req = okhttp3.Request.Builder()
+                    .url(current)
+                    .head()
+                    .header("User-Agent", OfflineDownloader.DownloadUa)
+                    .header("Accept", "*/*")
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (resp.code in 301..308 && resp.code != 304) {
+                        if (++redirects > MAX_REDIRECTS) throw IOException("Too many redirects")
+                        val loc = resp.header("Location") ?: throw IOException("Missing redirect location")
+                        val next = current.resolve(loc) ?: throw IOException("Invalid redirect URL")
+                        if (!isSafeHttpsUrl(next)) throw IOException("Refused redirect to non-HTTPS or local host")
+                        current = next
+                        return@use
+                    }
+                    val len = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 } ?: -1L
+                    return Probe(len, resp.header("Content-Type").orEmpty(), current.toString())
                 }
-                val len = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 } ?: -1L
-                return Probe(len, resp.header("Content-Type").orEmpty(), current.toString())
             }
+        } catch (e: Exception) {
+            Log.w(TAG, "HEAD failed: ${e.message}")
+            return Probe(-1L, "", url)
         }
-        @Suppress("UNREACHABLE_CODE")
-        Probe(-1L, "", url)
-    } catch (t: Throwable) {
-        Log.w(TAG, "HEAD failed: ${t.message}")
-        Probe(-1L, "", url)
     }
 
     /** The cover, when the publisher has one; a missing cover must not fail the download. */
@@ -417,22 +417,18 @@ object PodcastDownloader {
                 }
                 if (!resp.isSuccessful) return
                 if (resp.body.contentLength() > MAX_COVER_BYTES) return
-                var total = 0L
+                var total = 0L; var exceeded = false
                 val buf = ByteArray(8192)
                 resp.body.byteStream().use { input ->
                     out.outputStream().use { output ->
                         while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            total += n
-                            if (total > MAX_COVER_BYTES) {
-                                out.delete()
-                                return
-                            }
+                            val n = input.read(buf); if (n < 0) break
+                            total += n; if (total > MAX_COVER_BYTES) { exceeded = true; break }
                             output.write(buf, 0, n)
                         }
                     }
                 }
+                if (exceeded) out.delete()
                 return
             }
         }

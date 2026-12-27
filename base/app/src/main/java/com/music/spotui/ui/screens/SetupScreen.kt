@@ -352,22 +352,29 @@ private fun PermissionsStep(onNext: () -> Unit) {
         SetupTitle(stringResource(R.string.setup_title), Modifier.riseIn(row++))
         SetupSubtitle(stringResource(R.string.setup_subtitle), Modifier.riseIn(row++))
         Spacer(Modifier.height(8.dp))
-        @Suppress("UNUSED_EXPRESSION") tick
-        if (Build.VERSION.SDK_INT >= 33) SetupRow(
-            stringResource(R.string.setup_notifications_title), stringResource(R.string.setup_notifications_detail),
-            granted(context, Manifest.permission.POST_NOTIFICATIONS), Modifier.riseIn(row++),
-        ) { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        if (Build.VERSION.SDK_INT >= 33) {
+            val hasNotifications = remember(tick) { granted(context, Manifest.permission.POST_NOTIFICATIONS) }
+            SetupRow(
+                stringResource(R.string.setup_notifications_title), stringResource(R.string.setup_notifications_detail),
+                hasNotifications, Modifier.riseIn(row++),
+            ) { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
+        val hasLocal = remember(tick) { LocalMusic.hasPermission(context) }
         SetupRow(
             stringResource(R.string.setup_local_title), stringResource(R.string.setup_local_detail),
-            LocalMusic.hasPermission(context), Modifier.riseIn(row++),
+            hasLocal, Modifier.riseIn(row++),
         ) { launcher.launch(LocalMusic.permission) }
-        if (Build.VERSION.SDK_INT >= 31) SetupRow(
-            stringResource(R.string.setup_bluetooth_title), stringResource(R.string.setup_bluetooth_detail),
-            granted(context, Manifest.permission.BLUETOOTH_CONNECT), Modifier.riseIn(row++),
-        ) { launcher.launch(Manifest.permission.BLUETOOTH_CONNECT) }
+        if (Build.VERSION.SDK_INT >= 31) {
+            val hasBluetooth = remember(tick) { granted(context, Manifest.permission.BLUETOOTH_CONNECT) }
+            SetupRow(
+                stringResource(R.string.setup_bluetooth_title), stringResource(R.string.setup_bluetooth_detail),
+                hasBluetooth, Modifier.riseIn(row++),
+            ) { launcher.launch(Manifest.permission.BLUETOOTH_CONNECT) }
+        }
+        val isBatteryExempt = remember(tick) { BatteryExemption.isExempt(context) }
         SetupRow(
             stringResource(R.string.setup_battery_title), stringResource(R.string.setup_battery_detail),
-            BatteryExemption.isExempt(context), Modifier.riseIn(row++),
+            isBatteryExempt, Modifier.riseIn(row++),
         ) { BatteryExemption.request(context) }
         Spacer(Modifier.height(12.dp))
         Box(Modifier.riseIn(row)) {

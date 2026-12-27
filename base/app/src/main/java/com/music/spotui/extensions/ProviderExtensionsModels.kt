@@ -27,17 +27,15 @@ import org.json.JSONObject
 internal object ProviderModels {
     fun song(o: JSONObject): SongsModel {
         val uri = o.optString("uri")
-        val title = o.optString("title").ifBlank { o.optString("name") }
-        val artist = o.optString("artist")
-        val album = o.optString("album")
-        val cover = o.optString("cover").ifBlank { o.optString("coverUri") }
+        val title = o.firstNonBlank("title", "name")
+        val cover = o.firstNonBlank("cover", "coverUri")
         val dur = o.optLong("durationMs", 0L).toInt()
         val url = o.optString("url").ifBlank { if (uri.isNotBlank()) "${CatalogRuntime.PLAY_PREFIX}$uri" else "" }
         return SongsModel(
             id = uri.hashCode(),
             title = title,
-            album = album,
-            singer = artist,
+            album = o.optString("album"),
+            singer = o.optString("artist"),
             coverUri = cover,
             url = url,
             explicit = o.optBoolean("explicit", false),
@@ -48,7 +46,7 @@ internal object ProviderModels {
 
     fun track(o: JSONObject): Track {
         val uri = o.optString("uri")
-        val title = o.optString("title").ifBlank { o.optString("name") }
+        val title = o.firstNonBlank("title", "name")
         val artist = o.optString("artist")
         val artists = o.optJSONArray("artists")?.let { arr ->
             (0 until arr.length()).mapNotNull { i ->
@@ -61,27 +59,28 @@ internal object ProviderModels {
         } ?: if (artist.isNotBlank()) artist.split(",").map { ArtistRef("", it.trim()) } else emptyList()
         val albumName = o.optString("album")
         val albumUri = o.optString("albumUri")
-        val cover = o.optString("cover").ifBlank { o.optString("coverUri") }
+        val cover = o.firstNonBlank("cover", "coverUri")
         return Track(
             uri = uri,
             name = title,
             durationMs = o.optLong("durationMs", 0L),
             artists = artists,
-            album = if (albumName.isNotBlank() || albumUri.isNotBlank()) AlbumRef(albumUri, albumName, images(cover)) else AlbumRef("", "", images(cover)),
+            album = AlbumRef(
+                if (albumName.isNotBlank() || albumUri.isNotBlank()) albumUri else "",
+                if (albumName.isNotBlank() || albumUri.isNotBlank()) albumName else "",
+                images(cover),
+            ),
             explicit = o.optBoolean("explicit", false),
         )
     }
 
     fun album(o: JSONObject): Album {
-        val uri = o.optString("uri")
-        val name = o.optString("name").ifBlank { o.optString("title") }
         val artist = o.optString("artist")
-        val cover = o.optString("cover").ifBlank { o.optString("coverUri") }
         return Album(
-            uri = uri,
-            name = name,
+            uri = o.optString("uri"),
+            name = o.firstNonBlank("name", "title"),
             artists = if (artist.isNotBlank()) listOf(ArtistRef("", artist)) else emptyList(),
-            images = images(cover),
+            images = images(o.firstNonBlank("cover", "coverUri")),
             type = o.optString("type").ifBlank { "album" },
             releaseDate = o.optString("releaseDate").ifBlank { null },
             trackCount = o.optInt("trackCount", 0),
@@ -90,47 +89,35 @@ internal object ProviderModels {
 
     fun artist(o: JSONObject): Artist = Artist(
         uri = o.optString("uri"),
-        name = o.optString("name").ifBlank { o.optString("title") },
-        images = images(o.optString("cover").ifBlank { o.optString("coverUri") }),
+        name = o.firstNonBlank("name", "title"),
+        images = images(o.firstNonBlank("cover", "coverUri")),
     )
 
     fun playlist(o: JSONObject): Playlist = Playlist(
         uri = o.optString("uri"),
-        name = o.optString("name").ifBlank { o.optString("title") },
+        name = o.firstNonBlank("name", "title"),
         description = o.optString("description").ifBlank { null },
-        owner = o.optString("owner").ifBlank { o.optString("subtitle") }.ifBlank { null },
-        images = images(o.optString("cover").ifBlank { o.optString("coverUri") }),
+        owner = o.firstNonBlank("owner", "subtitle").ifBlank { null },
+        images = images(o.firstNonBlank("cover", "coverUri")),
         trackCount = o.optInt("trackCount", 0),
     )
 
     fun homeFeed(providerKey: String, json: String): HomeFeedModel {
         val o = JSONObject(json)
-        val facets = o.optJSONArray("facets")?.let { arr ->
-            (0 until arr.length()).mapNotNull { i ->
-                arr.optJSONObject(i)?.let { f ->
-                    HomeFacet(f.optString("id"), f.optString("label"), f.optBoolean("selected", false))
-                }
-            }
-        }.orEmpty()
-        val sections = o.optJSONArray("sections")?.let { arr ->
-            (0 until arr.length()).mapNotNull { i ->
-                arr.optJSONObject(i)?.let { s ->
-                    val items = s.optJSONArray("items")?.let { itemsArr ->
-                        (0 until itemsArr.length()).mapNotNull { j ->
-                            itemsArr.optJSONObject(j)?.let(::homeItem)
-                        }
-                    }.orEmpty()
-                    if (items.isEmpty()) null else HomeSection(
-                        title = s.optString("title"),
-                        items = items,
-                        speedDial = s.optBoolean("speedDial", false),
-                        browseId = s.optString("browseId").ifBlank { null },
-                        browseParams = s.optString("browseParams").ifBlank { null },
-                        subtitle = s.optString("subtitle"),
-                    )
-                }
-            }
-        }.orEmpty()
+        val facets = o.mapObjects("facets") { f ->
+            HomeFacet(f.optString("id"), f.optString("label"), f.optBoolean("selected", false))
+        }
+        val sections = o.mapObjects("sections") { s ->
+            val items = s.mapObjects("items", ::homeItem)
+            if (items.isEmpty()) null else HomeSection(
+                title = s.optString("title"),
+                items = items,
+                speedDial = s.optBoolean("speedDial", false),
+                browseId = s.optString("browseId").ifBlank { null },
+                browseParams = s.optString("browseParams").ifBlank { null },
+                subtitle = s.optString("subtitle"),
+            )
+        }
         return HomeFeedModel(
             greeting = o.optString("greeting"),
             sections = sections,
@@ -146,43 +133,37 @@ internal object ProviderModels {
         "song", "track" -> HomeItem.Song(song(o))
         "album" -> HomeItem.Album(
             id = o.optString("uri"),
-            name = o.optString("name").ifBlank { o.optString("title") },
-            imageUrl = o.optString("cover").ifBlank { o.optString("coverUri") },
-            subtitle = o.optString("subtitle").ifBlank { o.optString("artist") },
+            name = o.firstNonBlank("name", "title"),
+            imageUrl = o.firstNonBlank("cover", "coverUri"),
+            subtitle = o.firstNonBlank("subtitle", "artist"),
             artists = o.optString("artist"),
         )
         "artist" -> HomeItem.Artist(
-            name = o.optString("name").ifBlank { o.optString("title") },
-            imageUrl = o.optString("cover").ifBlank { o.optString("coverUri") },
+            name = o.firstNonBlank("name", "title"),
+            imageUrl = o.firstNonBlank("cover", "coverUri"),
             id = o.optString("uri"),
         )
         "playlist" -> HomeItem.Playlist(
-            name = o.optString("name").ifBlank { o.optString("title") },
-            imageUrl = o.optString("cover").ifBlank { o.optString("coverUri") },
-            subtitle = o.optString("owner").ifBlank { o.optString("subtitle") },
+            name = o.firstNonBlank("name", "title"),
+            imageUrl = o.firstNonBlank("cover", "coverUri"),
+            subtitle = o.firstNonBlank("owner", "subtitle"),
             id = o.optString("uri"),
         )
         else -> null
     }
 
-    fun library(json: String): List<LibraryEntry> {
-        val o = JSONObject(json)
-        val arr = o.optJSONArray("entries") ?: return emptyList()
-        return (0 until arr.length()).mapNotNull { i ->
-            arr.optJSONObject(i)?.let { e ->
-                val uri = e.optString("uri")
-                LibraryEntry(
-                    spotifyId = e.optString("id").ifBlank { uri },
-                    name = e.optString("name").ifBlank { e.optString("title") },
-                    subtitle = e.optString("subtitle").ifBlank { e.optString("owner") },
-                    coverUri = e.optString("cover").ifBlank { e.optString("coverUri") },
-                    isPlaylist = e.optBoolean("isPlaylist", true),
-                    artists = e.optString("artists"),
-                    uri = uri,
-                    pinned = e.optBoolean("pinned", false),
-                )
-            }
-        }
+    fun library(json: String): List<LibraryEntry> = JSONObject(json).mapObjects("entries") { e ->
+        val uri = e.optString("uri")
+        LibraryEntry(
+            spotifyId = e.optString("id").ifBlank { uri },
+            name = e.firstNonBlank("name", "title"),
+            subtitle = e.firstNonBlank("subtitle", "owner"),
+            coverUri = e.firstNonBlank("cover", "coverUri"),
+            isPlaylist = e.optBoolean("isPlaylist", true),
+            artists = e.optString("artists"),
+            uri = uri,
+            pinned = e.optBoolean("pinned", false),
+        )
     }
 
     fun continuationOf(json: String): String? =
@@ -194,11 +175,11 @@ internal object ProviderModels {
         return ContextPageModel(
             uri = o.optString("uri").ifBlank { fallbackUri },
             type = o.optString("type").ifBlank { defaultType },
-            name = o.optString("name").ifBlank { o.optString("title") },
-            coverUri = o.optString("cover").ifBlank { o.optString("coverUri") },
+            name = o.firstNonBlank("name", "title"),
+            coverUri = o.firstNonBlank("cover", "coverUri"),
             description = o.optString("description"),
-            ownerName = o.optString("owner").ifBlank { o.optString("artist") },
-            metaLine = o.optString("subtitle").ifBlank { o.optString("metaLine") },
+            ownerName = o.firstNonBlank("owner", "artist"),
+            metaLine = o.firstNonBlank("subtitle", "metaLine"),
             tracks = tracks,
             complete = complete,
         )
@@ -206,10 +187,10 @@ internal object ProviderModels {
 
     fun searchResults(json: String): SearchResults {
         val o = JSONObject(json)
-        val tracks = o.optJSONArray("tracks")?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::track) } }.orEmpty()
-        val albums = o.optJSONArray("albums")?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::album) } }.orEmpty()
-        val artists = o.optJSONArray("artists")?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::artist) } }.orEmpty()
-        val playlists = o.optJSONArray("playlists")?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::playlist) } }.orEmpty()
+        val tracks = o.mapObjects("tracks", ::track)
+        val albums = o.mapObjects("albums", ::album)
+        val artists = o.mapObjects("artists", ::artist)
+        val playlists = o.mapObjects("playlists", ::playlist)
         return SearchResults(
             tracks = Page(tracks, 0, tracks.size, null),
             albums = Page(albums, 0, albums.size, null),
@@ -229,4 +210,12 @@ internal object ProviderModels {
         (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::song) }
 
     private fun images(url: String): List<Image> = if (url.isBlank()) emptyList() else listOf(Image(url))
+
+    private fun JSONObject.firstNonBlank(first: String, second: String): String =
+        optString(first).ifBlank { optString(second) }
+
+    private inline fun <T : Any> JSONObject.mapObjects(key: String, transform: (JSONObject) -> T?): List<T> {
+        val arr = optJSONArray(key) ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let(transform) }
+    }
 }

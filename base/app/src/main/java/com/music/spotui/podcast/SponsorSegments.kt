@@ -2,6 +2,7 @@ package com.music.spotui.podcast
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
@@ -84,7 +85,7 @@ internal object SponsorSegments {
 
     private fun JsonObject.str(key: String): String? = runCatching { this[key]?.jsonPrimitive?.contentOrNull }.getOrNull()
 
-    private fun kotlinx.serialization.json.JsonElement.seconds(): Long? =
+    private fun JsonElement.seconds(): Long? =
         runCatching { jsonPrimitive.doubleOrNull }.getOrNull()?.takeIf { it >= 0 }?.let { (it * 1000).roundToLong() }
 
     /**

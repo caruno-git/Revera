@@ -18,6 +18,7 @@ object DesktopAccessKeyConfigLoader {
             try {
                 stream.use { props.load(it) }
             } catch (_: IOException) {
+                // Fall back to empty bundled properties when resource stream is unreadable.
             }
         }
 

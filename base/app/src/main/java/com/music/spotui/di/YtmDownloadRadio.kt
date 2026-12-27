@@ -1,10 +1,19 @@
 package com.music.spotui.di
 
+import app.myspoti.engine.R
+import com.music.spotui.data.DataSaver
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.entity.freshYtmAutoplay
 import com.music.spotui.data.offline.OfflineSongKey
 import com.music.spotui.data.offline.OfflineStore
-import kotlinx.coroutines.*
+import com.music.spotui.data.preferences.AutoplayPref
+import com.music.spotui.data.preferences.YtmPlaylistAutoplayPref
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** An online radio tail beside the local queue. Audio stays local until a radio row is reached. */
 internal object YtmDownloadRadio {
@@ -21,9 +30,8 @@ internal object YtmDownloadRadio {
 
     private fun uri(s: SongsModel) = s.url.removePrefix("catalog:")
     private fun allowed() = ytmDownloadRadioAllowed(YtmRuntime.chosen,
-        com.music.spotui.data.preferences.AutoplayPref.on, SongPlayer.repeatMode.value,
-        com.music.spotui.data.DataSaver.active, OfflineStore.isOnline(Graph.app)) &&
-        ytmContinueAfterPlaylist(LocalPlayer.contextUri, com.music.spotui.data.preferences.YtmPlaylistAutoplayPref.on)
+        AutoplayPref.on, SongPlayer.repeatMode.value, DataSaver.active, OfflineStore.isOnline(Graph.app)) &&
+        ytmContinueAfterPlaylist(LocalPlayer.contextUri, YtmPlaylistAutoplayPref.on)
     private fun currentSeed(): SongsModel? = LocalPlayer.current()?.let { SongPlayer.localSong(it) }
         ?.takeIf { OfflineSongKey.ytmUri(OfflineSongKey.of(it)) != null }
     private fun matches() = LocalPlayer.active.value && currentSeed()?.url == seed?.url
@@ -39,11 +47,12 @@ internal object YtmDownloadRadio {
         val current = currentSeed()
         if (current?.url != seed?.url) { clear(); seed = current }
         if (current == null) return
-        if (watching == null) watching = scope.launch {
+        if (watching?.isActive != true) watching = scope.launch {
             // Android's online status is not Compose state. Poll only while this download owns a queue.
-            while (LocalPlayer.active.value && seed != null) {
-                delay(2_000)
-                refresh(); notifyQueue()
+            try {
+                while (LocalPlayer.active.value && seed != null) { delay(2_000); refresh(); notifyQueue() }
+            } finally {
+                if (watching?.isActive != true) watching = null
             }
         }
         if (!allowed()) {
@@ -70,7 +79,7 @@ internal object YtmDownloadRadio {
         if (!matches() || !allowed()) return base
         val rows = songs.map { SongPlayer.QueueItem(it, uri(it), uri(it), PROVIDER) }
         return base.copy(nextUp = base.nextUp + rows,
-            nextUpLabel = if (rows.isNotEmpty()) Graph.app.getString(app.myspoti.engine.R.string.next_from, seed?.title.orEmpty()) else base.nextUpLabel,
+            nextUpLabel = if (rows.isNotEmpty()) Graph.app.getString(R.string.next_from, seed?.title.orEmpty()) else base.nextUpLabel,
             loadingMore = request.pending, recommendationsFailed = failed)
     }
 
@@ -82,6 +91,7 @@ internal object YtmDownloadRadio {
         waiting = request.pending
         return waiting
     }
+
     fun replaceRecommendations(candidates: List<SongsModel>): Int {
         refresh()
         val origin = seed ?: return 0
@@ -91,6 +101,7 @@ internal object YtmDownloadRadio {
         notifyQueue()
         return songs.size
     }
+
     fun pause() { waiting = false }
     fun retry() { tried = false; refresh(); notifyQueue() }
     fun remove(uid: String) { songs = songs.filterNot { uri(it) == uid }; notifyQueue() }

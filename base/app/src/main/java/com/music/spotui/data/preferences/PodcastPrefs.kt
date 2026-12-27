@@ -120,8 +120,9 @@ object PodcastPrefs {
 
     /** A followed show has an episode released since the user last opened it. */
     fun hasNew(showId: String): Boolean {
-        @Suppress("UNUSED_VARIABLE") val read = tick
-        if (!isFollowed(showId)) return false
+        // Read Compose state [tick] so callers recompose after markOpened/setFollowed/checked.
+        val followed = if (tick >= 0) isFollowed(showId) else isFollowed(showId)
+        if (!followed) return false
         return releasedAfter(latest(showId), lastOpened(showId))
     }
 }

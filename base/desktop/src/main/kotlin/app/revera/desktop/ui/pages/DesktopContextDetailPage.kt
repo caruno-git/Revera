@@ -51,7 +51,6 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopContextPage
-import app.revera.desktop.contracts.DesktopDownloadItem
 import app.revera.desktop.runtime.buildDesktopShareUrl
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
@@ -59,7 +58,6 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopContextDetailSkeleton
 import app.revera.desktop.ui.look.LocalDesktopOverlayInsets
-import app.revera.desktop.ui.shell.copyTextToDesktopClipboard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -137,20 +135,14 @@ fun DesktopContextDetailPage(
     }
     val likedBase = remember(likedTracks) { likedTracks.mapTo(HashSet()) { it.uri } }
     val likedOverrides = remember(route.uri) { mutableStateMapOf<String, Boolean>() }
-    val downloadsByKey = remember(downloadItems) {
-        buildMap<String, DesktopDownloadItem> {
-            downloadItems.forEach { put(it.trackId, it); put(it.uri, it) }
-        }
-    }
-    val audioSources = remember(extensions) {
-        services.extensions.audioSourceIds().map { id -> id to (extensions.firstOrNull { it.id == id }?.name ?: id) }
-    }
+    val downloadsByKey = remember(downloadItems) { indexDownloadsByTrackKey(downloadItems) }
+    val audioSources = remember(extensions) { resolveAudioSourceLabels(services, extensions) }
 
     val rawTracks = currentPage?.tracks.orEmpty()
     val uidByTrackUri = remember(currentPage?.tracks, currentPage?.trackUids) {
         val tracksList = currentPage?.tracks.orEmpty()
         val uidsList = currentPage?.trackUids.orEmpty()
-        buildMap<String, String> {
+        buildMap {
             tracksList.forEachIndexed { idx, track ->
                 uidsList.getOrNull(idx)?.takeIf { it.isNotBlank() }?.let { uid -> put(track.uri, uid) }
             }
@@ -170,12 +162,9 @@ fun DesktopContextDetailPage(
         (currentPage?.kind == MediaKind.PLAYLIST || currentPage?.kind == MediaKind.COLLECTION) &&
             hasMeaningfulAddedAtColumn(displayedTracks)
     }
-    val showSourceCol = remember(displayedTracks) {
-        hasMeaningfulQualityColumn(displayedTracks)
-    }
+    val showSourceCol = remember(displayedTracks) { hasMeaningfulQualityColumn(displayedTracks) }
     val isPlayingThisContext = remember(playback.currentTrack, playback.isPlaying, rawTracks) {
-        val cur = playback.currentTrack ?: return@remember false
-        playback.isPlaying && rawTracks.any { it.uri == cur.uri || (it.id.isNotBlank() && it.id == cur.id) }
+        playback.isPlaying && rawTracks.any { playback.currentTrack.matchesTrack(it) }
     }
     val listState = rememberLazyListState()
     val pageInteraction = remember { MutableInteractionSource() }
@@ -187,11 +176,7 @@ fun DesktopContextDetailPage(
     )
     val pageBackdropMod = if (palette.isImmersive) {
         Modifier.background(
-            Brush.verticalGradient(
-                0.00f to Color(0x3009090E),
-                0.32f to Color(0x940A0A0F),
-                1.00f to Color(0xB009090E),
-            ),
+            Brush.verticalGradient(0.00f to Color(0x3009090E), 0.32f to Color(0x940A0A0F), 1.00f to Color(0xB009090E)),
         )
     } else {
         Modifier.background(palette.pageFill)
@@ -241,6 +226,7 @@ fun DesktopContextDetailPage(
                 ) {
                     item(key = "ctx-hero") {
                         val isSpotifyPlaylist = currentPage.kind == MediaKind.PLAYLIST && currentPage.uri.startsWith("spotify:playlist:")
+                        val canManageSpotifyPlaylist = isSpotifyPlaylist && currentPage.editable
                         val effectivePublic = publicOverride ?: currentPage.playlistAccess?.let { it != PlaylistAccess.PRIVATE }
                         val effectivePublished = publishedOverride ?: currentPage.playlistPublished
                         val shareable = buildDesktopShareUrl(currentPage.uri) != null
@@ -257,18 +243,7 @@ fun DesktopContextDetailPage(
                             onToggleDescription = { descriptionExpanded = !descriptionExpanded },
                             onPlay = {
                                 scope.launch {
-                                    if (isPlayingThisContext) {
-                                        services.playback.togglePlayPause()
-                                    } else if (currentPage.uri.startsWith("spotify:") && !isUser && displayedTracks.isNotEmpty()) {
-                                        val customOrder = trimmedFilter.isNotBlank() || sortState.column != DesktopTrackSortColumn.INDEX || !sortState.ascending
-                                        val uris = displayedTracks.map { it.uri }
-                                        services.playback.playContext(currentPage.uri, if (playback.shuffle) null else uris.first(), if (customOrder) uris else null)
-                                    } else if (displayedTracks.isNotEmpty()) {
-                                        val queue = if (playback.shuffle) displayedTracks.shuffled() else displayedTracks
-                                        services.playback.play(queue.first(), queue)
-                                    } else if (!isUser) {
-                                        services.playback.playContext(currentPage.uri)
-                                    }
+                                    playContextPage(currentPage, displayedTracks, trimmedFilter, sortState, isPlayingThisContext, playback.shuffle, services)
                                 }
                             },
                             onToggleShuffle = { scope.launch { services.playback.setShuffle(!playback.shuffle) } },
@@ -281,63 +256,37 @@ fun DesktopContextDetailPage(
                                     }
                                 }
                             },
-                            onDownloadAll = {
-                                scope.launch {
-                                    var queued = 0
-                                    for (track in currentPage.tracks) {
-                                        try {
-                                            services.downloads.enqueue(track)
-                                            queued += 1
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: Exception) {
-                                            services.logger.warn("ContextDetail", "Download enqueue skipped for ${track.uri}: ${e.message}")
-                                        }
-                                    }
-                                    navigator.showStatus("Queued $queued track(s) for download")
-                                }
-                            },
-                            onStartRadio = {
-                                scope.launch {
-                                    val radio = runTrackAction(navigator, "Could not start radio") { services.library.startRadioFrom(currentPage.uri) }
-                                    if (radio != null && radio.uri.isNotBlank()) navigator.navigate(DesktopRoute.ContextDetail(radio.uri, radio.kind, radio.title))
-                                    else if (radio != null && radio.tracks.isNotEmpty()) services.playback.play(radio.tracks.first(), radio.tracks)
-                                    else navigator.showStatus("Radio is unavailable for this item")
-                                }
-                            },
+                            onDownloadAll = { scope.launch { downloadAllContextTracks(currentPage, services, navigator, strings) } },
+                            onStartRadio = { scope.launch { startContextRadio(currentPage.uri, services, navigator, strings) } },
                             onTogglePin = { scope.launch { runTrackAction(navigator, "Failed to update pin") { services.library.togglePinPlaylist(currentPage.uri) } } },
                             onRenamePlaylist = { nextName ->
                                 scope.launch {
                                     runTrackAction(navigator, "Could not rename playlist") {
-                                        services.library.renamePlaylist(currentPage.uri, nextName); refreshNonce += 1
+                                        services.library.renamePlaylist(currentPage.uri, nextName)
+                                        refreshNonce += 1
                                     }
                                 }
                             },
                             onUpdatePlaylistDetails = { nextName, nextDesc, coverEdit ->
                                 scope.launch {
-                                    runTrackAction(navigator, "Could not update playlist details") {
-                                        if (nextName != currentPage.title || nextDesc != currentPage.description.orEmpty()) {
-                                            services.library.updatePlaylistDetails(currentPage.uri, nextName, nextDesc)
-                                        }
-                                        when (coverEdit) {
-                                            is PlaylistCoverEdit.Replace -> {
-                                                coverReplacedFromUrl = currentPage.imageUrl
-                                                localCoverOverride = coverEdit.preview
-                                                services.library.setPlaylistCover(currentPage.uri, coverEdit.jpeg)
-                                            }
-                                            PlaylistCoverEdit.Remove -> {
-                                                coverReplacedFromUrl = null
-                                                localCoverOverride = null
-                                                services.library.setPlaylistCover(currentPage.uri, null)
-                                            }
-                                            PlaylistCoverEdit.Keep -> Unit
-                                        }
-                                        refreshNonce += 1
-                                    }
+                                    updateContextPlaylistDetails(
+                                        page = currentPage,
+                                        nextName = nextName,
+                                        nextDesc = nextDesc,
+                                        coverEdit = coverEdit,
+                                        services = services,
+                                        navigator = navigator,
+                                        strings = strings,
+                                        onCoverPreviewChange = { replacedFrom, preview ->
+                                            coverReplacedFromUrl = replacedFrom
+                                            localCoverOverride = preview
+                                        },
+                                        onRefreshRequested = { refreshNonce += 1 },
+                                    )
                                 }
                             },
                             localCoverOverride = localCoverOverride,
-                            onSetPlaylistCover = if (isSpotifyPlaylist && currentPage.editable) ({ jpeg, preview ->
+                            onSetPlaylistCover = if (canManageSpotifyPlaylist) ({ jpeg, preview ->
                                 val prevOverride = localCoverOverride
                                 coverReplacedFromUrl = if (preview != null) currentPage.imageUrl else null
                                 localCoverOverride = preview
@@ -352,22 +301,18 @@ fun DesktopContextDetailPage(
                             }) else null,
                             onDeletePlaylist = {
                                 scope.launch {
-                                    runTrackAction(navigator, "Could not delete playlist") { services.library.deletePlaylist(currentPage.uri); navigator.back() }
+                                    runTrackAction(navigator, "Could not delete playlist") {
+                                        services.library.deletePlaylist(currentPage.uri)
+                                        navigator.back()
+                                    }
                                 }
                             },
                             onRefresh = { refreshNonce += 1 },
-                            onOpenArtist = { uri, name ->
-                                if (!uri.isNullOrBlank()) {
-                                    val kind = if (uri.startsWith("spotify:user:")) MediaKind.USER else MediaKind.ARTIST
-                                    navigator.navigate(DesktopRoute.ContextDetail(uri, kind, name))
-                                } else if (name.isNotBlank()) {
-                                    navigator.navigate(DesktopRoute.Search(initialQuery = name))
-                                }
-                            },
+                            onOpenArtist = { uri, name -> navigateToContextCreator(uri, name, navigator) },
                             isPlaylistPublic = effectivePublic,
                             isPlaylistPublished = effectivePublished,
                             onShare = if (shareable) ({ shareDesktopUri(currentPage.uri, navigator, strings) }) else null,
-                            onTogglePublic = if (isSpotifyPlaylist && currentPage.editable) ({ nextPublic ->
+                            onTogglePublic = if (canManageSpotifyPlaylist) ({ nextPublic ->
                                 publicOverride = nextPublic
                                 if (!nextPublic) publishedOverride = false
                                 scope.launch {
@@ -376,10 +321,13 @@ fun DesktopContextDetailPage(
                                         navigator.showStatus(strings.t(if (nextPublic) "hero.now_public" else "hero.now_private"))
                                         true
                                     }
-                                    if (ok != true) { publicOverride = null; publishedOverride = null }
+                                    if (ok != true) {
+                                        publicOverride = null
+                                        publishedOverride = null
+                                    }
                                 }
                             }) else null,
-                            onTogglePublished = if (isSpotifyPlaylist && currentPage.editable) ({ nextPublished ->
+                            onTogglePublished = if (canManageSpotifyPlaylist) ({ nextPublished ->
                                 publishedOverride = nextPublished
                                 scope.launch {
                                     val ok = runTrackAction(navigator, "Could not update profile visibility") {
@@ -390,16 +338,8 @@ fun DesktopContextDetailPage(
                                     if (ok != true) publishedOverride = null
                                 }
                             }) else null,
-                            onInviteCollaborators = if (isSpotifyPlaylist && currentPage.editable) ({
-                                scope.launch {
-                                    runTrackAction(navigator, "Could not create collaborator invite") {
-                                        val inviteUrl = services.library.createPlaylistInviteLink(currentPage.uri)
-                                        if (!inviteUrl.isNullOrBlank()) {
-                                            copyTextToDesktopClipboard(inviteUrl)
-                                            navigator.showStatus(strings.t("hero.invite_copied"))
-                                        }
-                                    }
-                                }
+                            onInviteCollaborators = if (canManageSpotifyPlaylist) ({
+                                scope.launch { createCollaboratorInvite(currentPage.uri, services, navigator, strings) }
                             }) else null,
                             filterQuery = filterQuery,
                             onFilterQueryChange = { filterQuery = it },
@@ -492,30 +432,19 @@ fun DesktopContextDetailPage(
                     }
 
                     if (isArtist && currentPage.releases.isNotEmpty()) {
-                        item(key = "ctx-releases") {
-                            ContextCarouselBlock(strings.t("hero.discography"), currentPage.releases, services, navigator)
-                        }
+                        item(key = "ctx-releases") { ContextCarouselBlock(strings.t("hero.discography"), currentPage.releases, services, navigator) }
                     }
                     if (isArtist && currentPage.relatedArtists.isNotEmpty()) {
-                        item(key = "ctx-fans-like") {
-                            ContextCarouselBlock(strings.t("hero.fans_also_like"), currentPage.relatedArtists, services, navigator)
-                        }
+                        item(key = "ctx-fans-like") { ContextCarouselBlock(strings.t("hero.fans_also_like"), currentPage.relatedArtists, services, navigator) }
                     }
                     if (isArtist && currentPage.appearsOn.isNotEmpty()) {
-                        item(key = "ctx-appears-on") {
-                            ContextCarouselBlock(strings.t("hero.appears_on"), currentPage.appearsOn, services, navigator)
-                        }
+                        item(key = "ctx-appears-on") { ContextCarouselBlock(strings.t("hero.appears_on"), currentPage.appearsOn, services, navigator) }
                     }
                     if (isArtist && !currentPage.description.isNullOrBlank()) {
-                        item(key = "ctx-about") {
-                            ArtistAboutCard(currentPage)
-                        }
+                        item(key = "ctx-about") { ArtistAboutCard(currentPage) }
                     }
-
                     if (isUser && currentPage.relatedArtists.isNotEmpty()) {
-                        item(key = "ctx-user-top-artists") {
-                            ContextCarouselBlock(strings.t("profile.top_artists"), currentPage.relatedArtists, services, navigator)
-                        }
+                        item(key = "ctx-user-top-artists") { ContextCarouselBlock(strings.t("profile.top_artists"), currentPage.relatedArtists, services, navigator) }
                     }
 
                     val showFallbackRelated = currentPage.relatedItems.isNotEmpty() &&
@@ -527,12 +456,7 @@ fun DesktopContextDetailPage(
                                 isArtist -> strings.t("hero.discography")
                                 else -> strings.t("hero.related")
                             }
-                            ContextCarouselBlock(
-                                title = relatedTitle,
-                                items = currentPage.relatedItems,
-                                services = services,
-                                navigator = navigator,
-                            )
+                            ContextCarouselBlock(relatedTitle, currentPage.relatedItems, services, navigator)
                         }
                     }
                 }

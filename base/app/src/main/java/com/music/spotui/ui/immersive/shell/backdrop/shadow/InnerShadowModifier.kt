@@ -155,7 +155,7 @@ internal class InnerShadowNode(
     override fun ContentDrawScope.draw() {
         drawContent()
 
-        if (drawEnabled != null && !drawEnabled!!.invoke()) return
+        if (drawEnabled?.invoke() == false) return
         if (!isRenderEffectSupported()) return
 
         val shadow = shadow() ?: return

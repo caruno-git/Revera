@@ -11,22 +11,11 @@ import app.revera.desktop.contracts.DesktopDebugEventStatus
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.runtime.DesktopDebugMonitorImpl
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonObject
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
  * Built-in pure-HTTP smart audio cascade for Free users (and fallback when extensions/Premium are unavailable):
@@ -37,26 +26,18 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * Direct `ytmusic:track:` URIs resolve immediately via YouTube Music, and Spotify podcasts use clear passthrough.
  */
 class DesktopBuiltinAudioResolver(
-    private val httpClient: OkHttpClient,
+    httpClient: OkHttpClient,
     private val logger: DesktopLogger,
     private val spotifyApiProvider: () -> SpotifyApi? = { null },
     private val debugMonitor: DesktopDebugMonitorImpl? = null,
     private val clockMs: () -> Long = System::currentTimeMillis,
-    private val searchEndpointUrl: String = YTM_SEARCH_URL,
-    private val playerEndpointUrl: String = YT_PLAYER_URL,
+    searchEndpointUrl: String = YTM_SEARCH_URL,
+    playerEndpointUrl: String = YT_PLAYER_URL,
     private val losslessResolver: DesktopLosslessAudioResolver? =
         DesktopLosslessAudioResolver(httpClient = httpClient, logger = logger, clockMs = clockMs),
     private val soundCloudFallback: DesktopSoundCloudAudioFallback =
         DesktopSoundCloudAudioFallback(httpClient = httpClient, logger = logger, clockMs = clockMs),
 ) {
-    private data class CachedEntry<T>(val value: T, val expiresAtMs: Long)
-
-    private data class HlsManifestCandidate(
-        val manifestUrl: String,
-        val headers: Map<String, String>,
-        val durationMs: Long?,
-    )
-
     internal data class SearchCandidate(
         val videoId: String,
         val title: String,
@@ -73,27 +54,15 @@ class DesktopBuiltinAudioResolver(
         val durationMs: Long?,
     )
 
-    private val cacheLock = Any()
-    private val videoIdCache = object : LinkedHashMap<String, CachedEntry<List<String>>>(128, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntry<List<String>>>): Boolean =
-            size > MAX_CACHE_ENTRIES
-    }
-    private val streamCache = object : LinkedHashMap<String, CachedEntry<AudioStream>>(128, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntry<AudioStream>>): Boolean =
-            size > MAX_CACHE_ENTRIES
-    }
+    private val ytmClient = DesktopYtmAudioClient(
+        httpClient = httpClient,
+        clockMs = clockMs,
+        searchEndpointUrl = searchEndpointUrl,
+        playerEndpointUrl = playerEndpointUrl,
+    )
 
     fun invalidateStream(track: TrackInfo) {
-        val ids = LinkedHashSet<String>()
-        extractDirectVideoId(track)?.let { ids += it }
-        val searchKey = videoIdCacheKey(track)
-        synchronized(cacheLock) {
-            videoIdCache[searchKey]?.value?.let { ids.addAll(it) }
-            for (vid in ids) {
-                streamCache.remove("$vid:true")
-                streamCache.remove("$vid:false")
-            }
-        }
+        ytmClient.invalidateStream(track)
         losslessResolver?.invalidateStream(track)
         soundCloudFallback.invalidateStream(track)
     }
@@ -134,7 +103,7 @@ class DesktopBuiltinAudioResolver(
                 return stream
             }
             if (preferredProviderId == PROVIDER_ID) {
-                val stream = resolveYouTubeMusicSongs(track, directVideoId, preferCompact)
+                val stream = ytmClient.resolveYouTubeMusicSongs(track, directVideoId, preferCompact)
                 finishCascadeResult(eventId, stream, "ytmusic", "No YouTube Music Song match", startedMs)
                 return stream
             }
@@ -160,7 +129,13 @@ class DesktopBuiltinAudioResolver(
         }
     }
 
-    private suspend inline fun <T> safeResolve(block: () -> T?): T? = try {
+    internal suspend fun findPrimaryYtmVideoId(track: TrackInfo): String? =
+        ytmClient.findPrimaryYtmVideoId(track)
+
+    internal suspend fun findRelatedSoundCloudTracks(track: TrackInfo, limit: Int = 15): List<DesktopAudioTrack> =
+        soundCloudFallback.findRelatedTracks(track, limit)
+
+    private inline fun <T> safeResolve(block: () -> T?): T? = try {
         block()
     } catch (e: CancellationException) {
         throw e
@@ -181,8 +156,7 @@ class DesktopBuiltinAudioResolver(
         if (losslessJob != null) {
             val fastHit = withTimeoutOrNull(LOSSLESS_HEAD_START_MS) { losslessJob.await() }
             if (fastHit != null) {
-                return@coroutineScope fastHit to
-                    "lossless ${fastHit.codec ?: "flac"} ${fastHit.bitDepth ?: 16}bit/${fastHit.sampleRate ?: 44100}Hz"
+                return@coroutineScope fastHit to formatLosslessDetail(fastHit)
             }
         }
         // Start SoundCloud; give it a brief head start so fast SC hits skip YTM completely.
@@ -193,32 +167,30 @@ class DesktopBuiltinAudioResolver(
                 if (job.isActive) withTimeoutOrNull(LOSSLESS_MAX_WAIT_MS) { job.await() } else job.await()
             }
             if (earlyHifi != null) {
-                return@coroutineScope earlyHifi to
-                    "lossless ${earlyHifi.codec ?: "flac"} ${earlyHifi.bitDepth ?: 16}bit/${earlyHifi.sampleRate ?: 44100}Hz"
+                return@coroutineScope earlyHifi to formatLosslessDetail(earlyHifi)
             }
             losslessJob?.cancel()
-            return@coroutineScope fastSc to
-                "soundcloud ${fastSc.codec ?: "mp3"} ${fastSc.sampleRate ?: 44100}Hz"
+            return@coroutineScope fastSc to formatSoundCloudDetail(fastSc)
         }
         // Launch YouTube Music concurrently right away so all 3 stages race in parallel.
         val ytmJob = async {
-            safeResolve { resolveYouTubeMusicSongs(track, directVideoId = directVideoId, preferCompact = preferCompact) }
+            safeResolve {
+                ytmClient.resolveYouTubeMusicSongs(track, directVideoId = directVideoId, preferCompact = preferCompact)
+            }
         }
         if (losslessJob != null) {
             val hifi = if (losslessJob.isActive) withTimeoutOrNull(LOSSLESS_MAX_WAIT_MS) { losslessJob.await() } else losslessJob.await()
             if (hifi != null) {
                 scJob.cancel()
                 ytmJob.cancel()
-                return@coroutineScope hifi to
-                    "lossless ${hifi.codec ?: "flac"} ${hifi.bitDepth ?: 16}bit/${hifi.sampleRate ?: 44100}Hz"
+                return@coroutineScope hifi to formatLosslessDetail(hifi)
             }
         }
         val scStream = if (scJob.isActive) withTimeoutOrNull(SC_MAX_WAIT_MS) { scJob.await() } else scJob.await()
         if (scStream != null) {
             losslessJob?.cancel()
             ytmJob.cancel()
-            return@coroutineScope scStream to
-                "soundcloud ${scStream.codec ?: "mp3"} ${scStream.sampleRate ?: 44100}Hz"
+            return@coroutineScope scStream to formatSoundCloudDetail(scStream)
         }
         val ytStream = ytmJob.await()
         if (ytStream != null) {
@@ -230,16 +202,20 @@ class DesktopBuiltinAudioResolver(
         val lateLossless = losslessJob?.let { if (it.isActive) withTimeoutOrNull(1_500L) { it.await() } else it.await() }
         if (lateLossless != null) {
             scJob.cancel()
-            return@coroutineScope lateLossless to
-                "lossless ${lateLossless.codec ?: "flac"} ${lateLossless.bitDepth ?: 16}bit/${lateLossless.sampleRate ?: 44100}Hz"
+            return@coroutineScope lateLossless to formatLosslessDetail(lateLossless)
         }
         val lateSc = if (scJob.isActive) withTimeoutOrNull(1_500L) { scJob.await() } else null
         if (lateSc != null) {
-            return@coroutineScope lateSc to
-                "soundcloud ${lateSc.codec ?: "mp3"} ${lateSc.sampleRate ?: 44100}Hz"
+            return@coroutineScope lateSc to formatSoundCloudDetail(lateSc)
         }
         null
     }
+
+    private fun formatLosslessDetail(stream: AudioStream): String =
+        "lossless ${stream.codec ?: "flac"} ${stream.bitDepth ?: 16}bit/${stream.sampleRate ?: 44100}Hz"
+
+    private fun formatSoundCloudDetail(stream: AudioStream): String =
+        "soundcloud ${stream.codec ?: "mp3"} ${stream.sampleRate ?: 44100}Hz"
 
     private fun finishCascadeResult(
         eventId: Long,
@@ -260,28 +236,6 @@ class DesktopBuiltinAudioResolver(
         }
     }
 
-    private suspend fun resolveYouTubeMusicSongs(
-        track: TrackInfo,
-        directVideoId: String?,
-        preferCompact: Boolean,
-    ): AudioStream? {
-        val candidateIds = if (directVideoId != null) {
-            listOf(directVideoId)
-        } else {
-            findVideoIdsCached(track)
-        }
-        for (vid in candidateIds.take(MAX_PLAYER_CANDIDATES)) {
-            val cacheKey = "$vid:$preferCompact"
-            peekCachedStream(cacheKey)?.let { return it }
-            val stream = resolvePlayerStream(vid, preferCompact)
-            if (stream != null) {
-                putCachedStream(cacheKey, stream)
-                return stream
-            }
-        }
-        return null
-    }
-
     private suspend fun resolveSpotifyEpisodePassthrough(track: TrackInfo): AudioStream? {
         val sp = spotifyApiProvider()?.takeIf { it.ready.value } ?: return null
         val audio = runCatching { sp.podcasts.audioUrl(track.uri) }.getOrNull() ?: return null
@@ -296,179 +250,6 @@ class DesktopBuiltinAudioResolver(
         )
     }
 
-    private fun videoIdCacheKey(track: TrackInfo): String =
-        "${normalizeText(track.artist)}|${normalizeText(track.title)}|${track.durationMs / 2_000L}"
-
-    internal suspend fun findPrimaryYtmVideoId(track: TrackInfo): String? =
-        extractDirectVideoId(track) ?: findVideoIdsCached(track).firstOrNull()
-
-    internal suspend fun findRelatedSoundCloudTracks(track: TrackInfo, limit: Int = 15): List<DesktopAudioTrack> =
-        soundCloudFallback.findRelatedTracks(track, limit)
-
-    private suspend fun findVideoIdsCached(track: TrackInfo): List<String> {
-        val key = videoIdCacheKey(track)
-        val now = clockMs()
-        synchronized(cacheLock) {
-            val hit = videoIdCache[key]
-            if (hit != null) {
-                if (now < hit.expiresAtMs) return hit.value
-                videoIdCache.remove(key)
-            }
-        }
-        val query = buildSearchQuery(track)
-        if (query.isBlank()) return emptyList()
-
-        // Primary: strict Songs / Art Track filter. Fallback to relaxed YTM search only when Songs misses
-        // (e.g. Vocaloid / Japanese / indie tracks uploaded outside the official Art Track bucket).
-        val songsCandidates = searchYtm(query, songsOnly = true)
-        val ranked = rankCandidates(track, songsCandidates, relaxed = false)
-            .ifEmpty {
-                val general = searchYtm(query, songsOnly = false)
-                rankCandidates(track, general, relaxed = true)
-            }
-            .map { it.videoId }
-            .distinct()
-        if (ranked.isNotEmpty()) {
-            synchronized(cacheLock) {
-                videoIdCache[key] = CachedEntry(ranked, clockMs() + VIDEO_ID_TTL_MS)
-            }
-        }
-        return ranked
-    }
-
-    private suspend fun searchYtm(query: String, songsOnly: Boolean): List<SearchCandidate> {
-        val payload = buildJsonObject {
-            putJsonObject("context") {
-                putJsonObject("client") {
-                    put("clientName", "WEB_REMIX")
-                    put("clientVersion", WEB_REMIX_VERSION)
-                    put("hl", "en")
-                    put("gl", "US")
-                }
-            }
-            put("query", query)
-            if (songsOnly) put("params", YTM_SONGS_SEARCH_PARAMS)
-        }
-        val request = Request.Builder()
-            .url(searchEndpointUrl)
-            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .header("User-Agent", DESKTOP_UA)
-            .header("Origin", "https://music.youtube.com")
-            .header("Referer", "https://music.youtube.com/")
-            .header("X-YouTube-Client-Name", "67")
-            .header("X-YouTube-Client-Version", WEB_REMIX_VERSION)
-            .build()
-        val body = executeJson(request) ?: return emptyList()
-        return parseSearchCandidates(body)
-    }
-
-    private suspend fun resolvePlayerStream(videoId: String, preferCompact: Boolean): AudioStream? {
-        val hlsCandidates = ArrayList<HlsManifestCandidate>(2)
-        val seenHlsUrls = HashSet<String>()
-        for (profile in DesktopYouTubeMusicParser.PLAYER_CLIENTS) {
-            val payload = buildJsonObject {
-                putJsonObject("context") {
-                    putJsonObject("client") {
-                        put("clientName", profile.clientName)
-                        put("clientVersion", profile.clientVersion)
-                        profile.deviceMake?.let { put("deviceMake", it) }
-                        profile.deviceModel?.let { put("deviceModel", it) }
-                        profile.osName?.let { put("osName", it) }
-                        profile.osVersion?.let { put("osVersion", it) }
-                        profile.androidSdkVersion?.let { put("androidSdkVersion", it) }
-                        put("hl", "en")
-                        put("gl", "US")
-                    }
-                }
-                put("videoId", videoId)
-                put("contentCheckOk", true)
-                put("racyCheckOk", true)
-            }
-            val request = Request.Builder()
-                .url(playerEndpointUrl)
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .header("User-Agent", profile.userAgent)
-                .header("X-YouTube-Client-Name", profile.clientId)
-                .header("X-YouTube-Client-Version", profile.clientVersion)
-                .build()
-            val root = executeJson(request) ?: continue
-            val status = (root["playabilityStatus"] as? JsonObject)?.str("status").orEmpty()
-            if (status != "OK") continue
-            val formats = parseAudioFormats(root)
-            val chosen = selectSymphoniaCompatibleFormat(formats, preferCompact)
-            if (chosen != null) {
-                return AudioStream(
-                    url = chosen.url,
-                    headers = mapOf("User-Agent" to profile.userAgent),
-                    mimeType = chosen.mimeType.substringBefore(';').trim(),
-                    durationMs = chosen.durationMs,
-                    providerId = PROVIDER_ID,
-                    bitDepth = 16,
-                    sampleRate = chosen.sampleRateHz ?: 44_100,
-                    codec = inferCodecLabel(chosen.mimeType),
-                )
-            }
-            val hlsUrl = (root["streamingData"] as? JsonObject)
-                ?.str("hlsManifestUrl")
-                ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
-            if (hlsUrl != null && seenHlsUrls.add(hlsUrl)) {
-                val approxDurationMs = (root["videoDetails"] as? JsonObject)
-                    ?.str("lengthSeconds")
-                    ?.toLongOrNull()
-                    ?.takeIf { it > 0L }
-                    ?.times(1_000L)
-                hlsCandidates += HlsManifestCandidate(
-                    manifestUrl = hlsUrl,
-                    headers = mapOf("User-Agent" to profile.userAgent),
-                    durationMs = approxDurationMs,
-                )
-            }
-        }
-        for (hls in hlsCandidates) {
-            val stream = DesktopHlsAudioFetcher.extractStreamFromMaster(
-                httpClient = httpClient,
-                masterUrl = hls.manifestUrl,
-                headers = hls.headers,
-                durationMs = hls.durationMs,
-                preferCompact = preferCompact,
-                providerId = PROVIDER_ID,
-            )
-            if (stream != null) return stream
-        }
-        return null
-    }
-
-    private suspend fun executeJson(request: Request): JsonObject? = withContext(Dispatchers.IO) {
-        try {
-            httpClient.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val raw = resp.body.string()
-                runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun peekCachedStream(key: String): AudioStream? {
-        val now = clockMs()
-        return synchronized(cacheLock) {
-            val hit = streamCache[key] ?: return@synchronized null
-            if (now < hit.expiresAtMs) hit.value else {
-                streamCache.remove(key)
-                null
-            }
-        }
-    }
-
-    private fun putCachedStream(key: String, stream: AudioStream) {
-        synchronized(cacheLock) {
-            streamCache[key] = CachedEntry(stream, clockMs() + STREAM_URL_TTL_MS)
-        }
-    }
-
     private fun finishDebug(id: Long, status: DesktopDebugEventStatus, detail: String, durationMs: Long) {
         if (id > 0L) {
             debugMonitor?.finishEvent(id, status, detail = detail, durationMs = durationMs.coerceAtLeast(0L))
@@ -480,21 +261,10 @@ class DesktopBuiltinAudioResolver(
         private const val TAG = "BuiltinAudioResolver"
         private const val YTM_SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
         private const val YT_PLAYER_URL = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
-        private const val WEB_REMIX_VERSION = "1.20251103.01.00"
-        private const val YTM_SONGS_SEARCH_PARAMS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
-        private const val DESKTOP_UA =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
-        private const val MAX_CACHE_ENTRIES = 128
-        private const val MAX_PLAYER_CANDIDATES = 2
-        private const val VIDEO_ID_TTL_MS = 60 * 60_000L
-        private const val STREAM_URL_TTL_MS = 20 * 60_000L
         private const val LOSSLESS_HEAD_START_MS = 350L
         private const val LOSSLESS_MAX_WAIT_MS = 1_100L
         private const val SC_HEAD_START_MS = 350L
         private const val SC_MAX_WAIT_MS = 1_100L
-
-        private val JSON_MEDIA_TYPE = "application/json".toMediaType()
-        private val json = Json { ignoreUnknownKeys = true }
 
         fun isBuiltinProviderId(providerId: String?): Boolean =
             providerId == PROVIDER_ID ||
@@ -532,8 +302,5 @@ class DesktopBuiltinAudioResolver(
             DesktopYouTubeMusicParser.parseDurationMs(text)
 
         internal fun normalizeText(raw: String): String = TrackMatchScoring.normalizeText(raw)
-
-        private fun JsonObject.str(key: String): String? =
-            (this[key] as? JsonPrimitive)?.contentOrNull
     }
 }

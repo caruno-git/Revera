@@ -1,6 +1,8 @@
 package com.music.spotui.connect
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
@@ -45,6 +47,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import app.myspoti.engine.R
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.ui.theme.AppMuted
@@ -54,6 +58,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.URI
 
 /**
  * Spotify's consent page for its desktop client ([CodeExchange.authorizeUrl]), the last way to a
@@ -92,7 +97,7 @@ object DesktopConsent {
     }
 
     internal fun hosted(on: Boolean) {
-        hosts += if (on) 1 else -1
+        hosts = (hosts + if (on) 1 else -1).coerceAtLeast(0)
         if (hosts == 0) open.value?.let { finish(it, null) }
     }
 }
@@ -114,7 +119,7 @@ fun DesktopConsentHost() {
     LaunchedEffect(o) {
         if (o == null) return@LaunchedEffect
         val intent = Intent(context, DesktopConsentActivity::class.java)
-        if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
     }
 }
@@ -148,7 +153,7 @@ class DesktopConsentActivity : ComponentActivity() {
 
 @Composable
 private fun ConsentPage(o: DesktopConsent.Open) {
-    var host by remember { mutableStateOf(runCatching { java.net.URI(o.url).host }.getOrNull().orEmpty()) }
+    var host by remember { mutableStateOf(runCatching { URI(o.url).host }.getOrNull().orEmpty()) }
     Column(Modifier.fillMaxSize().background(tone(0xFF121212)).statusBarsPadding().navigationBarsPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { DesktopConsent.finish(o, null) }) {
@@ -166,13 +171,17 @@ private fun ConsentPage(o: DesktopConsent.Open) {
         AndroidView(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             factory = { ctx -> consentView(ctx, o) { h -> host = h } },
-            onRelease = { it.stopLoading(); it.destroy() },
+            onRelease = {
+                it.stopLoading()
+                it.webViewClient = WebViewClient()
+                it.destroy()
+            },
         )
     }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-private fun consentView(ctx: android.content.Context, o: DesktopConsent.Open, onHost: (String) -> Unit): WebView {
+private fun consentView(ctx: Context, o: DesktopConsent.Open, onHost: (String) -> Unit): WebView {
     // The active account's profile, before anything else: its cookies are the Web Player's, so the
     // account is signed in already (the default profile is another account's once there are several).
     val view = WebView(ctx)
@@ -186,8 +195,8 @@ private fun consentView(ctx: android.content.Context, o: DesktopConsent.Open, on
         // The same browser as the Web Player's page, for accounts.spotify.com.
         userAgentString = MyspotiRuntime.host.userAgent
     }
-    if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST))
-        androidx.webkit.WebSettingsCompat.setRequestedWithHeaderOriginAllowList(view.settings, emptySet())
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST))
+        WebSettingsCompat.setRequestedWithHeaderOriginAllowList(view.settings, emptySet())
 
     /** The desktop redirect, reached by a redirect or a link: the page closes on it (nothing listens there). */
     fun reached(url: String): Boolean {
@@ -203,7 +212,7 @@ private fun consentView(ctx: android.content.Context, o: DesktopConsent.Open, on
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             if (reached(url)) { view.stopLoading(); return }
-            runCatching { java.net.URI(url).host }.getOrNull()?.let(onHost)
+            runCatching { URI(url).host }.getOrNull()?.let(onHost)
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {

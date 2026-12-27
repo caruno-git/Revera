@@ -22,7 +22,7 @@ abstract class GenerateSlopBaselineTask : DefaultTask() {
     @TaskAction
     fun generate() {
         val rootDir = File(rootDirPath.get())
-        val rootPrefix = rootDir.canonicalPath.replace('\\', '/').trimEnd('/') + "/"
+        val rootPrefix = SlopGuardEngine.normalizeRootPrefix(rootDir)
         val entries = TreeMap<String, Int>()
 
         for (mod in moduleNames.get().sorted()) {
@@ -52,7 +52,7 @@ abstract class GenerateSlopBaselineTask : DefaultTask() {
         }
 
         val out = baselineFile.get().asFile
-        out.parentFile.mkdirs()
+        out.parentFile?.mkdirs()
         out.writeText(
             buildString {
                 entries.forEach { (k, v) -> appendLine("$k=$v") }

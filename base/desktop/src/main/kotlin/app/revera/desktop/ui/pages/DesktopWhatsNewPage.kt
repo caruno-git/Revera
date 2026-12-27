@@ -64,6 +64,10 @@ import app.revera.desktop.contracts.DesktopWhatsNewItem
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.ReveraStrings
+import app.revera.desktop.ui.copyToDesktopClipboard
+import app.revera.desktop.ui.desktopScrollbarStyle
 import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraGlyphSwap
@@ -88,6 +92,7 @@ fun DesktopWhatsNewPage(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val snapshot by services.library.whatsNew.collectAsState()
     val accountMode by services.auth.accountMode.collectAsState()
@@ -115,14 +120,14 @@ fun DesktopWhatsNewPage(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                navigator.showStatus(e.message ?: "Could not refresh What's New")
+                navigator.showStatus(e.message ?: strings.t("whats_new.refresh_failed", "Could not refresh What's New"))
             }
         }
     }
 
     val playItem: (DesktopWhatsNewItem) -> Unit = { item ->
         scope.launch {
-            runTrackAction(navigator, "Could not start playback") {
+            runTrackAction(navigator, strings.t("recents.playback_failed", "Could not start playback")) {
                 val isCurrent = playback.currentTrack?.uri == item.uri
                 if (isCurrent) {
                     services.playback.togglePlayPause()
@@ -161,13 +166,13 @@ fun DesktopWhatsNewPage(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("What's New", color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                Text(strings.t("nav.whats_new", "What's New"), color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
                 Spacer(Modifier.height(2.dp))
-                Text("The latest releases from artists, podcasts, and shows you follow.", color = palette.textSecondary, fontSize = 13.sp)
+                Text(strings.t("whats_new.subtitle", "The latest releases from artists, podcasts, and shows you follow."), color = palette.textSecondary, fontSize = 13.sp)
             }
             DesktopIconButton(
                 icon = Icons.Rounded.Refresh,
-                contentDescription = "Refresh What's New",
+                contentDescription = strings.t("whats_new.refresh", "Refresh What's New"),
                 enabled = !snapshot.loading && accountMode != DesktopAccountMode.NONE,
                 onClick = refreshAction,
                 size = 38.dp,
@@ -193,28 +198,28 @@ fun DesktopWhatsNewPage(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 accountMode == DesktopAccountMode.NONE -> DesktopEmptyState(
-                    title = "Sign in to see What's New",
-                    detail = "Connect your Spotify account to track new singles, albums, and podcast episodes from artists and creators you follow.",
-                    actionLabel = "Connect Account",
+                    title = strings.t("whats_new.signin_title", "Sign in to see What's New"),
+                    detail = strings.t("whats_new.signin_detail", "Connect your Spotify account to track new singles, albums, and podcast episodes from artists and creators you follow."),
+                    actionLabel = strings.t("library.connect_account", "Connect Account"),
                     onAction = onOpenWelcome,
                     icon = Icons.Rounded.NewReleases,
                 )
 
                 snapshot.loading && !hasItems -> DesktopLoadingState(
-                    label = "Checking new releases...",
-                    detail = "Fetching latest drops for ${selectedFilter.label}",
+                    label = strings.t("whats_new.loading_title", "Checking new releases\u2026"),
+                    detail = strings.tf("whats_new.loading_detail", selectedFilter.label),
                 )
 
                 snapshot.error != null && !hasItems -> DesktopErrorState(
-                    title = "Could not load What's New",
+                    title = strings.t("whats_new.error_title", "Could not load What's New"),
                     message = snapshot.error.orEmpty(),
                     onRetry = refreshAction,
                 )
 
                 !hasItems -> DesktopEmptyState(
-                    title = "Nothing new in ${selectedFilter.label}",
-                    detail = "Follow more artists or shows to receive their latest releases here as soon as they drop.",
-                    actionLabel = "Refresh",
+                    title = strings.tf("whats_new.empty_title", selectedFilter.label),
+                    detail = strings.t("whats_new.empty_detail", "Follow more artists or shows to receive their latest releases here as soon as they drop."),
+                    actionLabel = strings.t("common.refresh", "Refresh"),
                     onAction = refreshAction,
                     icon = Icons.Rounded.NewReleases,
                 )
@@ -234,7 +239,7 @@ fun DesktopWhatsNewPage(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(palette.accent))
-                                    Text("New", color = palette.textPrimary, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                                    Text(strings.t("whats_new.section_new", "New"), color = palette.textPrimary, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                             items(items = snapshot.newItems, key = { "wn-new:${it.id}:${it.uri}" }) { item ->
@@ -253,7 +258,7 @@ fun DesktopWhatsNewPage(
                         if (snapshot.earlierItems.isNotEmpty()) {
                             item(key = "wn-earlier-hdr") {
                                 Text(
-                                    text = "Earlier",
+                                    text = strings.t("whats_new.section_earlier", "Earlier"),
                                     color = palette.textPrimary,
                                     fontSize = 21.sp,
                                     fontWeight = FontWeight.Bold,
@@ -294,6 +299,7 @@ private fun WhatsNewRow(
     onPlay: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val rowShape = RoundedCornerShape(6.dp)
@@ -303,14 +309,14 @@ private fun WhatsNewRow(
         label = "wnRowBg",
     )
     val surfaceMod = Modifier.clip(rowShape).background(bg)
-    val dateLabel = remember(item.releaseLabel, item.releaseDateMs) {
-        item.releaseLabel.ifBlank { formatWhatsNewDate(item.releaseDateMs) }
+    val dateLabel = remember(item.releaseLabel, item.releaseDateMs, strings) {
+        item.releaseLabel.ifBlank { formatWhatsNewDate(item.releaseDateMs, strings) }
     }
-    val contextItems = remember(item.uri) {
+    val contextItems = remember(item.uri, item.kind, strings) {
         listOf(
-            ContextMenuItem("Play") { onPlay() },
-            ContextMenuItem("Open ${mediaKindLabel(item.kind)}") { onOpen() },
-            ContextMenuItem("Copy URI") { copyToDesktopClipboard(item.uri) },
+            ContextMenuItem(strings.t("hero.play", "Play")) { onPlay() },
+            ContextMenuItem(strings.tf("menu.open_kind", strings.kindLabel(item.kind))) { onOpen() },
+            ContextMenuItem(strings.t("menu.copy_uri", "Copy URI")) { copyToDesktopClipboard(item.uri) },
         )
     }
 
@@ -356,14 +362,14 @@ private fun WhatsNewRow(
                     }
                 }
                 Text(
-                    text = item.subtitle.ifBlank { mediaKindLabel(item.kind) },
+                    text = item.subtitle.ifBlank { strings.kindLabel(item.kind) },
                     color = palette.textSecondary,
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 val meta = buildList {
-                    add(mediaKindLabel(item.kind))
+                    add(strings.kindLabel(item.kind))
                     if (dateLabel.isNotBlank()) add(dateLabel)
                     if (item.durationMs > 0L) add(formatDurationMs(item.durationMs))
                 }.joinToString(" · ")
@@ -383,7 +389,7 @@ private fun WhatsNewRow(
                     ReveraGlyphSwap(targetState = isPlaying, liteGpuMode = palette.liteGpuMode) { playing ->
                         Icon(
                             imageVector = if (playing) DesktopReveraIcons.Pause else DesktopReveraIcons.Play,
-                            contentDescription = if (playing) "Pause ${item.title}" else "Play ${item.title}",
+                            contentDescription = "${if (playing) strings.t("hero.pause", "Pause") else strings.t("hero.play", "Play")} ${item.title}",
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -393,13 +399,13 @@ private fun WhatsNewRow(
     }
 }
 
-private fun formatWhatsNewDate(releaseDateMs: Long): String {
+private fun formatWhatsNewDate(releaseDateMs: Long, strings: ReveraStrings): String {
     if (releaseDateMs <= 0L) return ""
     val date = Instant.ofEpochMilli(releaseDateMs).atZone(ZoneId.systemDefault()).toLocalDate()
     val today = LocalDate.now()
     return when {
-        date == today -> "Today"
-        date == today.minusDays(1) -> "Yesterday"
+        date == today -> strings.t("date.today", "Today")
+        date == today.minusDays(1) -> strings.t("date.yesterday", "Yesterday")
         date.year == today.year -> date.format(WHATS_NEW_DATE_FMT)
         else -> date.format(WHATS_NEW_DATE_YEAR_FMT)
     }

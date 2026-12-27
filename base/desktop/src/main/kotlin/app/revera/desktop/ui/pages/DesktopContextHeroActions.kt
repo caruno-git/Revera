@@ -72,6 +72,7 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraGlyphSwap
 import app.revera.desktop.ui.look.reveraPressable
+import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
 import kotlinx.coroutines.launch
 
 private val HeroTooltipShape = RoundedCornerShape(6.dp)
@@ -100,7 +101,7 @@ internal fun ContextDetailTrackItem(
     onRemoved: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val isCurrent = playbackCurrent?.let { it.uri == track.uri || (it.id.isNotBlank() && it.id == track.id) } == true
+    val isCurrent = playbackCurrent.matchesTrack(track)
     val removeAction: (() -> Unit)? = if (editablePlaylistUri != null && trackUid != null) {
         {
             scope.launch {
@@ -391,6 +392,7 @@ internal fun HeroInlineFilterField(
 ) {
     val palette = LocalReveraPalette.current
     var focused by remember { mutableStateOf(false) }
+    val trackFocus = rememberDesktopTextInputFocusCallback { focused = it }
     val displayPlaceholder = placeholder.replace("...", "…")
     val accessibleLabel = displayPlaceholder.trimEnd('…', '.', ' ').ifBlank { "Filter list" }
     val fillColor by animateColorAsState(
@@ -447,7 +449,7 @@ internal fun HeroInlineFilterField(
                 modifier = Modifier
                     .fillMaxWidth()
                     .semantics { contentDescription = accessibleLabel }
-                    .onFocusChanged { focused = it.isFocused }
+                    .onFocusChanged { trackFocus(it.isFocused) }
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown && event.key == Key.Escape && value.isNotEmpty()) {
                             onValueChange("")
@@ -460,13 +462,7 @@ internal fun HeroInlineFilterField(
         }
         if (value.isNotEmpty()) {
             Spacer(Modifier.width(4.dp))
-            DesktopIconButton(
-                icon = DesktopReveraIcons.Close,
-                contentDescription = "Clear search",
-                onClick = { onValueChange("") },
-                size = 22.dp,
-                iconSize = 14.dp,
-            )
+            DesktopIconButton(DesktopReveraIcons.Close, "Clear search", onClick = { onValueChange("") }, size = 22.dp, iconSize = 14.dp)
         }
     }
 }

@@ -37,9 +37,9 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopCatalogEntryAction
 import app.revera.desktop.contracts.DesktopExtensionCatalogEntry
 import app.revera.desktop.contracts.DesktopExtensionRecord
+import app.revera.desktop.host.DesktopBrowserSessionHelper
 import app.revera.desktop.ui.LocalReveraPalette
-import java.awt.Desktop
-import java.net.URI
+import app.revera.desktop.ui.desktopScrollbarStyle
 import java.util.Locale
 
 private enum class CatalogFilter(val label: String) {
@@ -224,7 +224,11 @@ internal fun ExtensionCatalogView(
                         installedVersion = installedRecord?.version,
                         services = services,
                         onInstall = { onInstallEntry(entry) },
-                        onOpenHomepage = ::openCatalogHomepageUrl,
+                        onOpenHomepage = { url ->
+                            if (url.startsWith("https://")) {
+                                DesktopBrowserSessionHelper.openSystemBrowser(url, services.logger)
+                            }
+                        },
                     )
                 }
                 if (hiddenCount > 0) {
@@ -271,23 +275,4 @@ private fun matchesCatalogQuery(entry: DesktopExtensionCatalogEntry, rawQuery: S
         append(entry.actionNames.joinToString(" "))
     }.lowercase(Locale.ROOT)
     return terms.all { it in haystack }
-}
-
-private fun openCatalogHomepageUrl(url: String) {
-    if (!url.startsWith("https://")) return
-    runCatching {
-        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-            Desktop.getDesktop().browse(URI(url))
-            return
-        }
-    }
-    val osName = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT)
-    val cmd = when {
-        osName.contains("linux") -> arrayOf("xdg-open", url)
-        osName.contains("mac") -> arrayOf("open", url)
-        else -> null
-    }
-    if (cmd != null) {
-        runCatching { ProcessBuilder(*cmd).start() }
-    }
 }

@@ -62,6 +62,7 @@ import app.revera.desktop.contracts.DesktopMediaItem
 import app.revera.desktop.contracts.DesktopTrackSource
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.desktopScrollbarStyle
 import kotlinx.coroutines.launch
 import java.io.File
 

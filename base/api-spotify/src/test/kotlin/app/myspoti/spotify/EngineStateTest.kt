@@ -6,6 +6,7 @@ import app.myspoti.spotify.bridge.AdSchedule
 import app.myspoti.spotify.bridge.Bridge
 import app.myspoti.spotify.bridge.BridgeHost
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.Test
  * The account's player while the native engine plays its songs: the state shown is the engine's
  * own playback (live) laid over the page's (late), and with no page at all the engine's alone.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class EngineStateTest {
     private class FakeHost : BridgeHost {
         override val messages = MutableSharedFlow<String>(extraBufferCapacity = 64)

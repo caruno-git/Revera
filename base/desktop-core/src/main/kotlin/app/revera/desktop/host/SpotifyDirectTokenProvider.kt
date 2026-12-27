@@ -62,7 +62,7 @@ internal class SpotifyDirectTokenProvider(
         if (nowMs - serverTimeSyncedAtMs > SERVER_TIME_TTL_MS || serverTimeSyncedAtMs == 0L) {
             syncServerTimeBestEffort()
         }
-        if (nowMs - secretsFetchedAtMs > SECRETS_TTL_MS && secretsFetchedAtMs == 0L) {
+        if (nowMs - secretsFetchedAtMs > SECRETS_TTL_MS || secretsFetchedAtMs == 0L) {
             refreshRemoteSecretsBestEffort()
         }
         val appVersion = resolveAppVersionBestEffort()

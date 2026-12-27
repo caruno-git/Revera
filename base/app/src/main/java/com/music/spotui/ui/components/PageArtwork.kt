@@ -4,7 +4,11 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -16,9 +20,10 @@ import app.myspoti.extensions.Artwork
 import app.myspoti.extensions.ExtensionMediaHttp
 import app.myspoti.extensions.SurfaceGuard
 import com.music.spotui.extensions.Extensions
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
@@ -81,7 +86,11 @@ private suspend fun loadArtwork(context: Context, url: String): File? = withCont
             }
             check(temp.renameTo(target))
             target
-        } catch (_: Exception) { null } finally { temp.delete() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } finally { temp.delete() }
     }
 }
 

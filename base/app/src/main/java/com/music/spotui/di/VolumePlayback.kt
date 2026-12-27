@@ -7,14 +7,17 @@ import android.content.IntentFilter
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Local media volume only. A route change or another playback command cancels auto-resume. */
 object VolumePlayback {
+    private val registered = AtomicBoolean(false)
     private val prefs get() = Graph.app.getSharedPreferences("settings_prefs", Context.MODE_PRIVATE)
     var pauseAtZero by mutableStateOf(prefs.getBoolean("volume_pause_zero", false))
         private set
@@ -38,12 +41,14 @@ object VolumePlayback {
     }
 
     fun register(context: Context) {
-        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (!registered.compareAndSet(false, true)) return
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         previousVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (intent.action != "android.media.VOLUME_CHANGED_ACTION" ||
-                    intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) != AudioManager.STREAM_MUSIC) return
+                    intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) != AudioManager.STREAM_MUSIC
+                ) return
                 val volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
                 val previous = previousVolume
                 previousVolume = volume
@@ -61,9 +66,12 @@ object VolumePlayback {
                 }
             }
         }
-        androidx.core.content.ContextCompat.registerReceiver(context, receiver,
-            IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
-            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        val filter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+        if (Build.VERSION.SDK_INT >= 33) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            context.registerReceiver(receiver, filter)
+        }
         audio.registerAudioDeviceCallback(object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) { cancelResume() }
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) { cancelResume() }

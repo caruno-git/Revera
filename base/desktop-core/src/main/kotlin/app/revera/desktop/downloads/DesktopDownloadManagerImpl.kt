@@ -2,8 +2,6 @@
 package app.revera.desktop.downloads
 
 import app.myspoti.extensions.AudioStream
-import app.myspoti.extensions.PatternedBlowfish
-import app.myspoti.extensions.TrackInfo
 import app.revera.desktop.audio.DesktopBuiltinAudioResolver
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopDownloadItem
@@ -14,8 +12,6 @@ import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopLyricsResolver
 import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.contracts.DesktopSettingsStore
-import app.revera.desktop.contracts.DesktopTrackSource
-import app.revera.desktop.lyrics.DesktopLyricsParsers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -31,23 +27,22 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Desktop implementation of [DesktopDownloadManager] with extension stream resolution, optional
- * [PatternedBlowfish] decryption, pure-JVM tagging + `.lrc` sidecar output, failure diagnostics,
+ * Blowfish decryption, pure-JVM tagging + `.lrc` sidecar output, failure diagnostics,
  * and alternate-source retry persistence.
  */
 class DesktopDownloadManagerImpl(
     private val paths: DesktopPaths,
-    private val settingsStore: DesktopSettingsStore,
+    settingsStore: DesktopSettingsStore,
     private val extensions: DesktopExtensionHost,
-    private val lyricsResolver: DesktopLyricsResolver? = null,
+    lyricsResolver: DesktopLyricsResolver? = null,
     private val logger: DesktopLogger? = null,
-    private val builtinAudioResolver: DesktopBuiltinAudioResolver? = null,
-    private val fetcher: DesktopStreamFetcher = DesktopDownloadIo.defaultMediaFetcher(),
+    builtinAudioResolver: DesktopBuiltinAudioResolver? = null,
+    fetcher: DesktopStreamFetcher = DesktopDownloadIo.defaultMediaFetcher(),
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     maxConcurrentDownloads: Int = 2,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -59,6 +54,17 @@ class DesktopDownloadManagerImpl(
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activePartFiles = ConcurrentHashMap<String, File>()
     private val requestsByTrackId = ConcurrentHashMap<String, DesktopAudioTrack>()
+    private val pipeline = DesktopDownloadPipeline(
+        paths = paths,
+        settingsStore = settingsStore,
+        extensions = extensions,
+        lyricsResolver = lyricsResolver,
+        logger = logger,
+        builtinAudioResolver = builtinAudioResolver,
+        fetcher = fetcher,
+        dispatcher = dispatcher,
+        clock = clock,
+    )
 
     private val _items = MutableStateFlow<List<DesktopDownloadItem>>(emptyList())
     override val items: StateFlow<List<DesktopDownloadItem>> = _items.asStateFlow()
@@ -120,7 +126,7 @@ class DesktopDownloadManagerImpl(
 
     override suspend fun retry(trackId: String, alternateSourceId: String?) {
         val existing = _items.value.firstOrNull { it.trackId == trackId } ?: return
-        val track = requestsByTrackId[trackId] ?: reconstructTrack(existing)
+        val track = requestsByTrackId[trackId] ?: pipeline.reconstructTrack(existing)
         enqueue(track, preferredSourceId = alternateSourceId)
     }
 
@@ -176,9 +182,9 @@ class DesktopDownloadManagerImpl(
             it.copy(state = DesktopDownloadState.RESOLVING, failureReason = null, updatedAtMs = clock())
         }
 
-        val trackInfo = toTrackInfo(track)
+        val trackInfo = pipeline.toTrackInfo(track)
         val triedIds = LinkedHashSet<String>()
-        val candidates = resolveCandidates(track, trackInfo, preferredSourceId, triedIds)
+        val candidates = pipeline.resolveCandidates(track, trackInfo, preferredSourceId, triedIds)
         if (candidates.isEmpty()) {
             if (!preferredSourceId.isNullOrBlank()) triedIds.add(preferredSourceId)
             else extensions.downloadSourceIds().forEach { triedIds.add(it) }
@@ -212,76 +218,6 @@ class DesktopDownloadManagerImpl(
         )
     }
 
-    private suspend fun resolveCandidates(
-        track: DesktopAudioTrack,
-        trackInfo: TrackInfo,
-        preferredSourceId: String?,
-        triedIds: MutableSet<String>,
-    ): List<Pair<String, AudioStream>> {
-        val fromDownloads = try {
-            extensions.resolveDownload(trackInfo, preferredSourceId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger?.warn(LOG_TAG, "Download extension resolution error", e)
-            emptyList()
-        }
-        if (fromDownloads.isNotEmpty()) return fromDownloads
-
-        val fromAudio = try {
-            extensions.resolveAudio(trackInfo, ahead = false, preferredExtensionId = preferredSourceId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger?.warn(LOG_TAG, "Audio fallback resolution error", e)
-            null
-        }
-        if (fromAudio != null) {
-            val id = fromAudio.providerId ?: preferredSourceId ?: "audio"
-            return listOf(id to fromAudio)
-        }
-
-        val isBuiltinPreferred = DesktopBuiltinAudioResolver.isBuiltinProviderId(preferredSourceId)
-        if (builtinAudioResolver != null && (preferredSourceId == null || isBuiltinPreferred)) {
-            val currentSettings = settingsStore.current()
-            val fromBuiltin = try {
-                builtinAudioResolver.resolve(
-                    track = trackInfo,
-                    quality = currentSettings.audioQuality,
-                    dataSaver = currentSettings.dataSaverEnabled,
-                    preferredProviderId = if (isBuiltinPreferred) preferredSourceId else null,
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger?.warn(LOG_TAG, "Built-in audio fallback resolution error", e)
-                null
-            }
-            if (fromBuiltin != null) {
-                val resolvedId = fromBuiltin.providerId ?: DesktopBuiltinAudioResolver.PROVIDER_ID
-                return listOf(resolvedId to fromBuiltin)
-            }
-        }
-
-        val directUrl = track.streamUrl?.takeIf { it.isNotBlank() }
-        if (preferredSourceId == null && directUrl != null) {
-            triedIds.add(DIRECT_SOURCE_ID)
-            return listOf(
-                DIRECT_SOURCE_ID to AudioStream(
-                    url = directUrl,
-                    headers = track.streamHeaders,
-                    mimeType = track.mimeType,
-                    durationMs = track.durationMs.takeIf { it > 0L },
-                    providerId = DIRECT_SOURCE_ID,
-                    bitDepth = track.bitDepth,
-                    sampleRate = track.sampleRateHz,
-                    codec = track.codec,
-                ),
-            )
-        }
-        return emptyList()
-    }
-
     private suspend fun downloadCandidate(
         track: DesktopAudioTrack,
         sourceId: String,
@@ -289,7 +225,7 @@ class DesktopDownloadManagerImpl(
         triedIds: List<String>,
     ) {
         if (stream.url.isBlank()) throw IOException("Source returned no downloadable stream URL")
-        val targetDir = resolveOutputDirectory()
+        val targetDir = pipeline.resolveOutputDirectory()
         val sourceName = sourceDisplayName(sourceId)
         val qualityLabel = stream.qualityLabel()
 
@@ -311,34 +247,9 @@ class DesktopDownloadManagerImpl(
         val partFile = File(targetDir, ".${DesktopDownloadIo.sanitizeFileName(track.id)}.part")
         activePartFiles[track.id] = partFile
 
-        val downloadedBytes = withContext(dispatcher) {
-            fetcher.open(stream.url, stream.headers).use { fetched ->
-                if (fetched.statusCode !in 200..299) throw IOException("HTTP ${fetched.statusCode}")
-                val totalBytes = fetched.contentLength.coerceAtLeast(0L)
-                val sourceStream = stream.transform?.let { PatternedBlowfish.open(fetched.inputStream, it) }
-                    ?: fetched.inputStream
-                var written = 0L
-                var lastProgressAt = 0L
-                FileOutputStream(partFile).use { out ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val n = sourceStream.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        written += n
-                        val now = clock()
-                        if (now - lastProgressAt >= PROGRESS_UPDATE_MS || (totalBytes > 0L && written >= totalBytes)) {
-                            lastProgressAt = now
-                            val fraction = if (totalBytes > 0L) (written.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
-                            updateItem(track.id, persist = false) { current ->
-                                current.copy(bytesDownloaded = written, totalBytes = totalBytes, progress = fraction, updatedAtMs = now)
-                            }
-                        }
-                    }
-                }
-                if (written <= 0L) throw IOException("Source returned an empty audio file")
-                DesktopDownloadIo.validateAudioHeader(partFile, stream, fetched.contentType)
-                written
+        val downloadedBytes = pipeline.transferToPartFile(stream, partFile) { written, totalBytes, fraction, now ->
+            updateItem(track.id, persist = false) { current ->
+                current.copy(bytesDownloaded = written, totalBytes = totalBytes, progress = fraction, updatedAtMs = now)
             }
         }
 
@@ -358,7 +269,7 @@ class DesktopDownloadManagerImpl(
             )
         }
 
-        val lrcFile = embedTagsBestEffort(track, finalFile)
+        val lrcFile = pipeline.embedTagsBestEffort(track, finalFile)
         updateItem(track.id) {
             it.copy(
                 state = DesktopDownloadState.COMPLETED,
@@ -376,35 +287,6 @@ class DesktopDownloadManagerImpl(
                 qualityLabel = qualityLabel,
                 updatedAtMs = clock(),
             )
-        }
-    }
-
-    private suspend fun embedTagsBestEffort(track: DesktopAudioTrack, finalFile: File): File? {
-        val coverBytes = track.coverUrl?.takeIf { it.isNotBlank() }?.let { url ->
-            withContext(dispatcher) { DesktopDownloadIo.fetchCoverBytes(fetcher, url) }
-        }
-        val lyrics = lyricsResolver?.let { resolver ->
-            try {
-                resolver.resolve(track)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-        }
-        val lrcContent = lyrics?.takeIf { it.lines.isNotEmpty() }?.let(DesktopLyricsParsers::formatLrc)
-        val plainLyrics = lyrics?.lines?.joinToString("\n") { it.text }?.takeIf { it.isNotBlank() }
-        val metadata = DesktopTrackTagMetadata(
-            title = track.title,
-            artist = track.artist,
-            album = track.album,
-            lyricsText = plainLyrics,
-            lrcContent = lrcContent,
-            coverBytes = coverBytes,
-            coverMimeType = coverBytes?.let(DesktopTagEmbedder::detectImageMime),
-        )
-        return withContext(dispatcher) {
-            runCatching { DesktopTagEmbedder.embed(finalFile, metadata).lrcFile }.getOrNull()
         }
     }
 
@@ -434,13 +316,6 @@ class DesktopDownloadManagerImpl(
                 updatedAtMs = clock(),
             )
         }
-    }
-
-    private fun resolveOutputDirectory(): File {
-        val custom = settingsStore.current().downloadDirectory.trim()
-        val dir = if (custom.isNotEmpty()) File(custom) else paths.downloadsDir
-        if (!dir.exists()) dir.mkdirs()
-        return dir
     }
 
     private fun sourceDisplayName(sourceId: String): String =
@@ -476,32 +351,7 @@ class DesktopDownloadManagerImpl(
         }
     }
 
-    private fun toTrackInfo(track: DesktopAudioTrack): TrackInfo = TrackInfo(
-        id = track.id,
-        uri = track.uri,
-        title = track.title,
-        artist = track.artist,
-        artists = track.artists.ifEmpty { if (track.artist.isBlank()) emptyList() else listOf(track.artist) },
-        album = track.album,
-        durationMs = track.durationMs,
-        isrc = track.isrc,
-        cover = track.coverUrl,
-    )
-
-    private fun reconstructTrack(item: DesktopDownloadItem): DesktopAudioTrack = DesktopAudioTrack(
-        id = item.trackId,
-        uri = item.uri,
-        title = item.title,
-        artist = item.artist,
-        album = item.album,
-        durationMs = item.durationMs,
-        coverUrl = item.coverUrl,
-        source = DesktopTrackSource.DOWNLOAD,
-    )
-
     companion object {
         private const val LOG_TAG = "DesktopDownloads"
-        private const val DIRECT_SOURCE_ID = "direct"
-        private const val PROGRESS_UPDATE_MS = 120L
     }
 }

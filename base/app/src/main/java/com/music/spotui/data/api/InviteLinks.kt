@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 
 /**
  * Collaborative-playlist invitations: `open.spotify.com/playlist/{id}?si=…&pt={token}`, as the
@@ -44,7 +45,10 @@ object InviteLinks {
     val page = MutableStateFlow<String?>(null)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val http by lazy { okhttp3.OkHttpClient.Builder().followRedirects(true).build() }
+    private val http by lazy {
+        okhttp3.OkHttpClient.Builder().followRedirects(true)
+            .connectTimeout(8, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS).callTimeout(15, TimeUnit.SECONDS).build()
+    }
 
     private val PLAYLIST = Regex("""(?:open|www|play)\.spotify\.com/(?:intl-[a-z-]+/)?playlist/([A-Za-z0-9]{22})([^\s"'<>]*)""")
     private val TOKEN = Regex("""[?&]pt=([A-Za-z0-9_-]+)""")
@@ -81,10 +85,10 @@ object InviteLinks {
             val uri = "spotify:$kind:${m.groupValues[2]}"
             // A book opens on its chapters ("play" has no book context here), a song or episode plays.
             if (kind == "audiobook") {
-                page.value = uri;
+                page.value = uri
                 return@launch
             }
-            runCatching {
+            apiCatching {
                 MyspotiRuntime.api.ready.first { it }
                 MyspotiRuntime.api.player.play(uri)
             }
@@ -95,21 +99,15 @@ object InviteLinks {
     /** Where a short link leads: its final URL, or the playlist link inside the page it answers with. */
     private suspend fun resolve(link: String): String? = withContext(Dispatchers.IO) {
         val safeLink = if (link.startsWith("http://", ignoreCase = true)) "https://" + link.substring(7) else link
-        runCatching {
+        apiCatching {
             http.newCall(okhttp3.Request.Builder().url(safeLink).header("user-agent", "Mozilla/5.0").build()).execute().use { r ->
                 val final = r.request.url.toString()
                 if (PLAYLIST.containsMatchIn(final) && TOKEN.containsMatchIn(final) || BLEND.containsMatchIn(final)) final
                 else {
-                    val buf = java.io.ByteArrayOutputStream()
-                    val chunk = ByteArray(8 * 1024)
-                    r.body.byteStream().use { s ->
-                        while (buf.size() < MAX_RESOLVE_BODY_BYTES) {
-                            val n = s.read(chunk, 0, minOf(chunk.size, MAX_RESOLVE_BODY_BYTES - buf.size()))
-                            if (n < 0) break
-                            buf.write(chunk, 0, n)
-                        }
-                    }
-                    val body = buf.toString(Charsets.UTF_8.name()).replace("\\/", "/")
+                    val body = r.body.byteStream()
+                        .readBoundedBytes(MAX_RESOLVE_BODY_BYTES, throwOnLimit = false)
+                        .toString(Charsets.UTF_8)
+                        .replace("\\/", "/")
                     PLAYLIST.find(body.replace("&amp;", "&").replace("\\u0026", "&"))?.value?.let { "https://$it" } ?: final
                 }
             }

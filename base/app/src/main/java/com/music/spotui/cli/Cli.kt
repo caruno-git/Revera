@@ -121,6 +121,7 @@ object CliParser {
     private val ID = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
     private val KEY = Regex("[A-Za-z0-9_.-]{1,64}")
     private val URI = Regex("spotify:[a-z]+(:[A-Za-z0-9_.-]+)+")
+    private val SOCIAL_SESSION = Regex("socialsession[:/]([A-Za-z0-9]+)")
 
     /** The arguments the script sends: a JSON array of strings, base64 in [args64] (no shell quoting). */
     fun args(args: String?, args64: String?): List<String> {
@@ -174,19 +175,18 @@ object CliParser {
                     val name = arg(0, "setting name")
                     val value = arg(1, "value")
                     val allowed = when (name) {
-                        "enabled", "segue", "orpheon", "ideas", "session-dj", "album-order", "podcasts", "harmonic", "eq", "show", "mobile-data" -> listOf("on", "off")
-                        in app.myspoti.automix.segue.MixIdea.values().map { it.wire } -> listOf("on", "off")
-                        "on-next" -> listOf("cut", "quick", "full")
-                        "style" -> listOf("blend", "cut", "fade")
-                        "length" -> listOf("short", "balanced", "long")
-                        "tempo" -> listOf("strict", "normal", "wide")
-                        "pulse" -> listOf("off", "subtle", "strong")
+                        "enabled", "segue", "orpheon", "ideas", "session-dj", "album-order", "podcasts", "harmonic", "eq", "show", "mobile-data", "performance-priority" -> CliAutoMixOptions.ON_OFF
+                        in CliAutoMixOptions.IDEA_WIRES -> CliAutoMixOptions.ON_OFF
+                        "on-next" -> CliAutoMixOptions.ON_NEXT
+                        "style" -> CliAutoMixOptions.STYLE
+                        "length" -> CliAutoMixOptions.LENGTH
+                        "tempo" -> CliAutoMixOptions.TEMPO
+                        "pulse" -> CliAutoMixOptions.PULSE
                         "duration-min", "duration-max" -> {
                             val seconds = value.toIntOrNull()?.takeIf { it in 0..90 }
                                 ?: throw CliError("automix.settings: '$name' must be an integer from 0 to 90 seconds")
                             listOf(seconds.toString())
                         }
-                        "performance-priority" -> listOf("on", "off")
                         else -> throw CliError("automix.settings: unknown setting '$name'")
                     }
                     if (value !in allowed) throw CliError("automix.settings: '$name' must be one of ${allowed.joinToString()}")
@@ -195,7 +195,7 @@ object CliParser {
             }
             "automix.next" -> CliCommand.AutoMixNext.also { most(0) }
             "automix.files" -> CliCommand.AutoMixFiles(args.filter { it.isNotBlank() }.also { if (it.size < 2) throw CliError("automix.files: at least two files") })
-            "jam.join" -> CliCommand.JamJoin(arg(0, "token").let { a -> Regex("socialsession[:/]([A-Za-z0-9]+)").find(a)?.groupValues?.get(1) ?: a }).also { most(1) }
+            "jam.join" -> CliCommand.JamJoin(arg(0, "token").let { a -> SOCIAL_SESSION.find(a)?.groupValues?.get(1) ?: a }).also { most(1) }
             "jam.status" -> CliCommand.JamStatus.also { most(0) }
             "jam.leave" -> CliCommand.JamLeave.also { most(0) }
             "catalog.status" -> CliCommand.CatalogStatus.also { most(0) }
@@ -300,6 +300,8 @@ object CliMask {
 
 /** One answer, written to the reply file and the log. */
 object CliReply {
+    private val SAFE_ID = Regex("[A-Za-z0-9_-]{1,64}")
+
     fun ok(cmd: String, result: JsonElement = JsonNull): String =
         JsonObject(mapOf("ok" to JsonPrimitive(true), "cmd" to JsonPrimitive(cmd), "result" to result)).toString()
 
@@ -307,5 +309,5 @@ object CliReply {
         JsonObject(mapOf("ok" to JsonPrimitive(false), "cmd" to JsonPrimitive(cmd), "error" to JsonPrimitive(message))).toString()
 
     /** A request id the script chose: the reply file's name, so nothing else. */
-    fun safeRequestId(id: String?): String? = id?.takeIf { Regex("[A-Za-z0-9_-]{1,64}").matches(it) }
+    fun safeRequestId(id: String?): String? = id?.takeIf { SAFE_ID.matches(it) }
 }

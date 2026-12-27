@@ -48,13 +48,17 @@ class BeatVisualizerAudioProcessor(
         out.put(inputBuffer)
         out.flip()
 
-        if (enabled) {
+        if (enabled && inputAudioFormat.sampleRate > 0) {
             val tapBuf = if (out.order() == ByteOrder.LITTLE_ENDIAN) {
                 out
             } else {
                 out.duplicate().order(ByteOrder.LITTLE_ENDIAN)
             }
-            consumeSamples(tapBuf, remaining)
+            val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
+            when (inputAudioFormat.encoding) {
+                C.ENCODING_PCM_16BIT -> consumePcm16(tapBuf, remaining, channels)
+                C.ENCODING_PCM_FLOAT -> consumePcmFloat(tapBuf, remaining, channels)
+            }
         }
     }
 
@@ -71,103 +75,66 @@ class BeatVisualizerAudioProcessor(
         _frames.value = BeatSpectrumFrame.empty(barCount)
     }
 
-    private fun consumeSamples(buf: ByteBuffer, byteCount: Int) {
-        val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
-        val win = window
-        val winSize = win.size
-        var wPos = windowPos
-
-        when (inputAudioFormat.encoding) {
-            C.ENCODING_PCM_16BIT -> {
-                val frameBytes = channels * 2
-                var pos = 0
-                val limit = byteCount - frameBytes
-                when (channels) {
-                    2 -> {
-                        while (pos <= limit) {
-                            val mono = (buf.getShort(pos).toInt() + buf.getShort(pos + 2).toInt()) * INV_65536
-                            pos += 4
-                            win[wPos++] = mono
-                            if (wPos == winSize) {
-                                wPos = 0
-                                emitWindowIfReady()
-                            }
-                        }
-                    }
-                    1 -> {
-                        while (pos <= limit) {
-                            val mono = buf.getShort(pos).toInt() * INV_32768
-                            pos += 2
-                            win[wPos++] = mono
-                            if (wPos == winSize) {
-                                wPos = 0
-                                emitWindowIfReady()
-                            }
-                        }
-                    }
-                    else -> {
-                        val invScale = INV_32768 / channels
-                        while (pos <= limit) {
-                            var sum = 0
-                            for (c in 0 until channels) {
-                                sum += buf.getShort(pos + (c shl 1)).toInt()
-                            }
-                            pos += frameBytes
-                            win[wPos++] = sum * invScale
-                            if (wPos == winSize) {
-                                wPos = 0
-                                emitWindowIfReady()
-                            }
-                        }
-                    }
-                }
+    private fun consumePcm16(buf: ByteBuffer, byteCount: Int, channels: Int) {
+        val frameBytes = channels * 2
+        val limit = byteCount - frameBytes
+        var pos = 0
+        when (channels) {
+            2 -> while (pos <= limit) {
+                pushMono((buf.getShort(pos).toInt() + buf.getShort(pos + 2).toInt()) * INV_65536)
+                pos += 4
             }
-            C.ENCODING_PCM_FLOAT -> {
-                val frameBytes = channels * 4
-                var pos = 0
-                val limit = byteCount - frameBytes
-                when (channels) {
-                    2 -> {
-                        while (pos <= limit) {
-                            val mono = ((buf.getFloat(pos) + buf.getFloat(pos + 4)) * 0.5f).coerceIn(-1f, 1f)
-                            pos += 8
-                            win[wPos++] = mono
-                            if (wPos == winSize) {
-                                wPos = 0
-                                emitWindowIfReady()
-                            }
-                        }
+            1 -> while (pos <= limit) {
+                pushMono(buf.getShort(pos).toInt() * INV_32768)
+                pos += 2
+            }
+            else -> {
+                val invScale = INV_32768 / channels
+                while (pos <= limit) {
+                    var sum = 0
+                    for (c in 0 until channels) {
+                        sum += buf.getShort(pos + (c shl 1)).toInt()
                     }
-                    1 -> {
-                        while (pos <= limit) {
-                            val mono = buf.getFloat(pos).coerceIn(-1f, 1f)
-                            pos += 4
-                            win[wPos++] = mono
-                            if (wPos == winSize) {
-                                wPos = 0
-                                emitWindowIfReady()
-                            }
-                        }
-                    }
-                    else -> {
-                        val invChannels = 1f / channels
-                        while (pos <= limit) {
-                            var sum = 0f
-                            for (c in 0 until channels) {
-                                sum += buf.getFloat(pos + (c shl 2))
-                            }
-                            pos += frameBytes
-                            win[wPos++] = (sum * invChannels).coerceIn(-1f, 1f)
-                            if (wPos == winSize) {
-                                wPos = 0
-                                emitWindowIfReady()
-                            }
-                        }
-                    }
+                    pushMono(sum * invScale)
+                    pos += frameBytes
                 }
             }
         }
-        windowPos = wPos
+    }
+
+    private fun consumePcmFloat(buf: ByteBuffer, byteCount: Int, channels: Int) {
+        val frameBytes = channels * 4
+        val limit = byteCount - frameBytes
+        var pos = 0
+        when (channels) {
+            2 -> while (pos <= limit) {
+                pushMono(((buf.getFloat(pos) + buf.getFloat(pos + 4)) * 0.5f).coerceIn(-1f, 1f))
+                pos += 8
+            }
+            1 -> while (pos <= limit) {
+                pushMono(buf.getFloat(pos).coerceIn(-1f, 1f))
+                pos += 4
+            }
+            else -> {
+                val invChannels = 1f / channels
+                while (pos <= limit) {
+                    var sum = 0f
+                    for (c in 0 until channels) {
+                        sum += buf.getFloat(pos + (c shl 2))
+                    }
+                    pushMono((sum * invChannels).coerceIn(-1f, 1f))
+                    pos += frameBytes
+                }
+            }
+        }
+    }
+
+    private fun pushMono(sample: Float) {
+        window[windowPos++] = sample
+        if (windowPos == window.size) {
+            windowPos = 0
+            emitWindowIfReady()
+        }
     }
 
     private fun emitWindowIfReady() {

@@ -46,7 +46,7 @@ object LyricsExtras {
             val k = LyricsMatch.key(l.text).takeIf { it in byText }
                 ?: LyricsMatch.key(l.text.replace(aside, "")).takeIf { it in byText }
                 ?: return@map null
-            val n = seen.merge(k, 1, Int::plus)!! - 1
+            val n = (seen[k] ?: 0).also { seen[k] = it + 1 }
             byText.getValue(k).let { it.getOrNull(n) ?: it.last() }
         }
     }

@@ -30,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -46,6 +47,7 @@ import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.reveraPressable
+import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
 
 /** Single short welcome headline. */
 @Composable
@@ -182,6 +184,7 @@ internal fun WelcomeSessionPasteSection(
 ) {
     val palette = LocalReveraPalette.current
     val strings = LocalReveraStrings.current
+    val trackFocus = rememberDesktopTextInputFocusCallback()
     val isYtm = mode == DesktopAccountMode.YTMUSIC
     val title = if (isYtm) "YouTube Music Session" else "Spotify Session (sp_dc)"
     val hint = if (isYtm) {
@@ -247,7 +250,9 @@ internal fun WelcomeSessionPasteSection(
                     fontFamily = FontFamily.Monospace,
                 ),
                 cursorBrush = SolidColor(palette.accent),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { trackFocus(it.isFocused) },
             )
         }
         if (!errorMessage.isNullOrBlank()) {

@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -56,7 +55,7 @@ class AccountBrowser : ComponentActivity() {
             }
         }
         val rawUrl = intent.getStringExtra(EXTRA_URL)
-        val url = if (isAllowedSpotifyUrl(rawUrl)) rawUrl!! else ACCOUNT_URL
+        val url = rawUrl?.takeIf(::isAllowedSpotifyUrl) ?: ACCOUNT_URL
         val language = com.music.spotui.data.AppLanguage.current(this).ifEmpty { null }
             ?.let { java.util.Locale.forLanguageTag(it).language } ?: resources.configuration.locales[0].language
         lifecycleScope.launch {

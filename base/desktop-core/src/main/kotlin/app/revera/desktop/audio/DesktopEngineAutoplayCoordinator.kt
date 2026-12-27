@@ -4,6 +4,7 @@ package app.revera.desktop.audio
 import app.myspoti.api.Repeat
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopLogger
+import app.revera.desktop.runtime.DesktopAutoplaySessionState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -13,21 +14,25 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Coordinates proactive prefetching and reactive end-of-queue continuation for autoplay radio.
- * Samples diverse seed tracks across the entire playlist/queue (not just the last song), enforces
- * single-flight network requests, generation safety across queue switches, and strict deduplication.
+ * Delegates sliding seed selection and unbounded deduplication to [DesktopAutoplaySessionState]
+ * when supplied, enforces single-flight requests, generation safety, and empty-batch retry recovery.
  */
 internal class DesktopEngineAutoplayCoordinator(
     private val scope: CoroutineScope,
     private val logger: DesktopLogger,
     private val provider: suspend (seedTracks: List<DesktopAudioTrack>, excludeKeys: Set<String>) -> List<DesktopAudioTrack>,
+    private val sessionState: DesktopAutoplaySessionState? = null,
+    private val prefillThresholdProvider: () -> Int = { DEFAULT_PREFILL_THRESHOLD },
 ) {
     private val generation = AtomicLong(0L)
     private val stateLock = Any()
 
     private var activeJob: Job? = null
     private var activeGeneration: Long = -1L
-    private var lastPrefillSeedKey: String? = null
+    private var lastPrefillAttemptKey: String? = null
+    private var lastJobProducedTracks: Boolean = false
     private var originalQueueCount: Int = 0
+    private val coordinatorHistory = LinkedHashMap<String, List<String>>()
 
     fun currentGeneration(): Long = generation.get()
 
@@ -35,8 +40,10 @@ internal class DesktopEngineAutoplayCoordinator(
         val jobToCancel: Job?
         synchronized(stateLock) {
             generation.incrementAndGet()
-            lastPrefillSeedKey = null
+            lastPrefillAttemptKey = null
+            lastJobProducedTracks = false
             originalQueueCount = initialQueueSize.coerceAtLeast(0)
+            coordinatorHistory.clear()
             jobToCancel = activeJob
             activeJob = null
             activeGeneration = -1L
@@ -45,8 +52,8 @@ internal class DesktopEngineAutoplayCoordinator(
     }
 
     /**
-     * Proactively fetches similar tracks once the queue reaches its last track (or second-to-last)
-     * so upcoming recommendations appear in the queue and prefetch ahead of the track ending.
+     * Proactively fetches similar tracks when upcoming queue depth drops to or below the prefill
+     * threshold so Smart Cascade prefetching completes ahead of crossfade/track transitions.
      */
     fun maybePrefill(
         currentTrack: DesktopAudioTrack,
@@ -57,21 +64,33 @@ internal class DesktopEngineAutoplayCoordinator(
         queueSnapshot: List<DesktopAudioTrack>,
         onTracksReady: suspend (expectedGeneration: Long, tracks: List<DesktopAudioTrack>) -> Unit,
     ) {
-        if (!autoplayEnabled || repeat != Repeat.OFF || currentTrack.isLive || remainingUpcoming > PREFILL_THRESHOLD) {
+        val threshold = prefillThresholdProvider().coerceAtLeast(1)
+        if (!autoplayEnabled || repeat != Repeat.OFF || currentTrack.isLive || remainingUpcoming > threshold) {
             return
         }
         val expectedGen = generation.get()
-        val seedKey = "$expectedGen|${queueSnapshot.size}|${trackIdentityKey(currentTrack)}"
+        val trackKey = trackIdentityKey(currentTrack)
+        val attemptKey = "$expectedGen|${queueSnapshot.size}|$trackKey"
         synchronized(stateLock) {
             if (activeJob?.isActive == true && activeGeneration == expectedGen) return
-            if (lastPrefillSeedKey == seedKey) return
-            lastPrefillSeedKey = seedKey
-            val seeds = selectPlaylistSeeds(queueSnapshot, currentIndex, originalQueueCount)
+            if (lastPrefillAttemptKey == attemptKey) return
+            lastPrefillAttemptKey = attemptKey
+            lastJobProducedTracks = false
+            recordCoordinatorHistoryLocked(queueSnapshot)
+            val seeds = selectSeedsLocked(currentTrack, queueSnapshot, currentIndex)
             if (seeds.isEmpty()) return
-            val excludeKeys = buildExcludeKeys(queueSnapshot)
+            val excludeKeys = buildSessionExcludeKeysLocked(queueSnapshot)
             val job = scope.launch {
                 val tracks = fetchSafe(seeds, excludeKeys)
-                if (tracks.isNotEmpty() && generation.get() == expectedGen) {
+                val stillCurrent = generation.get() == expectedGen
+                if (tracks.isNotEmpty() && stillCurrent) {
+                    synchronized(stateLock) {
+                        if (generation.get() == expectedGen) {
+                            lastJobProducedTracks = true
+                            recordCoordinatorHistoryLocked(tracks)
+                        }
+                    }
+                    sessionState?.registerPlayedOrQueued(tracks)
                     onTracksReady(expectedGen, tracks)
                 }
             }
@@ -88,8 +107,8 @@ internal class DesktopEngineAutoplayCoordinator(
     }
 
     /**
-     * Joins an in-flight prefill if one is already running for [expectedGen]; otherwise fetches
-     * recommendations synchronously (outside the engine mutex) for immediate queue-end continuation.
+     * Joins an in-flight prefill if one is already running for [expectedGen]; if no job is running
+     * or the joined prefill returned empty, fetches synchronously for immediate queue continuation.
      */
     suspend fun awaitOrFetch(
         currentTrack: DesktopAudioTrack,
@@ -98,21 +117,73 @@ internal class DesktopEngineAutoplayCoordinator(
         queueSnapshot: List<DesktopAudioTrack>,
     ): List<DesktopAudioTrack> {
         if (currentTrack.isLive) return emptyList()
-        val (runningJob, baseSize) = synchronized(stateLock) {
-            activeJob?.takeIf { it.isActive && activeGeneration == expectedGen } to originalQueueCount
+        val runningJob = synchronized(stateLock) {
+            activeJob?.takeIf { it.isActive && activeGeneration == expectedGen }
         }
         if (runningJob != null) {
             runningJob.join()
-            return emptyList()
+            val produced = synchronized(stateLock) {
+                generation.get() == expectedGen && lastJobProducedTracks
+            }
+            if (produced) return emptyList()
         }
         if (generation.get() != expectedGen) return emptyList()
-        val seeds = selectPlaylistSeeds(queueSnapshot, currentIndex, baseSize)
+        val (seeds, excludeKeys) = synchronized(stateLock) {
+            recordCoordinatorHistoryLocked(queueSnapshot)
+            selectSeedsLocked(currentTrack, queueSnapshot, currentIndex) to
+                buildSessionExcludeKeysLocked(queueSnapshot)
+        }
         if (seeds.isEmpty()) return emptyList()
-        return fetchSafe(seeds, buildExcludeKeys(queueSnapshot))
+        val fetched = fetchSafe(seeds, excludeKeys)
+        if (fetched.isNotEmpty() && generation.get() == expectedGen) {
+            synchronized(stateLock) {
+                if (generation.get() == expectedGen) {
+                    recordCoordinatorHistoryLocked(fetched)
+                }
+            }
+            sessionState?.registerPlayedOrQueued(fetched)
+        }
+        return fetched
     }
 
     fun close() {
         onQueueChanged(0)
+    }
+
+    private fun selectSeedsLocked(
+        currentTrack: DesktopAudioTrack,
+        queueSnapshot: List<DesktopAudioTrack>,
+        currentIndex: Int,
+    ): List<DesktopAudioTrack> {
+        val sliding = sessionState?.selectSlidingSeeds(currentTrack, queueSnapshot, MAX_PLAYLIST_SEEDS)
+        if (!sliding.isNullOrEmpty()) return sliding
+        return selectPlaylistSeeds(queueSnapshot, currentIndex, originalQueueCount)
+    }
+
+    private fun recordCoordinatorHistoryLocked(tracks: List<DesktopAudioTrack>) {
+        for (track in tracks) {
+            if (track.isLive) continue
+            val idKey = trackIdentityKey(track)
+            if (idKey.isEmpty()) continue
+            coordinatorHistory.remove(idKey)
+            coordinatorHistory[idKey] = trackKeys(track)
+            while (coordinatorHistory.size > MAX_HISTORY_TRACKS) {
+                val oldest = coordinatorHistory.keys.firstOrNull() ?: break
+                coordinatorHistory.remove(oldest)
+            }
+        }
+    }
+
+    private fun buildSessionExcludeKeysLocked(queueSnapshot: List<DesktopAudioTrack>): Set<String> {
+        val out = HashSet<String>(coordinatorHistory.size * 4 + queueSnapshot.size * 4)
+        for (keys in coordinatorHistory.values) {
+            out.addAll(keys)
+        }
+        sessionState?.excludeKeysSnapshot(queueSnapshot)?.let { out.addAll(it) }
+        for (track in queueSnapshot) {
+            out.addAll(trackKeys(track))
+        }
+        return out
     }
 
     private suspend fun fetchSafe(
@@ -129,8 +200,8 @@ internal class DesktopEngineAutoplayCoordinator(
 
     companion object {
         private const val TAG = "DesktopAutoplay"
-        private const val PREFILL_THRESHOLD = 1
-        private const val MAX_HISTORY_KEYS = 120
+        internal const val DEFAULT_PREFILL_THRESHOLD = 3
+        internal const val MAX_HISTORY_TRACKS = DesktopAutoplaySessionState.MAX_HISTORY_TRACKS
         internal const val MAX_PLAYLIST_SEEDS = 4
 
         /**
@@ -154,7 +225,6 @@ internal class DesktopEngineAutoplayCoordinator(
             if (pool.size <= maxSeeds) {
                 val ordered = ArrayList<DesktopAudioTrack>(pool.size)
                 val seenArtists = HashSet<String>()
-                // Spread distinct artists across the playlist, not just the last song.
                 for (t in pool) {
                     val artistKey = primaryArtistKey(t)
                     if (artistKey.isEmpty() || seenArtists.add(artistKey)) ordered += t
@@ -191,11 +261,9 @@ internal class DesktopEngineAutoplayCoordinator(
                 return true
             }
 
-            // Pass 1: distinct artists from representative spread points across the playlist.
             for (idx in sampleIndices) {
                 tryAdd(pool[idx], requireDistinctArtist = true)
             }
-            // Pass 2: scan the full playlist for additional distinct artists if slots remain.
             if (selected.size < maxSeeds) {
                 val step = (pool.size / (maxSeeds * 2)).coerceAtLeast(1)
                 var i = 0
@@ -204,7 +272,6 @@ internal class DesktopEngineAutoplayCoordinator(
                     i += step
                 }
             }
-            // Pass 3: fill remaining slots from spread points even if same artist (single-artist album).
             for (idx in sampleIndices) {
                 if (selected.size >= maxSeeds) break
                 tryAdd(pool[idx], requireDistinctArtist = false)
@@ -213,15 +280,13 @@ internal class DesktopEngineAutoplayCoordinator(
         }
 
         private fun primaryArtistKey(track: DesktopAudioTrack): String =
-            TrackMatchScoring.normalizeText(
-                track.artists.firstOrNull()?.takeIf { it.isNotBlank() }
-                    ?: track.artist.substringBefore(','),
-            )
+            DesktopAutoplaySessionState.trackPrimaryArtistKey(track)
 
         fun buildExcludeKeys(queue: List<DesktopAudioTrack>): Set<String> {
-            val out = HashSet<String>(queue.size * 3)
-            for (track in queue.takeLast(MAX_HISTORY_KEYS)) {
-                addTrackKeys(out, track)
+            val slice = if (queue.size > MAX_HISTORY_TRACKS) queue.takeLast(MAX_HISTORY_TRACKS) else queue
+            val out = HashSet<String>(slice.size * 4)
+            for (track in slice) {
+                out.addAll(trackKeys(track))
             }
             return out
         }
@@ -246,20 +311,7 @@ internal class DesktopEngineAutoplayCoordinator(
         fun trackIdentityKey(track: DesktopAudioTrack): String =
             track.uri.ifBlank { track.id }.lowercase(Locale.ROOT)
 
-        private fun addTrackKeys(target: MutableSet<String>, track: DesktopAudioTrack) {
-            target.addAll(trackKeys(track))
-        }
-
-        private fun trackKeys(track: DesktopAudioTrack): List<String> {
-            val keys = ArrayList<String>(3)
-            track.uri.trim().takeIf { it.isNotEmpty() }?.let { keys += "u:${it.lowercase(Locale.ROOT)}" }
-            track.id.trim().takeIf { it.isNotEmpty() }?.let { keys += "i:${it.lowercase(Locale.ROOT)}" }
-            val normTitle = TrackMatchScoring.normalizeText(track.title)
-            val normArtist = primaryArtistKey(track)
-            if (normTitle.isNotEmpty()) {
-                keys += "t:$normArtist|$normTitle"
-            }
-            return keys
-        }
+        internal fun trackKeys(track: DesktopAudioTrack): List<String> =
+            DesktopAutoplaySessionState.trackKeys(track)
     }
 }

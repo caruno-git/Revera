@@ -58,7 +58,7 @@ internal object DashFlacRemux {
                 val numbers = (plan.startNumber until plan.startNumber + plan.segmentCount).toList()
                 for (batch in numbers.chunked(PARALLEL_SEGMENTS * 2)) {
                     val parts = batch.map { n -> pool.submit<ByteArray?> { httpBytes(plan.mediaTemplate.replace("\$Number$", n.toString()), headers) } }
-                    for (p in parts) writeMdatPayloads(p.get() ?: return false, out)
+                    for (p in parts) writeMdatPayloads(try { p.get() } catch (e: InterruptedException) { Thread.currentThread().interrupt(); throw e } ?: throw java.io.IOException("missing DASH segment"), out)
                 }
             } finally {
                 pool.shutdownNow()
@@ -84,8 +84,45 @@ internal object DashFlacRemux {
         return total
     }
 
+    @Volatile private var nativeAvailable = true
+    private val nativeLibLoaded: Boolean by lazy {
+        try {
+            System.loadLibrary("orpheon_audio")
+            true
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        } catch (_: SecurityException) {
+            nativeAvailable = false
+            false
+        }
+    }
+
+    private external fun extractStreamInfoNative(init: ByteArray): ByteArray?
+    private external fun extractMdatNative(seg: ByteArray): ByteArray?
+
+    private fun isNativeReady(): Boolean {
+        if (!nativeAvailable) return false
+        if (!nativeLibLoaded && !nativeAvailable) return false
+        return true
+    }
+
     /** Pull the 34-byte STREAMINFO out of an init segment's `dfLa` box. */
-    private fun flacStreamInfoFromInit(init: ByteArray): ByteArray? {
+    internal fun flacStreamInfoFromInit(init: ByteArray): ByteArray? {
+        if (isNativeReady()) {
+            val nativeResult = try {
+                extractStreamInfoNative(init)
+            } catch (_: UnsatisfiedLinkError) {
+                nativeAvailable = false
+                null
+            }
+            if (nativeResult != null && nativeResult.isNotEmpty()) {
+                return nativeResult
+            }
+        }
+        return flacStreamInfoFromInitKotlin(init)
+    }
+
+    internal fun flacStreamInfoFromInitKotlin(init: ByteArray): ByteArray? {
         val tag = byteArrayOf(0x64, 0x66, 0x4c, 0x61) // "dfLa"
         val k = indexOf(init, tag)
         if (k < 0 || k + 12 > init.size) return null
@@ -97,7 +134,23 @@ internal object DashFlacRemux {
     }
 
     /** Append every `mdat` box payload (the FLAC frames) from an MP4 fragment. */
-    private fun writeMdatPayloads(seg: ByteArray, out: java.io.OutputStream) {
+    internal fun writeMdatPayloads(seg: ByteArray, out: java.io.OutputStream) {
+        if (isNativeReady()) {
+            val nativePayload = try {
+                extractMdatNative(seg)
+            } catch (_: UnsatisfiedLinkError) {
+                nativeAvailable = false
+                null
+            }
+            if (nativePayload != null) {
+                if (nativePayload.isNotEmpty()) out.write(nativePayload)
+                return
+            }
+        }
+        writeMdatPayloadsKotlin(seg, out)
+    }
+
+    internal fun writeMdatPayloadsKotlin(seg: ByteArray, out: java.io.OutputStream) {
         var i = 0
         while (i + 8 <= seg.size) {
             var size = ((seg[i].toLong() and 0xFF) shl 24) or ((seg[i + 1].toLong() and 0xFF) shl 16) or

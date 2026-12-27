@@ -43,10 +43,12 @@ object HeaderFontPref {
     suspend fun install(c: Context, kind: Kind, uri: Uri): Boolean {
         val loaded = withContext(Dispatchers.IO) {
             val target = file(c, kind)
-            target.parentFile!!.mkdirs()
-            val temp = runCatching { File.createTempFile("import-", ".font", target.parentFile) }.getOrNull() ?: return@withContext null
+            val parentDir = target.parentFile ?: return@withContext null
+            parentDir.mkdirs()
+            val temp = runCatching { File.createTempFile("import-", ".font", parentDir) }.getOrNull() ?: return@withContext null
             try {
-                c.contentResolver.openInputStream(uri)!!.use { input ->
+                val inputStream = c.contentResolver.openInputStream(uri) ?: return@withContext null
+                inputStream.use { input ->
                     temp.outputStream().use { output ->
                         val buffer = ByteArray(8192)
                         var total = 0

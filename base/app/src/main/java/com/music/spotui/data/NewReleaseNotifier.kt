@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package com.music.spotui.data
-import app.myspoti.host.android.AppLog
 
 import android.Manifest
 import android.app.NotificationChannel
@@ -17,7 +16,10 @@ import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import app.myspoti.engine.R
+import app.myspoti.host.android.AppLog
 import app.myspoti.host.android.MyspotiRuntime
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,23 +44,34 @@ object NewReleaseNotifier {
     private const val MAX_SHOWN = 5
     private const val SEEN_KEPT = 300
 
+    private val started = AtomicBoolean(false)
+
     /** The notifications are wanted (a setting, on by default). */
     var on by mutableStateOf(true)
         private set
 
     fun setOn(context: Context, value: Boolean) {
         on = value
-        context.getSharedPreferences(PREFS, 0).edit().putBoolean(KEY_ON, value).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ON, value).apply()
     }
 
     /** Started once with the app: waits for the session, then looks every hour whether a read is due. */
     fun start(context: Context) {
         val app = context.applicationContext
-        on = app.getSharedPreferences(PREFS, 0).getBoolean(KEY_ON, true)
+        on = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ON, true)
+        if (!started.compareAndSet(false, true)) return
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             MyspotiRuntime.api.ready.first { it }
             while (true) {
-                if (on && signedIn(app)) runCatching { checkIfDue(app) }.onFailure { AppLog.d("new releases: not read (${it.javaClass.simpleName})") }
+                if (on && signedIn(app)) {
+                    try {
+                        checkIfDue(app)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        AppLog.d("new releases: not read (${e.javaClass.simpleName})")
+                    }
+                }
                 delay(3_600_000L)
             }
         }
@@ -67,7 +80,7 @@ object NewReleaseNotifier {
     private fun signedIn(context: Context) = context.getSharedPreferences("myspoti_prefs", Context.MODE_PRIVATE).getBoolean("LoggedIn", false)
 
     private suspend fun checkIfDue(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS, 0)
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
         if (now - prefs.getLong(KEY_AT, 0L) in 0 until GAP_MS) return
         val feed = MyspotiRuntime.api.home.whatsNew(0, 30).items

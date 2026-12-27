@@ -6,12 +6,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import com.music.spotui.data.entity.SongsModel
 
-class CurrentSongState constructor() {
+class CurrentSongState {
     private val _title: MutableState<String> = mutableStateOf("")
     val title: State<String> get() = _title
 
     private val _album: MutableState<String> = mutableStateOf("")
-    val album : State<String> get() = _album
+    val album: State<String> get() = _album
 
     private val _singer: MutableState<String> = mutableStateOf("")
     val singer: State<String> get() = _singer
@@ -23,13 +23,13 @@ class CurrentSongState constructor() {
     val playingState: State<Boolean> get() = _playingState
 
     private val _songIndex: MutableState<Int> = mutableStateOf(0)
-    val songIndex : State<Int> get() = _songIndex
+    val songIndex: State<Int> get() = _songIndex
 
     private val _songId: MutableState<Int> = mutableStateOf(0)
-    val songId : State<Int> get() = _songId
+    val songId: State<Int> get() = _songId
 
     // The actual list the user is playing (album tracks, search results, liked
-    // songs…). Next/previous operate on THIS, not on a re-derived global feed.
+    // songs...). Next/previous operate on THIS, not on a re-derived global feed.
     private val _queue: MutableState<List<SongsModel>> = mutableStateOf(emptyList())
     val queue: State<List<SongsModel>> get() = _queue
 
@@ -45,9 +45,7 @@ class CurrentSongState constructor() {
 
     /**
      * Starts shuffled playback of a full list (the shuffle button on playlist/album/liked
-     * screens): the queue becomes that list and shuffle turns on. Spotify shuffles its own
-     * context and picks the first track itself; the now-playing state follows the engine
-     * (no guessed track shown meanwhile).
+     * screens): the queue becomes that list and shuffle turns on.
      */
     fun startShuffled(songs: List<SongsModel>) {
         if (songs.isEmpty()) return
@@ -56,22 +54,28 @@ class CurrentSongState constructor() {
         SongPlayer.shufflePlay(songs)
     }
 
-    fun updateRepeatState(newRepeatState : Boolean){
+    fun updateRepeatState(newRepeatState: Boolean) {
         repeat.value = newRepeatState
     }
 
-    /** Sync the play/pause state without touching the rest of the now-playing
-     *  metadata — used to reflect the web player's real state (e.g. after the
-     *  system notification's pause button) back into the in-app UI. */
+    /** Sync play/pause state back into the UI without touching metadata. */
     fun updatePlayingState(playing: Boolean) {
         _playingState.value = playing
     }
 
-    fun updateLikeState(newLikeState : Boolean){
+    fun updateLikeState(newLikeState: Boolean) {
         likeState.value = newLikeState
     }
 
-    fun updateSongState(coverUri: String, title: String, singer: String, playingState: Boolean, songId : Int, songIndex : Int, album : String) {
+    fun updateSongState(
+        coverUri: String,
+        title: String,
+        singer: String,
+        playingState: Boolean,
+        songId: Int,
+        songIndex: Int,
+        album: String,
+    ) {
         Snapshot.withMutableSnapshot {
             _coverUri.value = coverUri
             _title.value = title
@@ -81,5 +85,23 @@ class CurrentSongState constructor() {
             _songIndex.value = songIndex
             _songId.value = songId
         }
+    }
+
+    internal fun seedStateForTest(
+        title: String = _title.value,
+        singer: String = _singer.value,
+        album: String = _album.value,
+        playingState: Boolean = _playingState.value,
+        coverUri: String = _coverUri.value,
+        songId: Int = _songId.value,
+        songIndex: Int = _songIndex.value,
+    ) {
+        _title.value = title
+        _singer.value = singer
+        _album.value = album
+        _playingState.value = playingState
+        _coverUri.value = coverUri
+        _songId.value = songId
+        _songIndex.value = songIndex
     }
 }

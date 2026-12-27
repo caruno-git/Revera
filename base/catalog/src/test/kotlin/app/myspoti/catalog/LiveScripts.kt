@@ -32,7 +32,7 @@ class LiveScripts {
             step("$n artists") { p.searchArtists(query, 0, 3).items.map { "${it.uri} ${it.name} img=${it.images.size}" } }
             step("$n isrc") { p.byIsrc(isrc).map { "${it.track.uri} ${it.track.name} ${it.isrc}" } }
             val h = hit ?: continue
-            step("$n track") { p.track(ItemUri.parse(h.track.uri)!!.id).let { "${it.track.name} isrc=${it.isrc} album=${it.track.album?.uri}" } }
+            step("$n track") { p.track(ItemUri.parse(h.track.uri).id).let { "${it.track.name} isrc=${it.isrc} album=${it.track.album?.uri}" } }
             h.track.album?.uri?.let(ItemUri::parse)?.let { a ->
                 step("$n album") { p.album(a.id).let { "${it.name} ${it.type} ${it.trackCount} ${it.releaseDate} ${it.label}" } }
                 step("$n album tracks") { p.albumTracks(a.id, 0, 3).items.map { "${it.track.name} isrc=${it.isrc}" } }

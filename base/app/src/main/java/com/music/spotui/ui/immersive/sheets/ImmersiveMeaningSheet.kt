@@ -134,7 +134,8 @@ private fun MeaningBody(original: GeniusMeaning.Meaning, noteIndex: Int?) {
         MeaningText(shownNote.explanation)
     } else {
         MeaningHeader(stringResource(R.string.lyrics_meaning_about), songLine, quoted = false)
-        if (!m.about.isNullOrBlank()) MeaningText(m.about!!)
+        val about = m.about
+        if (!about.isNullOrBlank()) MeaningText(about)
         else ImmersiveSheetNote(stringResource(R.string.immersive_genius_none))
     }
     MeaningFooter(

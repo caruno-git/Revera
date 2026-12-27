@@ -89,7 +89,7 @@ object ExtStreamCache {
         }
         override fun getUri(): Uri? = active.uri
         override fun getResponseHeaders(): Map<String, List<String>> = active.responseHeaders
-        override fun close() { opened = null; active.close() }
+        override fun close() { opened = null; extensionId = null; active.close() }
     }
 
     /** Encoded file identity, deliberately not the track-level analysis identity. */
@@ -139,10 +139,8 @@ object ExtStreamCache {
      * [keepGoing] false stops it. Returns newly written bytes.
      */
     fun cacheAhead(
-        context: Context,
-        uri: Uri,
-        maxBytes: Long = com.music.spotui.data.AppStorage.mediaCacheLimit() / 2,
-        keepGoing: () -> Boolean,
+        context: Context, uri: Uri,
+        maxBytes: Long = com.music.spotui.data.AppStorage.mediaCacheLimit() / 2, keepGoing: () -> Boolean,
     ): Long {
         if (uri.scheme != ExtensionAudio.SCHEME || maxBytes <= 0L) return 0L
         val cap = minOf(maxBytes, com.music.spotui.data.AppStorage.mediaCacheLimit() / 2)
@@ -152,11 +150,12 @@ object ExtStreamCache {
         val writer = CacheWriter(cached(context).createDataSource(), spec, null) { _, _, newBytesCached ->
             if (newBytesCached > 0L) newlyCached += newBytesCached
         }
+        val done = java.util.concurrent.CountDownLatch(1)
         val watch = Thread {
-            while (keepGoing()) runCatching { Thread.sleep(250) }.onFailure { return@Thread }
+            while (keepGoing()) if (runCatching { done.await(250L, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrElse { return@Thread }) return@Thread
             writer.cancel()
         }.apply { isDaemon = true; name = "ext-cache-watch"; start() }
-        try { writer.cache() } finally { watch.interrupt() }
+        try { writer.cache() } finally { done.countDown(); watch.interrupt() }
         return newlyCached
     }
 }

@@ -64,9 +64,11 @@ private fun accountsLook(): AccountsLook =
 fun AccountsList(onLeave: () -> Unit = {}) {
     val look = accountsLook()
     val ctx = LocalContext.current
-    val spotifySignedIn = ctx.getSharedPreferences("myspoti_prefs", android.content.Context.MODE_PRIVATE).getBoolean("LoggedIn", false)
     val host = MyspotiRuntime.host
     val list by host.accounts.list.collectAsStateWithLifecycle()
+    val spotifySignedIn = remember(ctx, list) {
+        ctx.getSharedPreferences("myspoti_prefs", android.content.Context.MODE_PRIVATE).getBoolean("LoggedIn", false)
+    }
     val livePlan by app.myspoti.spotify.AccountPlan.premium.collectAsStateWithLifecycle()
     var switchTo by remember { mutableStateOf<SavedAccount?>(null) }
     var remove by remember { mutableStateOf<SavedAccount?>(null) }

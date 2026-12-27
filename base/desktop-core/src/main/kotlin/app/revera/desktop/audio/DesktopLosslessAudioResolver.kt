@@ -19,6 +19,7 @@ import kotlinx.serialization.json.longOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -29,13 +30,11 @@ import java.util.concurrent.TimeUnit
  * SoundCloud v2 instead of playing a wrong track.
  */
 class DesktopLosslessAudioResolver(
-    private val httpClient: OkHttpClient,
+    httpClient: OkHttpClient,
     private val logger: DesktopLogger,
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val apiBaseUrls: List<String> = DEFAULT_API_BASE_URLS,
 ) {
-    private data class CachedEntry<T>(val value: T, val expiresAtMs: Long)
-
     internal data class QobuzTrackCandidate(
         val id: String,
         val title: String,
@@ -61,29 +60,15 @@ class DesktopLosslessAudioResolver(
         .callTimeout(5, TimeUnit.SECONDS)
         .build()
 
-    private val cacheLock = Any()
+    private val cooldownLock = Any()
     private val cooldownUntilByBase = HashMap<String, Long>()
-    private val missCache = object : LinkedHashMap<String, Long>(128, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>): Boolean =
-            size > MAX_CACHE_ENTRIES
-    }
-    private val trackCache = object : LinkedHashMap<String, CachedEntry<QobuzTrackCandidate>>(128, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntry<QobuzTrackCandidate>>): Boolean =
-            size > MAX_CACHE_ENTRIES
-    }
-    private val streamCache = object : LinkedHashMap<String, CachedEntry<AudioStream>>(128, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntry<AudioStream>>): Boolean =
-            size > MAX_CACHE_ENTRIES
-    }
+    private val missCache = TimedLruCache<Boolean>(MAX_CACHE_ENTRIES, clockMs)
+    private val trackCache = TimedLruCache<QobuzTrackCandidate>(MAX_CACHE_ENTRIES, clockMs)
+    private val streamCache = TimedLruCache<AudioStream>(MAX_CACHE_ENTRIES, clockMs)
 
     fun invalidateStream(track: TrackInfo) {
         val baseKey = trackCacheKey(track)
-        synchronized(cacheLock) {
-            val keysToRemove = streamCache.keys.filter { it.startsWith("$baseKey:") }
-            for (k in keysToRemove) {
-                streamCache.remove(k)
-            }
-        }
+        streamCache.removeIfKey { it.startsWith("$baseKey:") }
     }
 
     suspend fun resolve(
@@ -93,7 +78,7 @@ class DesktopLosslessAudioResolver(
     ): AudioStream? {
         val formatOrder = selectFormatOrder(quality, dataSaver)
         val cacheKey = "${trackCacheKey(track)}:${formatOrder.first()}"
-        peekCachedStream(cacheKey)?.let { return it }
+        streamCache.get(cacheKey)?.let { return it }
 
         val activeBases = activeBaseUrls()
         if (activeBases.isEmpty()) return null
@@ -114,7 +99,7 @@ class DesktopLosslessAudioResolver(
                     sampleRate = resolved.sampleRateHz ?: candidate.maxSampleRateHz ?: 44_100,
                     codec = if (fmt == FORMAT_MP3_320) "mp3" else "flac",
                 )
-                putCachedStream(cacheKey, stream)
+                streamCache.put(cacheKey, stream, STREAM_CACHE_TTL_MS)
                 return stream
             }
         }
@@ -123,15 +108,16 @@ class DesktopLosslessAudioResolver(
 
     private suspend fun findMatchingTrack(baseUrl: String, track: TrackInfo): QobuzTrackCandidate? {
         val tKey = "$baseUrl|${trackCacheKey(track)}"
-        peekCachedTrack(tKey)?.let { return it }
-        if (isNegativeCached(tKey)) return null
+        trackCache.get(tKey)?.let { return it }
+        if (missCache.get(tKey) == true) return null
 
-        val isrc = track.isrc?.trim()?.uppercase()?.takeIf { it.length >= 10 }
+        val isrc = track.isrc?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.length >= 10 }
         if (isrc != null) {
             val isrcHits = searchTracks(baseUrl, isrc, limit = 5)
             val exact = selectBestCandidate(track, isrcHits, requireIsrcMatch = true)
             if (exact != null) {
-                putCachedTrack(tKey, exact)
+                missCache.remove(tKey)
+                trackCache.put(tKey, exact, TRACK_CACHE_TTL_MS)
                 return exact
             }
         }
@@ -141,9 +127,10 @@ class DesktopLosslessAudioResolver(
         val hits = searchTracks(baseUrl, query, limit = SEARCH_LIMIT)
         val picked = selectBestCandidate(track, hits, requireIsrcMatch = false)
         if (picked != null) {
-            putCachedTrack(tKey, picked)
+            missCache.remove(tKey)
+            trackCache.put(tKey, picked, TRACK_CACHE_TTL_MS)
         } else {
-            putNegativeMiss(tKey)
+            missCache.put(tKey, true, NEGATIVE_MISS_TTL_MS)
         }
         return picked
     }
@@ -198,7 +185,7 @@ class DesktopLosslessAudioResolver(
 
     private fun activeBaseUrls(): List<String> {
         val now = clockMs()
-        return synchronized(cacheLock) {
+        return synchronized(cooldownLock) {
             apiBaseUrls.filter { base ->
                 val until = cooldownUntilByBase[base.trimEnd('/')] ?: 0L
                 now >= until
@@ -207,63 +194,13 @@ class DesktopLosslessAudioResolver(
     }
 
     private fun markCooldown(baseUrl: String) {
-        synchronized(cacheLock) {
+        synchronized(cooldownLock) {
             cooldownUntilByBase[baseUrl.trimEnd('/')] = clockMs() + FAILURE_COOLDOWN_MS
         }
     }
 
-    private fun peekCachedTrack(key: String): QobuzTrackCandidate? {
-        val now = clockMs()
-        return synchronized(cacheLock) {
-            val hit = trackCache[key] ?: return@synchronized null
-            if (now < hit.expiresAtMs) hit.value else {
-                trackCache.remove(key)
-                null
-            }
-        }
-    }
-
-    private fun isNegativeCached(key: String): Boolean {
-        val now = clockMs()
-        return synchronized(cacheLock) {
-            val exp = missCache[key] ?: return@synchronized false
-            if (now < exp) true else {
-                missCache.remove(key)
-                false
-            }
-        }
-    }
-
-    private fun putNegativeMiss(key: String) {
-        synchronized(cacheLock) { missCache[key] = clockMs() + NEGATIVE_MISS_TTL_MS }
-    }
-
-    private fun putCachedTrack(key: String, candidate: QobuzTrackCandidate) {
-        synchronized(cacheLock) {
-            missCache.remove(key)
-            trackCache[key] = CachedEntry(candidate, clockMs() + TRACK_CACHE_TTL_MS)
-        }
-    }
-
-    private fun peekCachedStream(key: String): AudioStream? {
-        val now = clockMs()
-        return synchronized(cacheLock) {
-            val hit = streamCache[key] ?: return@synchronized null
-            if (now < hit.expiresAtMs) hit.value else {
-                streamCache.remove(key)
-                null
-            }
-        }
-    }
-
-    private fun putCachedStream(key: String, stream: AudioStream) {
-        synchronized(cacheLock) {
-            streamCache[key] = CachedEntry(stream, clockMs() + STREAM_CACHE_TTL_MS)
-        }
-    }
-
     private fun trackCacheKey(track: TrackInfo): String {
-        val isrc = track.isrc?.trim()?.uppercase().orEmpty()
+        val isrc = track.isrc?.trim()?.uppercase(Locale.ROOT).orEmpty()
         if (isrc.isNotEmpty()) return "isrc:$isrc"
         return "${TrackMatchScoring.normalizeText(track.artist)}|${TrackMatchScoring.normalizeText(track.title)}|${track.durationMs / 2_000L}"
     }
@@ -334,7 +271,7 @@ class DesktopLosslessAudioResolver(
             requireIsrcMatch: Boolean,
         ): QobuzTrackCandidate? {
             if (candidates.isEmpty()) return null
-            val wantIsrc = track.isrc?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+            val wantIsrc = track.isrc?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
             if (wantIsrc != null) {
                 val isrcMatch = candidates.firstOrNull { cand ->
                     cand.isrc?.equals(wantIsrc, ignoreCase = true) == true &&

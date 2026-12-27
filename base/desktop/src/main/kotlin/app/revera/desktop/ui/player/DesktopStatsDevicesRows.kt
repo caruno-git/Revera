@@ -2,68 +2,48 @@
 package app.revera.desktop.ui.player
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Computer
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Devices
-import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.myspoti.api.Device
-import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioStats
-import app.revera.desktop.contracts.DesktopJamMember
-import app.revera.desktop.contracts.DesktopJamSnapshot
 import app.revera.desktop.ui.LocalReveraPalette
-import app.revera.desktop.ui.rememberDesktopArtwork
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -94,215 +74,6 @@ internal fun StatRow(label: String, value: String, valueColor: Color? = null) {
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-    }
-}
-
-@Composable
-internal fun SpotifyJamCard(
-    jam: DesktopJamSnapshot,
-    services: DesktopAppServices,
-    busy: Boolean,
-    onStartJam: () -> Unit,
-    onJoinJam: (String) -> Unit,
-    onLeaveJam: () -> Unit,
-    onEndJam: () -> Unit,
-    onCopyInvite: (String) -> Unit,
-) {
-    val palette = LocalReveraPalette.current
-    var joinToken by remember { mutableStateOf("") }
-    val statusLabel = when {
-        jam.active && jam.isHost -> "Hosting"
-        jam.active -> "Joined"
-        jam.available -> "Ready"
-        else -> "Unavailable"
-    }
-
-    Surface(
-        color = palette.surfaceRaised.copy(alpha = 0.78f),
-        shape = RoundedCornerShape(6.dp),
-        border = BorderStroke(1.dp, if (jam.active) palette.accent.copy(alpha = 0.6f) else palette.border),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Group,
-                        contentDescription = null,
-                        tint = if (jam.active) palette.accent else palette.textSecondary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text("Spotify Jam", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Text(
-                    text = statusLabel,
-                    color = if (jam.active) palette.accent else palette.textMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-
-            val jamError = jam.error
-            if (!jamError.isNullOrBlank()) {
-                Text(jamError, color = palette.destructive, fontSize = 11.sp, lineHeight = 16.sp)
-            }
-
-            if (jam.active) {
-                val inviteUrl = jam.inviteUrl?.takeIf { it.isNotBlank() }
-                if (inviteUrl != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(palette.page)
-                            .border(1.dp, palette.border, RoundedCornerShape(4.dp))
-                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = inviteUrl,
-                            color = palette.textSecondary,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        DesktopIconButton(
-                            icon = Icons.Rounded.ContentCopy,
-                            contentDescription = "Copy Jam invite link",
-                            onClick = { onCopyInvite(inviteUrl) },
-                            size = 26.dp,
-                            iconSize = 15.dp,
-                        )
-                    }
-                }
-                if (jam.members.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Members (${jam.members.size})", color = palette.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                        jam.members.forEach { member -> JamMemberRow(member = member, services = services) }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DesktopDspActionButton(label = "Leave Jam", enabled = !busy, onClick = onLeaveJam)
-                    if (jam.isHost) {
-                        DesktopDspActionButton(label = "End Jam", emphasized = true, enabled = !busy, onClick = onEndJam)
-                    }
-                }
-            } else if (!jam.available) {
-                Text(
-                    text = "Sign in with Spotify to start or join a shared listening Jam.",
-                    color = palette.textMuted,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                )
-            } else {
-                DesktopDspActionButton(
-                    label = if (busy) "Starting Jam..." else "Start Jam",
-                    emphasized = true,
-                    enabled = !busy,
-                    onClick = onStartJam,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(palette.page)
-                            .border(1.dp, palette.border, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 9.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (joinToken.isEmpty()) {
-                            Text(
-                                text = "Jam token or invite link...",
-                                color = palette.textMuted,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        BasicTextField(
-                            value = joinToken,
-                            onValueChange = { joinToken = it },
-                            singleLine = true,
-                            textStyle = TextStyle(
-                                fontFamily = LocalTextStyle.current.fontFamily,
-                                color = palette.textPrimary,
-                                fontSize = 12.sp,
-                            ),
-                            cursorBrush = SolidColor(palette.accent),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    DesktopDspActionButton(
-                        label = "Join",
-                        enabled = !busy && joinToken.isNotBlank(),
-                        onClick = {
-                            val trimmed = joinToken.trim()
-                            if (trimmed.isNotEmpty()) {
-                                onJoinJam(trimmed)
-                                joinToken = ""
-                            }
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun JamMemberRow(member: DesktopJamMember, services: DesktopAppServices) {
-    val palette = LocalReveraPalette.current
-    val avatar = rememberDesktopArtwork(coverUrl = member.avatarUrl, services = services)
-    val initial = member.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(
-            modifier = Modifier.size(26.dp).clip(CircleShape).background(palette.surfaceHover).border(1.dp, palette.border, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (avatar != null) {
-                Image(bitmap = avatar, contentDescription = member.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            } else {
-                Text(initial, color = palette.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            }
-        }
-        Text(
-            text = member.name,
-            color = palette.textPrimary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (member.isHost) {
-            Surface(
-                color = palette.accent.copy(alpha = 0.18f),
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)),
-            ) {
-                Text("Host", color = palette.accent, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
-            }
-        }
     }
 }
 

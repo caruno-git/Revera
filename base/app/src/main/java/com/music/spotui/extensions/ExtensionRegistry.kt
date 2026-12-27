@@ -206,7 +206,7 @@ object Clashes {
         clashes.forEach { c ->
             val keep = keepNew(c)
             when (c.kind) {
-                Clash.Kind.EXCLUSIVE -> out = out.copy(active = out.active + (c.action!!.key to if (keep) id else c.otherId))
+                Clash.Kind.EXCLUSIVE -> c.action?.let { a -> out = out.copy(active = out.active + (a.key to if (keep) id else c.otherId)) }
                 Clash.Kind.CONFLICT, Clash.Kind.REPLACES ->
                     if (keep) out.find(c.otherId)?.let { o -> out = out.put(o.copy(enabled = false, disabledReason = "replaced by $id")) }
                     else newOff = true

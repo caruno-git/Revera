@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import com.music.spotui.radio.RadioBrowserApi
 import com.music.spotui.radio.RadioStation
 import kotlinx.coroutines.delay
+import java.io.IOException
 
 /**
  * What the Live Radio screen shows, in either look: the search typed, the genre picked, and the
@@ -62,7 +63,7 @@ internal class LiveRadioState(query: String = "", genre: String = "") {
 
     /** The genre chips; none when the directory does not answer (the stations' own ask says so). */
     suspend fun loadGenres() {
-        genres = try { RadioBrowserApi.tags(limit = 16).map { it.name } } catch (e: java.io.IOException) { emptyList() }
+        genres = try { RadioBrowserApi.tags(limit = 16).map { it.name } } catch (_: IOException) { emptyList() }
     }
 
     /**
@@ -87,22 +88,25 @@ internal class LiveRadioState(query: String = "", genre: String = "") {
             }
             return
         }
-        if (q.isNotBlank()) delay(400)
-        loading = true
-        // A station's uuid pasted from the directory's site is looked up as such, a name otherwise.
-        val uuid = RadioBrowserApi.asStationUuid(q)
-        val found = uuid?.let { ask { RadioBrowserApi.byUuid(it) }?.takeIf { r -> r.stations.isNotEmpty() || r.unplayable > 0 } }
-            ?: ask { RadioBrowserApi.search(query = q, tag = g) }
-        results = found?.stations
-        showsRandom = false
-        unplayable = found?.unplayable ?: 0
-        loading = false
-        refreshing = false
+        try {
+            if (q.isNotBlank()) delay(400)
+            loading = true
+            // A station's uuid pasted from the directory's site is looked up as such, a name otherwise.
+            val uuid = RadioBrowserApi.asStationUuid(q)
+            val found = uuid?.let { ask { RadioBrowserApi.byUuid(it) }?.takeIf { r -> r.stations.isNotEmpty() || r.unplayable > 0 } }
+                ?: ask { RadioBrowserApi.search(query = q, tag = g) }
+            results = found?.stations
+            showsRandom = false
+            unplayable = found?.unplayable ?: 0
+        } finally {
+            loading = false
+            refreshing = false
+        }
     }
 
     /** [call]'s answer, or null with [error] set when the directory could not be reached. */
     private suspend fun <T> ask(call: suspend () -> T): T? =
-        try { call() } catch (e: java.io.IOException) { error = true; null }
+        try { call() } catch (_: IOException) { error = true; null }
 
     companion object {
         val Saver = listSaver<LiveRadioState, String>(
@@ -119,28 +123,4 @@ internal fun rememberLiveRadioState(): LiveRadioState {
     LaunchedEffect(Unit) { state.loadGenres() }
     LaunchedEffect(state.query, state.genre, state.drawn) { state.load() }
     return state
-}
-
-/** Says what a shuffle could not do: nothing when a station started (or another was picked meanwhile). */
-internal fun announceShuffle(context: android.content.Context, result: com.music.spotui.radio.RadioPlayer.Shuffled) {
-    val message = when (result) {
-        com.music.spotui.radio.RadioPlayer.Shuffled.NOTHING_FOUND -> app.myspoti.engine.R.string.live_radio_shuffle_none
-        com.music.spotui.radio.RadioPlayer.Shuffled.DIRECTORY_UNREACHABLE -> app.myspoti.engine.R.string.live_radio_error
-        else -> return
-    }
-    android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
-}
-
-/** A station's line under its name, either look: its country, first genre and bitrate. */
-internal fun stationSubtitle(station: RadioStation): String = buildString {
-    if (station.country.isNotBlank()) append(station.country)
-    val tag = station.tags.firstOrNull()
-    if (!tag.isNullOrBlank()) {
-        if (isNotEmpty()) append(" · ")
-        append(tag)
-    }
-    if (station.bitrateKbps > 0) {
-        if (isNotEmpty()) append(" · ")
-        append(station.bitrateKbps).append(" kbps")
-    }
 }

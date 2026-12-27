@@ -82,8 +82,44 @@ object SafeNet {
         }
     } catch (_: Exception) { null }
 
+    @Volatile private var nativeAvailable = true
+    private val nativeLibLoaded: Boolean by lazy {
+        try {
+            System.loadLibrary("orpheon_audio")
+            true
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        } catch (_: SecurityException) {
+            nativeAvailable = false
+            false
+        }
+    }
+
+    private external fun isPrivateAddressNative(addr: ByteArray): Int
+
+    private fun isNativeReady(): Boolean {
+        if (!nativeAvailable) return false
+        if (!nativeLibLoaded && !nativeAvailable) return false
+        return true
+    }
+
     /** Whether the raw [address] (4 or 16 bytes) is local; null when it is not an address. */
     fun isPrivateAddress(address: ByteArray): Boolean? {
+        if (address.size != 4 && address.size != 16) return null
+        if (isNativeReady()) {
+            val nativeVerdict = try {
+                isPrivateAddressNative(address)
+            } catch (_: UnsatisfiedLinkError) {
+                nativeAvailable = false
+                -1
+            }
+            if (nativeVerdict == 1) return true
+            if (nativeVerdict == 0) return false
+        }
+        return isPrivateAddressKotlin(address)
+    }
+
+    internal fun isPrivateAddressKotlin(address: ByteArray): Boolean? {
         fun u(i: Int) = address[i].toInt() and 0xff
         if (address.size == 4) {
             val a = u(0); val b = u(1)
@@ -96,18 +132,18 @@ object SafeNet {
             // ::, ::1, ::a.b.c.d (compatible) and ::ffff:a.b.c.d (mapped)
             val mapped = u(10) == 0xff && u(11) == 0xff
             val compat = u(10) == 0 && u(11) == 0
-            if (mapped || compat) return isPrivateAddress(address.copyOfRange(12, 16))
+            if (mapped || compat) return isPrivateAddressKotlin(address.copyOfRange(12, 16))
         }
         // IPv4-translated (::ffff:0:a.b.c.d, RFC 2765)
         if ((0..7).all { address[it].toInt() == 0 } && u(8) == 0xff && u(9) == 0xff && u(10) == 0 && u(11) == 0) {
-            return isPrivateAddress(address.copyOfRange(12, 16))
+            return isPrivateAddressKotlin(address.copyOfRange(12, 16))
         }
         val first = (u(0) shl 8) or u(1)
         // NAT64 (64:ff9b::/96), 6to4 (2002::/16), and Teredo (2001:0000::/32) carry an IPv4 address.
-        if (first == 0x0064 && u(2) == 0xff && u(3) == 0x9b) return isPrivateAddress(address.copyOfRange(12, 16))
-        if (first == 0x2002) return isPrivateAddress(address.copyOfRange(2, 6))
+        if (first == 0x0064 && u(2) == 0xff && u(3) == 0x9b) return isPrivateAddressKotlin(address.copyOfRange(12, 16))
+        if (first == 0x2002) return isPrivateAddressKotlin(address.copyOfRange(2, 6))
         if (first == 0x2001 && u(2) == 0 && u(3) == 0) {
-            return isPrivateAddress(byteArrayOf((u(12) xor 0xff).toByte(), (u(13) xor 0xff).toByte(), (u(14) xor 0xff).toByte(), (u(15) xor 0xff).toByte()))
+            return isPrivateAddressKotlin(byteArrayOf((u(12) xor 0xff).toByte(), (u(13) xor 0xff).toByte(), (u(14) xor 0xff).toByte(), (u(15) xor 0xff).toByte()))
         }
         return (first and 0xfe00) == 0xfc00 ||   // fc00::/7
             (first and 0xffc0) == 0xfe80 ||      // fe80::/10

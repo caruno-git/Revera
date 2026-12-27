@@ -82,7 +82,7 @@ object AdBlock {
     }
 
     internal val rules: Rules by lazy {
-        parse(AdBlock::class.java.getResourceAsStream(LIST)!!.bufferedReader().use { it.readText() })
+        parse(requireNotNull(AdBlock::class.java.getResourceAsStream(LIST)) { "missing resource $LIST" }.bufferedReader().use { it.readText() })
     }
 
     /**

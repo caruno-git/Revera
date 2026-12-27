@@ -2,55 +2,23 @@ package com.music.spotui.ui.components
 
 import android.content.Context
 import android.widget.Toast
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.myspoti.api.Track
 import app.myspoti.engine.R
 import app.myspoti.host.android.MyspotiRuntime
+import app.myspoti.ytmusic.YtmQueueRecommendations
+import com.music.spotui.data.api.SpotifySync
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.di.YtmRuntime
-import com.music.spotui.ui.theme.AppAccent
-import com.music.spotui.ui.theme.AppMuted
-import com.music.spotui.ui.theme.AppText
-import com.music.spotui.ui.theme.tone
-import kotlinx.coroutines.launch
+import com.music.spotui.di.YtmWebPlayback
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class RecProvider(val key: String, val labelRes: Int) {
@@ -69,14 +37,16 @@ object RecProviderPrefs {
     private const val KEY_PLAYLIST = "playlist_provider"
 
     fun queue(context: Context): RecProvider =
-        if (YtmRuntime.chosen) RecProvider.YTMUSIC else RecProvider.of(context.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_QUEUE, null))
+        if (YtmRuntime.chosen) RecProvider.YTMUSIC
+        else RecProvider.of(context.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_QUEUE, null))
 
     fun setQueue(context: Context, provider: RecProvider) {
         context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY_QUEUE, provider.key).apply()
     }
 
     fun playlist(context: Context): RecProvider =
-        if (YtmRuntime.chosen) RecProvider.YTMUSIC else RecProvider.of(context.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_PLAYLIST, null))
+        if (YtmRuntime.chosen) RecProvider.YTMUSIC
+        else RecProvider.of(context.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY_PLAYLIST, null))
 
     fun setPlaylist(context: Context, provider: RecProvider) {
         context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY_PLAYLIST, provider.key).apply()
@@ -150,32 +120,56 @@ internal object QueueDiscovery {
         if (includeNextUp) addAll(nextUpIds)
     }.map { it.trim() }.filter { it.isNotBlank() }.distinct()
 
-    private suspend fun searchSpotifyTracks(query: String, limit: Int): List<Track> =
-        runCatching {
-            withContext(Dispatchers.IO) { MyspotiRuntime.api.search.tracks(query, limit = limit).items }
-        }.getOrDefault(emptyList())
+    private fun collectQueueSingers(q: SongPlayer.EngineQueue, nextUpLimit: Int): List<String> = buildList {
+        Graph.currentSongState.singer.value.takeIf { it.isNotBlank() }?.let(::add)
+        q.queued.forEach { add(it.song.singer) }
+        q.nextUp.take(nextUpLimit).forEach { add(it.song.singer) }
+    }
 
-    private suspend fun searchYtmAsSpotifyTracks(query: String, limit: Int): List<Track> =
-        runCatching {
-            withContext(Dispatchers.IO) {
-                val ytmTracks: List<Track> = YtmRuntime.account.metadata.tracks(query, limit = limit).items
-                ytmTracks.take(8).mapNotNull { yt ->
-                    val artist = yt.artists.firstOrNull()?.name.orEmpty()
-                    val q = listOf(yt.name, artist).filter { it.isNotBlank() }.joinToString(" ")
-                    if (q.isBlank()) null
-                    else runCatching { MyspotiRuntime.api.search.tracks(q, limit = 1).items.firstOrNull() }.getOrNull()
+    private suspend fun searchSpotifyTracks(query: String, limit: Int): List<Track> = try {
+        withContext(Dispatchers.IO) { MyspotiRuntime.api.search.tracks(query, limit = limit).items }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    private suspend fun searchYtmAsSpotifyTracks(query: String, limit: Int): List<Track> = try {
+        withContext(Dispatchers.IO) {
+            val ytmTracks: List<Track> = YtmRuntime.account.metadata.tracks(query, limit = limit).items
+            ytmTracks.take(8).mapNotNull { yt ->
+                val artist = yt.artists.firstOrNull()?.name.orEmpty()
+                val q = listOf(yt.name, artist).filter { it.isNotBlank() }.joinToString(" ")
+                if (q.isBlank()) null
+                else try {
+                    MyspotiRuntime.api.search.tracks(q, limit = 1).items.firstOrNull()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
                 }
             }
-        }.getOrDefault(emptyList())
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
+    }
 
     suspend fun recommendTracks(
         query: String,
         provider: RecProvider,
         limit: Int = 20,
     ): List<Track> = coroutineScope {
-        if (YtmRuntime.chosen) return@coroutineScope try {
-            withContext(Dispatchers.IO) { YtmRuntime.account.metadata.tracks(query, limit = limit).items }
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { emptyList() }
+        if (YtmRuntime.chosen) {
+            return@coroutineScope try {
+                withContext(Dispatchers.IO) { YtmRuntime.account.metadata.tracks(query, limit = limit).items }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
         when (provider) {
             RecProvider.SPOTIFY -> searchSpotifyTracks(query, limit)
             RecProvider.YTMUSIC -> searchYtmAsSpotifyTracks(query, limit).ifEmpty { searchSpotifyTracks(query, limit) }
@@ -206,24 +200,23 @@ internal object QueueDiscovery {
             q.queued.forEach { add(it.uri) }
             q.nextUp.forEach { add(it.uri) }
         }
-        val allSingers = buildList {
-            Graph.currentSongState.singer.value.takeIf { it.isNotBlank() }?.let(::add)
-            q.queued.forEach { add(it.song.singer) }
-            q.nextUp.take(15).forEach { add(it.song.singer) }
-        }
-        val query = buildQuery(mood, dominantArtists(allSingers))
+        val query = buildQuery(mood, dominantArtists(collectQueueSingers(q, nextUpLimit = 15)))
         val tracks = recommendTracks(query, provider, limit = 20)
         if (YtmRuntime.chosen) {
             val seen = existing + q.current?.url.orEmpty().removePrefix("catalog:")
             val fresh = tracks.filter { it.uri.startsWith("ytmusic:track:") && it.uri !in seen }.distinctBy { it.uri }.take(8)
-            return withContext(Dispatchers.Main) { com.music.spotui.di.YtmWebPlayback.enqueue(fresh.map(Graph.api::songOf), false) }
+            return withContext(Dispatchers.Main) { YtmWebPlayback.enqueue(fresh.map(Graph.api::songOf), false) }
         }
         val fresh = selectFreshUris(tracks.map { it.uri }, existing, limit = 8)
         if (fresh.isEmpty()) return 0
-        runCatching {
+        return try {
             withContext(Dispatchers.IO) { MyspotiRuntime.api.player.addToQueue(fresh) }
-        }.onFailure { return 0 }
-        return fresh.size
+            fresh.size
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            0
+        }
     }
 
     suspend fun surpriseMe(
@@ -233,7 +226,7 @@ internal object QueueDiscovery {
         if (YtmRuntime.chosen) {
             return try {
                 val seed = SongPlayer.nowPlaying.value.uri
-                val api = app.myspoti.ytmusic.YtmQueueRecommendations(YtmRuntime.account.api)
+                val api = YtmQueueRecommendations(YtmRuntime.account.api)
                 val all = api.load(seed)
                 val filter = all.filters.filterNot { it.selected }.randomOrNull()
                 val page = if (filter != null) api.load(seed, filter) else all
@@ -241,32 +234,32 @@ internal object QueueDiscovery {
                 val songs = page.tracks.filter { it.uri != seed }.shuffled().map(Graph.api::songOf)
                 if (songs.isEmpty()) return false
                 withContext(Dispatchers.Main) {
-                    com.music.spotui.di.YtmWebPlayback.start(songs.first().url, songs, contextName = filter?.title.orEmpty())
+                    YtmWebPlayback.start(songs.first().url, songs, contextName = filter?.title.orEmpty())
                 }
                 true
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (_: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 withContext(Dispatchers.Main) { Toast.makeText(context, R.string.ytm_queue_filters_error, Toast.LENGTH_SHORT).show() }
                 false
             }
         }
         val mood = QueueMood.entries.random()
-        val q = SongPlayer.engineQueue.value
-        val allSingers = buildList {
-            Graph.currentSongState.singer.value.takeIf { it.isNotBlank() }?.let(::add)
-            q.queued.forEach { add(it.song.singer) }
-            q.nextUp.take(10).forEach { add(it.song.singer) }
-        }
-        val query = buildQuery(mood, dominantArtists(allSingers))
+        val query = buildQuery(mood, dominantArtists(collectQueueSingers(SongPlayer.engineQueue.value, nextUpLimit = 10)))
         val tracks = recommendTracks(query, provider, limit = 20).shuffled()
         val first = tracks.firstOrNull { it.uri.startsWith("spotify:track:") } ?: return false
         val rest = tracks.drop(1).map { it.uri }.filter { it.startsWith("spotify:track:") }.distinct().take(10)
-        val played = runCatching {
+        val played = try {
             withContext(Dispatchers.IO) {
                 MyspotiRuntime.api.player.play(first.uri)
                 if (rest.isNotEmpty()) MyspotiRuntime.api.player.addToQueue(rest)
             }
-        }.isSuccess
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
         if (played) {
             withContext(Dispatchers.Main) {
                 Toast.makeText(
@@ -286,48 +279,7 @@ fun RecProviderChipRow(
     immersive: Boolean = true,
     onSelect: (RecProvider) -> Unit,
     modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        (if (YtmRuntime.chosen) listOf(RecProvider.YTMUSIC) else RecProvider.entries).forEach { p ->
-            val active = p == selected || YtmRuntime.chosen
-            val bg = when {
-                active && immersive -> Color.White
-                active -> AppAccent
-                immersive -> Color.White.copy(alpha = 0.12f)
-                else -> tone(0xFF2A2A2A)
-            }
-            val fg = when {
-                active -> Color.Black
-                immersive -> Color.White.copy(alpha = 0.9f)
-                else -> AppText
-            }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(bg)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { onSelect(p) }
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
-            ) {
-                Text(
-                    text = stringResource(p.labelRes),
-                    color = fg,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-    }
-}
+) = RecProviderChipRowContent(selected, immersive, onSelect, modifier)
 
 @Composable
 fun QueueMoodChipStrip(
@@ -336,49 +288,7 @@ fun QueueMoodChipStrip(
     immersive: Boolean,
     onSelect: (QueueMood) -> Unit,
     modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        QueueMood.entries.forEach { mood ->
-            val selected = activeMood == mood
-            val bg = when {
-                selected && immersive -> Color.White
-                selected -> AppAccent
-                immersive -> Color.White.copy(alpha = 0.14f)
-                else -> tone(0xFF2A2A2A)
-            }
-            val fg = when {
-                selected -> Color.Black
-                immersive -> Color.White.copy(alpha = if (busy) 0.55f else 0.92f)
-                else -> AppText.copy(alpha = if (busy) 0.55f else 1f)
-            }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(bg)
-                    .clickable(
-                        enabled = !busy,
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { onSelect(mood) }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    text = stringResource(mood.labelRes),
-                    color = fg,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-    }
-}
+) = QueueMoodChipStripContent(activeMood, busy, immersive, onSelect, modifier)
 
 @Composable
 fun SaveQueueDialog(
@@ -388,104 +298,30 @@ fun SaveQueueDialog(
     nextUpIds: List<String>,
     onDismiss: () -> Unit,
     onSave: (name: String, trackIds: List<String>) -> Unit,
-) {
-    var name by remember { mutableStateOf(initialName) }
-    var includeCurrent by remember { mutableStateOf(!currentId.isNullOrBlank()) }
-    var includeNextUp by remember { mutableStateOf(true) }
-    val selectedIds = remember(currentId, queuedIds, nextUpIds, includeCurrent, includeNextUp) {
-        QueueDiscovery.buildSaveTrackIds(currentId, queuedIds, nextUpIds, includeCurrent, includeNextUp)
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = tone(0xFF282828),
-        title = { Text(stringResource(R.string.save_queue_as_playlist), color = AppText) },
-        text = {
-            Column {
-                TextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    singleLine = true,
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = tone(0xFF3A3A3A),
-                        unfocusedContainerColor = tone(0xFF3A3A3A),
-                        focusedTextColor = AppText,
-                        unfocusedTextColor = AppText,
-                        cursorColor = AppAccent,
-                        focusedIndicatorColor = AppAccent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(10.dp))
-                if (!currentId.isNullOrBlank()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { includeCurrent = !includeCurrent },
-                    ) {
-                        Checkbox(
-                            checked = includeCurrent,
-                            onCheckedChange = { includeCurrent = it },
-                            colors = CheckboxDefaults.colors(checkedColor = AppAccent, checkmarkColor = Color.Black, uncheckedColor = AppMuted),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.save_queue_include_current), color = AppText, fontSize = 13.sp)
-                    }
-                }
-                if (nextUpIds.isNotEmpty()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { includeNextUp = !includeNextUp },
-                    ) {
-                        Checkbox(
-                            checked = includeNextUp,
-                            onCheckedChange = { includeNextUp = it },
-                            colors = CheckboxDefaults.colors(checkedColor = AppAccent, checkmarkColor = Color.Black, uncheckedColor = AppMuted),
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.save_queue_include_upcoming), color = AppText, fontSize = 13.sp)
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = stringResource(R.string.save_queue_track_count, selectedIds.size),
-                    fontSize = 12.sp,
-                    color = AppMuted,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = name.isNotBlank() && selectedIds.isNotEmpty(),
-                onClick = { onSave(name.trim(), selectedIds) },
-            ) {
-                Text(stringResource(R.string.create_playlist_create_button), color = AppAccent)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.add_to_playlist_button_cancel), color = AppText)
-            }
-        },
-    )
-}
+) = SaveQueueDialogContent(initialName, currentId, queuedIds, nextUpIds, onDismiss, onSave)
 
 /** A queue item keeps its account identity when saving the queue as a playlist. */
-internal fun queueSaveKey(song: com.music.spotui.data.entity.SongsModel): String =
-    if (song.url.removePrefix("catalog:").startsWith("ytmusic:track:")) song.url.removePrefix("catalog:") else song.spotifyTrackId
+internal fun queueSaveKey(song: SongsModel): String =
+    if (isYtmTrackUrl(song.url)) song.url.removePrefix("catalog:") else song.spotifyTrackId
 
 internal fun saveQueuePlaylist(context: Context, name: String, ids: List<String>) {
-    if (YtmRuntime.chosen) MyspotiRuntime.scope.launch {
-        val ok = try { YtmRuntime.account.actions.createPlaylist(name, ids); true }
-        catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (_: Exception) { false }
-        withContext(Dispatchers.Main) {
+    if (YtmRuntime.chosen) {
+        MyspotiRuntime.scope.launch {
+            val ok = try {
+                YtmRuntime.account.actions.createPlaylist(name, ids)
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            withContext(Dispatchers.Main) {
+                Toast.makeText(context, context.getString(if (ok) R.string.save_queue_saved else R.string.save_queue_failed, name), Toast.LENGTH_SHORT).show()
+            }
+        }
+    } else {
+        SpotifySync.createPlaylistWithTracks(context, name, ids) { ok ->
             Toast.makeText(context, context.getString(if (ok) R.string.save_queue_saved else R.string.save_queue_failed, name), Toast.LENGTH_SHORT).show()
         }
-    } else com.music.spotui.data.api.SpotifySync.createPlaylistWithTracks(context, name, ids) { ok ->
-        Toast.makeText(context, context.getString(if (ok) R.string.save_queue_saved else R.string.save_queue_failed, name), Toast.LENGTH_SHORT).show()
     }
 }

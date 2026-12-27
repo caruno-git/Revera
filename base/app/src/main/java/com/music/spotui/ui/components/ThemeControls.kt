@@ -30,7 +30,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.myspoti.engine.R
 import app.myspoti.extensions.ThemeSpec
 import com.music.spotui.data.preferences.ThemePref
@@ -123,8 +122,11 @@ fun ThemeLinkField(
                 if (!busy && link.isNotBlank()) {
                     busy = true
                     scope.launch {
-                        val problem = ThemePref.installUrl(ctx, link)
-                        busy = false
+                        val problem = try {
+                            ThemePref.installUrl(ctx, link)
+                        } finally {
+                            busy = false
+                        }
                         if (problem == null) link = "" else Toast.makeText(ctx, ctx.getString(R.string.themes_install_failed, problem), Toast.LENGTH_LONG).show()
                     }
                 }

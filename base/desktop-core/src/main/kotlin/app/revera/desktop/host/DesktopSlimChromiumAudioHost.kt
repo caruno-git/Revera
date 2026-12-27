@@ -1,14 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.host
 
-import app.myspoti.host.cdp.CdpBrowser
 import app.myspoti.host.cdp.CdpHost
 import app.myspoti.pass.PassCookie
-import app.myspoti.spotify.AccountPlan
 import app.myspoti.spotify.bridge.AdBlock
 import app.revera.desktop.contracts.DesktopBrowserInfo
-import app.revera.desktop.contracts.DesktopDebugEventKind
-import app.revera.desktop.contracts.DesktopDebugEventStatus
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.contracts.DesktopPlatform
@@ -20,7 +16,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,11 +26,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.Closeable
 import java.io.File
-import java.io.IOException
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -52,21 +44,21 @@ class DesktopSlimChromiumAudioHost internal constructor(
     private val httpClient: OkHttpClient,
     private val logger: DesktopLogger,
     parentScope: CoroutineScope,
-    private val debugMonitor: DesktopDebugMonitorImpl? = null,
-    private val browserFinder: (String?) -> DesktopBrowserInfo? = { override ->
+    debugMonitor: DesktopDebugMonitorImpl? = null,
+    browserFinder: (String?) -> DesktopBrowserInfo? = { override ->
         DesktopSlimBrowserDiscovery.findPreferredBrowser(
             overridePath = override,
             managedRuntimeRoot = File(paths.dataDir, "runtime"),
         )
     },
-    private val runtimeProvisioner: DesktopSlimRuntimeProvisioner? = DesktopSlimRuntimeProvisioner(
+    runtimeProvisioner: DesktopSlimRuntimeProvisioner? = DesktopSlimRuntimeProvisioner(
         httpClient = httpClient,
         runtimeRoot = File(paths.dataDir, "runtime"),
         logger = logger,
     ),
-    private val childLifecycleBinder: (Long) -> Boolean = NativeDesktopWindow::bindChildProcessToParent,
+    childLifecycleBinder: (Long) -> Boolean = NativeDesktopWindow::bindChildProcessToParent,
     private val tvAuth: DesktopSpotifyTvAuth = DesktopSpotifyTvAuth(httpClient, paths, logger),
-    private val directTokenProvider: SpotifyDirectTokenProvider = SpotifyDirectTokenProvider(
+    directTokenProvider: SpotifyDirectTokenProvider = SpotifyDirectTokenProvider(
         httpClient = httpClient,
         cacheFile = File(paths.cacheDir, "spotify-totp-secrets.json"),
         logger = logger,
@@ -77,6 +69,17 @@ class DesktopSlimChromiumAudioHost internal constructor(
     private val closed = AtomicBoolean(false)
     private val hostJob = SupervisorJob(parentScope.coroutineContext[Job])
     private val hostScope = CoroutineScope(parentScope.coroutineContext + hostJob)
+    private val launcher = DesktopSlimChromiumLauncher(
+        paths = paths,
+        httpClient = httpClient,
+        logger = logger,
+        debugMonitor = debugMonitor,
+        browserFinder = browserFinder,
+        runtimeProvisioner = runtimeProvisioner,
+        childLifecycleBinder = childLifecycleBinder,
+        tvAuth = tvAuth,
+        directTokenProvider = directTokenProvider,
+    )
 
     private val _status = MutableStateFlow(DesktopSlimChromiumStatus())
     val status: StateFlow<DesktopSlimChromiumStatus> = _status.asStateFlow()
@@ -104,7 +107,6 @@ class DesktopSlimChromiumAudioHost internal constructor(
     private var activePairingJob: Job? = null
     private var activeBrowserName: String = ""
     @Volatile private var latestCookies: List<PassCookie> = emptyList()
-
     private var activeProfileDir: File = File(paths.browserProfileDir, "slim-spotify-tv")
 
     suspend fun start(
@@ -117,7 +119,7 @@ class DesktopSlimChromiumAudioHost internal constructor(
         latestCookies = DesktopSessionCookieVault.sanitizeCookies(cookies)
         if (_tvPlayer.value?.ready?.value == true &&
             activeCdpHost != null &&
-            (activeProcess?.isAlive == true || isCdpEndpointAlive(activeCdpUrl))
+            (activeProcess?.isAlive == true || launcher.isCdpEndpointAlive(activeCdpUrl))
         ) {
             setAdBlockEnabledInternal(adBlockEnabled && !isPremiumAccount)
             return@withLock true
@@ -134,23 +136,25 @@ class DesktopSlimChromiumAudioHost internal constructor(
             return@withLock false
         }
 
-        var browser = withContext(Dispatchers.IO) { browserFinder(browserOverride) }
-        if (browser == null && runtimeProvisioner != null) {
-            _status.value = DesktopSlimChromiumStatus(
-                enabled = true,
-                running = false,
-                starting = true,
-                browserName = "Built-in Engine",
-                downloadingRuntime = true,
-                downloadProgressPercent = 0,
-            )
-            browser = runtimeProvisioner.ensureInstalled { pct ->
+        val browser = launcher.resolveOrProvisionBrowser(
+            browserOverride = browserOverride,
+            onDownloadingStart = {
+                _status.value = DesktopSlimChromiumStatus(
+                    enabled = true,
+                    running = false,
+                    starting = true,
+                    browserName = "Built-in Engine",
+                    downloadingRuntime = true,
+                    downloadProgressPercent = 0,
+                )
+            },
+            onDownloadProgress = { pct ->
                 val cur = _status.value
                 if (cur.downloadingRuntime) {
                     _status.value = cur.copy(downloadProgressPercent = pct.coerceIn(0, 100))
                 }
-            }
-        }
+            },
+        )
         if (browser == null) {
             _status.value = DesktopSlimChromiumStatus(
                 enabled = true,
@@ -168,86 +172,26 @@ class DesktopSlimChromiumAudioHost internal constructor(
         )
 
         try {
-            val targetProfileDir = File(
-                paths.browserProfileDir,
-                "slim-spotify-tv-${browser.kind.name.lowercase(Locale.ROOT)}",
-            )
-            activeProfileDir = targetProfileDir
-            val port = withContext(Dispatchers.IO) {
-                DesktopSlimChromiumProcess.prepareProfileDirectory(targetProfileDir)
-                DesktopSlimChromiumProcess.allocateLoopbackPort()
-            }
-            val args = DesktopSlimChromiumProcess.buildSlimCommand(
+            val worker = launcher.launchWorker(
                 browser = browser,
-                profileDir = targetProfileDir,
-                port = port,
+                cookies = latestCookies,
+                adBlockEnabled = adBlockEnabled,
+                isPremiumAccount = isPremiumAccount,
+                hostScope = hostScope,
+                hostJob = hostJob,
+                tokenProvider = { _ -> launcher.provideFreshAccessToken(latestCookies) },
             )
-            val cdpUrl = DesktopSlimChromiumProcess.loopbackUri(port).toString()
-            val proc = withContext(Dispatchers.IO) {
-                ProcessBuilder(args)
-                    .redirectErrorStream(true)
-                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                    .start()
-            }
-            activeProcess = proc
-            activeCdpUrl = cdpUrl
-            runCatching { childLifecycleBinder(proc.pid()) }
+            activeProfileDir = worker.profileDir
+            activeProcess = worker.process
+            activeCdpUrl = worker.cdpUrl
+            activeCdpHost = worker.cdpHost
+            activeWorkerJob = worker.workerJob
+            _tvPlayer.value = worker.player
 
-            if (!waitForCdpEndpoint(port, proc)) {
-                throw IOException("${browser.name} did not expose CDP debugging port within ${CDP_READY_TIMEOUT_MS / 1000}s")
-            }
-
-            AccountPlan.set(isPremiumAccount)
-            val blockAds = adBlockEnabled && !isPremiumAccount
-            AdBlock.setActive(blockAds)
-
-            val cdpHost = CdpHost.connect(
-                cdpUrl = cdpUrl,
-                http = httpClient,
-                onAdBlocked = { url ->
-                    debugMonitor?.recordEvent(
-                        kind = DesktopDebugEventKind.ADBLOCK,
-                        status = DesktopDebugEventStatus.OK,
-                        source = "SpotifyTvAdBlock",
-                        summary = "Blocked ${DesktopDebugMonitorImpl.sanitizeUrl(url)}",
-                        detail = "BlockedByClient",
-                    )
-                },
-                initialUrl = DesktopSpotifyTvBridgeScript.SPOTIFY_TV_URL,
-                additionalDocumentStartScript = DesktopSpotifyTvBridgeScript.DOCUMENT_START_SCRIPT,
-            )
-            activeCdpHost = cdpHost
-            cdpHost.setLowPowerMode(true)
-            cdpHost.setAdBlockEnabled(blockAds)
-            if (latestCookies.isNotEmpty()) {
-                runCatching {
-                    cdpHost.setCookies(latestCookies.map { it.name to it.value }, SPOTIFY_COOKIE_DOMAIN)
-                }
-            }
-
-            val workerJob = SupervisorJob(hostJob)
-            val workerScope = CoroutineScope(hostScope.coroutineContext + workerJob)
-            val player = DesktopSpotifyTvPlayer(
-                cdpHost = cdpHost,
-                scope = workerScope,
-                logger = logger,
-                tokenProvider = { provideFreshAccessToken() },
-            )
-            activeWorkerJob = workerJob
-            _tvPlayer.value = player
-
-            val booted = withTimeoutOrNull(TV_BOOT_TIMEOUT_MS) {
-                player.awaitBooted()
-                true
-            } == true
-            if (!booted) {
-                throw IOException("Spotify TV app (${browser.name}) did not finish booting in time")
-            }
-
-            val loggedIn = tryAuthenticateTvPlayerLocked(player, savedTvRefresh)
+            val loggedIn = launcher.tryAuthenticateTvPlayer(worker.player, savedTvRefresh, latestCookies)
             if (loggedIn) {
                 val readyOk = withTimeoutOrNull(HARMONY_READY_TIMEOUT_MS) {
-                    player.awaitPlayerReady()
+                    worker.player.awaitPlayerReady()
                     true
                 } == true
                 if (readyOk) {
@@ -258,7 +202,7 @@ class DesktopSlimChromiumAudioHost internal constructor(
                         starting = false,
                         browserName = browser.name,
                     )
-                    logger.info(TAG, "Spotify TV audio worker ready (${browser.name}, port=$port)")
+                    logger.info(TAG, "Spotify TV audio worker ready (${browser.name}, port=${worker.port})")
                     return@withLock true
                 }
             }
@@ -383,18 +327,15 @@ class DesktopSlimChromiumAudioHost internal constructor(
     }
 
     suspend fun setAdMuted(muted: Boolean) {
-        val host = activeCdpHost ?: return
-        runCatching { host.setAdMuted(muted) }
+        invokeHostBestEffort { it.setAdMuted(muted) }
     }
 
     suspend fun setPlaybackRate(speed: Float, preservesPitch: Boolean) {
-        val host = activeCdpHost ?: return
-        runCatching { host.setPlaybackRate(speed, preservesPitch) }
+        invokeHostBestEffort { it.setPlaybackRate(speed, preservesPitch) }
     }
 
     suspend fun trimIdleMemory() {
-        val host = activeCdpHost ?: return
-        runCatching { host.trimIdleMemory() }
+        invokeHostBestEffort { it.trimIdleMemory() }
     }
 
     override fun close() {
@@ -415,157 +356,67 @@ class DesktopSlimChromiumAudioHost internal constructor(
         _status.value = DesktopSlimChromiumStatus()
     }
 
-    private suspend fun tryAuthenticateTvPlayerLocked(
-        player: DesktopSpotifyTvPlayer,
-        savedTvRefresh: String?,
-    ): Boolean {
-        if (!savedTvRefresh.isNullOrBlank()) {
-            val refreshed = runCatching { tvAuth.refreshAccessToken(savedTvRefresh) }.getOrNull()
-            if (refreshed != null) {
-                val ok = runCatching {
-                    player.loginWithTokens(refreshed.accessToken, refreshed.expiresInSec, refreshed.refreshToken)
-                    true
-                }.getOrDefault(false)
-                if (ok) return true
-            }
-        }
-        if (latestCookies.any { it.name == "sp_dc" && it.value.isNotBlank() }) {
-            val direct = runCatching { directTokenProvider.fetchToken(latestCookies) }.getOrNull()
-            if (direct != null && !direct.isAnonymous && direct.accessToken.isNotBlank()) {
-                val expiresIn = ((direct.expiresAtMs - System.currentTimeMillis()) / 1_000L).toInt().coerceAtLeast(300)
-                val ok = runCatching {
-                    player.loginWithTokens(direct.accessToken, expiresIn, null)
-                    true
-                }.onFailure { err ->
-                    logger.debug(TAG, "Direct sp_dc token login into Spotify TV rejected: ${err.message}")
-                }.getOrDefault(false)
-                if (ok) return true
-            }
-        }
-        return false
-    }
-
-    private suspend fun provideFreshAccessToken(): Pair<String, Long> {
-        val savedRefresh = withContext(Dispatchers.IO) { tvAuth.loadRefreshToken() }
-        if (!savedRefresh.isNullOrBlank()) {
-            val refreshed = runCatching { tvAuth.refreshAccessToken(savedRefresh) }.getOrNull()
-            if (refreshed != null) {
-                return refreshed.accessToken to (System.currentTimeMillis() + refreshed.expiresInSec * 1_000L)
-            }
-        }
-        val direct = directTokenProvider.fetchToken(latestCookies)
-        return direct.accessToken to direct.expiresAtMs
-    }
-
     private suspend fun setAdBlockEnabledInternal(enabled: Boolean) {
+        invokeHostBestEffort { it.setAdBlockEnabled(enabled) }
+    }
+
+    private suspend fun invokeHostBestEffort(action: suspend (CdpHost) -> Unit) {
         val host = activeCdpHost ?: return
-        runCatching { host.setAdBlockEnabled(enabled) }
+        try {
+            action(host)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Worker tab may be navigating or closing.
+        }
     }
 
     private suspend fun stopLocked(clearProfileCookies: Boolean) {
         activePairingJob?.cancel()
         activePairingJob = null
         val host = activeCdpHost
-        if (clearProfileCookies && host != null) {
-            runCatching { host.clearBrowserCookies() }
-        }
-        if (clearProfileCookies) {
-            withContext(Dispatchers.IO) { tvAuth.clearRefreshToken() }
-        }
-        activeWorkerJob?.cancel()
+        activeCdpHost = null
+        val workerJob = activeWorkerJob
         activeWorkerJob = null
         _tvPlayer.value = null
-        runCatching { host?.close() }
-        activeCdpHost = null
         val cdpUrl = activeCdpUrl
         activeCdpUrl = null
-        if (!cdpUrl.isNullOrBlank()) {
-            runCatching { CdpBrowser.closeBrowser(cdpUrl) }
-        }
         val proc = activeProcess
         activeProcess = null
-        if (proc != null) {
-            withContext(Dispatchers.IO) { DesktopSlimChromiumProcess.terminateProcess(proc) }
-        }
-        if (clearProfileCookies) {
-            withContext(Dispatchers.IO) {
-                runCatching { activeProfileDir.deleteRecursively() }
-                runCatching { File(paths.browserProfileDir, "slim-spotify-tv").deleteRecursively() }
-            }
-        }
-    }
-
-    private suspend fun isCdpEndpointAlive(cdpUrl: String?): Boolean {
-        if (cdpUrl.isNullOrBlank()) return false
-        return withContext(Dispatchers.IO) {
-            try {
-                httpClient.newCall(Request.Builder().url("$cdpUrl/json/version").get().build()).execute().use {
-                    it.isSuccessful
-                }
-            } catch (_: Exception) {
-                false
-            }
-        }
-    }
-
-    private suspend fun waitForCdpEndpoint(port: Int, proc: Process): Boolean {
-        val url = DesktopSlimChromiumProcess.loopbackUri(port, "/json/version").toString()
-        return awaitCdpEndpoint(
-            probe = {
-                withContext(Dispatchers.IO) {
-                    try {
-                        httpClient.newCall(Request.Builder().url(url).get().build()).execute().use { it.isSuccessful }
-                    } catch (_: Exception) {
-                        false
-                    }
-                }
-            },
-            isLauncherAlive = { proc.isAlive },
-            launcherExitCode = { runCatching { proc.exitValue() }.getOrNull() },
-            timeoutMs = CDP_READY_TIMEOUT_MS,
+        launcher.teardownResources(
+            cdpHost = host,
+            workerJob = workerJob,
+            cdpUrl = cdpUrl,
+            process = proc,
+            profileDir = activeProfileDir,
+            clearProfileCookies = clearProfileCookies,
         )
     }
 
     companion object {
         const val PROVIDER_ID: String = "revera.builtin.spotify.tv"
         private const val TAG = "SpotifyTvChromiumAudio"
-        private const val SPOTIFY_COOKIE_DOMAIN = ".spotify.com"
-        private const val CDP_READY_TIMEOUT_MS = 18_000L
-        private const val TV_BOOT_TIMEOUT_MS = 18_000L
         private const val HARMONY_READY_TIMEOUT_MS = 15_000L
-        private const val CDP_POLL_INTERVAL_MS = 150L
-        private const val LAUNCHER_HANDOFF_GRACE_MS = 10_000L
-        private const val NONZERO_EXIT_GRACE_MS = 2_500L
 
-        /**
-         * Polls CDP readiness while tolerating clean Windows launcher/de-elevation handoffs where
-         * the initial `msedge.exe`/`chrome.exe` stub exits with code 0 after spawning the real
-         * headless browser process on the same `--remote-debugging-port`.
-         */
         internal suspend fun awaitCdpEndpoint(
             probe: suspend () -> Boolean,
             isLauncherAlive: () -> Boolean,
             launcherExitCode: () -> Int?,
-            timeoutMs: Long = CDP_READY_TIMEOUT_MS,
-            pollIntervalMs: Long = CDP_POLL_INTERVAL_MS,
-            handoffGraceMs: Long = LAUNCHER_HANDOFF_GRACE_MS,
-            nonZeroExitGraceMs: Long = NONZERO_EXIT_GRACE_MS,
+            timeoutMs: Long = DesktopSlimChromiumLauncher.CDP_READY_TIMEOUT_MS,
+            pollIntervalMs: Long = DesktopSlimChromiumLauncher.CDP_POLL_INTERVAL_MS,
+            handoffGraceMs: Long = DesktopSlimChromiumLauncher.LAUNCHER_HANDOFF_GRACE_MS,
+            nonZeroExitGraceMs: Long = DesktopSlimChromiumLauncher.NONZERO_EXIT_GRACE_MS,
             clockMs: () -> Long = System::currentTimeMillis,
-        ): Boolean {
-            val deadline = clockMs() + timeoutMs
-            var exitedAtMs = 0L
-            while (clockMs() < deadline) {
-                if (probe()) return true
-                if (!isLauncherAlive()) {
-                    val now = clockMs()
-                    if (exitedAtMs == 0L) exitedAtMs = now
-                    val grace = if (launcherExitCode() == 0) handoffGraceMs else nonZeroExitGraceMs
-                    if (now - exitedAtMs >= grace) return false
-                }
-                delay(pollIntervalMs)
-            }
-            return probe()
-        }
+        ): Boolean = DesktopSlimChromiumLauncher.awaitCdpEndpoint(
+            probe = probe,
+            isLauncherAlive = isLauncherAlive,
+            launcherExitCode = launcherExitCode,
+            timeoutMs = timeoutMs,
+            pollIntervalMs = pollIntervalMs,
+            handoffGraceMs = handoffGraceMs,
+            nonZeroExitGraceMs = nonZeroExitGraceMs,
+            clockMs = clockMs,
+        )
 
         internal fun buildSlimCommand(
             browser: DesktopBrowserInfo,

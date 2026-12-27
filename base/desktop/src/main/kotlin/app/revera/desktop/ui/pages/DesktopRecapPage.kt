@@ -62,6 +62,7 @@ import app.revera.desktop.contracts.DesktopRecapRange
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.desktopScrollbarStyle
 import app.revera.desktop.ui.formatDurationMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch

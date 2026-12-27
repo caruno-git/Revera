@@ -49,6 +49,7 @@ internal class SingleFlightCache<K : Any, V : Any>(
                 throw t.cause ?: t
             }
         }
+        var completed = false
         try {
             val value = load()
             checkInterrupted()
@@ -57,15 +58,24 @@ internal class SingleFlightCache<K : Any, V : Any>(
                 while (values.size > capacity) values.remove(values.keys.first())
                 flights.remove(key)
                 future.complete(value)
+                completed = true
             }
             return value
-        } catch (t: Throwable) {
-            if (t is InterruptedException) Thread.currentThread().interrupt()
+        } catch (e: Exception) {
+            if (e is InterruptedException) Thread.currentThread().interrupt()
             synchronized(lock) {
                 flights.remove(key)
-                future.completeExceptionally(t)
+                future.completeExceptionally(e)
+                completed = true
             }
-            throw t
+            throw e
+        } finally {
+            if (!completed) {
+                synchronized(lock) {
+                    flights.remove(key)
+                    future.completeExceptionally(IllegalStateException("Shared metadata flight aborted"))
+                }
+            }
         }
     }
 }

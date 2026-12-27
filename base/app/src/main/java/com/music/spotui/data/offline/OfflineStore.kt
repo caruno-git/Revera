@@ -155,7 +155,7 @@ object OfflineStore {
         DownloadFolderPref.refresh(context)
     }
 
-    private var appContext: Context? = null
+    @Volatile private var appContext: Context? = null
 
     /** True when a custom SAF folder is configured and currently has persisted write access. */
     fun hasCustomTreeAccess(context: Context): Boolean {
@@ -313,7 +313,7 @@ object OfflineStore {
         // moved to the recovered folder, which nothing deletes, rather than swept by a later load.
         val read = readIndex(indexFile) ?: run {
             if (indexFile.exists()) {
-                indexFile.copyTo(File(root, "index.corrupt-${System.currentTimeMillis()}.json"), overwrite = true)
+                runCatching { indexFile.copyTo(File(root, "index.corrupt-${System.currentTimeMillis()}.json"), overwrite = true) }
                 runCatching { android.util.Log.w("Offline", "download index unreadable; using the backup, no file deleted") }
             }
             readIndex(backupFile)
@@ -573,7 +573,7 @@ object OfflineStore {
         val a = JSONArray()
         tracks.values.forEach { a.put(it.toJson()) }
         if (indexFile.exists() && (indexKnownComplete || readIndex(indexFile)?.complete == true)) {
-            indexFile.copyTo(backupFile, overwrite = true)
+            runCatching { indexFile.copyTo(backupFile, overwrite = true) }
         }
         // A failed write keeps the last good index (and its backup) rather than a half-moved one.
         runCatching {

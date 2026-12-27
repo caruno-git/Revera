@@ -3,7 +3,6 @@ package app.revera.desktop.ui.pages
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
@@ -59,27 +58,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.myspoti.api.MediaKind
-import app.revera.desktop.contracts.DesktopAccountMode
-import app.revera.desktop.contracts.DesktopAppServices
-import app.revera.desktop.contracts.DesktopAudioTrack
-import app.revera.desktop.contracts.DesktopDownloadItem
-import app.revera.desktop.contracts.DesktopMediaItem
-import app.revera.desktop.contracts.DesktopTrackSource
-import app.revera.desktop.ui.DesktopNavigator
-import app.revera.desktop.ui.DesktopRoute
-import app.revera.desktop.ui.DesktopUiPalette
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.reveraPressable
-import java.awt.Toolkit
-import java.awt.datatransfer.StringSelection
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
-
-internal const val LIKED_SONGS_URI = "spotify:collection:tracks"
+import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
 
 private val ButtonShape = RoundedCornerShape(6.dp)
 private val InputShape = RoundedCornerShape(6.dp)
@@ -271,7 +253,7 @@ internal fun DesktopFilterChip(
 internal fun DesktopSearchInput(
     value: String,
     onValueChange: (String) -> Unit,
-    placeholder: String = "Find in list…",
+    placeholder: String = "Find in list\u2026",
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
     onSubmit: () -> Unit = {},
@@ -279,8 +261,9 @@ internal fun DesktopSearchInput(
 ) {
     val palette = LocalReveraPalette.current
     var focused by remember { mutableStateOf(false) }
-    val displayPlaceholder = placeholder.replace("...", "…")
-    val accessibleLabel = displayPlaceholder.trimEnd('…', '.', ' ').ifBlank { "Filter list" }
+    val trackFocus = rememberDesktopTextInputFocusCallback { focused = it }
+    val displayPlaceholder = placeholder.replace("...", "\u2026")
+    val accessibleLabel = displayPlaceholder.trimEnd('\u2026', '.', ' ').ifBlank { "Filter list" }
     val fillColor by animateColorAsState(
         targetValue = if (focused) palette.surfaceHover else Color.White.copy(alpha = 0.09f),
         animationSpec = tween(140),
@@ -324,7 +307,7 @@ internal fun DesktopSearchInput(
                 modifier = Modifier
                     .fillMaxWidth()
                     .semantics { contentDescription = accessibleLabel }
-                    .onFocusChanged { focused = it.isFocused }
+                    .onFocusChanged { trackFocus(it.isFocused) }
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown) {
                             when (event.key) {
@@ -435,117 +418,5 @@ internal fun DesktopStatusTag(
             .padding(horizontal = 9.dp, vertical = 3.dp),
     ) {
         Text(label, color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-internal fun desktopScrollbarStyle(palette: DesktopUiPalette): ScrollbarStyle = ScrollbarStyle(
-    minimalHeight = 36.dp,
-    thickness = 6.dp,
-    shape = CircleShape,
-    hoverDurationMillis = 150,
-    unhoverColor = Color.White.copy(alpha = 0.14f),
-    hoverColor = palette.textSecondary.copy(alpha = 0.58f),
-)
-
-internal fun formatBytes(bytes: Long): String {
-    if (bytes <= 0L) return "0 B"
-    val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format(Locale.ROOT, "%.0f KB", kb)
-    val mb = kb / 1024.0
-    if (mb < 1024.0) return String.format(Locale.ROOT, "%.1f MB", mb)
-    return String.format(Locale.ROOT, "%.2f GB", mb / 1024.0)
-}
-
-internal fun formatCompactCount(count: Long): String = when {
-    count >= 1_000_000_000L -> String.format(Locale.ROOT, "%.1fB", count / 1_000_000_000.0)
-    count >= 1_000_000L -> String.format(Locale.ROOT, "%.1fM", count / 1_000_000.0)
-    count >= 1_000L -> String.format(Locale.ROOT, "%.1fK", count / 1_000.0)
-    else -> count.toString()
-}
-
-internal fun copyToDesktopClipboard(text: String): Boolean {
-    if (text.isEmpty()) return false
-    return try {
-        Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
-        true
-    } catch (_: Exception) {
-        false
-    }
-}
-
-private val LOG_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
-
-internal fun formatLogTimestamp(timestampMs: Long): String {
-    if (timestampMs <= 0L) return "--:--:--"
-    return Instant.ofEpochMilli(timestampMs).atZone(ZoneId.systemDefault()).format(LOG_TIME_FORMATTER)
-}
-
-internal fun mediaKindLabel(kind: MediaKind): String = when (kind) {
-    MediaKind.TRACK -> "Track"
-    MediaKind.ALBUM -> "Album"
-    MediaKind.ARTIST -> "Artist"
-    MediaKind.PLAYLIST -> "Playlist"
-    MediaKind.SHOW -> "Podcast"
-    MediaKind.EPISODE -> "Episode"
-    MediaKind.AUDIOBOOK -> "Audiobook"
-    MediaKind.CHAPTER -> "Chapter"
-    MediaKind.USER -> "Profile"
-    MediaKind.GENRE -> "Genre"
-    MediaKind.COLLECTION -> "Collection"
-    MediaKind.FOLDER -> "Folder"
-    MediaKind.UNKNOWN -> "Item"
-}
-
-internal fun accountModeLabel(mode: DesktopAccountMode): String = when (mode) {
-    DesktopAccountMode.SPOTIFY -> "Spotify"
-    DesktopAccountMode.YTMUSIC -> "YouTube Music"
-    DesktopAccountMode.NONE -> "No-Account Mode"
-}
-
-internal fun mediaItemToTrack(item: DesktopMediaItem): DesktopAudioTrack = DesktopAudioTrack(
-    id = item.uri,
-    uri = item.uri,
-    title = item.title,
-    artist = item.subtitle.orEmpty(),
-    coverUrl = item.imageUrl,
-    durationMs = item.durationMs,
-    source = item.source,
-)
-
-internal fun downloadItemToTrack(item: DesktopDownloadItem): DesktopAudioTrack = DesktopAudioTrack(
-    id = item.trackId,
-    uri = item.uri,
-    title = item.title,
-    artist = item.artist,
-    album = item.album,
-    durationMs = item.durationMs,
-    coverUrl = item.coverUrl,
-    source = DesktopTrackSource.DOWNLOAD,
-    sourceExtensionId = item.sourceId,
-    localPath = item.outputPath,
-)
-
-internal suspend fun openMediaItem(
-    item: DesktopMediaItem,
-    services: DesktopAppServices,
-    navigator: DesktopNavigator,
-) {
-    when {
-        item.uri == LIKED_SONGS_URI -> navigator.navigate(
-            DesktopRoute.ContextDetail(uri = LIKED_SONGS_URI, kind = MediaKind.PLAYLIST, titleHint = "Liked Songs"),
-        )
-        item.kind == MediaKind.TRACK || item.kind == MediaKind.EPISODE -> services.playback.play(mediaItemToTrack(item))
-        else -> navigator.navigate(DesktopRoute.ContextDetail(uri = item.uri, kind = item.kind, titleHint = item.title))
-    }
-}
-
-internal suspend fun playMediaItem(
-    item: DesktopMediaItem,
-    services: DesktopAppServices,
-) {
-    if (item.kind == MediaKind.TRACK || item.kind == MediaKind.EPISODE) {
-        services.playback.play(mediaItemToTrack(item))
-    } else {
-        services.playback.playContext(item.uri)
     }
 }

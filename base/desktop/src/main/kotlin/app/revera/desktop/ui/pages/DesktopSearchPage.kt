@@ -41,12 +41,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAppServices
-import app.revera.desktop.contracts.DesktopDownloadItem
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.ReveraStrings
+import app.revera.desktop.ui.desktopScrollbarStyle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -156,14 +156,8 @@ fun DesktopSearchPage(
     val localAudioTracks = remember(searchState.localTracks) { searchState.localTracks.map { it.toAudioTrack() } }
     val likedBase = remember(likedTracks) { likedTracks.mapTo(HashSet()) { it.uri } }
     val likedOverrides = remember { mutableStateMapOf<String, Boolean>() }
-    val downloadsByKey = remember(downloadItems) {
-        buildMap<String, DesktopDownloadItem> {
-            downloadItems.forEach { put(it.trackId, it); put(it.uri, it) }
-        }
-    }
-    val audioSources = remember(extensions) {
-        services.extensions.audioSourceIds().map { id -> id to (extensions.firstOrNull { it.id == id }?.name ?: id) }
-    }
+    val downloadsByKey = remember(downloadItems) { indexDownloadsByTrackKey(downloadItems) }
+    val audioSources = remember(extensions) { resolveAudioSourceLabels(services, extensions) }
 
     val totalCount = searchState.tracks.size + searchState.artists.size + searchState.albums.size +
         searchState.playlists.size + searchState.shows.size + searchState.episodes.size + localAudioTracks.size
@@ -319,7 +313,7 @@ fun DesktopSearchPage(
                                         Column(modifier = Modifier.weight(0.60f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             DesktopSectionHeader(strings.t("search.tracks"))
                                             searchState.tracks.take(5).forEach { track ->
-                                                val isCur = playback.currentTrack?.let { it.uri == track.uri || (it.id.isNotBlank() && it.id == track.id) } == true
+                                                val isCur = playback.currentTrack.matchesTrack(track)
                                                 CompactSearchSongRow(track, services, isCur) {
                                                     scope.launch {
                                                         if (isCur) services.playback.togglePlayPause()
@@ -343,7 +337,7 @@ fun DesktopSearchPage(
                                 }
                             }
                             itemsIndexed(items = searchState.tracks, key = { idx, tr -> "sr-tr:${tr.uri}:$idx" }) { idx, track ->
-                                val isCur = playback.currentTrack?.let { it.uri == track.uri || (it.id.isNotBlank() && it.id == track.id) } == true
+                                val isCur = playback.currentTrack.matchesTrack(track)
                                 DesktopTrackRow(
                                     index = idx + 1,
                                     track = track,
@@ -380,7 +374,7 @@ fun DesktopSearchPage(
                                 items = visibleEpisodes,
                                 key = { idx, ep -> "sr-ep:${ep.uri}:$idx" },
                             ) { idx, ep ->
-                                val isCur = playback.currentTrack?.uri == ep.uri
+                                val isCur = playback.currentTrack.matchesTrack(ep)
                                 DesktopTrackRow(
                                     index = idx + 1,
                                     track = ep,
@@ -411,7 +405,7 @@ fun DesktopSearchPage(
                                 items = visibleLocalTracks,
                                 key = { idx, tr -> "sr-loc:${tr.id}:$idx" },
                             ) { idx, track ->
-                                val isCur = playback.currentTrack?.let { it.id == track.id || it.uri == track.uri } == true
+                                val isCur = playback.currentTrack.matchesTrack(track)
                                 DesktopTrackRow(
                                     index = idx + 1,
                                     track = track,

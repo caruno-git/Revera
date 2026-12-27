@@ -5,7 +5,6 @@ import android.app.Application
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.MutableState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.semantics.SemanticsActions
@@ -26,7 +25,6 @@ import com.music.spotui.ui.look.LocalLook
 import com.music.spotui.data.preferences.Look
 import com.music.spotui.ui.theme.SpotuiTheme
 import com.music.spotui.ui.viewmodel.LyricsViewModel
-import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.robolectric.annotation.Config
@@ -34,16 +32,13 @@ import org.robolectric.annotation.Config
 /** Uses the existing offline player fixture; no playback engine or network is needed. */
 abstract class FullscreenLyricsTest(private val size: String) : AdaptiveScreenshotTest(size) {
     @Test fun expandsAndReturnsWithoutLosingScrollOrSelection() {
-        @Suppress("UNCHECKED_CAST")
-        (Graph.currentSongState.javaClass.getDeclaredField("_playingState").apply { isAccessible = true }
-            .get(Graph.currentSongState) as MutableState<Boolean>).value = false
+        Graph.currentSongState.updatePlayingState(false)
         val vm = ViewModelProvider(rule.activity)[LyricsViewModel::class.java]
-        @Suppress("UNCHECKED_CAST")
-        val state = vm.javaClass.getDeclaredField("_state").apply { isAccessible = true }.get(vm)
-            as MutableStateFlow<LyricsViewModel.State>
-        state.value = LyricsViewModel.State.Loaded(Lyrics(
-            List(30) { LyricLine(0L, "A lyric line number $it") }, synced = false,
-        ))
+        vm.seedStateForTest(
+            LyricsViewModel.State.Loaded(
+                Lyrics(List(30) { LyricLine(0L, "A lyric line number $it") }, synced = false),
+            ),
+        )
         rule.mainClock.autoAdvance = false
         rule.setContent {
             SpotuiTheme {

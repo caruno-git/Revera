@@ -14,7 +14,10 @@ data class PairingQrPayload(
     val deviceName: String,
     val secretBase64: String,
     val saltBase64: String,
-)
+) {
+    override fun toString(): String =
+        "PairingQrPayload(version=$version, host=$host, port=$port, deviceName=$deviceName, secretBase64=(hidden), saltBase64=(hidden))"
+}
 
 @Serializable
 data class PlaybackSyncSnapshot(

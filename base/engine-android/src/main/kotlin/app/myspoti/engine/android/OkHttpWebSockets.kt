@@ -52,12 +52,11 @@ class OkHttpWebSockets(client: OkHttpClient? = null) : WebSockets {
                 frames.close(e)
             }
         })
+        var connected = false
         try {
-            opened.await()
-        } catch (t: Throwable) {
-            ws.cancel()
-            frames.close()
-            throw t
+            opened.await(); connected = true
+        } finally {
+            if (!connected) { ws.cancel(); frames.close() }
         }
         return object : WebSocketConnection {
             override suspend fun receive(): String? = frames.receiveCatching().getOrNull()

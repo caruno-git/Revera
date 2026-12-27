@@ -1,13 +1,18 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.myspoti.catalog
 
+import java.io.StringReader
+import javax.xml.parsers.DocumentBuilderFactory
+import kotlin.math.abs
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlin.math.abs
+import org.w3c.dom.Element
+import org.w3c.dom.Node
+import org.xml.sax.InputSource
 
 /** One word (or syllable) of timed lyrics. */
 data class TimedWord(val startMs: Long, val endMs: Long, val text: String)
@@ -30,10 +35,10 @@ class OpenLyrics(private val fetch: Fetch) {
 
     /** The best of the open sources for the song: word-timed first, then line-timed, then plain. */
     suspend fun find(spotifyId: String?, title: String, artist: String, album: String?, durationMs: Long): TimedLyrics? = coroutineScope {
-        val amll = async { runCatching { spotifyId?.let { amll(it) } }.getOrNull() }
-        val netease = async { runCatching { netease(title, artist, durationMs) }.getOrNull() }
-        val plus = async { runCatching { lyricsPlus(title, artist, durationMs) }.getOrNull() }
-        val line = async { runCatching { lrclib.lyrics(title, artist, album, durationMs)?.let(::fromLrclib) }.getOrNull() }
+        val amll = async { catchNonCancel { spotifyId?.let { amll(it) } }.getOrNull() }
+        val netease = async { catchNonCancel { netease(title, artist, durationMs) }.getOrNull() }
+        val plus = async { catchNonCancel { lyricsPlus(title, artist, durationMs) }.getOrNull() }
+        val line = async { catchNonCancel { lrclib.lyrics(title, artist, album, durationMs)?.let(::fromLrclib) }.getOrNull() }
         amll.await()?.takeIf { it.wordSynced } ?: plus.await()?.takeIf { it.wordSynced } ?: netease.await()?.takeIf { it.wordSynced }
             ?: line.await()?.takeIf { it.synced } ?: netease.await() ?: line.await()
     }
@@ -49,7 +54,9 @@ class OpenLyrics(private val fetch: Fetch) {
     /** LyricsPlus's answer for the song (its own match checked against ours: title, artist, length). */
     suspend fun lyricsPlus(title: String, artist: String, durationMs: Long): TimedLyrics? {
         for (base in LYRICS_PLUS) {
-            val r = runCatching { fetch.get("$base/v2/lyrics/get?title=${title.q()}&artist=${artist.q()}&source=apple,lyricsplus,musixmatch-word,qq,deezer,musixmatch" + if (durationMs > 0) "&duration=${durationMs / 1000}" else "") }.getOrNull() ?: continue
+            val durationParam = if (durationMs > 0) "&duration=${durationMs / 1000}" else ""
+            val url = "$base/v2/lyrics/get?title=${title.q()}&artist=${artist.q()}&source=apple,lyricsplus,musixmatch-word,qq,deezer,musixmatch$durationParam"
+            val r = catchNonCancel { fetch.get(url) }.getOrNull() ?: continue
             if (r.status != 200) continue
             val o = runCatching { parseObject(NAME, r.body) }.getOrNull() ?: continue
             val meta = o["metadata"] as? JsonObject
@@ -102,13 +109,17 @@ class OpenLyrics(private val fetch: Fetch) {
         private const val AMLL = "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main"
         private const val MOST_OFF_MS = 3_000L
         private val LYRICS_PLUS = listOf("https://lyricsplus.binimum.org", "https://lyricsplus.prjktla.my.id")
-        private fun String.q() = java.net.URLEncoder.encode(this, "UTF-8")
 
         private val WHITESPACE = Regex("\\s+")
         private val ASIDE = Regex("""\s*[(\[].*?[)\]]""")
         private fun key(s: String) = s.lowercase().replace(ASIDE, "").filter { it.isLetterOrDigit() }
+
         /** The same title or artist, give or take its asides ("(Remastered)") and punctuation. */
-        internal fun same(a: String, b: String): Boolean { val x = key(a); val y = key(b); return x.isNotEmpty() && (x == y || x.startsWith(y) || y.startsWith(x)) }
+        internal fun same(a: String, b: String): Boolean {
+            val x = key(a)
+            val y = key(b)
+            return x.isNotEmpty() && (x == y || x.startsWith(y) || y.startsWith(x))
+        }
 
         private val yrcLine = Regex("""^\[(\d+),(\d+)]""")
         private val yrcWord = Regex("""\((\d+),(\d+),\d+\)([^(]*)""")
@@ -146,21 +157,23 @@ class OpenLyrics(private val fetch: Fetch) {
          * vocals, translation, romanization) are left out.
          */
         fun parseTtml(xml: String): List<TimedLine>? = runCatching {
-            val f = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = false }
+            val f = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = false }
             // No outside entity is read.
             runCatching { f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
-            val doc = f.newDocumentBuilder().parse(org.xml.sax.InputSource(java.io.StringReader(xml)))
+            runCatching { f.setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { f.setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            val doc = f.newDocumentBuilder().parse(InputSource(StringReader(xml)))
             val ps = doc.getElementsByTagName("p")
             (0 until ps.length).mapNotNull { i ->
-                val p = ps.item(i) as org.w3c.dom.Element
+                val p = ps.item(i) as Element
                 val words = ArrayList<TimedWord>()
                 val kids = p.childNodes
                 for (k in 0 until kids.length) {
                     val n = kids.item(k)
                     when {
-                        n is org.w3c.dom.Element && n.tagName == "span" && n.getAttribute("ttm:role").isEmpty() ->
+                        n is Element && n.tagName == "span" && n.getAttribute("ttm:role").isEmpty() ->
                             words += TimedWord(clock(n.getAttribute("begin")), clock(n.getAttribute("end")), n.textContent)
-                        n.nodeType == org.w3c.dom.Node.TEXT_NODE && words.isNotEmpty() ->
+                        n.nodeType == Node.TEXT_NODE && words.isNotEmpty() ->
                             words[words.lastIndex] = words.last().let { it.copy(text = it.text + n.textContent) }
                     }
                 }

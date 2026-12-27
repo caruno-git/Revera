@@ -87,6 +87,10 @@ internal object DesktopSpotifyTvBridgeScript {
         })).filter(img => img.url)
       : [];
     const cover = images.length > 0 ? images[0].url : (typeof meta.image_url === 'string' ? meta.image_url : null);
+    const isQueued = meta.is_queued === 'true' || meta.is_queued === true;
+    const provider = isQueued
+      ? 'queue'
+      : (typeof meta.provider === 'string' ? meta.provider : (typeof raw.provider === 'string' ? raw.provider : null));
     return {
       kind: isAd ? 'AD' : (isEpisode ? 'EPISODE' : 'TRACK'),
       uri,
@@ -97,7 +101,8 @@ internal object DesktopSpotifyTvBridgeScript {
       imageUrl: cover,
       durationMs: Number(raw.duration_ms || raw.duration || 0) || 0,
       explicit: Boolean(raw.is_explicit || meta.is_explicit === 'true' || meta.is_explicit === true),
-      provider: typeof meta.provider === 'string' ? meta.provider : null,
+      isQueued,
+      provider,
       mediaType: typeof raw.media_type === 'string' ? raw.media_type : 'audio',
     };
   };
@@ -136,6 +141,8 @@ internal object DesktopSpotifyTvBridgeScript {
         canSeek: !dis.seeking,
         canSkipNext: !dis.skipping_next,
         canSkipPrevious: !dis.skipping_prev,
+        canAddToQueue: !dis.add_to_queue,
+        canSetQueue: !dis.set_queue,
       },
     };
   };
@@ -341,7 +348,15 @@ internal object DesktopSpotifyTvBridgeScript {
     addToQueue: async uris => {
       const h = await ensureHarmony();
       const clean = Array.isArray(uris) ? uris.filter(Boolean) : [];
-      if (clean.length > 0) await h.addToQueue(clean);
+      if (clean.length === 0) return true;
+      try {
+        await h.addToQueue(clean);
+      } catch (err) {
+        if (clean.length <= 1) throw err;
+        for (const u of clean) {
+          await h.addToQueue([u]);
+        }
+      }
       return true;
     },
     getVolume: () => desiredVolume,

@@ -327,8 +327,4 @@ internal fun DownloadItemCard(
     }
 }
 
-internal fun isDownloadActive(item: DesktopDownloadItem): Boolean =
-    item.state == DesktopDownloadState.QUEUED ||
-        item.state == DesktopDownloadState.RESOLVING ||
-        item.state == DesktopDownloadState.DOWNLOADING ||
-        item.state == DesktopDownloadState.TAGGING
+internal fun isDownloadActive(item: DesktopDownloadItem): Boolean = item.state.isActiveDownload()

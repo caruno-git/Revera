@@ -39,7 +39,7 @@ internal object SegueJson {
             c == '\n' -> o.append("\\n")
             c == '\r' -> o.append("\\r")
             c == '\t' -> o.append("\\t")
-            c < ' ' -> o.append(String.format("\\u%04x", c.code))
+            c < ' ' -> o.append(String.format(java.util.Locale.ROOT, "\\u%04x", c.code))
             else -> o.append(c)
         }
         o.append('"')

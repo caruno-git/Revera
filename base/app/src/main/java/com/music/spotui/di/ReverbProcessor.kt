@@ -12,7 +12,6 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** Reverb parameters read by [ReverbProcessor] on the audio thread. Swapped whole, never mutated. */
@@ -35,16 +34,8 @@ object Reverb {
 }
 
 /**
- * Built-in stereo Freeverb for the local player (extensions' streams, downloads, local files),
- * placed after [SpatialProcessor] in ExoPlayer's audio chain.
- *
- * Uses 8 parallel lowpass-feedback comb filters and 4 series unity-gain Schroeder allpass filters
- * per channel with stereo delay spread scaled to the stream sample rate. Supports 16-bit and float
- * PCM (stereo and mono). When disabled or when [ReverbTuning.mix] is at or below 0.001, the
- * processor reports inactive (`isActive == false`) and performs zero-copy bypass so lossless audio
- * passes bit-for-bit untouched. A built-in peak limiter at -0.1 dBFS keeps wet + dry output within
- * [-1, 1], parameter changes ramp smoothly without clicks, and [onFlush] clears delay lines so
- * reverb tails never bleed across seeks or track changes.
+ * Built-in stereo Freeverb for the local player (8 parallel lowpass-feedback combs + 4 series
+ * Schroeder allpasses per channel, 16-bit and float PCM stereo/mono). Inactive bypasses bit-exact.
  */
 @UnstableApi
 class ReverbProcessor(private val source: () -> ReverbTuning? = { Reverb.current }) : BaseAudioProcessor() {
@@ -53,18 +44,14 @@ class ReverbProcessor(private val source: () -> ReverbTuning? = { Reverb.current
         var index = 0
         var store = 0f
 
-        fun clear() {
-            buffer.fill(0f)
-            index = 0
-            store = 0f
-        }
+        fun clear() { buffer.fill(0f); index = 0; store = 0f }
 
         fun process(input: Float, feedback: Float, damp1: Float, damp2: Float): Float {
             val out = buffer[index]
             val filtered = out * damp2 + store * damp1
-            store = if (abs(filtered) < DENORMAL_FLOOR) 0f else filtered
+            store = if (abs(filtered) < AudioProcessorSupport.DENORMAL_FLOOR_F) 0f else filtered
             val next = input + store * feedback
-            buffer[index] = if (abs(next) < DENORMAL_FLOOR) 0f else next
+            buffer[index] = if (abs(next) < AudioProcessorSupport.DENORMAL_FLOOR_F) 0f else next
             index++
             if (index >= buffer.size) index = 0
             return out
@@ -75,15 +62,12 @@ class ReverbProcessor(private val source: () -> ReverbTuning? = { Reverb.current
         val buffer = FloatArray(length)
         var index = 0
 
-        fun clear() {
-            buffer.fill(0f)
-            index = 0
-        }
+        fun clear() { buffer.fill(0f); index = 0 }
 
         fun process(input: Float): Float {
             val bufOut = buffer[index]
             val v = input + bufOut * ALLPASS_FEEDBACK
-            buffer[index] = if (abs(v) < DENORMAL_FLOOR) 0f else v
+            buffer[index] = if (abs(v) < AudioProcessorSupport.DENORMAL_FLOOR_F) 0f else v
             index++
             if (index >= buffer.size) index = 0
             return bufOut - v * ALLPASS_FEEDBACK
@@ -111,13 +95,25 @@ class ReverbProcessor(private val source: () -> ReverbTuning? = { Reverb.current
     private var allpassesR: Array<AllpassFilter> = emptyArray()
 
     private fun target(): ReverbTuning? = source()?.takeIf { it.active }
+    private fun isSettledOff(t: ReverbTuning?, lim: Float): Boolean =
+        t == null && currentMix <= ReverbTuning.SETTLED_MIX && lim >= 1f - ReverbTuning.SETTLED_MIX
+
+    private fun applyFormat(fmt: AudioProcessor.AudioFormat) {
+        channels = fmt.channelCount
+        sampleRate = fmt.sampleRate
+        isFloat = fmt.encoding == C.ENCODING_PCM_FLOAT
+        limiterRelease = AudioProcessorSupport.expSmoothingFactorF(LIMITER_RELEASE_SEC, sampleRate)
+    }
+
+    private fun resetToBypass() {
+        currentMix = 0f
+        limiterGain = 1f
+        clearBuffers()
+    }
 
     override fun isActive(): Boolean = super.isActive() && (target() != null || currentMix > ReverbTuning.SETTLED_MIX)
 
-    /**
-     * Signals [com.music.spotui.automix.SegueSink] when reverb is enabled while the audio pipeline
-     * is already running in PCM mode without this processor attached.
-     */
+    /** Signals [com.music.spotui.automix.SegueSink] when reverb is enabled while PCM audio is already running. */
     internal fun consumePipelineRefreshRequest(): Boolean {
         if (!super.isActive() || pipelineActive || refreshPending || target() == null) return false
         refreshPending = true
@@ -126,7 +122,7 @@ class ReverbProcessor(private val source: () -> ReverbTuning? = { Reverb.current
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val enc = inputAudioFormat.encoding
-        if ((enc != C.ENCODING_PCM_16BIT && enc != C.ENCODING_PCM_FLOAT) ||
+        if (!AudioProcessorSupport.isSupportedPcmEncoding(enc) ||
             inputAudioFormat.channelCount !in 1..2 ||
             inputAudioFormat.sampleRate <= 0
         ) {
@@ -142,10 +138,7 @@ class ReverbProcessor(private val source: () -> ReverbTuning? = { Reverb.current
             pipelineActive = false
             return
         }
-        channels = inputAudioFormat.channelCount
-        sampleRate = inputAudioFormat.sampleRate
-        isFloat = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
-        limiterRelease = 1f - exp(-1f / (LIMITER_RELEASE_SEC * sampleRate))
+        applyFormat(inputAudioFormat)
         clearBuffers()
         limiterGain = 1f
 
@@ -163,32 +156,20 @@ class ReverbProcessor(private val source: () -> ReverbTuning? = { Reverb.current
     }
 
     override fun onReset() {
-        channels = 0
-        sampleRate = 0
-        isFloat = false
-        pipelineActive = false
-        refreshPending = false
-        buffersDirty = false
-        currentMix = 0f
-        currentRoomSize = 0.5f
-        currentDamping = 0.5f
-        limiterGain = 1f
-        limiterRelease = 0f
-        allocatedRate = 0
-        allocatedChannels = 0
-        combsL = emptyArray()
-        combsR = emptyArray()
-        allpassesL = emptyArray()
-        allpassesR = emptyArray()
+        channels = 0; sampleRate = 0; isFloat = false
+        pipelineActive = false; refreshPending = false; buffersDirty = false
+        currentMix = 0f; currentRoomSize = 0.5f; currentDamping = 0.5f
+        limiterGain = 1f; limiterRelease = 0f
+        allocatedRate = 0; allocatedChannels = 0
+        combsL = emptyArray(); combsR = emptyArray()
+        allpassesL = emptyArray(); allpassesR = emptyArray()
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         if (!inputBuffer.hasRemaining()) return
         val t = target()
-        if (t == null && currentMix <= ReverbTuning.SETTLED_MIX && limiterGain >= 1f - ReverbTuning.SETTLED_MIX) {
-            currentMix = 0f
-            limiterGain = 1f
-            clearBuffers()
+        if (isSettledOff(t, limiterGain)) {
+            resetToBypass()
             val out = replaceOutputBuffer(inputBuffer.remaining())
             out.put(inputBuffer)
             out.flip()
@@ -197,15 +178,11 @@ class ReverbProcessor(private val source: () -> ReverbTuning? = { Reverb.current
         if (sampleRate <= 0 || channels !in 1..2) {
             val fmt = inputAudioFormat
             if (fmt == AudioProcessor.AudioFormat.NOT_SET || fmt.sampleRate <= 0 || fmt.channelCount !in 1..2) return
-            channels = fmt.channelCount
-            sampleRate = fmt.sampleRate
-            isFloat = fmt.encoding == C.ENCODING_PCM_FLOAT
-            limiterRelease = 1f - exp(-1f / (LIMITER_RELEASE_SEC * sampleRate))
+            applyFormat(fmt)
         }
         ensureBuffers()
 
-        val bytesPerSample = if (isFloat) 4 else 2
-        val frameBytes = bytesPerSample * channels
+        val frameBytes = AudioProcessorSupport.bytesPerSample(isFloat) * channels
         val frames = inputBuffer.remaining() / frameBytes
         if (frames == 0) return
 
@@ -225,14 +202,10 @@ class ReverbProcessor(private val source: () -> ReverbTuning? = { Reverb.current
         buffersDirty = true
 
         while (left > 0) {
-            if (t == null && currentMix <= ReverbTuning.SETTLED_MIX && lim >= 1f - ReverbTuning.SETTLED_MIX) {
-                currentMix = 0f
+            if (isSettledOff(t, lim)) {
+                resetToBypass()
                 lim = 1f
-                clearBuffers()
-                val originalLimit = inputBuffer.limit()
-                inputBuffer.limit(inputBuffer.position() + left * frameBytes)
-                out.put(inputBuffer)
-                inputBuffer.limit(originalLimit)
+                AudioProcessorSupport.copySlice(inputBuffer, out, left * frameBytes)
                 break
             }
             val block = min(left, GLIDE_FRAMES)
@@ -277,11 +250,7 @@ class ReverbProcessor(private val source: () -> ReverbTuning? = { Reverb.current
                     }
                     var outL = l * dry + wetL * wet1 + wetR * wet2
                     var outR = r * dry + wetR * wet1 + wetL * wet2
-                    if (!unwinding) {
-                        val peak = max(abs(outL), abs(outR))
-                        lim += (1f - lim) * rel
-                        if (peak * lim > CEILING) lim = CEILING / peak
-                    }
+                    if (!unwinding) lim = updateLimiter(max(abs(outL), abs(outR)), lim, rel)
                     outL *= lim
                     outR *= lim
                     writeSample(out, outL)
@@ -292,19 +261,11 @@ class ReverbProcessor(private val source: () -> ReverbTuning? = { Reverb.current
                     val m = readSample(inputBuffer)
                     val inM = m * INPUT_GAIN
                     var acc = 0f
-                    for (i in 0 until COMB_COUNT) {
-                        acc += localCombsL[i].process(inM, feedback, damp1, damp2)
-                    }
+                    for (i in 0 until COMB_COUNT) acc += localCombsL[i].process(inM, feedback, damp1, damp2)
                     var wetM = acc
-                    for (i in 0 until ALLPASS_COUNT) {
-                        wetM = localAllpassesL[i].process(wetM)
-                    }
+                    for (i in 0 until ALLPASS_COUNT) wetM = localAllpassesL[i].process(wetM)
                     var outM = m * dry + wetM * wet
-                    if (!unwinding) {
-                        val peak = abs(outM)
-                        lim += (1f - lim) * rel
-                        if (peak * lim > CEILING) lim = CEILING / peak
-                    }
+                    if (!unwinding) lim = updateLimiter(abs(outM), lim, rel)
                     outM *= lim
                     writeSample(out, outM)
                 }
@@ -313,27 +274,25 @@ class ReverbProcessor(private val source: () -> ReverbTuning? = { Reverb.current
         }
 
         limiterGain = lim
-        if (t == null && currentMix <= ReverbTuning.SETTLED_MIX && limiterGain >= 1f - ReverbTuning.SETTLED_MIX) {
-            currentMix = 0f
-            limiterGain = 1f
-            clearBuffers()
-        }
+        if (isSettledOff(t, limiterGain)) resetToBypass()
         out.flip()
     }
 
+    private fun updateLimiter(peak: Float, currentLim: Float, rel: Float): Float {
+        var lim = currentLim + (1f - currentLim) * rel
+        if (peak * lim > AudioProcessorSupport.LIMITER_CEILING_F) lim = AudioProcessorSupport.LIMITER_CEILING_F / peak
+        return lim
+    }
+
     private fun readSample(buffer: ByteBuffer): Float {
-        if (!isFloat) return buffer.short * (1f / 32768f)
+        if (!isFloat) return buffer.short * AudioProcessorSupport.PCM_16_INV_SCALE_F
         val v = buffer.float
         return if (v.isFinite()) v.coerceIn(-INPUT_CLAMP, INPUT_CLAMP) else 0f
     }
 
     private fun writeSample(buffer: ByteBuffer, sample: Float) {
         val safe = if (sample.isFinite()) sample.coerceIn(-1f, 1f) else 0f
-        if (isFloat) {
-            buffer.putFloat(safe)
-        } else {
-            buffer.putShort((safe * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
-        }
+        if (isFloat) buffer.putFloat(safe) else buffer.putShort(AudioProcessorSupport.floatToPcm16(safe))
     }
 
     private fun approach(current: Float, target: Float, alpha: Float): Float {
@@ -389,8 +348,6 @@ class ReverbProcessor(private val source: () -> ReverbTuning? = { Reverb.current
         const val GLIDE_FRAMES = 64
         const val GLIDE_TAU_SEC = 0.015f
         const val LIMITER_RELEASE_SEC = 0.2f
-        const val CEILING = 0.9886f
-        const val DENORMAL_FLOOR = 1e-18f
         const val INPUT_CLAMP = 16f
         const val HALF_PI = (PI / 2.0).toFloat()
 

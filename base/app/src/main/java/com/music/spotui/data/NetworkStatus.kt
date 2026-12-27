@@ -4,8 +4,14 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Request
@@ -36,14 +42,16 @@ object NetworkStatus {
                 caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) == true)
         }
         update()
-        cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            // Android delivers capabilities immediately after onAvailable; querying here races it.
-            override fun onAvailable(network: Network) = Unit
-            override fun onLost(network: Network) = update()
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                if (network == cm.activeNetwork) update(network, caps)
-            }
-        })
+        runCatching {
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                // Android delivers capabilities immediately after onAvailable; querying here races it.
+                override fun onAvailable(network: Network) = Unit
+                override fun onLost(network: Network) = update()
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (network == cm.activeNetwork) update(network, caps)
+                }
+            })
+        }
         initialized = true
     }
 
@@ -68,7 +76,7 @@ object NetworkStatus {
         // Either music service answering over TLS proves the route works even when Android's
         // validation endpoint is blocked by a VPN. No cookies, credentials or response body.
         return coroutineScope {
-            val answers = kotlinx.coroutines.channels.Channel<Boolean>(2)
+            val answers = Channel<Boolean>(2)
             val jobs = listOf("https://open.spotify.com/", "https://music.youtube.com/").map { url ->
                 launch { answers.send(reachable(url)) }
             }

@@ -1,5 +1,4 @@
 package com.music.spotui.data.catalog
-import app.myspoti.host.android.AppLog
 
 import android.content.Context
 import app.myspoti.catalog.ApiProvider
@@ -22,8 +21,12 @@ import app.myspoti.catalog.accountlessProviders
 import app.myspoti.catalog.chainOf
 import app.myspoti.catalog.scriptsPublicKey
 import app.myspoti.catalog.scriptsUrlAllowed
+import app.myspoti.host.android.AppLog
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.di.Graph
+import java.io.File
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,8 +34,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.io.File
-import java.util.Locale
 
 /**
  * The app's metadata catalog ([app.myspoti.catalog]): the providers in the user's order ([MetadataPref]), Spotify
@@ -91,7 +92,13 @@ object CatalogRuntime {
             scripts = runCatching { store.load() }.getOrNull()
             delay(FIRST_CHECK_MS)
             while (true) {
-                runCatching { updateIfDue() }
+                try {
+                    updateIfDue()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.d("catalog: script update check failed (${e.javaClass.simpleName})")
+                }
                 delay(CHECK_EVERY_MS)
             }
         }

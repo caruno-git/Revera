@@ -1,53 +1,29 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.runtime
 
-import app.myspoti.extensions.TrackInfo
-import app.revera.desktop.audio.AutoEqCatalogLoader
 import app.revera.desktop.audio.DesktopAudioEngineImpl
-import app.revera.desktop.audio.DesktopBuiltinAudioResolver
 import app.revera.desktop.audio.DesktopLibrespotService
-import app.revera.desktop.canvas.DesktopCanvasServiceImpl
 import app.revera.desktop.contracts.DesktopAccessKeyConfig
 import app.revera.desktop.contracts.DesktopAccessKeyState
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopPaths
-import app.revera.desktop.downloads.DesktopDownloadManagerImpl
-import app.revera.desktop.extensions.DesktopExtensionCatalogServiceImpl
-import app.revera.desktop.extensions.DesktopExtensionHostImpl
-import app.revera.desktop.host.DesktopAuthSessionManager
-import app.revera.desktop.host.DesktopSlimChromiumAudioHost
-import app.revera.desktop.keys.DesktopAccessKeyConfigLoader
-import app.revera.desktop.keys.DesktopAccessKeyManager
-import app.revera.desktop.local.DesktopLocalMusicScannerImpl
-import app.revera.desktop.lyrics.DesktopLyricsResolverImpl
-import app.revera.desktop.os.DesktopAppLog
-import app.revera.desktop.os.DesktopOsIntegrationImpl
-import app.revera.desktop.os.DesktopPlatformPaths
-import app.revera.desktop.os.DesktopSettingsStoreImpl
-import app.revera.desktop.radio.DesktopRadioServiceImpl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.OkHttpClient
 import java.io.Closeable
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * End-to-end composition root wiring all `:desktop-core` subsystems into [DesktopAppServices].
  */
-class DesktopAppRuntime private constructor(
+class DesktopAppRuntime internal constructor(
     val services: DesktopAppServices,
     private val scope: CoroutineScope,
     private val audioEngine: DesktopAudioEngineImpl,
@@ -121,6 +97,16 @@ class DesktopAppRuntime private constructor(
         closeInternal(fromShutdownHook = false)
     }
 
+    internal fun registerShutdownHook() {
+        try {
+            Runtime.getRuntime().addShutdownHook(shutdownHook)
+        } catch (e: IllegalStateException) {
+            services.logger.debug(TAG, "JVM shutdown already in progress; skipped hook registration: ${e.message}")
+        } catch (e: SecurityException) {
+            services.logger.warn(TAG, "Unable to register JVM shutdown hook: ${e.message}")
+        }
+    }
+
     private fun observeSessionConnections() {
         scope.launch {
             services.auth.spotifyApi.collectLatest { api ->
@@ -143,7 +129,7 @@ class DesktopAppRuntime private constructor(
         scope.launch {
             services.accessKey.state.collectLatest { keyState ->
                 if (services.accessKey.config.required && keyState is DesktopAccessKeyState.Locked) {
-                    runCatching { playbackController.pause() }
+                    runRefreshStep("Access-key lock pause") { playbackController.pause() }
                 }
             }
         }
@@ -155,7 +141,7 @@ class DesktopAppRuntime private constructor(
                     ticks += 1
                     val localState = services.accessKey.checkLocalExpiry()
                     if (localState is DesktopAccessKeyState.Active && ticks % KEY_REMOTE_VERIFY_EVERY_TICKS == 0) {
-                        runCatching { services.accessKey.verifyNow() }
+                        runRefreshStep("Periodic access-key verify") { services.accessKey.verifyNow() }
                     }
                 }
             }
@@ -197,16 +183,6 @@ class DesktopAppRuntime private constructor(
         }
     }
 
-    private fun registerShutdownHook() {
-        try {
-            Runtime.getRuntime().addShutdownHook(shutdownHook)
-        } catch (e: IllegalStateException) {
-            services.logger.debug(TAG, "JVM shutdown already in progress; skipped hook registration: ${e.message}")
-        } catch (e: SecurityException) {
-            services.logger.warn(TAG, "Unable to register JVM shutdown hook: ${e.message}")
-        }
-    }
-
     private fun closeInternal(fromShutdownHook: Boolean) {
         if (!closed.compareAndSet(false, true)) return
         if (!fromShutdownHook) {
@@ -221,6 +197,7 @@ class DesktopAppRuntime private constructor(
         runCatching { playbackController.close() }
         runCatching { audioEngine.close() }
         runCatching { librespotService.close() }
+        runCatching { (services.library as? Closeable)?.close() }
         runCatching { services.downloads.close() }
         runCatching { services.extensionCatalog.close() }
         runCatching { services.extensions.close() }
@@ -240,261 +217,9 @@ class DesktopAppRuntime private constructor(
         fun create(
             pathsOverride: DesktopPaths? = null,
             accessKeyConfigOverride: DesktopAccessKeyConfig? = null,
-        ): DesktopAppRuntime {
-            val platform = DesktopPlatformPaths.detectPlatform()
-            val paths = (pathsOverride ?: DesktopPlatformPaths.resolveForPlatform(platform)).also {
-                it.ensureDirectories()
-            }
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val httpClient = OkHttpClient.Builder()
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
-                .build()
-
-            var settingsStoreRef: DesktopSettingsStoreImpl? = null
-            val logger = DesktopAppLog(
-                paths = paths,
-                platform = platform,
-                settingsProvider = { settingsStoreRef?.current() },
-            )
-            val settingsStore = DesktopSettingsStoreImpl(paths = paths, logger = logger)
-            settingsStoreRef = settingsStore
-
-            val localMusic = DesktopLocalMusicScannerImpl(paths = paths, logger = logger)
-            val os = DesktopOsIntegrationImpl(
-                platform = platform,
-                paths = paths,
-                logger = logger,
-                enableMediaControls = settingsStore.current().enableOsMediaControls,
-                coverArtExtractor = { localMusic.readCoverArt(it) },
-                httpClient = httpClient,
-            )
-
-            var authRef: DesktopAuthSessionManager? = null
-            var playbackRef: DesktopPlaybackControllerImpl? = null
-            val debugMonitor = DesktopDebugMonitorImpl(initialEnabled = settingsStore.current().debugModeEnabled)
-            scope.launch {
-                settingsStore.settings
-                    .map { it.debugModeEnabled }
-                    .distinctUntilChanged()
-                    .collect { debugMonitor.setEnabled(it) }
-            }
-
-            val extensions = DesktopExtensionHostImpl(
-                paths = paths,
-                settingsStore = settingsStore,
-                spotifyApiProvider = { authRef?.spotifyApi?.value },
-                nowPlayingProvider = {
-                    playbackRef?.playback?.value?.currentTrack?.let { t ->
-                        TrackInfo(
-                            id = t.id,
-                            uri = t.uri,
-                            title = t.title,
-                            artist = t.artist,
-                            artists = t.artists,
-                            album = t.album,
-                            durationMs = t.durationMs,
-                            isrc = t.isrc,
-                            cover = t.coverUrl,
-                        )
-                    }
-                },
-                playbackControlHandler = { _, action, arg ->
-                    val ctrl = playbackRef ?: return@DesktopExtensionHostImpl false
-                    scope.launch {
-                        when (action) {
-                            "play" -> ctrl.resume()
-                            "pause" -> ctrl.pause()
-                            "next" -> ctrl.next()
-                            "previous" -> ctrl.previous()
-                            "seek" -> if (arg != null) ctrl.seekTo(arg)
-                        }
-                    }
-                    true
-                },
-                notificationHandler = { extId, text ->
-                    os.showNotification(extId, text)
-                },
-                logger = logger,
-                debugMonitor = debugMonitor,
-            )
-
-            val librespotService = DesktopLibrespotService(
-                paths = paths,
-                httpClient = httpClient,
-                logger = logger,
-            )
-            val slimChromiumHost = DesktopSlimChromiumAudioHost(
-                paths = paths,
-                httpClient = httpClient,
-                logger = logger,
-                parentScope = scope,
-                debugMonitor = debugMonitor,
-            )
-
-            val auth = DesktopAuthSessionManager(
-                paths = paths,
-                settingsStore = settingsStore,
-                logger = logger,
-                scope = scope,
-                httpClient = httpClient,
-                onPassExtension = { _, zipBytes ->
-                    runCatching { extensions.installBytes(zipBytes, source = "pass", grantAll = true) }
-                },
-                sessionConnector = app.revera.desktop.host.DefaultDesktopDirectSessionConnector(paths, logger),
-                passHostAddressProvider = { app.myspoti.pass.PassInvite.localAddress() },
-                librespotService = librespotService,
-                slimChromiumHost = slimChromiumHost,
-            )
-            authRef = auth
-
-            val builtinAudioResolver = DesktopBuiltinAudioResolver(
-                httpClient = httpClient,
-                logger = logger,
-                spotifyApiProvider = { auth.spotifyApi.value },
-                debugMonitor = debugMonitor,
-            )
-
-            val lyricsResolver = DesktopLyricsResolverImpl(
-                paths = paths,
-                settingsStore = settingsStore,
-                extensions = extensions,
-                logger = logger,
-            )
-            val downloads = DesktopDownloadManagerImpl(
-                paths = paths,
-                settingsStore = settingsStore,
-                extensions = extensions,
-                lyricsResolver = lyricsResolver,
-                logger = logger,
-                builtinAudioResolver = builtinAudioResolver,
-            )
-            val library = DesktopLibraryStoreImpl(
-                paths = paths,
-                settingsStore = settingsStore,
-                auth = auth,
-                localMusic = localMusic,
-                downloads = downloads,
-                logger = logger,
-                httpClient = httpClient,
-            )
-
-            val autoplayRecommender = DesktopAutoplayRecommender(
-                auth = auth,
-                library = library,
-                builtinAudioResolver = builtinAudioResolver,
-                httpClient = httpClient,
-                logger = logger,
-                contextUriProvider = { playbackRef?.currentContextUri() },
-            )
-
-            val audioEngine = DesktopAudioEngineImpl(
-                paths = paths,
-                settingsStore = settingsStore,
-                logger = logger,
-                scope = scope,
-                httpClient = httpClient,
-                streamResolver = { track, ahead ->
-                    playbackRef?.resolveStreamForEngine(track, ahead) ?: track
-                },
-                debugMonitor = debugMonitor,
-                streamInvalidator = { failed ->
-                    builtinAudioResolver.invalidateStream(
-                        TrackInfo(
-                            id = failed.id,
-                            uri = failed.uri,
-                            title = failed.title,
-                            artist = failed.artist,
-                            artists = failed.artists,
-                            album = failed.album,
-                            durationMs = failed.durationMs,
-                            isrc = failed.isrc,
-                            cover = failed.coverUrl,
-                        ),
-                    )
-                },
-                librespotOpener = { spotifyUri ->
-                    val current = settingsStore.current()
-                    librespotService.openTrackDecoder(
-                        trackUri = spotifyUri,
-                        quality = current.audioQuality,
-                        dataSaver = current.dataSaverEnabled,
-                    )
-                },
-                autoplayProvider = { seedTracks, excludeKeys ->
-                    autoplayRecommender.recommend(seedTracks, excludeKeys)
-                },
-            )
-
-            val playbackController = DesktopPlaybackControllerImpl(
-                settingsStore = settingsStore,
-                auth = auth,
-                library = library,
-                extensions = extensions,
-                downloads = downloads,
-                lyricsResolver = lyricsResolver,
-                audioEngine = audioEngine,
-                os = os,
-                logger = logger,
-                scope = scope,
-                builtinAudioResolver = builtinAudioResolver,
-                librespotService = librespotService,
-                slimChromiumHost = slimChromiumHost,
-            )
-            playbackRef = playbackController
-
-            val radioService = DesktopRadioServiceImpl(
-                paths = paths,
-                httpClient = httpClient,
-                logger = logger,
-            )
-
-            val accessKeyConfig = accessKeyConfigOverride ?: DesktopAccessKeyConfigLoader.load()
-            val accessKeyManager = DesktopAccessKeyManager(
-                paths = paths,
-                config = accessKeyConfig,
-                httpClient = httpClient,
-                logger = logger,
-            )
-
-            val canvasService = DesktopCanvasServiceImpl(
-                paths = paths,
-                settingsStore = settingsStore,
-                spotifyApiProvider = { auth.spotifyApi.value },
-                httpClient = httpClient,
-                logger = logger,
-                debugMonitor = debugMonitor,
-                scope = scope,
-            )
-
-            val extensionCatalog = DesktopExtensionCatalogServiceImpl(
-                paths = paths,
-                settingsStore = settingsStore,
-                extensions = extensions,
-                logger = logger,
-            )
-
-            val services = DesktopAppServices(
-                settings = settingsStore,
-                auth = auth,
-                playback = playbackController,
-                library = library,
-                extensions = extensions,
-                downloads = downloads,
-                lyrics = lyricsResolver,
-                localMusic = localMusic,
-                os = os,
-                logger = logger,
-                autoEqCatalog = { AutoEqCatalogLoader.loadCatalog() },
-                radio = radioService,
-                debug = debugMonitor,
-                accessKey = accessKeyManager,
-                canvas = canvasService,
-                extensionCatalog = extensionCatalog,
-            )
-            val runtime = DesktopAppRuntime(services, scope, audioEngine, playbackController, librespotService)
-            runtime.registerShutdownHook()
-            return runtime
-        }
+        ): DesktopAppRuntime = DesktopAppRuntimeWiring.create(
+            pathsOverride = pathsOverride,
+            accessKeyConfigOverride = accessKeyConfigOverride,
+        )
     }
 }

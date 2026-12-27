@@ -30,17 +30,24 @@ object DesktopAppLanguage {
 
     private val canonicalByLower: Map<String, String> =
         SUPPORTED_TAGS.associateBy { it.lowercase(Locale.ROOT) }
+    private val nativeNameCache = ConcurrentHashMap<String, String>()
+    private val englishNameCache = ConcurrentHashMap<String, String>()
 
     val AVAILABLE: List<String> = listOf(SYSTEM) + SUPPORTED_TAGS.sortedBy { nativeName(it).lowercase(Locale.ROOT) }
 
-    fun nativeName(tag: String): String {
-        val locale = Locale.forLanguageTag(tag)
-        return locale.getDisplayName(locale).replaceFirstChar { it.titlecase(locale) }
+    fun nativeName(tag: String): String = cachedDisplayName(tag, nativeNameCache) { locale ->
+        locale.getDisplayName(locale).replaceFirstChar { it.titlecase(locale) }
     }
 
-    fun englishName(tag: String): String {
-        val locale = Locale.forLanguageTag(tag)
-        return locale.getDisplayName(Locale.ENGLISH).replaceFirstChar { it.titlecase(Locale.ENGLISH) }
+    fun englishName(tag: String): String = cachedDisplayName(tag, englishNameCache) { locale ->
+        locale.getDisplayName(Locale.ENGLISH).replaceFirstChar { it.titlecase(Locale.ENGLISH) }
+    }
+
+    private fun cachedDisplayName(tag: String, cache: ConcurrentHashMap<String, String>, build: (Locale) -> String): String {
+        cache[tag]?.let { return it }
+        val value = build(Locale.forLanguageTag(tag))
+        if (tag.lowercase(Locale.ROOT) in canonicalByLower) cache[tag] = value
+        return value
     }
 
     fun normalizeSetting(raw: String?): String {
@@ -98,38 +105,31 @@ class ReveraStrings internal constructor(
     private val fallback: Map<String, String>,
 ) {
     val isRussian: Boolean = languageCode == "ru"
+    private val mediumDateFormatter: DateTimeFormatter =
+        DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale)
+    private val yearMonthFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern(
+        if (languageCode.substringBefore('-').lowercase(Locale.ROOT) in STANDALONE_MONTH_LANGUAGES) "LLLL yyyy" else "MMM yyyy",
+        locale,
+    )
 
-    fun t(key: String, default: String = key): String =
-        values[key] ?: fallback[key] ?: default
+    fun t(key: String, default: String = key): String = values[key] ?: fallback[key] ?: default
 
     fun tf(key: String, vararg args: Any?): String {
         var result = t(key)
-        args.forEachIndexed { index, arg ->
-            result = result.replace("{$index}", arg?.toString().orEmpty())
-        }
+        args.forEachIndexed { index, arg -> result = result.replace("{$index}", arg?.toString().orEmpty()) }
         return result
     }
 
     fun formatReleaseDate(raw: String?): String? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val datePart = trimmed.substringBefore('T').trim()
-        if (datePart.length == 4 && datePart.all(Char::isDigit)) {
-            return datePart
-        }
-        val parsed = runCatching { LocalDate.parse(datePart) }.getOrNull()
-        if (parsed != null) {
-            val formatter = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale)
-            return formatter.format(parsed)
-        }
-        val yearMonthMatch = YEAR_MONTH_REGEX.matchEntire(datePart)
-        if (yearMonthMatch != null) {
-            val year = yearMonthMatch.groupValues[1].toIntOrNull()
-            val month = yearMonthMatch.groupValues[2].toIntOrNull()
+        if (datePart.length == 4 && datePart.all(Char::isDigit)) return datePart
+        runCatching { LocalDate.parse(datePart) }.getOrNull()?.let { return mediumDateFormatter.format(it) }
+        YEAR_MONTH_REGEX.matchEntire(datePart)?.let { match ->
+            val year = match.groupValues[1].toIntOrNull()
+            val month = match.groupValues[2].toIntOrNull()
             if (year != null && month != null && month in 1..12) {
-                val monthDate = LocalDate.of(year, month, 1)
-                val baseLang = languageCode.substringBefore('-').lowercase(Locale.ROOT)
-                val pattern = if (baseLang in STANDALONE_MONTH_LANGUAGES) "LLLL yyyy" else "MMM yyyy"
-                return DateTimeFormatter.ofPattern(pattern, locale).format(monthDate)
+                return yearMonthFormatter.format(LocalDate.of(year, month, 1))
             }
         }
         return datePart
@@ -145,7 +145,7 @@ class ReveraStrings internal constructor(
             daysAgo == 0L -> t("date.today")
             daysAgo == 1L -> t("date.yesterday")
             daysAgo in 2L..6L -> tf("date.days_ago", daysAgo)
-            else -> DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale).format(parsed)
+            else -> mediumDateFormatter.format(parsed)
         }
     }
 

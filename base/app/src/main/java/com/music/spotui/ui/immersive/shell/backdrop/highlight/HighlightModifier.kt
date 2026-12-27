@@ -162,7 +162,7 @@ internal class HighlightNode(
     private var prevBlurPx = Float.NaN
 
     override fun ContentDrawScope.draw() {
-        if (drawEnabled != null && !drawEnabled!!.invoke()) {
+        if (drawEnabled?.invoke() == false) {
             return drawContent()
         }
         val highlight = highlight()

@@ -1,52 +1,30 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.pages
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DataSaverOn
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioQuality
-import app.revera.desktop.contracts.DesktopDownloadQuality
 import app.revera.desktop.contracts.DesktopSettings
 import app.revera.desktop.ui.DesktopAppLanguage
 import app.revera.desktop.ui.DesktopNavigator
@@ -55,11 +33,7 @@ import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
 
 @Composable
 internal fun AudioAndLyricsSettingsSection(
@@ -129,58 +103,19 @@ internal fun AudioAndLyricsSettingsSection(
                 }
 
                 SettingsRowDivider()
-                val slimStatusDetail = when {
-                    !settings.slimChromiumSpotifyAudio ->
-                        "Runs Spotify TV (128 kbps AAC) headlessly with zero visible browser window and no Chrome required (uses built-in OS engine or auto-downloads)."
-                    slimChromium.ready ->
-                        "Active · Spotify TV (128 kbps AAC, headless via ${slimChromium.browserName.ifBlank { "Built-in Engine" }})."
-                    slimChromium.downloadingRuntime ->
-                        "Downloading self-contained Spotify TV engine (${slimChromium.downloadProgressPercent}%)…"
-                    !slimChromium.pairingCode.isNullOrBlank() ->
-                        "Approve code ${slimChromium.pairingCode} at spotify.com/pair in your browser to link Spotify TV."
-                    slimChromium.starting ->
-                        "Starting headless Spotify TV engine…"
-                    !slimChromium.lastError.isNullOrBlank() ->
-                        slimChromium.lastError ?: "Spotify TV engine unavailable"
-                    else ->
-                        "Enabled — connects automatically when signed in to a Spotify Free account."
-                }
-                SettingsToggleRow(
-                    title = "Spotify TV Audio (Free · 128k AAC)",
-                    description = slimStatusDetail,
+                SpotifyTvAudioSettingsRow(
+                    settings = settings,
+                    slimChromium = slimChromium,
+                    services = services,
+                    navigator = navigator,
                     icon = DesktopReveraIcons.Browser,
-                    iconTint = if (slimChromium.ready) palette.accent else Color(0xFF10B981),
-                    checked = settings.slimChromiumSpotifyAudio,
-                    onCheckedChange = { enabled ->
-                        scope.launch { services.settings.update { it.copy(slimChromiumSpotifyAudio = enabled) } }
-                    },
+                    inactiveTint = Color(0xFF10B981),
+                    disabledDescription = "Runs Spotify TV (128 kbps AAC) headlessly with zero visible browser window and no Chrome required (uses built-in OS engine or auto-downloads).",
+                    idleDescription = "Enabled \u2014 connects automatically when signed in to a Spotify Free account.",
+                    showPairingCodeTag = false,
+                    usePrimaryPairButton = false,
+                    cancelLabel = "Cancel Pairing",
                 )
-                if (settings.slimChromiumSpotifyAudio && !slimChromium.ready && !slimChromium.starting) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (!slimChromium.pairingCode.isNullOrBlank()) {
-                            DesktopSecondaryButton(
-                                label = "Cancel Pairing",
-                                icon = Icons.Rounded.Close,
-                                onClick = { scope.launch { services.auth.cancelSpotifyTvPairing() } },
-                            )
-                        } else {
-                            DesktopSecondaryButton(
-                                label = "Pair Spotify TV",
-                                icon = DesktopReveraIcons.Browser,
-                                onClick = {
-                                    scope.launch {
-                                        val st = services.auth.startSpotifyTvPairing()
-                                        st.pairingCode?.let { navigator.showStatus("Approve Spotify TV code $it in browser") }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
 
                 SettingsRowDivider()
                 SettingsToggleRow(
@@ -310,13 +245,9 @@ internal fun AudioAndLyricsSettingsSection(
                             icon = Icons.Rounded.DeleteOutline,
                             onClick = {
                                 scope.launch {
-                                    try {
+                                    runTrackAction(navigator, "Failed to clear lyrics cache") {
                                         services.lyrics.clearCache()
                                         navigator.showStatus("Lyrics cache cleared")
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        navigator.showStatus(e.message ?: "Failed to clear lyrics cache")
                                     }
                                 }
                             },
@@ -374,197 +305,10 @@ internal fun AudioAndLyricsSettingsSection(
     }
 }
 
-@Composable
-internal fun LibraryStorageSettingsSection(
-    settings: DesktopSettings,
-    services: DesktopAppServices,
-    navigator: DesktopNavigator,
-    showDownloads: Boolean = true,
-    showLocalFolders: Boolean = true,
-) {
-    val palette = LocalReveraPalette.current
-    val scope = rememberCoroutineScope()
-    val localLibrary by services.library.localLibrary.collectAsState()
-    val activeDownloadDir = remember(settings.downloadDirectory, services.os.paths.downloadsDir) {
-        settings.downloadDirectory.ifBlank { services.os.paths.downloadsDir.absolutePath }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        if (showDownloads) {
-            SettingsGroup(title = "Downloads") {
-                SettingsControlBlock(
-                    title = "Download Quality",
-                    description = "Audio quality saved for offline tracks.",
-                    icon = DesktopReveraIcons.Downloads,
-                    iconTint = palette.accent,
-                ) {
-                    SettingsSegmentedPills(
-                        options = DesktopDownloadQuality.entries,
-                        selected = settings.downloadQuality,
-                        labelOf = ::downloadQualityLabel,
-                        onSelect = { quality ->
-                            scope.launch { services.settings.update { it.copy(downloadQuality = quality) } }
-                        },
-                    )
-                }
-
-                SettingsRowDivider()
-
-                SettingsControlBlock(
-                    title = "Download Folder",
-                    description = activeDownloadDir,
-                    icon = Icons.Rounded.Folder,
-                    iconTint = Color(0xFF3B82F6),
-                ) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        DesktopSecondaryButton(
-                            label = "Choose Folder...",
-                            icon = Icons.Rounded.Folder,
-                            onClick = {
-                                scope.launch {
-                                    val picked = withContext(Dispatchers.IO) {
-                                        services.os.pickDirectory("Select Download Folder", File(activeDownloadDir))
-                                    }
-                                    if (picked != null) {
-                                        services.settings.update { it.copy(downloadDirectory = picked.absolutePath) }
-                                        navigator.showStatus("Download folder updated")
-                                    }
-                                }
-                            },
-                        )
-                        DesktopSecondaryButton(
-                            label = "Open Folder",
-                            icon = Icons.Rounded.FolderOpen,
-                            onClick = {
-                                scope.launch {
-                                    val dir = File(activeDownloadDir).apply { if (!exists()) mkdirs() }
-                                    withContext(Dispatchers.IO) { services.os.revealInFileManager(dir) }
-                                }
-                            },
-                        )
-                        if (settings.downloadDirectory.isNotBlank()) {
-                            DesktopSecondaryButton(
-                                label = "Use Default",
-                                onClick = { scope.launch { services.settings.update { it.copy(downloadDirectory = "") } } },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (showLocalFolders) {
-            SettingsGroup(title = "Local Music Folders") {
-                SettingsControlBlock(
-                    title = "Indexed Audio Folders",
-                    description = "Folders scanned into Local Files and search.",
-                    icon = DesktopReveraIcons.LocalFiles,
-                    iconTint = Color(0xFF14B8A6),
-                ) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        DesktopPrimaryButton(
-                            label = "Add Folder...",
-                            icon = Icons.Rounded.CreateNewFolder,
-                            onClick = {
-                                scope.launch {
-                                    val picked = withContext(Dispatchers.IO) { services.os.pickDirectory("Select Music Folder") }
-                                    if (picked != null) {
-                                        try {
-                                            services.library.addLocalFolder(picked.absolutePath)
-                                            navigator.showStatus("Added ${picked.name}")
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: Exception) {
-                                            navigator.showStatus(e.message ?: "Failed to add folder")
-                                        }
-                                    }
-                                }
-                            },
-                        )
-                        DesktopSecondaryButton(
-                            label = if (localLibrary.scanning) "Scanning..." else "Rescan",
-                            icon = Icons.Rounded.Refresh,
-                            enabled = !localLibrary.scanning && settings.localMusicDirectories.isNotEmpty(),
-                            onClick = {
-                                scope.launch {
-                                    try {
-                                        services.library.scanLocalFolders()
-                                        navigator.showStatus("Local music scan finished")
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        navigator.showStatus(e.message ?: "Scan failed")
-                                    }
-                                }
-                            },
-                        )
-                    }
-
-                    if (settings.localMusicDirectories.isEmpty()) {
-                        Text("No local folders configured yet.", color = palette.textMuted, fontSize = 12.sp)
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            settings.localMusicDirectories.forEach { dir ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Color.White.copy(alpha = 0.06f))
-                                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(Icons.Rounded.Folder, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(
-                                        text = dir,
-                                        color = palette.textPrimary,
-                                        fontSize = 12.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    DesktopIconButton(
-                                        icon = Icons.Rounded.FolderOpen,
-                                        contentDescription = "Open folder",
-                                        onClick = { scope.launch { withContext(Dispatchers.IO) { services.os.revealInFileManager(File(dir)) } } },
-                                        size = 28.dp,
-                                        iconSize = 15.dp,
-                                    )
-                                    DesktopIconButton(
-                                        icon = Icons.Rounded.Close,
-                                        contentDescription = "Remove folder",
-                                        onClick = { scope.launch { services.library.removeLocalFolder(dir) } },
-                                        size = 28.dp,
-                                        iconSize = 15.dp,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 private fun audioQualityLabel(quality: DesktopAudioQuality): String = when (quality) {
     DesktopAudioQuality.AUTO -> "Auto"
     DesktopAudioQuality.LOW -> "Low"
     DesktopAudioQuality.NORMAL -> "Normal"
     DesktopAudioQuality.HIGH -> "High"
     DesktopAudioQuality.LOSSLESS -> "Lossless"
-}
-
-private fun downloadQualityLabel(quality: DesktopDownloadQuality): String = when (quality) {
-    DesktopDownloadQuality.BEST -> "Best"
-    DesktopDownloadQuality.LOSSLESS_ONLY -> "Lossless"
-    DesktopDownloadQuality.HIGH_320 -> "320 kbps"
-    DesktopDownloadQuality.COMPACT -> "Compact"
 }

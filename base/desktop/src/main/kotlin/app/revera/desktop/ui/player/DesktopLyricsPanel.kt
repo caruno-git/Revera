@@ -28,6 +28,7 @@ import app.revera.desktop.contracts.DesktopLyricsTranslationNotice
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.copyToDesktopClipboard
 import app.revera.desktop.ui.look.LocalDesktopWindowVisible
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -180,7 +181,7 @@ fun DesktopLyricsContent(
             track?.artist?.takeIf(String::isNotBlank),
         ).joinToString(" - ")
         val shareText = if (header.isNotEmpty()) "$header\n\n$body" else body
-        if (copyPlayerTextToClipboard(shareText)) {
+        if (copyToDesktopClipboard(shareText)) {
             sharedRecently = true
             navigator?.showStatus(s.t("panel.lyrics_copied"))
         } else {

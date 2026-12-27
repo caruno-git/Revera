@@ -20,7 +20,6 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -155,7 +154,7 @@ internal class ShadowNode(
     private var prevBlurPx = Float.NaN
 
     override fun ContentDrawScope.draw() {
-        if (drawEnabled != null && !drawEnabled!!.invoke()) {
+        if (drawEnabled?.invoke() == false) {
             return drawContent()
         }
         val shadow = shadow() ?: return drawContent()

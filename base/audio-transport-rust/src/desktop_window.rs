@@ -1,4 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-only
 //! Native Windows 10/11 dark titlebar chrome and single-browser window visibility via Win32 FFI.
+
+#[cfg(target_os = "windows")]
+mod win32_ffi;
 
 pub fn rgb_to_bgr(rgb: u32) -> u32 {
     let r = (rgb >> 16) & 0xFF;
@@ -12,109 +16,24 @@ mod imp {
     use core::ffi::c_void;
     use std::sync::OnceLock;
 
-    type HWND = *mut c_void;
-    type HANDLE = *mut c_void;
-    type BOOL = i32;
-    type DWORD = u32;
-    type HRESULT = i32;
-    type LPARAM = isize;
-    type UINT = u32;
-    type WNDENUMPROC = unsafe extern "system" fn(HWND, LPARAM) -> BOOL;
+    use super::win32_ffi::{
+        set_dwm_u32, AssignProcessToJobObject, CloseHandle, CreateJobObjectW, EnumWindows,
+        GetCurrentProcessId, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+        IsWindowVisible, JobObjectExtendedLimitInformation, OpenProcess, SetForegroundWindow,
+        SetInformationJobObject, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+        ShowWindow, BOOL, CLOAK_EX_STYLES, COLORREF_MASK, DWORD, DWMWA_BORDER_COLOR,
+        DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1, GWL_EXSTYLE, GW_OWNER, HANDLE, HWND,
+        JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, LPARAM,
+        LWA_ALPHA, PROCESS_SET_QUOTA, PROCESS_TERMINATE, RECT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNORMAL, SW_SHOWNOACTIVATE,
+        WS_EX_APPWINDOW,
+    };
 
-    const DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1: DWORD = 19;
-    const DWMWA_USE_IMMERSIVE_DARK_MODE: DWORD = 20;
-    const DWMWA_BORDER_COLOR: DWORD = 34;
-    const DWMWA_CAPTION_COLOR: DWORD = 35;
-    const DWMWA_TEXT_COLOR: DWORD = 36;
-    const COLORREF_MASK: u32 = 0x00FF_FFFF;
-
-    const SW_HIDE: i32 = 0;
-    const SW_SHOWNORMAL: i32 = 1;
-    const SW_SHOWNOACTIVATE: i32 = 4;
-    const GW_OWNER: UINT = 4;
-    const GWL_EXSTYLE: i32 = -20;
-    const WS_EX_TRANSPARENT: isize = 0x0000_0020;
-    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
-    const WS_EX_APPWINDOW: isize = 0x0004_0000;
-    const WS_EX_LAYERED: isize = 0x0008_0000;
-    const WS_EX_NOACTIVATE: isize = 0x0800_0000;
-    const LWA_ALPHA: DWORD = 0x0000_0002;
-    const SWP_NOSIZE: UINT = 0x0001;
-    const SWP_NOMOVE: UINT = 0x0002;
-    const SWP_NOZORDER: UINT = 0x0004;
-    const SWP_NOACTIVATE: UINT = 0x0010;
-    const SWP_FRAMECHANGED: UINT = 0x0020;
     const CLOAKED_WIDTH: i32 = 360;
     const CLOAKED_HEIGHT: i32 = 260;
     const VISIBLE_MIN_WIDTH: i32 = 1040;
     const VISIBLE_MIN_HEIGHT: i32 = 740;
-    const PROCESS_SET_QUOTA: DWORD = 0x0100;
-    const PROCESS_TERMINATE: DWORD = 0x0001;
-    const JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS: DWORD = 9;
-    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: DWORD = 0x0000_2000;
-
-    #[repr(C)]
-    struct RECT {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-    }
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct IoCounters {
-        read_operation_count: u64,
-        write_operation_count: u64,
-        other_operation_count: u64,
-        read_transfer_count: u64,
-        write_transfer_count: u64,
-        other_transfer_count: u64,
-    }
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct JobObjectBasicLimitInformation {
-        per_process_user_time_limit: i64,
-        per_job_user_time_limit: i64,
-        limit_flags: DWORD,
-        minimum_working_set_size: usize,
-        maximum_working_set_size: usize,
-        active_process_limit: DWORD,
-        affinity: usize,
-        priority_class: DWORD,
-        scheduling_class: DWORD,
-    }
-
-    #[repr(C)]
-    #[derive(Default)]
-    pub(super) struct JobObjectExtendedLimitInformation {
-        basic_limit_information: JobObjectBasicLimitInformation,
-        io_info: IoCounters,
-        process_memory_limit: usize,
-        job_memory_limit: usize,
-        peak_process_memory_used: usize,
-        peak_job_memory_used: usize,
-    }
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetCurrentProcessId() -> DWORD;
-        fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> HANDLE;
-        fn SetInformationJobObject(
-            h_job: HANDLE,
-            job_object_information_class: DWORD,
-            lp_job_object_information: *const c_void,
-            cb_job_object_information_length: DWORD,
-        ) -> BOOL;
-        fn OpenProcess(
-            dw_desired_access: DWORD,
-            b_inherit_handle: BOOL,
-            dw_process_id: DWORD,
-        ) -> HANDLE;
-        fn AssignProcessToJobObject(h_job: HANDLE, h_process: HANDLE) -> BOOL;
-        fn CloseHandle(h_object: HANDLE) -> BOOL;
-    }
 
     static CHILD_JOB_HANDLE: OnceLock<usize> = OnceLock::new();
 
@@ -139,44 +58,6 @@ mod imp {
             job as usize
         });
         raw as HANDLE
-    }
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn EnumWindows(lp_enum_func: WNDENUMPROC, l_param: LPARAM) -> BOOL;
-        fn GetWindowThreadProcessId(h_wnd: HWND, lpdw_process_id: *mut DWORD) -> DWORD;
-        fn IsWindowVisible(h_wnd: HWND) -> BOOL;
-        fn GetWindow(h_wnd: HWND, u_cmd: UINT) -> HWND;
-        fn GetWindowRect(h_wnd: HWND, lp_rect: *mut RECT) -> BOOL;
-        fn ShowWindow(h_wnd: HWND, n_cmd_show: i32) -> BOOL;
-        fn SetForegroundWindow(h_wnd: HWND) -> BOOL;
-        fn GetWindowLongPtrW(h_wnd: HWND, n_index: i32) -> isize;
-        fn SetWindowLongPtrW(h_wnd: HWND, n_index: i32, dw_new_long: isize) -> isize;
-        fn SetLayeredWindowAttributes(
-            h_wnd: HWND,
-            cr_key: DWORD,
-            b_alpha: u8,
-            dw_flags: DWORD,
-        ) -> BOOL;
-        fn SetWindowPos(
-            h_wnd: HWND,
-            h_wnd_insert_after: HWND,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            u_flags: UINT,
-        ) -> BOOL;
-    }
-
-    #[link(name = "dwmapi")]
-    extern "system" {
-        fn DwmSetWindowAttribute(
-            hwnd: HWND,
-            dw_attribute: DWORD,
-            pv_attribute: *const c_void,
-            cb_attribute: DWORD,
-        ) -> HRESULT;
     }
 
     struct WindowChromeState {
@@ -208,48 +89,87 @@ mod imp {
             return 1;
         }
 
-        let attr_size = core::mem::size_of::<u32>() as DWORD;
-        let dark_val = state.dark_mode;
-        let mut dark_hr = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&dark_val as *const u32).cast::<c_void>(),
-            attr_size,
-        );
+        let mut dark_hr = set_dwm_u32(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, state.dark_mode);
         if dark_hr < 0 {
-            dark_hr = DwmSetWindowAttribute(
+            dark_hr = set_dwm_u32(
                 hwnd,
                 DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1,
-                (&dark_val as *const u32).cast::<c_void>(),
-                attr_size,
+                state.dark_mode,
             );
         }
         if dark_hr >= 0 {
             state.applied_any = true;
         }
 
-        let border_hr = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR,
-            (&state.border_bgr as *const u32).cast::<c_void>(),
-            attr_size,
-        );
-        let caption_hr = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_CAPTION_COLOR,
-            (&state.caption_bgr as *const u32).cast::<c_void>(),
-            attr_size,
-        );
-        let text_hr = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_TEXT_COLOR,
-            (&state.text_bgr as *const u32).cast::<c_void>(),
-            attr_size,
-        );
+        let border_hr = set_dwm_u32(hwnd, DWMWA_BORDER_COLOR, state.border_bgr);
+        let caption_hr = set_dwm_u32(hwnd, DWMWA_CAPTION_COLOR, state.caption_bgr);
+        let text_hr = set_dwm_u32(hwnd, DWMWA_TEXT_COLOR, state.text_bgr);
         if border_hr >= 0 || caption_hr >= 0 || text_hr >= 0 {
             state.applied_any = true;
         }
         1
+    }
+
+    unsafe fn restore_window_visible(hwnd: HWND, rect: &RECT, width: i32, height: i32, ex_style: isize) {
+        let updated_style = (ex_style & !CLOAK_EX_STYLES) | WS_EX_APPWINDOW;
+        if updated_style != ex_style {
+            ShowWindow(hwnd, SW_HIDE);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, updated_style);
+        }
+        if rect.left < -10_000
+            || rect.top < -10_000
+            || width < VISIBLE_MIN_WIDTH / 2
+            || height < VISIBLE_MIN_HEIGHT / 2
+        {
+            let target_w = width.max(VISIBLE_MIN_WIDTH);
+            let target_h = height.max(VISIBLE_MIN_HEIGHT);
+            SetWindowPos(
+                hwnd,
+                core::ptr::null_mut(),
+                120,
+                80,
+                target_w,
+                target_h,
+                SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+        } else {
+            SetWindowPos(
+                hwnd,
+                core::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+        }
+        ShowWindow(hwnd, SW_SHOWNORMAL);
+        SetForegroundWindow(hwnd);
+    }
+
+    unsafe fn cloak_window_offscreen(hwnd: HWND, ex_style: isize) {
+        // Keep the Win32 window WS_VISIBLE while invisible (alpha=0, click-through, offscreen,
+        // toolwindow without taskbar button) and shrink to 360x260 to minimize Chromium tile/GPU
+        // backing memory without hiding WebContents (SW_HIDE stalls Widevine MediaSource).
+        let was_visible = IsWindowVisible(hwnd) != 0;
+        let updated_style = (ex_style | CLOAK_EX_STYLES) & !WS_EX_APPWINDOW;
+        if updated_style != ex_style || was_visible {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+        if updated_style != ex_style {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, updated_style);
+        }
+        SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+        SetWindowPos(
+            hwnd,
+            core::ptr::null_mut(),
+            -32_000,
+            -32_000,
+            CLOAKED_WIDTH,
+            CLOAKED_HEIGHT,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
 
     unsafe extern "system" fn enum_visibility_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -283,66 +203,11 @@ mod imp {
 
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         if state.visible {
-            let clear_cloak =
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
-            let updated_style = (ex_style & !clear_cloak) | WS_EX_APPWINDOW;
-            if updated_style != ex_style {
-                ShowWindow(hwnd, SW_HIDE);
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, updated_style);
-            }
-            if rect.left < -10_000 || rect.top < -10_000 || width < VISIBLE_MIN_WIDTH / 2 || height < VISIBLE_MIN_HEIGHT / 2 {
-                let target_w = width.max(VISIBLE_MIN_WIDTH);
-                let target_h = height.max(VISIBLE_MIN_HEIGHT);
-                SetWindowPos(
-                    hwnd,
-                    core::ptr::null_mut(),
-                    120,
-                    80,
-                    target_w,
-                    target_h,
-                    SWP_NOZORDER | SWP_FRAMECHANGED,
-                );
-            } else {
-                SetWindowPos(
-                    hwnd,
-                    core::ptr::null_mut(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
-                );
-            }
-            ShowWindow(hwnd, SW_SHOWNORMAL);
-            SetForegroundWindow(hwnd);
-            state.affected_any = true;
+            restore_window_visible(hwnd, &rect, width, height, ex_style);
         } else {
-            // Keep the Win32 window WS_VISIBLE while invisible (alpha=0, click-through, offscreen,
-            // toolwindow without taskbar button) and shrink to 360x260 to minimize Chromium tile/GPU
-            // backing memory without hiding WebContents (SW_HIDE stalls Widevine MediaSource).
-            let was_visible = IsWindowVisible(hwnd) != 0;
-            let cloak_flags =
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
-            let updated_style = (ex_style | cloak_flags) & !WS_EX_APPWINDOW;
-            if updated_style != ex_style || was_visible {
-                ShowWindow(hwnd, SW_HIDE);
-            }
-            if updated_style != ex_style {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, updated_style);
-            }
-            SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
-            SetWindowPos(
-                hwnd,
-                core::ptr::null_mut(),
-                -32_000,
-                -32_000,
-                CLOAKED_WIDTH,
-                CLOAKED_HEIGHT,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            state.affected_any = true;
+            cloak_window_offscreen(hwnd, ex_style);
         }
+        state.affected_any = true;
         1
     }
 
@@ -481,7 +346,7 @@ mod tests {
     #[test]
     fn win32_job_object_extended_limit_info_matches_x64_abi_size() {
         assert_eq!(
-            core::mem::size_of::<imp::JobObjectExtendedLimitInformation>(),
+            core::mem::size_of::<win32_ffi::JobObjectExtendedLimitInformation>(),
             144
         );
     }

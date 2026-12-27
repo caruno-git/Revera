@@ -198,6 +198,16 @@ interface DesktopAudioEngine : Closeable {
 
     suspend fun setQueue(tracks: List<DesktopAudioTrack>, startIndex: Int = 0, play: Boolean = true)
 
+    suspend fun setQueue(
+        tracks: List<DesktopAudioTrack>,
+        startIndex: Int = 0,
+        play: Boolean = true,
+        initialPositionMs: Long,
+    ) {
+        setQueue(tracks, startIndex, play)
+        if (initialPositionMs > 0L) seekTo(initialPositionMs)
+    }
+
     suspend fun enqueue(tracks: List<DesktopAudioTrack>, playNext: Boolean = false)
 
     suspend fun removeFromQueue(index: Int)
@@ -229,4 +239,8 @@ interface DesktopAudioEngine : Closeable {
     suspend fun setRepeat(mode: Repeat)
 
     fun updateDsp(config: DesktopDspConfig)
+
+    fun setSyncRateMultiplier(multiplier: Float) = Unit
+
+    fun setAutoplaySuppressed(suppressed: Boolean) = Unit
 }

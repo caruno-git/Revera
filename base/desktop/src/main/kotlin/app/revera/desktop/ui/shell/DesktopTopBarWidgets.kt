@@ -64,6 +64,7 @@ import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraBrandLogo
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.reveraPressable
+import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
 
 private val TopBarSearchShape = RoundedCornerShape(8.dp)
 private val TopBarTooltipShape = RoundedCornerShape(4.dp)
@@ -266,6 +267,7 @@ internal fun TopBarSearchInput(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val focusRequester = remember { FocusRequester() }
+    val trackFocus = rememberDesktopTextInputFocusCallback(onFocusedChange)
 
     val bgColor = when {
         classicPill -> when {
@@ -330,7 +332,7 @@ internal fun TopBarSearchInput(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(focusRequester)
-                    .onFocusChanged { onFocusedChange(it.isFocused) }
+                    .onFocusChanged { trackFocus(it.isFocused) }
                     .semantics { contentDescription = searchPlaceholder }
                     .onPreviewKeyEvent { keyEvent ->
                         if (keyEvent.type != KeyEventType.KeyDown) {

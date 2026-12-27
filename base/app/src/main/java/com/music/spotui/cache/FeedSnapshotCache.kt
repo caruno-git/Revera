@@ -1,10 +1,11 @@
 package com.music.spotui.cache
 
 import android.content.Context
+import app.myspoti.catalog.shared.TimedLruCache
+import com.music.spotui.data.writeTextSafely
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
-import java.util.LinkedHashMap
 
 /**
  * Disk-backed JSON snapshot cache for instant Home / Library / Search cold starts.
@@ -25,20 +26,16 @@ class FeedSnapshotCache(
     )
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val memoryLock = Any()
-    private val memory = object : LinkedHashMap<String, Entry>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean =
-            size > MAX_MEMORY_ENTRIES
-    }
+    private val memory = TimedLruCache<Entry>(MAX_MEMORY_ENTRIES, clockMs)
 
     init {
         rootDir.mkdirs()
     }
 
     fun get(key: String, maxAgeMs: Long = Long.MAX_VALUE): Entry? {
-        val cached = synchronized(memoryLock) { memory[key] }
+        val cached = memory.get(key)
         val entry = cached ?: readFromDisk(key)?.also { loaded ->
-            synchronized(memoryLock) { memory[key] = loaded }
+            memory.putUntil(key, loaded, Long.MAX_VALUE)
         } ?: return null
         if (maxAgeMs != Long.MAX_VALUE && clockMs() - entry.savedAtMs > maxAgeMs) return null
         return entry
@@ -51,25 +48,19 @@ class FeedSnapshotCache(
 
     fun put(key: String, payloadJson: String) {
         val entry = Entry(key = key, savedAtMs = clockMs(), payloadJson = payloadJson)
-        synchronized(memoryLock) { memory[key] = entry }
+        memory.putUntil(key, entry, Long.MAX_VALUE)
         val encoded = json.encodeToString(entry)
         val target = fileFor(key)
-        val tmp = File(rootDir, "${target.name}.tmp")
-        rootDir.mkdirs()
-        tmp.writeText(encoded)
-        if (!tmp.renameTo(target)) {
-            target.writeText(encoded)
-            tmp.delete()
-        }
+        writeTextSafely(target, encoded, sync = false)
     }
 
     fun remove(key: String) {
-        synchronized(memoryLock) { memory.remove(key) }
+        memory.remove(key)
         fileFor(key).delete()
     }
 
     fun clear() {
-        synchronized(memoryLock) { memory.clear() }
+        memory.clear()
         rootDir.listFiles()?.forEach { it.delete() }
     }
 

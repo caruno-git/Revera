@@ -9,10 +9,8 @@ internal class BackdropClipCache {
     private var lastPath: Path? = null
 
     fun path(outline: Outline): Path {
-        if (outline !is Outline.Generic && lastOutline == outline) return lastPath!!
-        return Path().apply { addOutline(outline) }.also {
-            lastOutline = outline
-            lastPath = it
-        }
+        val cached = lastPath
+        if (outline !is Outline.Generic && lastOutline == outline && cached != null) return cached
+        return Path().apply { addOutline(outline) }.also { lastOutline = outline; lastPath = it }
     }
 }

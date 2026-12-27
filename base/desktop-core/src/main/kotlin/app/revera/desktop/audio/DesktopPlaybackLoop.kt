@@ -2,69 +2,14 @@
 package app.revera.desktop.audio
 
 import app.myspoti.automix.MixPlan
-import app.revera.desktop.contracts.DesktopAudioStats
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopDspConfig
 import app.revera.desktop.contracts.DesktopLogger
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.yield
+import java.io.Closeable
 import java.io.IOException
-import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
-
-internal class QueuedTrackTarget(
-    val queueIndex: Int,
-    val track: DesktopAudioTrack,
-)
-
-internal class OpenPlaybackDeck(
-    val queueIndex: Int,
-    val track: DesktopAudioTrack,
-    val decoder: PcmAudioDecoder,
-) {
-    val codecUpper: String = decoder.info.codec.uppercase(Locale.ROOT)
-    val containerUpper: String = decoder.info.container.uppercase(Locale.ROOT)
-}
-
-internal interface PlaybackLoopHost {
-    val isClosed: Boolean
-    val isPlayingWanted: AtomicBoolean
-    val pendingSeekMs: AtomicLong
-    val dspConfigVersion: AtomicLong
-    val wakeSignal: Channel<Unit>
-
-    fun currentDspConfig(): DesktopDspConfig
-
-    fun currentVolume(): Float
-
-    fun isMuted(): Boolean
-
-    fun onActiveSinkChanged(sink: AudioOutputSink?)
-
-    suspend fun openDeck(queueIndex: Int, track: DesktopAudioTrack): OpenPlaybackDeck
-
-    fun createSink(sampleRateHz: Int, channels: Int): AudioOutputSink
-
-    suspend fun peekCrossfadeTarget(): QueuedTrackTarget?
-
-    suspend fun onCrossfadePromoted(deck: OpenPlaybackDeck)
-
-    suspend fun advanceToNextTrack(): QueuedTrackTarget?
-
-    fun prefetchedCount(): Int
-
-    fun publishPlaying(
-        deck: OpenPlaybackDeck,
-        stats: DesktopAudioStats,
-        positionMs: Long,
-    )
-
-    fun publishTrackEnded(finalPositionMs: Long)
-
-    fun publishError(message: String)
-}
+import kotlin.math.abs
 
 /**
  * Single-threaded audio playback loop executing on the dedicated audio worker:
@@ -75,6 +20,7 @@ internal class DesktopPlaybackLoop(
     private val dspChain: DesktopDspChain,
     private val crossfadeMixer: DesktopCrossfadeMixer,
     private val logger: DesktopLogger,
+    private val syncRateMultiplierProvider: () -> Float = { 1.0f },
 ) {
     private val dspOut = MutableDspOutput()
 
@@ -83,232 +29,54 @@ internal class DesktopPlaybackLoop(
         startTrack: DesktopAudioTrack,
         initialPositionMs: Long,
     ) {
-        var deckA: OpenPlaybackDeck? = null
-        var deckB: OpenPlaybackDeck? = null
-        var activeSink: AudioOutputSink? = null
+        val state = LoopState()
         try {
             val initialDeck = host.openDeck(startIndex, startTrack)
-            deckA = initialDeck
+            state.deckA = initialDeck
             if (initialPositionMs > 0L) {
                 initialDeck.decoder.seekMs(initialPositionMs)
             }
-
-            var sampleRate = initialDeck.decoder.info.sampleRateHz
-            var channels = initialDeck.decoder.info.channels
-            var sink = openConfiguredSink(sampleRate, channels)
-            activeSink = sink
-
-            var lastDspVersion = host.dspConfigVersion.get()
-            dspChain.configure(sampleRate, channels)
-            dspChain.updateConfig(
-                newConfig = host.currentDspConfig(),
-                trackReplayGainDb = initialDeck.track.replayGainDb,
-                trackIsSpeech = initialDeck.track.isSpeech,
-            )
-            dspChain.flush()
-            crossfadeMixer.reset()
-
-            var sourceFramesA = (initialPositionMs * sampleRate) / 1000L
-            var crossfadeFramesElapsed = 0L
-            var crossfadeTotalFrames = 0L
-            var activeMixPlan: MixPlan? = null
-            var crossfadeTried = false
-
-            var readBufA = FloatArray(CHUNK_FRAMES * channels)
-            var readBufB = FloatArray(CHUNK_FRAMES * channels)
-            var mixBuf = FloatArray(CHUNK_FRAMES * channels)
-            var lastUiPublishMs = 0L
-            var sinkPaused = !host.isPlayingWanted.get()
-
-            publishSnapshot(initialDeck, sink, initialPositionMs, automixActive = false, automixNote = null)
+            state.initializeFromDeck(initialDeck, initialPositionMs)
+            publishSnapshot(state, initialDeck, initialPositionMs, automixActive = false, automixNote = null)
 
             while (!host.isClosed) {
-                val currentDeckA = deckA ?: break
-
-                // Apply live DSP updates strictly on the audio worker thread.
-                val latestVersion = host.dspConfigVersion.get()
-                if (latestVersion != lastDspVersion) {
-                    lastDspVersion = latestVersion
-                    dspChain.updateConfig(
-                        newConfig = host.currentDspConfig(),
-                        trackReplayGainDb = currentDeckA.track.replayGainDb,
-                        trackIsSpeech = currentDeckA.track.isSpeech,
-                    )
-                }
-
-                val requestedSeek = host.pendingSeekMs.getAndSet(NO_SEEK)
-                if (requestedSeek >= 0L) {
-                    closeQuietly(deckB?.decoder)
-                    deckB = null
-                    activeMixPlan = null
-                    crossfadeFramesElapsed = 0L
-                    crossfadeTotalFrames = 0L
-                    crossfadeTried = false
-                    crossfadeMixer.reset()
-                    currentDeckA.decoder.seekMs(requestedSeek)
-                    dspChain.flush()
-                    sink.flush()
-                    sourceFramesA = (requestedSeek * sampleRate) / 1000L
-                    publishSnapshot(currentDeckA, sink, requestedSeek, automixActive = false, automixNote = null)
-                }
+                val currentDeckA = state.deckA ?: break
+                syncDspAndRate(state, currentDeckA)
+                handlePendingSeek(state, currentDeckA)
 
                 if (!host.isPlayingWanted.get()) {
-                    if (!sinkPaused) {
-                        sink.pause()
-                        sinkPaused = true
+                    if (!state.sinkPaused) {
+                        state.sink?.pause()
+                        state.sinkPaused = true
                     }
                     host.wakeSignal.receive()
                     continue
                 }
-                if (sinkPaused) {
-                    sink.start()
-                    sinkPaused = false
+                if (state.sinkPaused) {
+                    state.sink?.start()
+                    state.sinkPaused = false
                 }
 
-                val currentPosMs = (sourceFramesA * 1000L) / sampleRate
-                val totalDurationMs = currentDeckA.track.durationMs
-                val dspCfg = host.currentDspConfig()
+                maybeStartCrossfade(state, currentDeckA)
 
-                if (deckB == null && !crossfadeTried && !currentDeckA.track.isLive &&
-                    (dspCfg.crossfadeSeconds > 0 || dspCfg.autoMixEnabled) &&
-                    DesktopCrossfadeMixer.shouldStartCrossfade(
-                        crossfadeSeconds = dspCfg.crossfadeSeconds,
-                        autoMixEnabled = dspCfg.autoMixEnabled,
-                        durationMs = totalDurationMs,
-                        positionMs = currentPosMs,
-                    )
-                ) {
-                    crossfadeTried = true
-                    val target = host.peekCrossfadeTarget()
-                    if (target != null && !target.track.isLive) {
-                        val opened = tryOpenCrossfadeDeck(target.queueIndex, target.track, sampleRate, channels)
-                        if (opened != null) {
-                            deckB = opened
-                            activeMixPlan = if (dspCfg.autoMixEnabled) {
-                                DesktopCrossfadeMixer.planTransition(
-                                    analysisA = null,
-                                    analysisB = null,
-                                    trackADurationMs = totalDurationMs,
-                                    currentPositionMs = currentPosMs,
-                                    crossfadeSeconds = dspCfg.crossfadeSeconds,
-                                )
-                            } else {
-                                null
-                            }
-                            val fadeMs = DesktopCrossfadeMixer.fadeDurationMs(
-                                crossfadeSeconds = dspCfg.crossfadeSeconds,
-                                trackDurationMs = totalDurationMs,
-                                autoMixEnabled = dspCfg.autoMixEnabled,
-                                activePlan = activeMixPlan,
-                            ).coerceAtLeast(250L)
-                            crossfadeTotalFrames = ((fadeMs * sampleRate) / 1000L).coerceAtLeast(1L)
-                            crossfadeFramesElapsed = 0L
-                            crossfadeMixer.reset()
-                        }
-                    }
-                }
-
-                val framesA = currentDeckA.decoder.readFrames(readBufA, CHUNK_FRAMES)
-                val currentDeckB = deckB
+                val framesA = currentDeckA.decoder.readFrames(state.readBufA, CHUNK_FRAMES)
+                val currentDeckB = state.deckB
                 if (currentDeckB != null) {
-                    val framesB = currentDeckB.decoder.readFrames(readBufB, CHUNK_FRAMES)
-                    val progress = (crossfadeFramesElapsed.toFloat() / crossfadeTotalFrames.coerceAtLeast(1L))
-                        .coerceIn(0f, 1f)
-                    val mixedFrames = crossfadeMixer.mixBuffers(
-                        out = mixBuf,
-                        deckA = readBufA,
-                        framesA = framesA,
-                        deckB = readBufB,
-                        framesB = framesB,
-                        sampleRateHz = sampleRate,
-                        channels = channels,
-                        progress = progress,
-                        plan = activeMixPlan,
-                    )
-                    if (mixedFrames > 0) {
-                        dspChain.processInto(mixBuf, mixedFrames, dspOut)
-                        if (dspOut.frames > 0) {
-                            sink.writeInterleavedFloat(dspOut.samples, dspOut.frames)
-                        }
-                        sourceFramesA += framesA
-                        crossfadeFramesElapsed += framesB
-                    }
-                    if (framesA <= 0 || crossfadeFramesElapsed >= crossfadeTotalFrames) {
-                        closeQuietly(currentDeckA.decoder)
-                        deckA = currentDeckB
-                        deckB = null
-                        sourceFramesA = crossfadeFramesElapsed
-                        activeMixPlan = null
-                        crossfadeFramesElapsed = 0L
-                        crossfadeTotalFrames = 0L
-                        crossfadeTried = false
-                        crossfadeMixer.reset()
-                        host.onCrossfadePromoted(currentDeckB)
-                        dspChain.updateTrackMetadata(currentDeckB.track.replayGainDb, currentDeckB.track.isSpeech)
-                        publishSnapshot(
-                            deck = currentDeckB,
-                            sink = sink,
-                            positionMs = (sourceFramesA * 1000L) / sampleRate,
-                            automixActive = false,
-                            automixNote = null,
-                        )
+                    if (stepCrossfade(state, currentDeckA, currentDeckB, framesA)) {
                         yield()
                         continue
                     }
+                } else if (framesA <= 0) {
+                    if (advanceToNextDeck(state, currentDeckA)) {
+                        yield()
+                        continue
+                    }
+                    break
                 } else {
-                    if (framesA <= 0) {
-                        closeQuietly(currentDeckA.decoder)
-                        deckA = null
-                        val nextTarget = host.advanceToNextTrack()
-                        if (nextTarget == null) {
-                            host.isPlayingWanted.set(false)
-                            sink.pause()
-                            host.publishTrackEnded(totalDurationMs)
-                            break
-                        }
-                        val nextDeck = host.openDeck(nextTarget.queueIndex, nextTarget.track)
-                        deckA = nextDeck
-                        host.onCrossfadePromoted(nextDeck)
-                        val nextRate = nextDeck.decoder.info.sampleRateHz
-                        val nextCh = nextDeck.decoder.info.channels
-                        if (nextRate != sampleRate || nextCh != channels) {
-                            closeQuietly(sink)
-                            sampleRate = nextRate
-                            channels = nextCh
-                            sink = openConfiguredSink(sampleRate, channels)
-                            activeSink = sink
-                            readBufA = FloatArray(CHUNK_FRAMES * channels)
-                            readBufB = FloatArray(CHUNK_FRAMES * channels)
-                            mixBuf = FloatArray(CHUNK_FRAMES * channels)
-                            dspChain.configure(sampleRate, channels)
-                        }
-                        dspChain.updateTrackMetadata(nextDeck.track.replayGainDb, nextDeck.track.isSpeech)
-                        dspChain.flush()
-                        sourceFramesA = 0L
-                        crossfadeTried = false
-                        publishSnapshot(nextDeck, sink, 0L, automixActive = false, automixNote = null)
-                        yield()
-                        continue
-                    }
-                    dspChain.processInto(readBufA, framesA, dspOut)
-                    if (dspOut.frames > 0) {
-                        sink.writeInterleavedFloat(dspOut.samples, dspOut.frames)
-                    }
-                    sourceFramesA += framesA
+                    processSingleDeckFrames(state, framesA)
                 }
 
-                val now = System.currentTimeMillis()
-                if (now - lastUiPublishMs >= UI_STATS_INTERVAL_MS) {
-                    lastUiPublishMs = now
-                    val updatedPosMs = (sourceFramesA * 1000L) / sampleRate
-                    publishSnapshot(
-                        deck = currentDeckA,
-                        sink = sink,
-                        positionMs = updatedPosMs,
-                        automixActive = activeMixPlan != null,
-                        automixNote = activeMixPlan?.note,
-                    )
-                }
+                maybePublishStats(state, currentDeckA)
                 yield()
             }
         } catch (e: CancellationException) {
@@ -318,10 +86,236 @@ internal class DesktopPlaybackLoop(
             host.isPlayingWanted.set(false)
             host.publishError(e.message ?: "Audio playback failed")
         } finally {
-            closeQuietly(deckA?.decoder)
-            closeQuietly(deckB?.decoder)
-            closeQuietly(activeSink)
+            closeQuietly(state.deckA?.decoder)
+            closeQuietly(state.deckB?.decoder)
+            closeQuietly(state.sink)
             host.onActiveSinkChanged(null)
+        }
+    }
+
+    private inner class LoopState {
+        var deckA: OpenPlaybackDeck? = null
+        var deckB: OpenPlaybackDeck? = null
+        var sink: AudioOutputSink? = null
+        var sampleRate: Int = 0
+        var channels: Int = 0
+        var lastDspVersion: Long = 0L
+        var lastSyncMultiplier: Float = 1.0f
+        var sourceFramesA: Long = 0L
+        var crossfadeFramesElapsed: Long = 0L
+        var crossfadeTotalFrames: Long = 0L
+        var activeMixPlan: MixPlan? = null
+        var crossfadeTried: Boolean = false
+        var readBufA: FloatArray = FloatArray(0)
+        var readBufB: FloatArray = FloatArray(0)
+        var mixBuf: FloatArray = FloatArray(0)
+        var lastUiPublishMs: Long = 0L
+        var sinkPaused: Boolean = false
+
+        fun initializeFromDeck(initialDeck: OpenPlaybackDeck, initialPositionMs: Long) {
+            sampleRate = initialDeck.decoder.info.sampleRateHz
+            channels = initialDeck.decoder.info.channels
+            sink = openConfiguredSink(sampleRate, channels)
+            lastDspVersion = host.dspConfigVersion.get()
+            lastSyncMultiplier = currentSyncMultiplier()
+            dspChain.configure(sampleRate, channels)
+            dspChain.updateConfig(
+                newConfig = applyTransientSyncRate(host.currentDspConfig(), lastSyncMultiplier),
+                trackReplayGainDb = initialDeck.track.replayGainDb,
+                trackIsSpeech = initialDeck.track.isSpeech,
+            )
+            dspChain.flush()
+            crossfadeMixer.reset()
+            sourceFramesA = (initialPositionMs * sampleRate) / 1000L
+            reallocateBuffers(channels)
+            sinkPaused = !host.isPlayingWanted.get()
+        }
+
+        fun reallocateBuffers(channelCount: Int) {
+            readBufA = FloatArray(CHUNK_FRAMES * channelCount)
+            readBufB = FloatArray(CHUNK_FRAMES * channelCount)
+            mixBuf = FloatArray(CHUNK_FRAMES * channelCount)
+        }
+
+        fun resetCrossfadeState() {
+            activeMixPlan = null
+            crossfadeFramesElapsed = 0L
+            crossfadeTotalFrames = 0L
+            crossfadeTried = false
+            crossfadeMixer.reset()
+        }
+    }
+
+    private fun syncDspAndRate(state: LoopState, currentDeckA: OpenPlaybackDeck) {
+        val latestVersion = host.dspConfigVersion.get()
+        val latestSyncMultiplier = currentSyncMultiplier()
+        if (latestVersion != state.lastDspVersion || abs(latestSyncMultiplier - state.lastSyncMultiplier) >= SYNC_RATE_EPSILON) {
+            state.lastDspVersion = latestVersion
+            state.lastSyncMultiplier = latestSyncMultiplier
+            dspChain.updateConfig(
+                newConfig = applyTransientSyncRate(host.currentDspConfig(), latestSyncMultiplier),
+                trackReplayGainDb = currentDeckA.track.replayGainDb,
+                trackIsSpeech = currentDeckA.track.isSpeech,
+            )
+        }
+    }
+
+    private fun handlePendingSeek(state: LoopState, currentDeckA: OpenPlaybackDeck) {
+        val requestedSeek = host.pendingSeekMs.getAndSet(NO_SEEK)
+        if (requestedSeek < 0L) return
+        closeQuietly(state.deckB?.decoder)
+        state.deckB = null
+        state.resetCrossfadeState()
+        currentDeckA.decoder.seekMs(requestedSeek)
+        dspChain.flush()
+        state.sink?.flush()
+        state.sourceFramesA = (requestedSeek * state.sampleRate) / 1000L
+        publishSnapshot(state, currentDeckA, requestedSeek, automixActive = false, automixNote = null)
+    }
+
+    private suspend fun maybeStartCrossfade(state: LoopState, currentDeckA: OpenPlaybackDeck) {
+        if (state.deckB != null || state.crossfadeTried || currentDeckA.track.isLive) return
+        val dspCfg = host.currentDspConfig()
+        if (dspCfg.crossfadeSeconds <= 0 && !dspCfg.autoMixEnabled) return
+        val currentPosMs = (state.sourceFramesA * 1000L) / state.sampleRate
+        val totalDurationMs = currentDeckA.track.durationMs
+        if (!DesktopCrossfadeMixer.shouldStartCrossfade(
+                crossfadeSeconds = dspCfg.crossfadeSeconds,
+                autoMixEnabled = dspCfg.autoMixEnabled,
+                durationMs = totalDurationMs,
+                positionMs = currentPosMs,
+            )
+        ) {
+            return
+        }
+        state.crossfadeTried = true
+        val target = host.peekCrossfadeTarget() ?: return
+        if (target.track.isLive) return
+        val opened = tryOpenCrossfadeDeck(target.queueIndex, target.track, state.sampleRate, state.channels) ?: return
+        state.deckB = opened
+        state.activeMixPlan = if (dspCfg.autoMixEnabled) {
+            DesktopCrossfadeMixer.planTransition(
+                analysisA = null,
+                analysisB = null,
+                trackADurationMs = totalDurationMs,
+                currentPositionMs = currentPosMs,
+                crossfadeSeconds = dspCfg.crossfadeSeconds,
+            )
+        } else {
+            null
+        }
+        val fadeMs = DesktopCrossfadeMixer.fadeDurationMs(
+            crossfadeSeconds = dspCfg.crossfadeSeconds,
+            trackDurationMs = totalDurationMs,
+            autoMixEnabled = dspCfg.autoMixEnabled,
+            activePlan = state.activeMixPlan,
+        ).coerceAtLeast(250L)
+        state.crossfadeTotalFrames = ((fadeMs * state.sampleRate) / 1000L).coerceAtLeast(1L)
+        state.crossfadeFramesElapsed = 0L
+        crossfadeMixer.reset()
+    }
+
+    private suspend fun stepCrossfade(
+        state: LoopState,
+        currentDeckA: OpenPlaybackDeck,
+        currentDeckB: OpenPlaybackDeck,
+        framesA: Int,
+    ): Boolean {
+        val framesB = currentDeckB.decoder.readFrames(state.readBufB, CHUNK_FRAMES)
+        val progress = (state.crossfadeFramesElapsed.toFloat() / state.crossfadeTotalFrames.coerceAtLeast(1L))
+            .coerceIn(0f, 1f)
+        val mixedFrames = crossfadeMixer.mixBuffers(
+            out = state.mixBuf,
+            deckA = state.readBufA,
+            framesA = framesA,
+            deckB = state.readBufB,
+            framesB = framesB,
+            sampleRateHz = state.sampleRate,
+            channels = state.channels,
+            progress = progress,
+            plan = state.activeMixPlan,
+        )
+        if (mixedFrames > 0) {
+            dspChain.processInto(state.mixBuf, mixedFrames, dspOut)
+            if (dspOut.frames > 0) {
+                state.sink?.writeInterleavedFloat(dspOut.samples, dspOut.frames)
+            }
+            state.sourceFramesA += framesA
+            state.crossfadeFramesElapsed += framesB
+        }
+        if (framesA <= 0 || state.crossfadeFramesElapsed >= state.crossfadeTotalFrames) {
+            closeQuietly(currentDeckA.decoder)
+            state.deckA = currentDeckB
+            state.deckB = null
+            state.sourceFramesA = state.crossfadeFramesElapsed
+            state.resetCrossfadeState()
+            host.onCrossfadePromoted(currentDeckB)
+            dspChain.updateTrackMetadata(currentDeckB.track.replayGainDb, currentDeckB.track.isSpeech)
+            publishSnapshot(
+                state = state,
+                deck = currentDeckB,
+                positionMs = (state.sourceFramesA * 1000L) / state.sampleRate,
+                automixActive = false,
+                automixNote = null,
+            )
+            return true
+        }
+        return false
+    }
+
+    private suspend fun advanceToNextDeck(state: LoopState, endedDeck: OpenPlaybackDeck): Boolean {
+        val totalDurationMs = endedDeck.track.durationMs
+        closeQuietly(endedDeck.decoder)
+        state.deckA = null
+        val nextTarget = host.advanceToNextTrack()
+        if (nextTarget == null) {
+            host.isPlayingWanted.set(false)
+            state.sink?.pause()
+            host.publishTrackEnded(totalDurationMs)
+            return false
+        }
+        val nextDeck = host.openDeck(nextTarget.queueIndex, nextTarget.track)
+        state.deckA = nextDeck
+        host.onCrossfadePromoted(nextDeck)
+        val nextRate = nextDeck.decoder.info.sampleRateHz
+        val nextCh = nextDeck.decoder.info.channels
+        if (nextRate != state.sampleRate || nextCh != state.channels) {
+            closeQuietly(state.sink)
+            state.sink = null
+            state.sampleRate = nextRate
+            state.channels = nextCh
+            state.sink = openConfiguredSink(nextRate, nextCh)
+            state.reallocateBuffers(nextCh)
+            dspChain.configure(nextRate, nextCh)
+        }
+        dspChain.updateTrackMetadata(nextDeck.track.replayGainDb, nextDeck.track.isSpeech)
+        dspChain.flush()
+        state.sourceFramesA = 0L
+        state.crossfadeTried = false
+        publishSnapshot(state, nextDeck, 0L, automixActive = false, automixNote = null)
+        return true
+    }
+
+    private fun processSingleDeckFrames(state: LoopState, framesA: Int) {
+        dspChain.processInto(state.readBufA, framesA, dspOut)
+        if (dspOut.frames > 0) {
+            state.sink?.writeInterleavedFloat(dspOut.samples, dspOut.frames)
+        }
+        state.sourceFramesA += framesA
+    }
+
+    private fun maybePublishStats(state: LoopState, currentDeckA: OpenPlaybackDeck) {
+        val now = System.currentTimeMillis()
+        if (now - state.lastUiPublishMs >= UI_STATS_INTERVAL_MS) {
+            state.lastUiPublishMs = now
+            val updatedPosMs = (state.sourceFramesA * 1000L) / state.sampleRate
+            publishSnapshot(
+                state = state,
+                deck = currentDeckA,
+                positionMs = updatedPosMs,
+                automixActive = state.activeMixPlan != null,
+                automixNote = state.activeMixPlan?.note,
+            )
         }
     }
 
@@ -358,48 +352,37 @@ internal class DesktopPlaybackLoop(
     }
 
     private fun publishSnapshot(
+        state: LoopState,
         deck: OpenPlaybackDeck,
-        sink: AudioOutputSink,
         positionMs: Long,
         automixActive: Boolean,
         automixNote: String?,
     ) {
-        val info = deck.decoder.info
-        val metrics = dspChain.metrics()
-        val resolvedSourceLabel = when (deck.track.sourceExtensionId) {
-            DesktopLibrespotService.PROVIDER_ID -> "Spotify Direct (librespot)"
-            DesktopLosslessAudioResolver.PROVIDER_ID -> "Hi-Fi Lossless (Qobuz)"
-            DesktopSoundCloudAudioFallback.PROVIDER_ID -> "SoundCloud"
-            DesktopBuiltinAudioResolver.PROVIDER_ID -> "YouTube Music (Songs)"
-            else -> deck.track.source.badgeLabel
-        }
-        val stats = DesktopAudioStats(
-            sourceLabel = resolvedSourceLabel,
-            codec = deck.codecUpper,
-            container = deck.containerUpper,
-            sampleRateHz = info.sampleRateHz,
-            bitDepth = info.bitDepth,
-            bitrateKbps = info.bitrateKbps,
-            channels = info.channels,
-            decoderBackend = info.decoderBackend,
-            outputDevice = sink.deviceName,
-            dspBypassActive = metrics.dspBypassActive,
-            eqActive = metrics.eqActive,
-            spatialActive = metrics.spatialActive,
-            reverbActive = metrics.reverbActive,
-            pitchFactor = metrics.pitchFactor,
-            speedFactor = metrics.speedFactor,
-            normalizationGainDb = metrics.normalizationGainDb,
-            bufferFilledMs = sink.bufferedMs,
+        val sink = state.sink ?: return
+        val stats = DesktopPlaybackStatsBuilder.buildStats(
+            deck = deck,
+            sink = sink,
+            metrics = dspChain.metrics(),
             prefetchedCount = host.prefetchedCount(),
-            underrunCount = sink.underrunCount.toInt().coerceAtLeast(0),
             automixActive = automixActive,
             automixNote = automixNote,
         )
         host.publishPlaying(deck, stats, positionMs)
     }
 
-    private fun closeQuietly(closeable: java.io.Closeable?) {
+    private fun currentSyncMultiplier(): Float {
+        val raw = syncRateMultiplierProvider()
+        return if (raw.isFinite()) raw.coerceIn(MIN_SYNC_MULTIPLIER, MAX_SYNC_MULTIPLIER) else 1.0f
+    }
+
+    private fun applyTransientSyncRate(base: DesktopDspConfig, syncMultiplier: Float): DesktopDspConfig {
+        val rawEffective = (base.speed * syncMultiplier).coerceIn(MIN_EFFECTIVE_SPEED, MAX_EFFECTIVE_SPEED)
+        val effectiveSpeed = if (abs(rawEffective - 1.0f) < BYPASS_SPEED_EPSILON) 1.0f else rawEffective
+        if (abs(effectiveSpeed - base.speed) < SYNC_RATE_EPSILON) return base
+        return base.copy(speed = effectiveSpeed)
+    }
+
+    private fun closeQuietly(closeable: Closeable?) {
         if (closeable == null) return
         try {
             closeable.close()
@@ -413,5 +396,11 @@ internal class DesktopPlaybackLoop(
         const val NO_SEEK: Long = -1L
         private const val CHUNK_FRAMES: Int = 1024
         private const val UI_STATS_INTERVAL_MS: Long = 200L
+        private const val MIN_SYNC_MULTIPLIER: Float = 0.95f
+        private const val MAX_SYNC_MULTIPLIER: Float = 1.05f
+        private const val MIN_EFFECTIVE_SPEED: Float = 0.5f
+        private const val MAX_EFFECTIVE_SPEED: Float = 2.0f
+        private const val BYPASS_SPEED_EPSILON: Float = 0.001f
+        private const val SYNC_RATE_EPSILON: Float = 0.0001f
     }
 }

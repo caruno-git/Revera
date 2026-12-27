@@ -154,12 +154,12 @@ class MixPlan(
     /** B's gain after the mix: [matchB] back to 1 over 8 s of B. */
     fun gainAfter(tB: Double): Double = matchB + (1 - matchB) * smooth(((tB - resumeB) / 8.0).coerceIn(0.0, 1.0))
 
-    override fun toString() = String.format("%s%s A %.2f→%.2f (%.1f s, %d beats) B from %.2f ×%.4f swap %.2f gainB %.2f | %s",
+    override fun toString() = String.format(java.util.Locale.ROOT, "%s%s A %.2f→%.2f (%.1f s, %d beats) B from %.2f ×%.4f swap %.2f gainB %.2f | %s",
         style, if (filtered) "(filtered)" else "", exitA, endA, length, beats, entryB, speedB, swapAt, matchB, note)
 
     companion object {
         /** A band "off", in dB. */
         const val KILL = -30.0
-        private fun smooth(t: Double) = t * t * (3 - 2 * t)
+        private fun smooth(t: Double) = app.myspoti.automix.segue.SegueMath.smoothstep(t)
     }
 }

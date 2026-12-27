@@ -65,7 +65,8 @@ if __name__ == '__main__':
             if q == d.lower() or (len(sys.argv) > 4 and q in d.lower()):
                 print(k, '=', d, '|fr:', loc.get('fr', ''))
     elif cmd == 'export':
-        allkeys = [l.split('#')[0].strip() for l in open(sys.argv[3]) if l.split('#')[0].strip()]
+        with open(sys.argv[3], encoding='utf-8') as kf:
+            allkeys = [l.split('#')[0].strip() for l in kf if l.split('#')[0].strip()]
         keys = [k for k in allkeys if not k.startswith('plurals/')]
         pkeys = [k[len('plurals/'):] for k in allkeys if k.startswith('plurals/')]
         if pkeys:

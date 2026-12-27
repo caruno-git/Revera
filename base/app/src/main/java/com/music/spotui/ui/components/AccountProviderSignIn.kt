@@ -51,42 +51,21 @@ fun accountProviderLabel(id: String): String =
 fun ProviderSignInDialog(extensionId: String, onSignedIn: () -> Unit = {}, onDismiss: () -> Unit) {
     val info = remember(extensionId) { com.music.spotui.extensions.ProviderExtensions.byExtensionId(extensionId) } ?: return
     val signInUrl = info.spec.signInUrl ?: return
-    val webView = remember { mutableStateOf<WebView?>(null) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val host = remember(extensionId) { com.music.spotui.extensions.ProviderExtensions.hostFor(ctx, info) }
-    Dialog(onDismissRequest = {
-        val web = webView.value
-        if (web != null && web.canGoBack()) web.goBack() else onDismiss()
-    }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Column(Modifier.fillMaxSize().background(Color(0xFF121212)).statusBarsPadding().navigationBarsPadding().imePadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.settings_sign_in_close), tint = Color.White)
-                }
-                Text(info.name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            }
-            AndroidView(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                factory = { viewCtx ->
-                    val origin = info.spec.origin.trimEnd('/')
-                    host.signInView(
-                        viewCtx,
-                        signInUrl,
-                        finished = { url -> url == origin || url.startsWith("$origin/") },
-                        signedIn = { cookie -> info.spec.authCookie == null || com.music.spotui.extensions.ProviderExtensions.cookieMatch(cookie, info.spec) != null },
-                    ) { ok ->
-                        host.flush()
-                        com.music.spotui.extensions.ProviderExtensions.markSignedIn(extensionId, ok)
-                        if (info.spec.key == AccountProviders.YTMUSIC) com.music.spotui.di.YtmRuntime.signInFinished(ok)
-                        if (ok) onSignedIn()
-                        onDismiss()
-                    }.also { webView.value = it }
-                },
-                onRelease = {
-                    webView.value = null
-                    it.destroy()
-                },
-            )
+    SignInWebViewDialog(title = info.name, onDismiss = onDismiss) { viewCtx ->
+        val origin = info.spec.origin.trimEnd('/')
+        host.signInView(
+            viewCtx,
+            signInUrl,
+            finished = { url -> url == origin || url.startsWith("$origin/") },
+            signedIn = { cookie -> info.spec.authCookie == null || com.music.spotui.extensions.ProviderExtensions.cookieMatch(cookie, info.spec) != null },
+        ) { ok ->
+            host.flush()
+            com.music.spotui.extensions.ProviderExtensions.markSignedIn(extensionId, ok)
+            if (info.spec.key == AccountProviders.YTMUSIC) YtmRuntime.signInFinished(ok)
+            if (ok) onSignedIn()
+            onDismiss()
         }
     }
 }
@@ -98,27 +77,39 @@ fun ProviderSignInDialog(extensionId: String, onSignedIn: () -> Unit = {}, onDis
  */
 @Composable
 fun YtmSignInDialog(onSignedIn: () -> Unit = {}, onDismiss: () -> Unit) {
+    SignInWebViewDialog(title = stringResource(R.string.settings_ytm_sign_in_title), onDismiss = onDismiss) { ctx ->
+        YtmRuntime.host.signInView(ctx, Ytm.SIGN_IN_URL, finished = Ytm::signInDone, signedIn = Ytm::signedIn) { ok ->
+            YtmRuntime.signInFinished(ok)
+            if (ok) onSignedIn()
+            onDismiss()
+        }
+    }
+}
+
+@Composable
+private fun SignInWebViewDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    createWebView: (android.content.Context) -> WebView,
+) {
     val webView = remember { mutableStateOf<WebView?>(null) }
-    Dialog(onDismissRequest = {
-        val web = webView.value
-        if (web != null && web.canGoBack()) web.goBack() else onDismiss()
-    }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Dialog(
+        onDismissRequest = {
+            val web = webView.value
+            if (web != null && web.canGoBack()) web.goBack() else onDismiss()
+        },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
         Column(Modifier.fillMaxSize().background(Color(0xFF121212)).statusBarsPadding().navigationBarsPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Default.Close, contentDescription = stringResource(R.string.settings_sign_in_close), tint = Color.White)
                 }
-                Text(stringResource(R.string.settings_ytm_sign_in_title), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             }
             AndroidView(
                 modifier = Modifier.fillMaxWidth().weight(1f),
-                factory = { ctx ->
-                    YtmRuntime.host.signInView(ctx, Ytm.SIGN_IN_URL, finished = Ytm::signInDone, signedIn = Ytm::signedIn) { ok ->
-                        YtmRuntime.signInFinished(ok)
-                        if (ok) onSignedIn()
-                        onDismiss()
-                    }.also { webView.value = it }
-                },
+                factory = { viewCtx -> createWebView(viewCtx).also { webView.value = it } },
                 onRelease = {
                     webView.value = null
                     it.destroy()

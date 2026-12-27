@@ -59,12 +59,10 @@ internal class PlayerScrub {
 
     /** Where the handle is drawn. */
     fun shown(positionMs: Long, durationMs: Long): Float {
+        if (scrubbing) return value
+        pendingSeek?.let { return it }
         val fraction = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f
-        return when {
-            scrubbing -> value
-            pendingSeek != null -> pendingSeek!!
-            else -> fraction.coerceIn(0f, 1f)
-        }
+        return fraction.coerceIn(0f, 1f)
     }
 
     fun drag(to: Float) {

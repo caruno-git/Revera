@@ -11,7 +11,6 @@ import java.awt.GraphicsEnvironment
 import java.io.File
 import java.io.FilenameFilter
 import java.io.IOException
-import java.util.Base64
 import java.util.Locale
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
@@ -72,12 +71,13 @@ class DesktopFileDialogs(
             put("REVERA_DIALOG_TITLE", title)
             if (initialDir != null) put("REVERA_DIALOG_DIR", initialDir.absolutePath)
         }
-        val result = runPowerShellDialog(WINDOWS_FOLDER_DIALOG_SCRIPT, envVars)
-        return when (result) {
-            is DialogOutcome.Selected -> result.file
-            DialogOutcome.Cancelled -> null
-            DialogOutcome.Unavailable -> pickDirectorySwing(title, initialDir)
-        }
+        val result = runExternalPicker(
+            DesktopFileDialogCommands.buildPowerShellDialogProcess(
+                DesktopFileDialogCommands.WINDOWS_FOLDER_DIALOG_SCRIPT,
+                envVars,
+            ),
+        )
+        return resolveOutcome(result) { pickDirectorySwing(title, initialDir) }
     }
 
     private fun pickFileWindows(title: String, extensions: List<String>, initialDir: File?): File? {
@@ -86,14 +86,15 @@ class DesktopFileDialogs(
             put("REVERA_DIALOG_FILTER", buildWindowsFileFilter(extensions))
             if (initialDir != null) put("REVERA_DIALOG_DIR", initialDir.absolutePath)
         }
-        val result = runPowerShellDialog(WINDOWS_FILE_DIALOG_SCRIPT, envVars)
-        return when (result) {
-            is DialogOutcome.Selected -> result.file
-            DialogOutcome.Cancelled -> null
-            DialogOutcome.Unavailable -> when (val awt = pickFileAwt(title, extensions, initialDir)) {
-                is DialogOutcome.Selected -> awt.file
-                DialogOutcome.Cancelled -> null
-                DialogOutcome.Unavailable -> pickFileSwing(title, extensions, initialDir)
+        val result = runExternalPicker(
+            DesktopFileDialogCommands.buildPowerShellDialogProcess(
+                DesktopFileDialogCommands.WINDOWS_FILE_DIALOG_SCRIPT,
+                envVars,
+            ),
+        )
+        return resolveOutcome(result) {
+            resolveOutcome(pickFileAwt(title, extensions, initialDir)) {
+                pickFileSwing(title, extensions, initialDir)
             }
         }
     }
@@ -183,7 +184,10 @@ class DesktopFileDialogs(
     }
 
     private fun pickDirectoryMacOs(title: String, initialDir: File?): File? {
-        val outcome = runOnEdtForOutcome {
+        val outcome = runOnEdt(
+            interruptedValue = DialogOutcome.Cancelled,
+            failedValue = DialogOutcome.Unavailable,
+        ) {
             val previousProp = System.getProperty(MACOS_DIR_DIALOG_PROP)
             System.setProperty(MACOS_DIR_DIALOG_PROP, "true")
             try {
@@ -212,22 +216,19 @@ class DesktopFileDialogs(
                 }
             }
         }
-        return when (outcome) {
-            is DialogOutcome.Selected -> outcome.file
-            DialogOutcome.Cancelled -> null
-            DialogOutcome.Unavailable -> pickDirectorySwing(title, initialDir)
-        }
+        return resolveOutcome(outcome) { pickDirectorySwing(title, initialDir) }
     }
 
     private fun pickFileMacOs(title: String, extensions: List<String>, initialDir: File?): File? =
-        when (val outcome = pickFileAwt(title, extensions, initialDir)) {
-            is DialogOutcome.Selected -> outcome.file
-            DialogOutcome.Cancelled -> null
-            DialogOutcome.Unavailable -> pickFileSwing(title, extensions, initialDir)
+        resolveOutcome(pickFileAwt(title, extensions, initialDir)) {
+            pickFileSwing(title, extensions, initialDir)
         }
 
-    private fun pickFileAwt(title: String, extensions: List<String>, initialDir: File?): DialogOutcome {
-        return runOnEdtForOutcome {
+    private fun pickFileAwt(title: String, extensions: List<String>, initialDir: File?): DialogOutcome =
+        runOnEdt(
+            interruptedValue = DialogOutcome.Cancelled,
+            failedValue = DialogOutcome.Unavailable,
+        ) {
             try {
                 val parentFrame: Frame? = null
                 val dialog = FileDialog(parentFrame, title, FileDialog.LOAD)
@@ -254,23 +255,23 @@ class DesktopFileDialogs(
                 DialogOutcome.Unavailable
             }
         }
-    }
 
-    private fun pickDirectorySwing(title: String, initialDir: File?): File? = runOnEdtForFile {
-        val chooser = JFileChooser(initialDir).apply {
-            dialogTitle = title
-            fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-            isAcceptAllFileFilterUsed = false
+    private fun pickDirectorySwing(title: String, initialDir: File?): File? =
+        runOnEdt(interruptedValue = null, failedValue = null) {
+            val chooser = JFileChooser(initialDir).apply {
+                dialogTitle = title
+                fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+                isAcceptAllFileFilterUsed = false
+            }
+            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                chooser.selectedFile
+            } else {
+                null
+            }
         }
-        if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-            chooser.selectedFile
-        } else {
-            null
-        }
-    }
 
     private fun pickFileSwing(title: String, extensions: List<String>, initialDir: File?): File? =
-        runOnEdtForFile {
+        runOnEdt(interruptedValue = null, failedValue = null) {
             val chooser = JFileChooser(initialDir).apply {
                 dialogTitle = title
                 fileSelectionMode = JFileChooser.FILES_ONLY
@@ -286,71 +287,29 @@ class DesktopFileDialogs(
             }
         }
 
-    private fun runOnEdtForOutcome(block: () -> DialogOutcome): DialogOutcome {
+    private fun <T> runOnEdt(interruptedValue: T, failedValue: T, block: () -> T): T {
         if (EventQueue.isDispatchThread()) {
             return block()
         }
-        var outcome: DialogOutcome = DialogOutcome.Unavailable
+        var result: T = failedValue
         var failure: RuntimeException? = null
         try {
             EventQueue.invokeAndWait {
                 try {
-                    outcome = block()
+                    result = block()
                 } catch (e: RuntimeException) {
                     failure = e
                 }
             }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            return DialogOutcome.Cancelled
+            return interruptedValue
         } catch (e: Exception) {
             logger?.warn(TAG, "File dialog execution failed on EDT", e)
-            return DialogOutcome.Unavailable
+            return failedValue
         }
         failure?.let { throw it }
-        return outcome
-    }
-
-    private fun runOnEdtForFile(block: () -> File?): File? {
-        if (EventQueue.isDispatchThread()) {
-            return block()
-        }
-        var selected: File? = null
-        var failure: RuntimeException? = null
-        try {
-            EventQueue.invokeAndWait {
-                try {
-                    selected = block()
-                } catch (e: RuntimeException) {
-                    failure = e
-                }
-            }
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            return null
-        } catch (e: Exception) {
-            logger?.warn(TAG, "File dialog execution failed on EDT", e)
-            return null
-        }
-        failure?.let { throw it }
-        return selected
-    }
-
-    private fun runPowerShellDialog(script: String, envVars: Map<String, String>): DialogOutcome {
-        val encoded = Base64.getEncoder().encodeToString(script.toByteArray(Charsets.UTF_16LE))
-        val builder = ProcessBuilder(
-            "powershell.exe",
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-STA",
-            "-OutputFormat",
-            "Text",
-            "-EncodedCommand",
-            encoded,
-        )
-        builder.environment().putAll(envVars)
-        return runExternalPicker(builder)
+        return result
     }
 
     private fun runExternalPicker(command: List<String>): DialogOutcome =
@@ -397,6 +356,12 @@ class DesktopFileDialogs(
         }
     }
 
+    private fun resolveOutcome(outcome: DialogOutcome, onUnavailable: () -> File?): File? = when (outcome) {
+        is DialogOutcome.Selected -> outcome.file
+        DialogOutcome.Cancelled -> null
+        DialogOutcome.Unavailable -> onUnavailable()
+    }
+
     private sealed interface DialogOutcome {
         data class Selected(val file: File) : DialogOutcome
         data object Cancelled : DialogOutcome
@@ -407,113 +372,22 @@ class DesktopFileDialogs(
         private const val TAG = "FileDialogs"
         private const val MACOS_DIR_DIALOG_PROP = "apple.awt.fileDialogForDirectories"
 
-        fun normalizeExtensions(extensions: List<String>): List<String> = extensions
-            .map { it.trim().removePrefix("*.").removePrefix(".").lowercase(Locale.ROOT) }
-            .filter { ext -> ext.isNotEmpty() && ext.all { ch -> ch.isLetterOrDigit() } }
-            .distinct()
+        fun normalizeExtensions(extensions: List<String>): List<String> =
+            DesktopFileDialogCommands.normalizeExtensions(extensions)
 
-        fun buildWindowsFileFilter(extensions: List<String>): String {
-            val normalized = normalizeExtensions(extensions)
-            if (normalized.isEmpty()) return "All Files (*.*)|*.*"
-            val pattern = normalized.joinToString(";") { "*.$it" }
-            return "Supported Files ($pattern)|$pattern|All Files (*.*)|*.*"
-        }
+        fun buildWindowsFileFilter(extensions: List<String>): String =
+            DesktopFileDialogCommands.buildWindowsFileFilter(extensions)
 
-        fun buildZenityFileFilter(extensions: List<String>): String? {
-            val normalized = normalizeExtensions(extensions)
-            if (normalized.isEmpty()) return null
-            val patterns = normalized.joinToString(" ") { "*.$it" }
-            return "Supported Files | $patterns"
-        }
+        fun buildZenityFileFilter(extensions: List<String>): String? =
+            DesktopFileDialogCommands.buildZenityFileFilter(extensions)
 
-        fun buildKdialogFileFilter(extensions: List<String>): String {
-            val normalized = normalizeExtensions(extensions)
-            if (normalized.isEmpty()) return "*"
-            return normalized.joinToString(" ") { "*.$it" }
-        }
+        fun buildKdialogFileFilter(extensions: List<String>): String =
+            DesktopFileDialogCommands.buildKdialogFileFilter(extensions)
 
-        fun buildRevealCommand(platform: DesktopPlatform, target: File): List<String>? {
-            val abs = target.absoluteFile
-            return when (platform) {
-                DesktopPlatform.WINDOWS -> {
-                    if (abs.isFile) {
-                        listOf("explorer.exe", "/select,${abs.absolutePath}")
-                    } else {
-                        val dir = if (abs.isDirectory) abs else (abs.parentFile ?: abs)
-                        listOf("explorer.exe", dir.absolutePath)
-                    }
-                }
-                DesktopPlatform.MACOS -> {
-                    if (abs.isFile) {
-                        listOf("open", "-R", abs.absolutePath)
-                    } else {
-                        val dir = if (abs.isDirectory) abs else (abs.parentFile ?: abs)
-                        listOf("open", dir.absolutePath)
-                    }
-                }
-                DesktopPlatform.LINUX -> {
-                    val dir = if (abs.isDirectory) abs else (abs.parentFile ?: abs)
-                    listOf("xdg-open", dir.absolutePath)
-                }
-                DesktopPlatform.UNKNOWN -> null
-            }
-        }
+        fun buildRevealCommand(platform: DesktopPlatform, target: File): List<String>? =
+            DesktopFileDialogCommands.buildRevealCommand(platform, target)
 
-        fun findExecutableOnPath(name: String, pathEnv: String?): File? {
-            if (name.isBlank() || pathEnv.isNullOrBlank()) return null
-            for (dirPath in pathEnv.split(File.pathSeparatorChar)) {
-                val trimmed = dirPath.trim()
-                if (trimmed.isEmpty()) continue
-                val candidate = File(trimmed, name)
-                if (candidate.isFile && candidate.canExecute()) {
-                    return candidate
-                }
-            }
-            return null
-        }
-
-        private val WINDOWS_FOLDER_DIALOG_SCRIPT = """
-            ${'$'}ProgressPreference = 'SilentlyContinue'
-            [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-            Add-Type -AssemblyName System.Windows.Forms
-            ${'$'}dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-            ${'$'}dialog.Description = ${'$'}env:REVERA_DIALOG_TITLE
-            ${'$'}dialog.ShowNewFolderButton = ${'$'}true
-            if (${'$'}env:REVERA_DIALOG_DIR -and (Test-Path -LiteralPath ${'$'}env:REVERA_DIALOG_DIR)) {
-                ${'$'}dialog.SelectedPath = ${'$'}env:REVERA_DIALOG_DIR
-            }
-            ${'$'}owner = New-Object System.Windows.Forms.Form
-            ${'$'}owner.TopMost = ${'$'}true
-            ${'$'}result = ${'$'}dialog.ShowDialog(${'$'}owner)
-            ${'$'}owner.Dispose()
-            if (${'$'}result -eq [System.Windows.Forms.DialogResult]::OK -and ${'$'}dialog.SelectedPath) {
-                [Console]::Out.WriteLine(${'$'}dialog.SelectedPath)
-                exit 0
-            }
-            exit 1
-        """.trimIndent()
-
-        private val WINDOWS_FILE_DIALOG_SCRIPT = """
-            ${'$'}ProgressPreference = 'SilentlyContinue'
-            [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-            Add-Type -AssemblyName System.Windows.Forms
-            ${'$'}dialog = New-Object System.Windows.Forms.OpenFileDialog
-            ${'$'}dialog.Title = ${'$'}env:REVERA_DIALOG_TITLE
-            ${'$'}dialog.Filter = ${'$'}env:REVERA_DIALOG_FILTER
-            ${'$'}dialog.CheckFileExists = ${'$'}true
-            ${'$'}dialog.Multiselect = ${'$'}false
-            if (${'$'}env:REVERA_DIALOG_DIR -and (Test-Path -LiteralPath ${'$'}env:REVERA_DIALOG_DIR)) {
-                ${'$'}dialog.InitialDirectory = ${'$'}env:REVERA_DIALOG_DIR
-            }
-            ${'$'}owner = New-Object System.Windows.Forms.Form
-            ${'$'}owner.TopMost = ${'$'}true
-            ${'$'}result = ${'$'}dialog.ShowDialog(${'$'}owner)
-            ${'$'}owner.Dispose()
-            if (${'$'}result -eq [System.Windows.Forms.DialogResult]::OK -and ${'$'}dialog.FileName) {
-                [Console]::Out.WriteLine(${'$'}dialog.FileName)
-                exit 0
-            }
-            exit 1
-        """.trimIndent()
+        fun findExecutableOnPath(name: String, pathEnv: String?): File? =
+            DesktopFileDialogCommands.findExecutableOnPath(name, pathEnv)
     }
 }

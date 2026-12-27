@@ -29,7 +29,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -44,41 +43,20 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioTrack
-import app.revera.desktop.contracts.DesktopDownloadItem
-import app.revera.desktop.contracts.DesktopPlaybackController
 import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.desktopScrollbarStyle
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 private val SortHeaderClipShape = RoundedCornerShape(4.dp)
-
-@Immutable
-internal data class DesktopTrackPlaybackSlice(
-    val currentTrack: DesktopAudioTrack?,
-    val isPlaying: Boolean,
-)
-
-@Composable
-internal fun rememberTrackPlaybackSlice(playback: DesktopPlaybackController): State<DesktopTrackPlaybackSlice> {
-    val flow = remember(playback) {
-        playback.playback
-            .map { DesktopTrackPlaybackSlice(it.currentTrack, it.isPlaying) }
-            .distinctUntilChanged()
-    }
-    return flow.collectAsState(
-        initial = playback.playback.value.let { DesktopTrackPlaybackSlice(it.currentTrack, it.isPlaying) },
-    )
-}
 
 @Immutable
 private data class TrackTablePlaybackSlice(
@@ -100,103 +78,6 @@ private data class TrackTablePlaybackSlice(
             isPlaying = state.isPlaying,
         )
     }
-}
-
-enum class DesktopTrackSortColumn {
-    INDEX,
-    TITLE,
-    ARTIST,
-    ALBUM,
-    ADDED_AT,
-    QUALITY,
-    DURATION,
-}
-
-data class DesktopTrackSortState(
-    val column: DesktopTrackSortColumn = DesktopTrackSortColumn.INDEX,
-    val ascending: Boolean = true,
-) {
-    fun toggle(target: DesktopTrackSortColumn): DesktopTrackSortState =
-        if (column == target) copy(ascending = !ascending)
-        else DesktopTrackSortState(column = target, ascending = true)
-}
-
-fun sortDesktopTracks(
-    tracks: List<DesktopAudioTrack>,
-    sort: DesktopTrackSortState,
-): List<DesktopAudioTrack> {
-    if (tracks.size <= 1) return tracks
-    if (sort.column == DesktopTrackSortColumn.INDEX) {
-        return if (sort.ascending) tracks else tracks.asReversed()
-    }
-    val comparator = when (sort.column) {
-        DesktopTrackSortColumn.INDEX -> compareBy<DesktopAudioTrack> { 0 }
-        DesktopTrackSortColumn.TITLE -> compareBy<DesktopAudioTrack>(
-            { it.title.lowercase(Locale.ROOT) },
-            { it.artist.lowercase(Locale.ROOT) },
-        )
-        DesktopTrackSortColumn.ARTIST -> compareBy<DesktopAudioTrack>(
-            { it.artist.lowercase(Locale.ROOT) },
-            { it.title.lowercase(Locale.ROOT) },
-        )
-        DesktopTrackSortColumn.ALBUM -> compareBy<DesktopAudioTrack>(
-            { it.album.lowercase(Locale.ROOT) },
-            { it.title.lowercase(Locale.ROOT) },
-        )
-        DesktopTrackSortColumn.ADDED_AT -> compareBy<DesktopAudioTrack>(
-            { it.addedAt.orEmpty() },
-            { it.title.lowercase(Locale.ROOT) },
-        )
-        DesktopTrackSortColumn.QUALITY -> compareBy<DesktopAudioTrack>(
-            { it.qualityBadge().lowercase(Locale.ROOT) },
-            { it.title.lowercase(Locale.ROOT) },
-        )
-        DesktopTrackSortColumn.DURATION -> compareBy<DesktopAudioTrack> { it.durationMs }
-    }
-    return tracks.sortedWith(if (sort.ascending) comparator else comparator.reversed())
-}
-
-@Immutable
-internal data class ResponsiveTrackColumns(
-    val showAlbum: Boolean,
-    val showAddedAt: Boolean,
-    val showSource: Boolean,
-)
-
-internal fun resolveResponsiveTrackColumns(
-    availableWidth: Dp,
-    wantAlbum: Boolean,
-    wantAddedAt: Boolean,
-    wantSource: Boolean,
-): ResponsiveTrackColumns {
-    var remaining = availableWidth - 470.dp
-    val useAlbum = wantAlbum && remaining >= 145.dp
-    if (useAlbum) remaining -= 150.dp
-    val useAddedAt = wantAddedAt && remaining >= 128.dp
-    if (useAddedAt) remaining -= 128.dp
-    val useSource = wantSource && remaining >= 148.dp
-    return ResponsiveTrackColumns(showAlbum = useAlbum, showAddedAt = useAddedAt, showSource = useSource)
-}
-
-internal fun hasMeaningfulAlbumColumn(tracks: List<DesktopAudioTrack>): Boolean =
-    tracks.any { it.album.isNotBlank() }
-
-internal fun hasMeaningfulAddedAtColumn(tracks: List<DesktopAudioTrack>): Boolean =
-    tracks.any { !it.addedAt.isNullOrBlank() }
-
-internal fun hasMeaningfulQualityColumn(tracks: List<DesktopAudioTrack>): Boolean {
-    if (tracks.isEmpty()) return false
-    val hasQualityMetadata = tracks.any { track ->
-        !track.codec.isNullOrBlank() ||
-            (track.bitrateKbps ?: 0) > 0 ||
-            (track.sampleRateHz ?: 0) > 0 ||
-            (track.bitDepth ?: 0) > 0 ||
-            track.isLive ||
-            !track.localPath.isNullOrBlank()
-    }
-    if (hasQualityMetadata) return true
-    val firstBadge = tracks.first().qualityBadge()
-    return tracks.any { it.qualityBadge() != firstBadge }
 }
 
 @Composable
@@ -231,20 +112,8 @@ fun DesktopTrackTable(
     val effectiveShowSource = remember(showSource, tracks) { showSource && hasMeaningfulQualityColumn(tracks) }
     val likedBase = remember(likedTracks) { likedTracks.mapTo(HashSet()) { it.uri } }
     val likedOverrides = remember { mutableStateMapOf<String, Boolean>() }
-    val downloadsByKey = remember(downloadItems) {
-        buildMap<String, DesktopDownloadItem> {
-            for (item in downloadItems) {
-                put(item.trackId, item)
-                put(item.uri, item)
-            }
-        }
-    }
-    val audioSources = remember(extensions) {
-        services.extensions.audioSourceIds().map { id ->
-            val label = extensions.firstOrNull { it.id == id }?.name ?: id
-            id to label
-        }
-    }
+    val downloadsByKey = remember(downloadItems) { indexDownloadsByTrackKey(downloadItems) }
+    val audioSources = remember(extensions) { resolveAudioSourceLabels(services, extensions) }
     val listState = rememberLazyListState()
     val onSortColumn = remember(sortable) {
         { col: DesktopTrackSortColumn ->

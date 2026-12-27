@@ -1,9 +1,8 @@
 package com.music.spotui.ui.components
 
 import android.content.Context
-import androidx.media3.common.Format
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.C
+import androidx.media3.common.MimeTypes
 import app.myspoti.engine.R
 import com.music.spotui.di.LocalPlayer
 import com.music.spotui.radio.RadioPlayer
@@ -49,8 +48,8 @@ internal object RadioNerdStats {
 
         // ── The bit rate: only what was measured or what the stream's own playlist says. A server's claim is labelled as one.
         val bitrateRows = ArrayList<Pair<String, String>>()
-        if (hls) {
-            val variant = manifest!!.multivariantPlaylist.variants.firstOrNull { it.url.toString() == manifest.mediaPlaylist.baseUri }?.format
+        if (manifest != null) {
+            val variant = manifest.multivariantPlaylist.variants.firstOrNull { it.url.toString() == manifest.mediaPlaylist.baseUri }?.format
                 ?: audio
             val peak = listOfNotNull(variant?.peakBitrate, variant?.bitrate).firstOrNull { it > 0 }
             val average = variant?.averageBitrate?.takeIf { it > 0 }

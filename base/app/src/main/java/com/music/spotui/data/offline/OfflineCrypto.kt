@@ -33,7 +33,7 @@ import javax.crypto.spec.SecretKeySpec
  * then the encrypted audio. CTR mode lets the player seek anywhere.
  */
 object OfflineCrypto {
-    private val MAGIC = "MSE1".toByteArray()
+    private val MAGIC = "MSE1".toByteArray(Charsets.US_ASCII)
     private const val IV_BYTES = 16
     const val HEADER = 4 + IV_BYTES
     private const val KEYSTORE_ALIAS = "myspoti_offline"
@@ -80,7 +80,7 @@ object OfflineCrypto {
     }
 
     fun isEncrypted(file: File): Boolean = runCatching {
-        file.length() >= HEADER && file.inputStream().use { s -> ByteArray(4).also { s.read(it) }.contentEquals(MAGIC) }
+        file.length() >= HEADER && file.inputStream().use { s -> ByteArray(4).let { s.read(it) == 4 && it.contentEquals(MAGIC) } }
     }.getOrDefault(false)
 
     /** Writes [plain] encrypted to [out]. */
@@ -247,13 +247,12 @@ object OfflineCrypto {
                 if (dataSpec.position > total) throw IOException("position past the end")
                 r.seek(HEADER + dataSpec.position)
                 cipher = cipher(key(context), iv, dataSpec.position)
-                raf = r
                 left = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else total - dataSpec.position
+                raf = r
                 transferStarted(dataSpec)
                 return left
-            } catch (t: Throwable) {
+            } finally {
                 if (raf !== r) runCatching { r.close() }
-                throw t
             }
         }
 
@@ -319,7 +318,7 @@ object OfflineCrypto {
         }
 
         private fun openDash(dataSpec: DataSpec, stream: app.myspoti.extensions.AudioStream): Long {
-            val live = DashLive.open(stream.manifest!!, stream.headers, OfflineDownloader.DownloadUa)
+            val live = DashLive.open(stream.manifest ?: throw IOException("missing DASH manifest"), stream.headers, OfflineDownloader.DownloadUa)
             if (dataSpec.position > live.length) throw IOException("position past the end")
             transferInitializing(dataSpec)
             dash = live
@@ -368,10 +367,8 @@ object OfflineCrypto {
             val r = raf ?: return C.RESULT_END_OF_INPUT
             val n = r.read(buffer, offset, minOf(length.toLong(), left).toInt())
             if (n < 0) return C.RESULT_END_OF_INPUT
-            cipher!!.update(buffer, offset, n, buffer, offset)
-            left -= n
-            bytesTransferred(n)
-            return n
+            (cipher ?: throw IOException("cipher not initialized")).update(buffer, offset, n, buffer, offset)
+            left -= n; bytesTransferred(n); return n
         }
 
         override fun getUri(): Uri? = if (usingOther) active.uri else uri
@@ -384,12 +381,15 @@ object OfflineCrypto {
         override fun getResponseHeaders(): Map<String, List<String>> = if (usingOther) active.responseHeaders else super.getResponseHeaders()
 
         override fun close() {
-            head = null
-            transformed?.close(); transformed = null
-            if (usingOther) { usingOther = false; active.close(); return }
-            if (dash != null) { dash = null; if (uri != null) { uri = null; transferEnded() }; return }
-            raf?.close(); raf = null; cipher = null
-            if (uri != null) { uri = null; transferEnded() }
+            head = null; extensionStream = null; val t = transformed; transformed = null
+            val wasOther = usingOther; usingOther = false
+            val endTransfer = dash != null || uri != null; dash = null; uri = null
+            val r = raf; raf = null; cipher = null
+            var failure: IOException? = null
+            try { t?.close() } catch (e: IOException) { failure = e }
+            try { if (wasOther) active.close() else try { r?.close() } finally { if (endTransfer) transferEnded() } }
+            catch (e: IOException) { if (failure == null) failure = e }
+            failure?.let { throw it }
         }
     }
 }

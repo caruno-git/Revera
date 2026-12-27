@@ -9,44 +9,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.coroutines.coroutineContext
 
-/** One upcoming extension track eligible for background lookahead. */
-data class PrefetchCandidate(
-    val trackId: String,
-    val uri: String,
-    val estimatedWaitMs: Long = 0L,
-)
-
-/** Extension stream details needed to decide whether and how long to warm a track. */
-data class ResolvedPrefetchStream(
-    val url: String,
-    val headers: Map<String, String>,
-    val manifest: String?,
-    val keepMs: Long,
-    val expiresInMs: Long?,
-    val hasTransform: Boolean = false,
-    val allowedByPolicy: Boolean = true,
-)
-
-/** Live runtime policy snapshot evaluated before starting and between each lookahead step. */
-data class PrefetchPolicy(
-    val mode: PrefetchMode,
-    val depth: Int,
-    val metered: Boolean,
-    val dataSaverActive: Boolean,
-    val online: Boolean,
-    val casting: Boolean,
-    val energySaver: Boolean = false,
-    val bodyCacheCapBytes: Long = DEFAULT_UNMETERED_BODY_CAP_BYTES,
-    val sourcesAvailable: (trackId: String) -> Boolean = { true },
-) {
-    fun permitsRun(): Boolean =
-        online && !casting && !dataSaverActive && mode.allows(metered)
-
-    companion object {
-        const val DEFAULT_UNMETERED_BODY_CAP_BYTES = 128L * 1024L * 1024L
-    }
-}
-
 /**
  * Multi-track lookahead prefetcher for extension-backed queues.
  *
@@ -55,7 +17,7 @@ data class PrefetchPolicy(
  * (`keepMs`/`expiresInMs`), source cooldowns, `LosslessWifiPref`, `DataSaver`, metered
  * policies, [ThermalGuard], and [BackgroundBudget].
  *
- * For the immediate next track, warms its start (DASH first segment or [StreamHead]) and
+ * For the immediate next track, warms its start (DASH first segment or `StreamHead`) and
  * caches the audio body into `ExtStreamCache` so track boundaries play gaplessly and survive
  * transient drops. For deeper queue tracks (+2..+3), resolves URLs and warms their start
  * bytes when the URL lifetime covers the estimated wait until playback.
@@ -94,45 +56,35 @@ class QueuePrefetcher(
      * any change cancels the previous job immediately.
      */
     fun schedule(candidates: List<PrefetchCandidate>, forceRestart: Boolean = false) {
-        val policy = policyProvider()
-        val effectiveDepth = effectiveDepth(policy)
+        val effectiveDepth = effectiveDepth(policyProvider())
         if (effectiveDepth <= 0) {
             cancel()
             return
         }
 
-        val unique = ArrayList<PrefetchCandidate>(effectiveDepth)
-        val seen = HashSet<String>(effectiveDepth * 2)
-        for (c in candidates) {
-            if (c.trackId.isBlank() || !seen.add(c.trackId)) continue
-            unique.add(c)
-            if (unique.size >= effectiveDepth) break
-        }
+        val unique = deduplicateCandidates(candidates, effectiveDepth)
         if (unique.isEmpty()) {
             cancel()
             return
         }
 
         val targetKeys = unique.map { it.trackId }
-        val startDelayMs: Long
         synchronized(lock) {
             if (!forceRestart && job?.isActive == true && activeKeys == targetKeys) {
                 return
             }
             job?.cancel()
-            val now = clockMs()
-            val rapid = lastScheduleMs != 0L && (now - lastScheduleMs) < RAPID_SKIP_WINDOW_MS
-            rapidSkipStreak = if (rapid) (rapidSkipStreak + 1).coerceAtMost(MAX_RAPID_STREAK) else 0
-            lastScheduleMs = now
-            startDelayMs = if (rapidSkipStreak > 0) RAPID_SKIP_DELAY_MS else STEADY_DELAY_MS
+            val startDelayMs = computeStartDelayLocked()
             activeKeys = targetKeys
             val launched = scope.launch {
+                val currentJob = coroutineContext[Job]
                 try {
                     runPlan(unique, startDelayMs)
                 } finally {
                     synchronized(lock) {
-                        if (activeKeys == targetKeys && job?.isActive != true) {
+                        if (job === currentJob && activeKeys == targetKeys) {
                             activeKeys = emptyList()
+                            job = null
                         }
                     }
                 }
@@ -161,99 +113,137 @@ class QueuePrefetcher(
         }
     }
 
+    private fun deduplicateCandidates(candidates: List<PrefetchCandidate>, limit: Int): List<PrefetchCandidate> {
+        val unique = ArrayList<PrefetchCandidate>(limit)
+        val seen = HashSet<String>(limit * 2)
+        for (c in candidates) {
+            if (c.trackId.isBlank() || !seen.add(c.trackId)) continue
+            unique.add(c)
+            if (unique.size >= limit) break
+        }
+        return unique
+    }
+
+    private fun computeStartDelayLocked(): Long {
+        val now = clockMs()
+        val rapid = lastScheduleMs != 0L && (now - lastScheduleMs) < RAPID_SKIP_WINDOW_MS
+        rapidSkipStreak = if (rapid) (rapidSkipStreak + 1).coerceAtMost(MAX_RAPID_STREAK) else 0
+        lastScheduleMs = now
+        return if (rapidSkipStreak > 0) RAPID_SKIP_DELAY_MS else STEADY_DELAY_MS
+    }
+
     private suspend fun runPlan(candidates: List<PrefetchCandidate>, startDelayMs: Long) {
         val activeJob = coroutineContext[Job]
-        fun stillRunning(): Boolean = activeJob?.isActive != false
+        val stillRunning: () -> Boolean = { activeJob?.isActive != false }
         if (startDelayMs > 0L) delayFn(startDelayMs)
-        val initialPolicy = policyProvider()
-        val initialDepth = effectiveDepth(initialPolicy)
+        val initialDepth = effectiveDepth(policyProvider())
         if (initialDepth <= 0) return
 
         val limit = minOf(candidates.size, initialDepth)
         for (idx in 0 until limit) {
-            val candidate = candidates[idx]
-            val policy = policyProvider()
-            val liveDepth = effectiveDepth(policy)
-            if (idx >= liveDepth) return
-            if (!policy.sourcesAvailable(candidate.trackId)) continue
-
-            onNetworkLoad()
-            val stream = try {
-                resolveStream(candidate)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            } ?: continue
-
-            if (!stream.allowedByPolicy) continue
-            if (stream.keepMs < MIN_USEFUL_KEEP_MS) continue
-
-            // Skip warming bytes for deeper tracks when the signed URL will expire before playback reaches them.
-            val expiresTooSoon = idx > 0 &&
-                stream.expiresInMs != null &&
-                stream.expiresInMs > 0L &&
-                candidate.estimatedWaitMs > 0L &&
-                stream.expiresInMs <= candidate.estimatedWaitMs + EXPIRY_MARGIN_MS
-            if (expiresTooSoon) continue
-
-            val postResolve = policyProvider()
-            if (effectiveDepth(postResolve) <= idx) return
-
-            val metered = postResolve.metered
-            if (budget.canSpend(HEAD_ESTIMATE_BYTES, metered)) {
-                val warmedBytes = try {
-                    if (stream.manifest != null) {
-                        warmDash(candidate, stream)
-                    } else if (!stream.hasTransform && stream.url.isNotBlank()) {
-                        val untilMs = clockMs() + stream.keepMs
-                        warmHead(candidate, stream, untilMs) {
-                            stillRunning() && canContinueAt(idx)
-                        }
-                    } else {
-                        0L
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    0L
-                }
-                if (warmedBytes > 0L) budget.record(warmedBytes, metered)
-            }
-
-            if (idx == 0) {
-                val bodyPolicy = policyProvider()
-                if (!canCacheBody(bodyPolicy)) continue
-                val bodyMetered = bodyPolicy.metered
-                val remainingBudget = budget.remaining(bodyMetered)
-                val cap = if (bodyMetered) {
-                    minOf(METERED_BODY_CAP_BYTES, bodyPolicy.bodyCacheCapBytes, remainingBudget)
-                } else {
-                    minOf(bodyPolicy.bodyCacheCapBytes, remainingBudget)
-                }
-                if (cap < MIN_BODY_CACHE_BYTES) continue
-                val cachedBytes = try {
-                    cacheBody(candidate, cap) {
-                        stillRunning() && canCacheBody(policyProvider())
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    0L
-                }
-                if (cachedBytes > 0L) budget.record(cachedBytes, bodyMetered)
-            }
+            if (!prefetchCandidate(idx, candidates[idx], stillRunning)) return
         }
     }
 
-    private fun canContinueAt(index: Int): Boolean {
+    /** Returns false when the plan should terminate early (policy/depth no longer permits [idx]). */
+    private suspend fun prefetchCandidate(
+        idx: Int,
+        candidate: PrefetchCandidate,
+        stillRunning: () -> Boolean,
+    ): Boolean {
         val policy = policyProvider()
-        return effectiveDepth(policy) > index
+        if (idx >= effectiveDepth(policy)) return false
+        if (!policy.sourcesAvailable(candidate.trackId)) return true
+
+        onNetworkLoad()
+        val stream = try {
+            resolveStream(candidate)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return true
+
+        if (!stream.allowedByPolicy || stream.keepMs < MIN_USEFUL_KEEP_MS) return true
+        if (expiresBeforePlayback(idx, candidate, stream)) return true
+
+        val postResolve = policyProvider()
+        if (effectiveDepth(postResolve) <= idx) return false
+
+        warmStreamHead(idx, candidate, stream, postResolve.metered, stillRunning)
+        if (idx == 0) {
+            cacheImmediateBody(candidate, stillRunning)
+        }
+        return true
     }
 
+    private fun expiresBeforePlayback(
+        idx: Int,
+        candidate: PrefetchCandidate,
+        stream: ResolvedPrefetchStream,
+    ): Boolean = idx > 0 &&
+        stream.expiresInMs != null &&
+        stream.expiresInMs > 0L &&
+        candidate.estimatedWaitMs > 0L &&
+        stream.expiresInMs <= candidate.estimatedWaitMs + EXPIRY_MARGIN_MS
+
+    private suspend fun warmStreamHead(
+        idx: Int,
+        candidate: PrefetchCandidate,
+        stream: ResolvedPrefetchStream,
+        metered: Boolean,
+        stillRunning: () -> Boolean,
+    ) {
+        if (!budget.canSpend(HEAD_ESTIMATE_BYTES, metered)) return
+        val warmedBytes = try {
+            if (stream.manifest != null) {
+                warmDash(candidate, stream)
+            } else if (!stream.hasTransform && stream.url.isNotBlank()) {
+                val untilMs = clockMs() + stream.keepMs
+                warmHead(candidate, stream, untilMs) {
+                    stillRunning() && canContinueAt(idx)
+                }
+            } else {
+                0L
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            0L
+        }
+        if (warmedBytes > 0L) budget.record(warmedBytes, metered)
+    }
+
+    private suspend fun cacheImmediateBody(
+        candidate: PrefetchCandidate,
+        stillRunning: () -> Boolean,
+    ) {
+        val bodyPolicy = policyProvider()
+        if (!canCacheBody(bodyPolicy)) return
+        val bodyMetered = bodyPolicy.metered
+        val remainingBudget = budget.remaining(bodyMetered)
+        val cap = if (bodyMetered) {
+            minOf(METERED_BODY_CAP_BYTES, bodyPolicy.bodyCacheCapBytes, remainingBudget)
+        } else {
+            minOf(bodyPolicy.bodyCacheCapBytes, remainingBudget)
+        }
+        if (cap < MIN_BODY_CACHE_BYTES) return
+        val cachedBytes = try {
+            cacheBody(candidate, cap) {
+                stillRunning() && canCacheBody(policyProvider())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            0L
+        }
+        if (cachedBytes > 0L) budget.record(cachedBytes, bodyMetered)
+    }
+
+    private fun canContinueAt(index: Int): Boolean = effectiveDepth(policyProvider()) > index
+
     private fun canCacheBody(policy: PrefetchPolicy): Boolean {
-        if (!policy.permitsRun()) return false
-        if (policy.energySaver) return false
+        if (!policy.permitsRun() || policy.energySaver) return false
         return thermalGuard.level() == ThermalGuard.Level.FULL
     }
 

@@ -1,9 +1,9 @@
 package com.music.spotui.data
-import app.myspoti.host.android.AppLog
 
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import app.myspoti.host.android.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job

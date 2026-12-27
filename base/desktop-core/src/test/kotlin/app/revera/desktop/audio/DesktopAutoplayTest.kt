@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.audio
 
+import app.myspoti.api.Repeat
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.contracts.DesktopSettings
@@ -336,5 +337,86 @@ class DesktopAutoplayTest {
             maxResults = 10,
         )
         assertEquals(listOf("bbbbbbbbbbb"), filtered.map { it.id })
+    }
+
+    @Test
+    fun unboundedHistoryRetainsOver150TracksAndDeduplicatesByIsrc() {
+        val longQueue = (1..180).map { idx ->
+            DesktopAudioTrack(
+                id = "q$idx",
+                uri = "spotify:track:q%021d".format(idx),
+                title = "Queue Song $idx",
+                artist = "Queue Artist $idx",
+                durationMs = 180_000L,
+                isrc = "USQ%09d".format(idx),
+            )
+        }
+        val keys = DesktopEngineAutoplayCoordinator.buildExcludeKeys(longQueue)
+        assertTrue("u:spotify:track:q%021d".format(1) in keys, "Track #1 must still be excluded past 150 tracks")
+        assertTrue("isrc:USQ000000001" in keys, "Track #1 ISRC must be indexed")
+
+        val isrcDuplicate = DesktopAudioTrack(
+            id = "sc_9999",
+            uri = "soundcloud:track:9999",
+            title = "Completely Different Remaster Label",
+            artist = "Uploader Alias",
+            durationMs = 180_000L,
+            isrc = "USQ-000-000-001",
+        )
+        val freshTrack = DesktopAudioTrack(
+            id = "fresh1",
+            uri = "spotify:track:fresh11111111111111111",
+            title = "Brand New Song",
+            artist = "New Artist",
+            durationMs = 190_000L,
+            isrc = "USNEW9999999",
+        )
+        val fresh = DesktopEngineAutoplayCoordinator.filterFresh(listOf(isrcDuplicate, freshTrack), longQueue)
+        assertEquals(listOf("fresh1"), fresh.map { it.id })
+    }
+
+    @Test
+    fun coordinatorPrefillsAtThresholdThreeAndRetriesAfterEmptyBatchOnNextTrack() = runBlocking {
+        assertEquals(3, DesktopEngineAutoplayCoordinator.DEFAULT_PREFILL_THRESHOLD)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val calls = AtomicInteger(0)
+        val readyTracks = AtomicReference<List<DesktopAudioTrack>>(emptyList())
+        val queue = (1..5).map { idx ->
+            DesktopAudioTrack(id = "t$idx", uri = "spotify:track:t%021d".format(idx), title = "Song $idx", artist = "Artist $idx")
+        }
+        val rec = DesktopAudioTrack(id = "r1", uri = "spotify:track:r000000000000000000001", title = "Rec 1", artist = "Rec Artist")
+        val coord = DesktopEngineAutoplayCoordinator(
+            scope = scope,
+            logger = RecordingDesktopLogger(),
+            provider = { _, _ ->
+                if (calls.incrementAndGet() == 1) emptyList() else listOf(rec)
+            },
+        )
+        try {
+            coord.onQueueChanged(queue.size)
+            // remainingUpcoming = 4 (> threshold 3) must NOT prefill yet.
+            coord.maybePrefill(queue[0], 0, remainingUpcoming = 4, Repeat.OFF, true, queue) { _, _ -> }
+            delay(50L)
+            assertEquals(0, calls.get())
+
+            // remainingUpcoming = 3 triggers prefill (first call returns empty).
+            coord.maybePrefill(queue[1], 1, remainingUpcoming = 3, Repeat.OFF, true, queue) { _, tracks ->
+                readyTracks.set(tracks)
+            }
+            repeat(40) { if (calls.get() >= 1) return@repeat; delay(15L) }
+            assertEquals(1, calls.get())
+            assertTrue(readyTracks.get().isEmpty())
+
+            // Advancing to next track (queue[2], remainingUpcoming = 2) retries cleanly instead of staying stuck.
+            coord.maybePrefill(queue[2], 2, remainingUpcoming = 2, Repeat.OFF, true, queue) { _, tracks ->
+                readyTracks.set(tracks)
+            }
+            repeat(40) { if (readyTracks.get().isNotEmpty()) return@repeat; delay(15L) }
+            assertEquals(2, calls.get())
+            assertEquals(listOf("r1"), readyTracks.get().map { it.id })
+        } finally {
+            coord.close()
+            scope.cancel()
+        }
     }
 }

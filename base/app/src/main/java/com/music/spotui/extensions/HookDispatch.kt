@@ -1,22 +1,18 @@
 package com.music.spotui.extensions
 
 import app.myspoti.extensions.LyricsResult
+import app.myspoti.extensions.SharedHookSupport
 import com.music.spotui.data.api.LyricsExtras
 import com.music.spotui.data.entity.LyricLine
 import com.music.spotui.data.entity.LyricWord
 import com.music.spotui.data.entity.Lyrics
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The order hooks are asked in, without Android: every extension providing the hook is asked
  * at once (each on its own thread, within its time limit), and the answers are taken in
  * priority order ([Registry.byPriority]: the user's order on the Installed tab, else
  * installation order), so the higher one wins a tie and a slow one never makes a quick one wait
- * longer than its own limit.
+ * longer than its own limit. Delegates concurrent scheduling to [SharedHookSupport].
  */
 object HookDispatch {
     suspend fun <C, R : Any> audioSource(candidates: List<C>, ask: suspend (C) -> R?): Pair<C, R>? =
@@ -26,15 +22,8 @@ object HookDispatch {
      * The first non-null answer in [candidates]' order. Answers behind it are not waited for
      * (they are cancelled); a failure is no answer.
      */
-    suspend fun <C, R : Any> firstInOrder(candidates: List<C>, ask: suspend (C) -> R?): Pair<C, R>? = coroutineScope {
-        val asked = candidates.map { c -> c to async { answer { ask(c) } } }
-        for ((c, job) in asked) {
-            val r = job.await() ?: continue
-            asked.forEach { it.second.cancel() }
-            return@coroutineScope c to r
-        }
-        null
-    }
+    suspend fun <C, R : Any> firstInOrder(candidates: List<C>, ask: suspend (C) -> R?): Pair<C, R>? =
+        SharedHookSupport.firstInOrder(candidates, ask)
 
     /**
      * The first non-null answer in [candidates]' order, but a slow candidate does not hold back one
@@ -42,38 +31,12 @@ object HookDispatch {
      * above it still asking get that long, then the highest answer in hand wins (the rest are
      * cancelled). With every candidate above it done, the answer is taken at once.
      */
-    suspend fun <C, R : Any> firstInOrderWithin(candidates: List<C>, graceMs: Long, ask: suspend (C) -> R?): Pair<C, R>? = coroutineScope {
-        val asked = candidates.map { c -> async { answer { ask(c) } } }
-        val done = BooleanArray(asked.size)
-        val results = arrayOfNulls<Any>(asked.size)
-        suspend fun awaitOne() = select<Unit> {
-            asked.forEachIndexed { i, d -> if (!done[i]) d.onAwait { done[i] = true; results[i] = it } }
-        }
-        fun best() = results.indices.firstOrNull { results[it] != null }
-        // The best answer is final when every candidate above it is done.
-        fun settled() = best()?.let { b -> (0 until b).all { done[it] } } == true
-        try {
-            while (best() == null && done.any { !it }) awaitOne()
-            if (best() == null) return@coroutineScope null
-            if (!settled()) withTimeoutOrNull(graceMs) { while (!settled()) awaitOne() }
-            val b = best()!!
-            @Suppress("UNCHECKED_CAST")
-            candidates[b] to results[b] as R
-        } finally {
-            asked.forEach { it.cancel() }
-        }
-    }
+    suspend fun <C, R : Any> firstInOrderWithin(candidates: List<C>, graceMs: Long, ask: suspend (C) -> R?): Pair<C, R>? =
+        SharedHookSupport.firstInOrderWithin(candidates, graceMs, ask)
 
     /** The best answer by [rank] (higher is better), ties to the earlier candidate. Waits for all. */
-    suspend fun <C, R : Any> bestInOrder(candidates: List<C>, rank: (R) -> Int, ask: suspend (C) -> R?): Pair<C, R>? = coroutineScope {
-        val asked = candidates.map { c -> c to async { answer { ask(c) } } }
-        var best: Pair<C, R>? = null
-        for ((c, job) in asked) {
-            val r = job.await() ?: continue
-            if (best == null || rank(r) > rank(best.second)) best = c to r
-        }
-        best
-    }
+    suspend fun <C, R : Any> bestInOrder(candidates: List<C>, rank: (R) -> Int, ask: suspend (C) -> R?): Pair<C, R>? =
+        SharedHookSupport.bestInOrder(candidates, rank, ask)
 
     /**
      * Every candidate asked at once, the answers handed to [use] in rounds until it takes one
@@ -90,48 +53,7 @@ object HookDispatch {
         bestFit: Int,
         graceMs: (bestSoFar: Int) -> Long,
         use: suspend (List<Pair<C, R>>) -> T?,
-    ): T? = coroutineScope {
-        val asked = candidates.map { c -> async { answer { ask(c) } } }
-        val done = BooleanArray(asked.size)
-        val results = arrayOfNulls<Any>(asked.size)
-        val tried = BooleanArray(asked.size)
-        suspend fun awaitOne() = select<Unit> {
-            asked.forEachIndexed { i, d -> if (!done[i]) d.onAwait { done[i] = true; results[i] = it } }
-        }
-        @Suppress("UNCHECKED_CAST")
-        fun fresh() = results.indices.filter { !tried[it] && results[it] != null }
-            .sortedWith(compareByDescending<Int> { fit(results[it] as R) }.thenBy { it })
-        @Suppress("UNCHECKED_CAST")
-        fun ready(): Boolean {
-            val best = fresh().firstOrNull() ?: return false
-            return fit(results[best] as R) >= bestFit && (0 until best).all { done[it] }
-        }
-        try {
-            var taken: T? = null
-            while (taken == null) {
-                while (fresh().isEmpty() && done.any { !it }) awaitOne()
-                val first = fresh().firstOrNull() ?: break
-                @Suppress("UNCHECKED_CAST")
-                withTimeoutOrNull(graceMs(fit(results[first] as R))) {
-                    while (done.any { !it } && !ready()) awaitOne()
-                }
-                val round = fresh().onEach { tried[it] = true }
-                @Suppress("UNCHECKED_CAST")
-                taken = use(round.map { candidates[it] to results[it] as R })
-            }
-            taken
-        } finally {
-            asked.forEach { it.cancel() }
-        }
-    }
-
-    private suspend fun <R> answer(block: suspend () -> R?): R? = try {
-        block()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        null
-    }
+    ): T? = SharedHookSupport.inRounds(candidates, ask, fit, bestFit, graceMs, use)
 }
 
 /**
@@ -142,14 +64,10 @@ object HookDispatch {
  */
 object LyricsMerge {
     /** Word by word 3, line by line 2, plain text 1. */
-    fun level(l: Lyrics): Int = when {
-        l.synced && l.wordSynced -> 3
-        l.synced -> 2
-        else -> 1
-    }
+    fun level(l: Lyrics): Int = SharedHookSupport.lyricsLevel(l.synced, l.wordSynced)
 
     /** [level] first; at the same level, backing vocals of their own, then two singers, win the tie. */
-    fun rank(l: Lyrics): Int = level(l) * 4 + (if (LyricsExtras.hasBacks(l)) 2 else 0) + (if (l.hasDuet) 1 else 0)
+    fun rank(l: Lyrics): Int = SharedHookSupport.lyricsRank(l.synced, l.wordSynced, LyricsExtras.hasBacks(l), l.hasDuet)
 
     /** Whether [own] is Spotify's own, complete lyrics. */
     fun isSpotifyComplete(own: Lyrics?): Boolean = own != null && own.colors != null && own.uncapped

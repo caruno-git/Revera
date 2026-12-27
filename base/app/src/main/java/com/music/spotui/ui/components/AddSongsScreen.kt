@@ -3,7 +3,6 @@ package com.music.spotui.ui.components
 import com.music.spotui.ui.theme.tone
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.AppMuted
-import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.theme.AppAccent
 
 import androidx.compose.foundation.background
@@ -194,7 +193,7 @@ fun AddSongsScreen(page: ContextPageModel, onClose: (added: Boolean) -> Unit) {
                             added[song.spotifyTrackId] = true
                             com.music.spotui.di.Haptics.confirm()
                             com.music.spotui.data.api.SpotifySync.addTrackToPlaylist(context, playlistId, song.spotifyTrackId) { ok ->
-                                if (!ok) android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                if (!ok) runOnMainThread {
                                     added.remove(song.spotifyTrackId)
                                     android.widget.Toast.makeText(context, context.getString(R.string.playlist_change_refused), android.widget.Toast.LENGTH_SHORT).show()
                                 }

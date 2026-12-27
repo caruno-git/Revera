@@ -14,9 +14,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35], application = android.app.Application::class)
 class RadioShuffleStopTest {
     @Test fun stoppingRadioDiscardsThePendingShuffleResult() = runTest {
-        val graph = com.music.spotui.di.Graph
-        graph.javaClass.getDeclaredField("app").apply { isAccessible = true }
-            .set(graph, org.robolectric.RuntimeEnvironment.getApplication())
+        com.music.spotui.di.Graph.setAppForTest(org.robolectric.RuntimeEnvironment.getApplication())
         val entered = CompletableDeferred<Unit>()
         val result = CompletableDeferred<RadioStation>()
         val started = mutableListOf<RadioStation>()

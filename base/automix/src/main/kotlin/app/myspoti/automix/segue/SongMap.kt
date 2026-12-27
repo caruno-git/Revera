@@ -182,11 +182,7 @@ class SongMap(
         /** Never counted as music, however quiet the song. */
         const val SILENCE_FLOOR_DB = -60.0
 
-        internal fun lowerBound(x: DoubleArray, value: Double): Int {
-            var lo = 0; var hi = x.size
-            while (lo < hi) { val m = (lo + hi) ushr 1; if (x[m] < value) lo = m + 1 else hi = m }
-            return lo
-        }
+        internal fun lowerBound(x: DoubleArray, value: Double): Int = SegueMath.lowerBound(x, value)
     }
 }
 

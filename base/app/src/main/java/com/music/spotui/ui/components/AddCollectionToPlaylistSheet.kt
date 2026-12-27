@@ -1,35 +1,24 @@
 package com.music.spotui.ui.components
 
-import androidx.compose.material.icons.outlined.ContentCopy
-import android.os.Handler
-import android.os.Looper
-import android.widget.Toast
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material3.Icon
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.AddCircleOutline
-import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -40,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -54,9 +44,10 @@ import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.data.api.EditablePlaylist
 import com.music.spotui.data.api.EditablePlaylists
 import com.music.spotui.data.api.SpotifySync
+import com.music.spotui.ui.theme.AppAccent
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
-import com.music.spotui.ui.theme.tone
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -80,7 +71,7 @@ fun AddCollectionToPlaylistSheet(sourceUri: String, title: String, onDismiss: ()
         playlists.orEmpty().filter { "spotify:playlist:${it.id}" != sourceUri && matchesFind(query, it.name) }
     }
 
-    fun say(text: String) = Handler(Looper.getMainLooper()).post { Toast.makeText(context, text, Toast.LENGTH_SHORT).show() }
+    fun say(text: String) = showMainThreadToast(context, text)
 
     fun write(target: EditablePlaylist, uris: List<String>) {
         onDismiss()
@@ -96,8 +87,15 @@ fun AddCollectionToPlaylistSheet(sourceUri: String, title: String, onDismiss: ()
         reading = true
         val likedName = context.getString(R.string.collection_liked_songs_title)
         scope.launch {
-            val plan = runCatching { PlaylistMerge.likePlan(MyspotiRuntime.api, sourceUri) }.getOrNull()
-            reading = false
+            val plan = try {
+                PlaylistMerge.likePlan(MyspotiRuntime.api, sourceUri)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } finally {
+                reading = false
+            }
             onDismiss()
             when {
                 plan == null -> say(context.getString(R.string.playlist_change_refused))
@@ -114,8 +112,15 @@ fun AddCollectionToPlaylistSheet(sourceUri: String, title: String, onDismiss: ()
         if (reading) return
         reading = true
         scope.launch {
-            val plan = runCatching { PlaylistMerge.plan(MyspotiRuntime.api, "spotify:playlist:${target.id}", sourceUri) }.getOrNull()
-            reading = false
+            val plan = try {
+                PlaylistMerge.plan(MyspotiRuntime.api, "spotify:playlist:${target.id}", sourceUri)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } finally {
+                reading = false
+            }
             when {
                 plan == null -> { say(context.getString(R.string.playlist_change_refused)); onDismiss() }
                 plan.all.isEmpty() -> { say(context.getString(R.string.add_collection_nothing)); onDismiss() }
@@ -125,7 +130,7 @@ fun AddCollectionToPlaylistSheet(sourceUri: String, title: String, onDismiss: ()
         }
     }
 
-    com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = tone(0xFF1A1A1A)) {
+    LookSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = ClassicPickerSheetBackground) {
         Column(modifier = Modifier.navigationBarsPadding().imePadding()) {
             Text(
                 title, color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -162,14 +167,14 @@ fun AddCollectionToPlaylistSheet(sourceUri: String, title: String, onDismiss: ()
         LookAlertDialog(
             // Outside the dialog: nothing is added (the Web Player's onOutside).
             onDismissRequest = { asking = null; onDismiss() },
-            containerColor = tone(0xFF282828),
+            containerColor = ClassicSheetBackground,
             title = { Text(stringResource(if (some) R.string.duplicate_title_some else R.string.duplicate_title_all), color = AppText) },
             text = { Text(stringResource(if (some) R.string.duplicate_text_some else R.string.duplicate_text_all, target.name), color = AppMuted) },
             confirmButton = {
                 TextButton(onClick = {
                     asking = null
                     if (some) write(target, plan.fresh) else onDismiss()
-                }) { Text(stringResource(if (some) R.string.duplicate_add_new else R.string.duplicate_dont_add), color = com.music.spotui.ui.theme.AppAccent) }
+                }) { Text(stringResource(if (some) R.string.duplicate_add_new else R.string.duplicate_dont_add), color = AppAccent) }
             },
             dismissButton = {
                 TextButton(onClick = { asking = null; write(target, plan.all) }) {
@@ -192,7 +197,7 @@ fun AlbumOptionsSheet(albumUri: String, name: String, known: com.music.spotui.da
     var adding by remember { mutableStateOf(false) }
     if (adding) { AddCollectionToPlaylistSheet(albumUri, name, onDismiss); return }
     val linkContext = LocalContext.current
-    com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = tone(0xFF282828)) {
+    LookSheet(onDismissRequest = onDismiss, containerColor = ClassicSheetBackground) {
         Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
             Text(name, color = AppText, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(20.dp, 0.dp, 20.dp, 8.dp))
@@ -200,7 +205,7 @@ fun AlbumOptionsSheet(albumUri: String, name: String, known: com.music.spotui.da
             // Liked Songs has no playlist to copy from: only the albums.
             if (albumUri.startsWith("spotify:album:")) OptionRow(Icons.Outlined.AddCircleOutline, stringResource(R.string.context_menu_add_to_playlist)) { adding = true }
             // Shared as a playlist is: its Spotify Code and its link (reported: only songs could be shared).
-            if (albumUri.startsWith("spotify:album:")) OptionRow(androidx.compose.material.icons.Icons.Outlined.Share, stringResource(R.string.context_menu_share)) {
+            if (albumUri.startsWith("spotify:album:")) OptionRow(Icons.Outlined.Share, stringResource(R.string.context_menu_share)) {
                 SpotifyCode.show(ShareTarget(albumUri, name, known?.ownerName.orEmpty(), known?.coverUri.orEmpty())); onDismiss()
             }
             if (albumUri.startsWith("spotify:album:")) OptionRow(Icons.Outlined.ContentCopy, stringResource(R.string.copy_link)) {
@@ -210,9 +215,6 @@ fun AlbumOptionsSheet(albumUri: String, name: String, known: com.music.spotui.da
     }
 }
 
-private val LikedCoverShape = RoundedCornerShape(4.dp)
-private val LikedCoverGradient = androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF4A39EA), Color(0xFF868AE1)))
-
 /** Liked Songs as a row of the pickers: its heart on Spotify's gradient. */
 @Composable
 internal fun LikedPickRow(name: String, onClick: () -> Unit) {
@@ -220,13 +222,7 @@ internal fun LikedPickRow(name: String, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.size(48.dp).clip(LikedCoverShape)
-                .background(LikedCoverGradient),
-        ) {
-            Icon(Icons.Default.Favorite, contentDescription = null, tint = AppText, modifier = Modifier.size(20.dp))
-        }
+        LikedSongsCoverBox()
         Text(name, color = AppText, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(start = 14.dp))
         Icon(Icons.Default.Add, contentDescription = null, tint = AppMuted, modifier = Modifier.size(22.dp))

@@ -1,18 +1,18 @@
 package com.music.spotui.data.local
-import app.myspoti.host.android.AppLog
 
 import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshots.SnapshotStateMap
-import org.json.JSONArray
-import org.json.JSONObject
+import app.myspoti.host.android.AppLog
+import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.io.File
-import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** One occurrence of a phone file in a list (its own [key]: the same file can be there twice). */
 data class LocalItem(
@@ -133,7 +133,10 @@ object LocalPlaylists {
     private fun itemOf(o: JSONObject) = LocalItem(o.getString("key"), o.getString("uri"), o.optString("title"),
         o.optString("artist"), o.optString("album"), o.optLong("duration"), o.optString("art"))
 
-    private fun items(a: JSONArray?) = (0 until (a?.length() ?: 0)).mapNotNull { runCatching { itemOf(a!!.getJSONObject(it)) }.getOrNull() }
+    private fun items(a: JSONArray?): List<LocalItem> {
+        val arr = a ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { runCatching { itemOf(arr.getJSONObject(it)) }.getOrNull() }
+    }
 
     internal fun write(): String {
         val lists = JSONArray()

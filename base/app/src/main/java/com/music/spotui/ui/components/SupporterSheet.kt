@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -133,20 +132,12 @@ fun SupporterSheet(onDismiss: () -> Unit) {
     val msgSignIn = stringResource(R.string.badge_error_sign_in)
     val msgNetwork = stringResource(R.string.badge_error_network)
 
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedTextColor = AppText,
-        unfocusedTextColor = AppText,
-        cursorColor = AppAccent,
-        focusedBorderColor = AppAccent,
-        unfocusedBorderColor = Color(0xFF555555),
-        focusedLabelColor = AppAccent,
-        unfocusedLabelColor = AppMuted,
-    )
+    val fieldColors = classicOutlinedFieldColors()
 
     LookSheet(
         onDismissRequest = onDismiss,
         sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = tone(0xFF282828),
+        containerColor = ClassicSheetBackground,
     ) {
         Column(
             Modifier
@@ -189,34 +180,37 @@ fun SupporterSheet(onDismiss: () -> Unit) {
                             busy = true
                             statusText = null
                             scope.launch {
-                                when (BadgeClient.redeem(context, code)) {
-                                    is BadgeClient.RedeemResult.Ok -> {
-                                        code = ""
-                                        statusError = false
-                                        statusText = msgActivated
+                                try {
+                                    when (BadgeClient.redeem(context, code)) {
+                                        is BadgeClient.RedeemResult.Ok -> {
+                                            code = ""
+                                            statusError = false
+                                            statusText = msgActivated
+                                        }
+                                        BadgeClient.RedeemResult.InvalidCode -> {
+                                            statusError = true
+                                            statusText = msgInvalid
+                                        }
+                                        BadgeClient.RedeemResult.Exhausted -> {
+                                            statusError = true
+                                            statusText = msgExhausted
+                                        }
+                                        BadgeClient.RedeemResult.Expired -> {
+                                            statusError = true
+                                            statusText = msgExpired
+                                        }
+                                        BadgeClient.RedeemResult.NotSignedIn -> {
+                                            statusError = true
+                                            statusText = msgSignIn
+                                        }
+                                        is BadgeClient.RedeemResult.Failed -> {
+                                            statusError = true
+                                            statusText = msgNetwork
+                                        }
                                     }
-                                    BadgeClient.RedeemResult.InvalidCode -> {
-                                        statusError = true
-                                        statusText = msgInvalid
-                                    }
-                                    BadgeClient.RedeemResult.Exhausted -> {
-                                        statusError = true
-                                        statusText = msgExhausted
-                                    }
-                                    BadgeClient.RedeemResult.Expired -> {
-                                        statusError = true
-                                        statusText = msgExpired
-                                    }
-                                    BadgeClient.RedeemResult.NotSignedIn -> {
-                                        statusError = true
-                                        statusText = msgSignIn
-                                    }
-                                    is BadgeClient.RedeemResult.Failed -> {
-                                        statusError = true
-                                        statusText = msgNetwork
-                                    }
+                                } finally {
+                                    busy = false
                                 }
-                                busy = false
                             }
                         },
                 ) {
@@ -228,14 +222,17 @@ fun SupporterSheet(onDismiss: () -> Unit) {
                         busy = true
                         statusText = null
                         scope.launch {
-                            val updated = BadgeClient.refreshMe(context)
-                            if (updated == null) {
-                                statusError = true
-                                statusText = msgNetwork
-                            } else {
-                                statusError = false
+                            try {
+                                val updated = BadgeClient.refreshMe(context)
+                                if (updated == null) {
+                                    statusError = true
+                                    statusText = msgNetwork
+                                } else {
+                                    statusError = false
+                                }
+                            } finally {
+                                busy = false
                             }
-                            busy = false
                         }
                     },
                 ) {
@@ -243,9 +240,9 @@ fun SupporterSheet(onDismiss: () -> Unit) {
                 }
             }
 
-            if (!statusText.isNullOrBlank()) {
+            statusText?.takeIf { it.isNotBlank() }?.let { message ->
                 Text(
-                    text = statusText!!,
+                    text = message,
                     color = if (statusError) Color(0xFFFF8A80) else AppAccent,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 8.dp),

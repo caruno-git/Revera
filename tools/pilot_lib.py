@@ -3,9 +3,16 @@
 Everything is in the PHONE's clock (epoch ms): logcat -v epoch, the page's Date.now().
 The host clock is not used for any measurement.
 """
-import json, os, re, subprocess, sys, threading, time
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import adb_device  # noqa: E402
 import cdp  # noqa: E402
 import playback_test as pt  # noqa: E402
 
@@ -49,8 +56,7 @@ TIMER_CHAIN_JS = r"""(async () => {
 
 
 def adb(*a, timeout=60, check=False):
-    r = subprocess.run([ADB, *a], capture_output=True, text=True, timeout=timeout)
-    return r.stdout.strip()
+    return adb_device.run_adb(*a, serial=pt.SERIAL, check=check, timeout=timeout, adb_bin=ADB)
 
 
 def phone_now_ms():
@@ -131,7 +137,7 @@ class Sampler(threading.Thread):
             self.page.close()
 
     def run(self):
-        with open(self.path, "w") as f:
+        with open(self.path, "w", encoding="utf-8") as f:
             try:
                 self.page.eval(SAMPLER_JS, timeout=20)  # always a fresh buffer
                 self.installs += 1
@@ -157,29 +163,34 @@ class Capture:
     def __init__(self, outdir, name, sampler=True, every=3.0):
         self.base = os.path.join(outdir, name)
         adb("logcat", "-c")
-        self.logf = open(self.base + ".log", "w")
-        self.proc = subprocess.Popen([ADB, "logcat", "-v", "epoch", "-s", "Myspoti:*", "MspPlayer:*", "MspTrace:*", "AndroidRuntime:E"],
-                                     stdout=self.logf, stderr=subprocess.DEVNULL)
+        self.logf = open(self.base + ".log", "w", encoding="utf-8")
+        log_cmd = adb_device.adb_cmd(
+            ["logcat", "-v", "epoch", "-s", "Myspoti:*", "MspPlayer:*", "MspTrace:*", "AndroidRuntime:E"],
+            serial=pt.SERIAL,
+            adb_bin=ADB,
+        )
+        self.proc = subprocess.Popen(log_cmd, stdout=self.logf, stderr=subprocess.DEVNULL)
         self.sampler = Sampler(self.base + ".media.jsonl", every=every) if sampler else None
         if self.sampler:
             self.sampler.start()
 
     def stop(self):
-        if self.sampler:
-            self.sampler.finish()
-        time.sleep(1.0)
-        self.proc.kill()
-        self.logf.close()
+        try:
+            if self.sampler:
+                self.sampler.finish()
+            time.sleep(1.0)
+            self.proc.kill()
+            try:
+                self.proc.wait(timeout=5)
+            except Exception:
+                pass
+        finally:
+            self.logf.close()
         return self.base
 
     def licence_429(self):
-        n = 0
-        with open(self.base + ".log", errors="replace") as f:
-            for l in f:
-                ll = l.lower()
-                if "http 429" in ll and "widevine" in ll:
-                    n += 1
-        return n
+        with open(self.base + ".log", encoding="utf-8", errors="replace") as f:
+            return adb_device.count_widevine_429(f)
 
 
 def cmd(c, **extras):
@@ -194,7 +205,7 @@ TRACE = re.compile(r"t=(\d+) ui_pos=(-?\d+) ui_dur=(-?\d+) ui_play=(\w+) ui_uri=
 def parse_log(path):
     """-> (commands [(ms, name, lineno)], traces [dict], other [(ms, tag, text, lineno)])"""
     cmds, traces, other = [], [], []
-    with open(path, errors="replace") as f:
+    with open(path, encoding="utf-8", errors="replace") as f:
         for no, line in enumerate(f, 1):
             m = LINE.match(line.rstrip("\n"))
             if not m:
@@ -222,7 +233,7 @@ def load_media(path):
     if not os.path.exists(path):
         return samples, events
     epoch = 0  # the sampler is installed again after a page reload: element ids restart at 1
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         for no, line in enumerate(f, 1):
             try:
                 r = json.loads(line)

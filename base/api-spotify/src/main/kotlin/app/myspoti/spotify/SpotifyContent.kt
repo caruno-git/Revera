@@ -94,7 +94,7 @@ class SpotifySearch(private val gql: Gql) : Search {
         val al = tab { albums(query, 0, limit) }
         val p = tab { playlists(query, 0, limit) }
         val tabs = listOf(t.await(), ar.await(), al.await(), p.await())
-        if (tabs.all { it.isFailure }) throw tabs.first().exceptionOrNull()!!
+        if (tabs.all { it.isFailure }) throw tabs.firstNotNullOfOrNull { it.exceptionOrNull() } ?: IllegalStateException("search failed")
         fun <T> Result<Page<T>>.page() = getOrElse { Page(emptyList(), 0, 0, null) }
         SearchResults(t.await().page(), ar.await().page(), al.await().page(), p.await().page())
     }

@@ -1,3 +1,5 @@
+// Firebase CLI uploads `functions/` standalone without bundling parent directories.
+// Keep canonical payloads and helpers in parity with `tools/badge-core/` (checked by `tools/badge-core/test.mjs`).
 import crypto from "node:crypto";
 
 export function sanitizeField(str, maxLen = 64) {
@@ -121,7 +123,7 @@ export function signKeyLease({
 }
 
 export function timingSafeTokenEqual(provided, expected) {
-  if (typeof provided !== "string" || typeof expected !== "string") return false;
+  if (typeof provided !== "string" || typeof expected !== "string" || !provided || !expected) return false;
   const a = crypto.createHash("sha256").update(provided, "utf8").digest();
   const b = crypto.createHash("sha256").update(expected, "utf8").digest();
   return crypto.timingSafeEqual(a, b);

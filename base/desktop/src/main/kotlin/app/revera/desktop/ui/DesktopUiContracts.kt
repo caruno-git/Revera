@@ -32,37 +32,18 @@ enum class DesktopRightPanel(val label: String) {
 
 sealed interface DesktopRoute {
     data object Home : DesktopRoute
-
     data class Search(val initialQuery: String = "") : DesktopRoute
-
     data class Library(val tab: DesktopLibraryTab = DesktopLibraryTab.PLAYLISTS) : DesktopRoute
-
     data object WhatsNew : DesktopRoute
-
     data object LiveRadio : DesktopRoute
-
     data object Recents : DesktopRoute
-
     data object Recap : DesktopRoute
-
     data object LocalFiles : DesktopRoute
-
     data object Downloads : DesktopRoute
-
     data object Extensions : DesktopRoute
-
     data object Settings : DesktopRoute
-
-    data class Category(
-        val uri: String,
-        val title: String,
-    ) : DesktopRoute
-
-    data class ContextDetail(
-        val uri: String,
-        val kind: MediaKind,
-        val titleHint: String = "",
-    ) : DesktopRoute
+    data class Category(val uri: String, val title: String) : DesktopRoute
+    data class ContextDetail(val uri: String, val kind: MediaKind, val titleHint: String = "") : DesktopRoute
 }
 
 @Immutable
@@ -97,6 +78,14 @@ val LocalReveraPalette = staticCompositionLocalOf { DesktopUiPalette() }
 class DesktopNavigator(initialRoute: DesktopRoute = DesktopRoute.Home) {
     private val backStack = ArrayDeque<DesktopRoute>()
     private val forwardStack = ArrayDeque<DesktopRoute>()
+    private val textInputFocus = DesktopTextInputFocusTracker()
+
+    val isTextInputFocused: Boolean
+        get() = textInputFocus.isAnyFocused
+
+    fun setTextInputFocused(token: Any, focused: Boolean) {
+        textInputFocus.setFocused(token, focused)
+    }
 
     private val _currentRoute = MutableStateFlow(initialRoute)
     val currentRoute: StateFlow<DesktopRoute> = _currentRoute.asStateFlow()

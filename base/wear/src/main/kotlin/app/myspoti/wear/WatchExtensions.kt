@@ -13,16 +13,18 @@ import app.myspoti.extensions.Storage
 import app.myspoti.extensions.TrackInfo
 import app.myspoti.pass.PassExtension
 import app.myspoti.pass.PassPayload
+import java.io.File
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
-import java.io.File
-import java.util.Base64
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The phone's extensions, run on the watch itself (the same sandbox as on the phone): an
@@ -32,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object WatchExtensions : Host {
     private const val TAG = "Revera"
+
     class Installed(val id: String, val pkg: ExtensionPackage, val granted: Set<String>)
 
     @Volatile private var dir: File? = null
@@ -42,19 +45,26 @@ object WatchExtensions : Host {
     private val settings = ConcurrentHashMap<String, FileMap>()
     private val MAP = MapSerializer(String.serializer(), String.serializer())
 
-    /** A key → JSON text map kept in one file (an extension's store or its settings). */
+    /** A key -> JSON text map kept in one file (an extension's store or its settings). */
     private class FileMap(private val file: File) : Storage {
         private val values: MutableMap<String, String> by lazy {
             runCatching { PassPayload.JSON.decodeFromString(MAP, file.readText()).toMutableMap() }.getOrElse { LinkedHashMap() }
         }
+
         @Synchronized override fun get(key: String) = values[key]
+
         @Synchronized override fun set(key: String, json: String) {
             if (values[key] == json) return
             values[key] = json
             save()
         }
-        @Synchronized override fun remove(key: String) { if (values.remove(key) != null) save() }
+
+        @Synchronized override fun remove(key: String) {
+            if (values.remove(key) != null) save()
+        }
+
         @Synchronized override fun size() = values.entries.sumOf { it.key.length + it.value.length }
+
         private fun save() = runCatching { file.writeText(PassPayload.JSON.encodeToString(MAP, values)) }
     }
 
@@ -73,11 +83,21 @@ object WatchExtensions : Host {
             val enabled = File(d, "off").exists().not()
             if (!enabled) return@mapNotNull null
             runCatching {
-                Installed(d.name, ExtensionPackage.read(File(d, "package.zip").readBytes()),
-                    File(d, "granted").takeIf { it.isFile }?.readLines()?.filter { it.isNotBlank() }?.toSet().orEmpty())
+                Installed(
+                    d.name,
+                    ExtensionPackage.read(File(d, "package.zip").readBytes()),
+                    File(d, "granted").takeIf { it.isFile }?.readLines()?.filter { it.isNotBlank() }?.toSet().orEmpty(),
+                )
             }.onFailure { Log.w(TAG, "extension ${d.name} left out: ${it.message}") }.getOrNull()
         }
     }
+
+    private fun isSafeExtensionId(id: String): Boolean =
+        id.isNotBlank() &&
+            id != "." &&
+            id != ".." &&
+            !id.contains("..") &&
+            id.all { it.isLetterOrDigit() || it == '.' || it == '-' || it == '_' }
 
     /** Takes the phone's extensions in place of those here; how many are on. */
     suspend fun sync(context: Context): Int = withContext(Dispatchers.IO) {
@@ -88,7 +108,7 @@ object WatchExtensions : Host {
         root.listFiles().orEmpty().forEach { it.deleteRecursively() }
         val d64 = Base64.getDecoder()
         for (x in list) runCatching {
-            if (!x.id.all { it.isLetterOrDigit() || it == '.' || it == '-' || it == '_' }) return@runCatching
+            if (!isSafeExtensionId(x.id)) return@runCatching
             val d = File(root, x.id).apply { mkdirs() }
             File(d, "package.zip").writeBytes(d64.decode(x.packageZip))
             File(d, "granted").writeText(x.granted.joinToString("\n"))
@@ -96,7 +116,8 @@ object WatchExtensions : Host {
             x.storage?.let { File(d, "storage.json").writeText(it) }
             x.settings?.let { File(d, "settings.json").writeText(it) }
         }.onFailure { Log.w(TAG, "extension ${x.id} not copied: ${it.message}") }
-        stores.clear(); settings.clear()
+        stores.clear()
+        settings.clear()
         load(root)
         _installed.value.size
     }
@@ -105,7 +126,10 @@ object WatchExtensions : Host {
         runtimes[x.id]?.takeIf { !it.closed }?.let { return it }
         return synchronized(this) {
             runtimes[x.id]?.takeIf { !it.closed } ?: runCatching {
-                ExtensionRuntime(x.pkg.manifest, x.pkg.script, this, x.granted).also { it.start(); runtimes[x.id] = it }
+                ExtensionRuntime(x.pkg.manifest, x.pkg.script, this, x.granted).also {
+                    it.start()
+                    runtimes[x.id] = it
+                }
             }.onFailure { Log.w(TAG, "extension ${x.id} did not load: ${it.message}") }.getOrNull()
         }
     }
@@ -119,25 +143,41 @@ object WatchExtensions : Host {
      */
     suspend fun audio(t: WatchTrack, ahead: Boolean = false): Pair<AudioStream, String>? = withContext(Dispatchers.IO) {
         val info = TrackInfo(
-            id = t.uri.substringAfterLast(':'), uri = t.uri, title = t.name, artist = t.artists.firstOrNull().orEmpty(),
-            artists = t.artists, album = t.album, durationMs = t.durationMs, cover = t.cover,
+            id = t.uri.substringAfterLast(':'),
+            uri = t.uri,
+            title = t.name,
+            artist = t.artists.firstOrNull().orEmpty(),
+            artists = t.artists,
+            album = t.album,
+            durationMs = t.durationMs,
+            cover = t.cover,
         )
         val input = AudioQuery.toJson(info, ahead)
         for (x in _installed.value) {
+            currentCoroutineContext().ensureActive()
             val rt = runtime(x)?.takeIf { it.provides(Hook.AUDIO_SOURCE) } ?: continue
             val stream = runCatching { rt.call(Hook.AUDIO_SOURCE, input, HookBudgets.of(Hook.AUDIO_SOURCE))?.let(AudioStream::parse) }
-                .onFailure { Log.d(TAG, "extension ${x.id}: ${it.message}") }.getOrNull() ?: continue
+                .onFailure { Log.d(TAG, "extension ${x.id}: ${it.message}") }
+                .getOrNull() ?: continue
             if (stream.transform != null) continue
             return@withContext stream to x.pkg.manifest.name
         }
         null
     }
 
-    fun close() { runtimes.values.forEach { runCatching { it.close() } }; runtimes.clear() }
+    fun close() {
+        runtimes.values.forEach { runCatching { it.close() } }
+        runtimes.clear()
+    }
 
     // --- Host ---------------------------------------------------------------------------------
-    override fun log(extensionId: String, message: String) { Log.d(TAG, "[$extensionId] $message") }
-    override fun storage(extensionId: String): Storage = stores.getOrPut(extensionId) { FileMap(File(File(requireNotNull(dir), extensionId), "storage.json")) }
+    override fun log(extensionId: String, message: String) {
+        Log.d(TAG, "[$extensionId] $message")
+    }
+
+    override fun storage(extensionId: String): Storage =
+        stores.getOrPut(extensionId) { FileMap(File(File(requireNotNull(dir), extensionId), "storage.json")) }
+
     override fun setting(extensionId: String, key: String): String? =
         settings.getOrPut(extensionId) { FileMap(File(File(requireNotNull(dir), extensionId), "settings.json")) }.get(key)
 }

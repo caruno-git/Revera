@@ -7,7 +7,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -40,17 +39,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
-import app.revera.desktop.contracts.DesktopAudioTrack
-import app.revera.desktop.contracts.DesktopTrackCredits
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.copyToDesktopClipboard
+import app.revera.desktop.ui.desktopScrollbarStyle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -203,7 +200,6 @@ fun DesktopDevicesPanel(
     val scrollState = rememberScrollState()
 
     var refreshing by remember { mutableStateOf(false) }
-    var jamBusy by remember { mutableStateOf(false) }
     var transferringDeviceId by remember { mutableStateOf<String?>(null) }
     var switchingSourceId by remember { mutableStateOf<String?>(null) }
 
@@ -225,15 +221,12 @@ fun DesktopDevicesPanel(
 
     val runJamAction: (String, suspend () -> Unit) -> Unit = { failurePrefix, block ->
         scope.launch {
-            jamBusy = true
             try {
                 block()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 navigator.showStatus("$failurePrefix: ${e.message ?: "unknown error"}")
-            } finally {
-                jamBusy = false
             }
         }
     }
@@ -313,17 +306,20 @@ fun DesktopDevicesPanel(
                 modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                SpotifyJamCard(
+                DesktopJamCard(
                     jam = jam,
                     services = services,
-                    busy = jamBusy,
-                    onStartJam = { runJamAction("Could not start Jam") { services.playback.startJam() } },
-                    onJoinJam = { token -> runJamAction("Could not join Jam") { services.playback.joinJam(token) } },
-                    onLeaveJam = { runJamAction("Could not leave Jam") { services.playback.leaveJam() } },
-                    onEndJam = { runJamAction("Could not end Jam") { services.playback.endJam() } },
+                    busy = jam.busy,
+                    onStartReveraRoom = { services.playback.startReveraRoom() },
+                    onStartSpotifyJam = { runJamAction("Could not start Jam") { services.playback.startJam() } },
+                    onJoinJam = { token -> runJamAction("Could not join session") { services.playback.joinJam(token) } },
+                    onLeaveJam = { runJamAction("Could not leave session") { services.playback.leaveJam() } },
+                    onEndJam = { runJamAction("Could not end session") { services.playback.endJam() } },
+                    onSetMirrorEnabled = { enabled -> services.playback.setJamMirrorEnabled(enabled) },
+                    onSetGuestControl = { allow -> services.playback.setJamGuestControl(allow) },
                     onCopyInvite = { url ->
-                        if (copyPlayerTextToClipboard(url)) {
-                            navigator.showStatus("Copied Jam invite link")
+                        if (copyToDesktopClipboard(url)) {
+                            navigator.showStatus("Copied invite link")
                         } else {
                             navigator.showStatus("Clipboard is unavailable on this display")
                         }
@@ -429,111 +425,5 @@ fun DesktopDevicesPanel(
                 modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 8.dp, horizontal = 2.dp),
             )
         }
-    }
-}
-
-@Composable
-internal fun DesktopTrackCreditsContent(
-    track: DesktopAudioTrack?,
-    services: DesktopAppServices,
-    modifier: Modifier = Modifier,
-) {
-    val palette = LocalReveraPalette.current
-    val s = LocalReveraStrings.current
-    var loading by remember(track?.uri) { mutableStateOf(false) }
-    var credits by remember(track?.uri) { mutableStateOf<DesktopTrackCredits?>(null) }
-    var error by remember(track?.uri) { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(track?.uri) {
-        if (track == null) {
-            credits = null
-            error = null
-            loading = false
-            return@LaunchedEffect
-        }
-        loading = true
-        error = null
-        try {
-            credits = services.library.loadTrackCredits(track.uri)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            error = e.message ?: "Could not load track credits."
-        } finally {
-            loading = false
-        }
-    }
-
-    val scrollState = rememberScrollState()
-    Column(modifier = modifier.fillMaxSize()) {
-        DesktopDrawerHeader(title = s.t("now_playing.credits"), subtitle = track?.title, showCloseButton = false)
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val resolved = credits
-            when {
-                track == null -> CreditsEmptyMessage("No active track", "Start playing a track to view song credits.")
-                loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(28.dp),
-                        color = palette.accent,
-                        strokeWidth = 2.5.dp,
-                        trackColor = Color.White.copy(alpha = 0.16f),
-                        gapSize = 0.dp,
-                    )
-                }
-
-                error != null -> CreditsEmptyMessage("Credits unavailable", error.orEmpty())
-                resolved == null || resolved.roles.isEmpty() -> CreditsEmptyMessage(
-                    "No credits available",
-                    "Songwriter and production credits were not returned for this track.",
-                )
-
-                else -> {
-                    Column(
-                        modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        resolved.roles.forEach { (roleName, contributors) ->
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(roleName, color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    contributors.forEach { person ->
-                                        Surface(
-                                            color = Color.White.copy(alpha = 0.10f),
-                                            shape = RoundedCornerShape(4.dp),
-                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-                                        ) {
-                                            Text(person, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        val sourceText = resolved.source?.takeIf { it.isNotBlank() }
-                        if (sourceText != null) {
-                            Spacer(Modifier.height(4.dp))
-                            Text("Source: $sourceText", color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp)
-                        }
-                    }
-                    VerticalScrollbar(
-                        adapter = rememberScrollbarAdapter(scrollState),
-                        style = desktopScrollbarStyle(palette),
-                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 8.dp, horizontal = 2.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CreditsEmptyMessage(title: String, body: String) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(28.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(6.dp))
-        Text(body, color = Color.White.copy(alpha = 0.68f), fontSize = 13.sp, textAlign = TextAlign.Center, lineHeight = 19.sp)
     }
 }

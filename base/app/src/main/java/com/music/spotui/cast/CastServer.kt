@@ -1,5 +1,4 @@
 package com.music.spotui.cast
-import app.myspoti.host.android.AppLog
 
 import android.net.Uri
 import androidx.annotation.OptIn
@@ -7,9 +6,12 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import app.myspoti.host.android.AppLog
+import app.myspoti.spotify.bridge.LogMask
 import com.music.spotui.di.Graph
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -17,6 +19,7 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
@@ -50,6 +53,7 @@ object CastServer {
 
     /** The most a client may take to send its request head, and the biggest cover served. */
     private const val HEAD_MS = 5_000
+    private const val STREAM_SO_TIMEOUT_MS = 20_000
     private const val MAX_COVER = 5 * 1024 * 1024
     private const val TRANSFER_BUF_BYTES = 64 * 1024
     private val HEX = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
@@ -158,10 +162,19 @@ object CastServer {
 
     private fun accept(s: ServerSocket) {
         while (!s.isClosed) {
-            val c = try { s.accept() } catch (e: IOException) { break }
-            if (busy.get() >= MAX_BUSY) { runCatching { c.close() }; continue }
-            busy.incrementAndGet()
-            pool.execute { try { serve(c) } finally { busy.decrementAndGet() } }
+            val c = try { s.accept() } catch (_: IOException) { break }
+            if (busy.incrementAndGet() > MAX_BUSY) {
+                busy.decrementAndGet()
+                runCatching { c.close() }
+                continue
+            }
+            val submitted = runCatching {
+                pool.execute { try { serve(c) } finally { busy.decrementAndGet() } }
+            }.isSuccess
+            if (!submitted) {
+                busy.decrementAndGet()
+                runCatching { c.close() }
+            }
         }
     }
 
@@ -174,11 +187,12 @@ object CastServer {
         c.use { socket ->
             // The request's head is a few hundred bytes: a client that dribbles it (or says nothing)
             // holds a worker for HEAD_MS at most, not for the 20 s a quiet player may wait on a seek.
+            socket.tcpNoDelay = true
             socket.soTimeout = HEAD_MS
             val input = BufferedInputStream(socket.getInputStream())
             val out = BufferedOutputStream(socket.getOutputStream(), 64 * 1024)
-            val head = try { readHead(input) } catch (e: IOException) { return } ?: return
-            socket.soTimeout = 20_000
+            val head = try { readHead(input) } catch (_: IOException) { return } ?: return
+            socket.soTimeout = STREAM_SO_TIMEOUT_MS
             val lines = head.split("\r\n")
             val parts = lines.first().split(' ')
             if (parts.size < 3) return status(out, 400, "Bad Request")
@@ -193,10 +207,11 @@ object CastServer {
             if (entry == null || (path[1] == "c") != entry.cover) return status(out, 404, "Not Found")
             try {
                 if (entry.cover) cover(out, entry, method == "HEAD") else audio(out, entry, headers["range"], method == "HEAD")
-            } catch (e: IOException) {
+            } catch (_: IOException) {
                 // The device closes a request it no longer needs (a seek): nothing to say.
-            } catch (t: Throwable) {
-                log("serving failed: ${t.javaClass.simpleName}")
+                return
+            } catch (e: Exception) {
+                log("serving failed: ${e.javaClass.simpleName}")
             }
         }
     }
@@ -205,7 +220,7 @@ object CastServer {
         val total = e.length
         val range = ByteRange.parse(rangeHeader, total)
         if (range is ByteRange.Unsatisfiable) {
-            log("asked $rangeHeader of $total bytes: 416")
+            log("asked ${LogMask.shown(rangeHeader.orEmpty(), 60)} of $total bytes: 416")
             return write(out, 416, "Range Not Satisfiable", listOf("Content-Range" to "bytes */$total", "Content-Length" to "0"))
         }
         val start = (range as? ByteRange.Part)?.start ?: 0L
@@ -215,7 +230,7 @@ object CastServer {
         if (length >= 0) headers += "Content-Length" to length.toString()
         if (range is ByteRange.Part) headers += "Content-Range" to "bytes ${range.start}-${range.end}/$total"
         val code = if (range is ByteRange.Part) 206 else 200
-        log("${if (headOnly) "HEAD" else "GET"} ${rangeHeader ?: "whole"}: $code, ${if (length >= 0) "$length bytes" else "length unknown"}")
+        log("${if (headOnly) "HEAD" else "GET"} ${rangeHeader?.let { LogMask.shown(it, 60) } ?: "whole"}: $code, ${if (length >= 0) "$length bytes" else "length unknown"}")
         if (headOnly) return write(out, code, if (code == 206) "Partial Content" else "OK", headers)
         val src = source()
         val buf = transferBuffers.poll() ?: ByteArray(TRANSFER_BUF_BYTES)
@@ -246,7 +261,7 @@ object CastServer {
 
     /** The cover's bytes, or null when there is none or it is bigger than [MAX_COVER] (a cover is a few hundred KB). */
     private fun readCover(uri: Uri): ByteArray? = Graph.app.contentResolver.openInputStream(uri)?.use { stream ->
-        val all = java.io.ByteArrayOutputStream()
+        val all = ByteArrayOutputStream()
         val chunk = ByteArray(16 * 1024)
         while (true) {
             val n = stream.read(chunk)
@@ -268,7 +283,7 @@ object CastServer {
         val deadline = System.nanoTime() + HEAD_MS * 1_000_000L
         while (b.length < 8192) {
             if ((b.length and 63) == 0 && System.nanoTime() > deadline) {
-                throw java.net.SocketTimeoutException("request head too slow")
+                throw SocketTimeoutException("request head too slow")
             }
             val c = input.read()
             if (c < 0) return null
@@ -293,5 +308,5 @@ object CastServer {
         if (flush) out.flush()
     }
 
-    private fun log(line: String) { AppLog.d("cast: $line") }
+    private fun log(line: String) { AppLog.d("cast: ${LogMask.redact(line)}") }
 }

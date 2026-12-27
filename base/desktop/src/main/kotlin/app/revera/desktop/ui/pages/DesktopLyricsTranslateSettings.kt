@@ -59,6 +59,7 @@ import app.revera.desktop.lyrics.DesktopLyricsAiTranslator
 import app.revera.desktop.lyrics.DesktopLyricsTranslateConfig
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -375,6 +376,7 @@ private fun CompactSettingsInputField(
 ) {
     val palette = LocalReveraPalette.current
     var focused by remember { mutableStateOf(false) }
+    val trackFocus = rememberDesktopTextInputFocusCallback { focused = it }
     val shape = RoundedCornerShape(6.dp)
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -420,9 +422,7 @@ private fun CompactSettingsInputField(
                         fontSize = 12.sp,
                     ),
                     cursorBrush = SolidColor(palette.accent),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { focused = it.isFocused },
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { trackFocus(it.isFocused) },
                 )
             }
             if (trailing != null) {

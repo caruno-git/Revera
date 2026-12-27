@@ -4,12 +4,27 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -18,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.myspoti.engine.R
+import app.myspoti.host.android.AppLog
 import com.music.spotui.data.preferences.AutoEqCatalog
 import com.music.spotui.data.preferences.AutoEqProfile
 import com.music.spotui.data.preferences.HeadphoneProfile
@@ -26,7 +42,10 @@ import com.music.spotui.data.preferences.AutoEqProfileParser
 import com.music.spotui.data.preferences.EqualizerPref
 import com.music.spotui.ui.components.FindInListField
 import com.music.spotui.ui.components.LookSheet
-import com.music.spotui.ui.theme.*
+import com.music.spotui.ui.theme.AppAccent
+import com.music.spotui.ui.theme.AppBackground
+import com.music.spotui.ui.theme.AppMuted
+import com.music.spotui.ui.theme.AppText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,7 +56,11 @@ import java.io.IOException
 internal fun rememberAutoEqChooser(): () -> Unit {
     val context = LocalContext.current
     LaunchedEffect(context) {
-        try { AutoEqCatalog.load(context.assets) } catch (_: IOException) { /* The chooser can retry. */ }
+        try {
+            AutoEqCatalog.load(context.assets)
+        } catch (e: IOException) {
+            AppLog.d("AutoEQ preload deferred: ${e.message}")
+        }
     }
     var open by rememberSaveable { mutableStateOf(false) }
     if (open) {

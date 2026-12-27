@@ -1,19 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.shell
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,16 +14,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -43,35 +30,26 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.PointerIcon
-import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.copyToDesktopClipboard
 import app.revera.desktop.ui.look.DesktopReveraBrandLogo
 import app.revera.desktop.ui.look.DesktopReveraIcons
-import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.InetAddress
 
 internal val WelcomeCardShape = RoundedCornerShape(4.dp)
 internal val WelcomeButtonShape = RoundedCornerShape(4.dp)
@@ -383,190 +361,42 @@ fun DesktopWelcomeScreen(
                             )
                         }
 
-                        val tvPairState = authState as? DesktopAuthState.AwaitingSpotifyTvPair
-                        AnimatedVisibility(
-                            visible = tvPairState != null && !qrExpanded,
-                            enter = expandVertically(tween(220)) + fadeIn(tween(200)),
-                            exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
-                        ) {
-                            tvPairState?.let { pair ->
-                                WelcomeSpotifyTvPairCard(
-                                    userCode = pair.userCode,
-                                    verificationUrl = pair.verificationUrl,
-                                    forFreeTvPlayback = pair.forFreeTvPlayback,
-                                    codeCopied = tvCodeCopied,
-                                    onOpenPairUrl = {
-                                        app.revera.desktop.host.DesktopBrowserSessionHelper.openSystemBrowser(pair.verificationUrl)
-                                    },
-                                    onCopyCode = { if (copyTextToDesktopClipboard(pair.userCode)) tvCodeCopied = true },
-                                    onCancel = {
-                                        signInStarted = false
-                                        scope.launch { services.auth.cancelSpotifyTvSignIn() }
-                                    },
-                                )
-                            }
-                        }
-
-                        AnimatedVisibility(
-                            visible = pasteMode != null && tvPairState == null && !qrExpanded,
-                            enter = expandVertically(tween(220)) + fadeIn(tween(200)),
-                            exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
-                        ) {
-                            val activePasteMode = pasteMode ?: DesktopAccountMode.SPOTIFY
-                            WelcomeSessionPasteSection(
-                                mode = activePasteMode,
-                                cookieText = cookieInput,
-                                busy = cookieImporting,
-                                errorMessage = cookieError,
-                                onCookieChange = { cookieInput = it; cookieError = null },
-                                onSubmit = submitPastedCookies,
-                                onOpenHelper = {
-                                    scope.launch {
-                                        runCatching { services.auth.startBrowserSessionHelper(activePasteMode) }
-                                    }
-                                },
-                                onDismiss = {
-                                    pasteMode = null
-                                    cookieError = null
-                                    scope.launch { services.auth.stopBrowserSessionHelper() }
-                                },
-                            )
-                        }
-
-                        AnimatedVisibility(
-                            visible = qrExpanded,
-                            enter = expandVertically(tween(220)) + fadeIn(tween(200)),
-                            exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
-                        ) {
-                            PhoneQrSection(
-                                expanded = true,
-                                starting = qrStarting,
-                                authState = authState,
-                                inviteUri = qrInviteUri,
-                                errorMessage = qrError,
-                                copied = uriCopied,
-                                onToggleExpand = cancelQrReceive,
-                                onRetry = startQrReceive,
-                                onCancel = cancelQrReceive,
-                                onCopyUri = { uri -> if (copyTextToDesktopClipboard(uri)) uriCopied = true },
-                            )
-                        }
+                        WelcomeAuthPanels(
+                            authState = authState,
+                            qrExpanded = qrExpanded,
+                            qrStarting = qrStarting,
+                            qrInviteUri = qrInviteUri,
+                            qrError = qrError,
+                            uriCopied = uriCopied,
+                            pasteMode = pasteMode,
+                            cookieInput = cookieInput,
+                            cookieImporting = cookieImporting,
+                            cookieError = cookieError,
+                            tvCodeCopied = tvCodeCopied,
+                            onCopyTvCode = { code -> if (copyToDesktopClipboard(code)) tvCodeCopied = true },
+                            onCancelTvSignIn = {
+                                signInStarted = false
+                                scope.launch { services.auth.cancelSpotifyTvSignIn() }
+                            },
+                            onCookieChange = { cookieInput = it; cookieError = null },
+                            onSubmitCookies = submitPastedCookies,
+                            onOpenBrowserHelper = { activePasteMode ->
+                                scope.launch {
+                                    runCatching { services.auth.startBrowserSessionHelper(activePasteMode) }
+                                }
+                            },
+                            onDismissPaste = {
+                                pasteMode = null
+                                cookieError = null
+                                scope.launch { services.auth.stopBrowserSessionHelper() }
+                            },
+                            onStartQrReceive = startQrReceive,
+                            onCancelQrReceive = cancelQrReceive,
+                            onCopyQrUri = { uri -> if (copyToDesktopClipboard(uri)) uriCopied = true },
+                        )
                     }
                 }
             }
         }
     }
-}
-
-private fun DesktopAuthState.isSpotifyFlow(): Boolean = when (this) {
-    is DesktopAuthState.LaunchingBrowser -> mode == DesktopAccountMode.SPOTIFY
-    is DesktopAuthState.AwaitingLogin -> mode == DesktopAccountMode.SPOTIFY
-    is DesktopAuthState.AwaitingSpotifyTvPair -> true
-    else -> true
-}
-
-@Composable
-private fun WelcomeStatusLine(authState: DesktopAuthState, waitingForWindow: Boolean, onRetry: () -> Unit) {
-    val palette = LocalReveraPalette.current
-    val strings = LocalReveraStrings.current
-    when {
-        waitingForWindow -> WelcomeNote(text = strings.t("welcome.waiting_login"), color = palette.accent, spinner = true)
-        authState is DesktopAuthState.AwaitingLogin -> WelcomeNote(text = strings.t("welcome.session_expired"), color = palette.textSecondary)
-        authState is DesktopAuthState.Error -> Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            WelcomeNote(text = strings.t("welcome.signin_failed"), color = palette.destructive)
-            WelcomeTextLink(label = strings.t("common.retry"), onClick = onRetry)
-        }
-        else -> Unit
-    }
-}
-
-@Composable
-private fun WelcomeNote(text: String, color: Color, spinner: Boolean = false) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.padding(bottom = 4.dp),
-    ) {
-        if (spinner) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = color)
-        Text(text = text, color = color, fontSize = 13.sp, lineHeight = 18.sp, textAlign = TextAlign.Center)
-    }
-}
-
-@Composable
-private fun WelcomeBigButton(
-    label: String,
-    icon: ImageVector,
-    primary: Boolean,
-    busy: Boolean,
-    onClick: () -> Unit,
-) {
-    val palette = LocalReveraPalette.current
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val bg = when {
-        primary && hovered -> palette.accent.copy(alpha = 0.88f)
-        primary -> palette.accent
-        hovered -> Color.White.copy(alpha = 0.08f)
-        else -> Color.Transparent
-    }
-    val fg = if (primary) palette.onAccent else palette.textPrimary
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .clip(WelcomeButtonShape)
-            .background(bg)
-            .then(if (primary) Modifier else Modifier.border(1.dp, Color.White.copy(alpha = 0.28f), WelcomeButtonShape))
-            .hoverable(interaction)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .reveraPressable(pressedScale = 0.98f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
-            .padding(horizontal = 20.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-    ) {
-        if (busy) {
-            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = fg)
-        } else {
-            Icon(imageVector = icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
-        }
-        Text(text = label, color = fg, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-    }
-}
-
-@Composable
-private fun WelcomeTextLink(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val palette = LocalReveraPalette.current
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    Text(
-        text = label,
-        color = if (hovered) palette.textPrimary else palette.textSecondary,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = modifier
-            .clip(WelcomeButtonShape)
-            .hoverable(interaction)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .reveraPressable(pressedScale = 0.97f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-    )
-}
-
-private fun raiseReveraWindow() {
-    java.awt.Window.getWindows().filter { it.isShowing }.forEach { window ->
-        (window as? java.awt.Frame)?.let { frame -> if (frame.state == java.awt.Frame.ICONIFIED) frame.state = java.awt.Frame.NORMAL }
-        window.isAlwaysOnTop = true
-        window.toFront()
-        window.isAlwaysOnTop = false
-        window.requestFocus()
-    }
-}
-
-private fun resolveDesktopHostName(): String = try {
-    InetAddress.getLocalHost().hostName?.takeIf { it.isNotBlank() } ?: "Revera Desktop"
-} catch (_: Exception) {
-    "Revera Desktop"
 }

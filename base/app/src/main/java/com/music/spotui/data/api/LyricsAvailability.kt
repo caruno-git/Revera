@@ -4,6 +4,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import com.music.spotui.data.DataSaver
 import com.music.spotui.data.entity.SongsModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -50,12 +51,11 @@ object LyricsAvailability {
                 )
                 val found = try {
                     LyricsApi.fetch(track)
+                } catch (e: CancellationException) {
+                    states.remove(k); throw e
                 } catch (_: Exception) {
-                    // No answer (offline, blocked, provider down): unknown again,
-                    // so the next time the row is shown it is tried again — but
-                    // not for a minute, or a failing row would retry forever.
-                    lastFailedAt[k] = System.currentTimeMillis()
-                    states.remove(k)
+                    // No answer (offline, blocked, provider down): unknown again, retried after a minute.
+                    lastFailedAt[k] = System.currentTimeMillis(); states.remove(k)
                     return@withPermit
                 }
                 states[k] = when {

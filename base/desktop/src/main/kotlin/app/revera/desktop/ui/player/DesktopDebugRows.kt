@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -47,6 +48,7 @@ import app.revera.desktop.runtime.DesktopDebugMonitorImpl
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.reveraPressable
+import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
 
 internal val DebugCardShape = RoundedCornerShape(6.dp)
 internal val DebugBadgeShape = RoundedCornerShape(4.dp)
@@ -245,6 +247,7 @@ internal fun DebugSearchBar(
     onClear: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val trackFocus = rememberDesktopTextInputFocusCallback()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -277,7 +280,9 @@ internal fun DebugSearchBar(
                     fontSize = 11.sp,
                 ),
                 cursorBrush = SolidColor(palette.accent),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { trackFocus(it.isFocused) },
             )
         }
         if (query.isNotEmpty()) {

@@ -43,6 +43,7 @@ import app.revera.desktop.contracts.DesktopExtensionLogEntry
 import app.revera.desktop.contracts.DesktopExtensionRecord
 import app.revera.desktop.contracts.DesktopSettings
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.desktopScrollbarStyle
 
 @Composable
 internal fun SourceOrderView(

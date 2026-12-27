@@ -59,6 +59,9 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopRadioStation
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.copyToDesktopClipboard
+import app.revera.desktop.ui.desktopScrollbarStyle
 import app.revera.desktop.ui.look.DesktopLiveRadioCover
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraNowPlayingBars
@@ -67,9 +70,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-private enum class RadioTab(val label: String) {
-    BROWSE("Browse"),
-    FAVORITES("Favorites"),
+private enum class RadioTab {
+    BROWSE,
+    FAVORITES,
 }
 
 private val FALLBACK_RADIO_GENRES = listOf(
@@ -84,6 +87,7 @@ fun DesktopLiveRadioPage(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val snapshot by services.radio.snapshot.collectAsState()
     val playback by rememberTrackPlaybackSlice(services.playback)
@@ -127,7 +131,7 @@ fun DesktopLiveRadioPage(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                navigator.showStatus(e.message ?: "Radio search failed")
+                navigator.showStatus(e.message ?: strings.t("radio.search_failed", "Radio search failed"))
             }
         }
     }
@@ -136,12 +140,12 @@ fun DesktopLiveRadioPage(
         scope.launch {
             val curId = playback.currentTrack?.id
             val radioId = "radio-${station.uuid}"
-            runTrackAction(navigator, "Could not start radio stream") {
+            runTrackAction(navigator, strings.t("radio.start_failed", "Could not start radio stream")) {
                 if (curId == radioId) {
                     services.playback.togglePlayPause()
                 } else {
                     services.playback.playRadioStation(station)
-                    navigator.showStatus("Tuned to ${station.name}")
+                    navigator.showStatus(strings.tf("radio.tuned_to", station.name))
                 }
             }
         }
@@ -154,14 +158,14 @@ fun DesktopLiveRadioPage(
                 val picked = services.radio.randomStation()
                 if (picked != null) {
                     services.playback.playRadioStation(picked)
-                    navigator.showStatus("Tuned to ${picked.name}")
+                    navigator.showStatus(strings.tf("radio.tuned_to", picked.name))
                 } else {
-                    navigator.showStatus("No playable random station available right now")
+                    navigator.showStatus(strings.t("radio.no_random", "No playable random station available right now"))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                navigator.showStatus(e.message ?: "Could not load random station")
+                navigator.showStatus(e.message ?: strings.t("radio.random_failed", "Could not load random station"))
             } finally {
                 pickingRandom = false
             }
@@ -188,26 +192,26 @@ fun DesktopLiveRadioPage(
             ) {
                 DesktopLiveRadioCover(size = 52.dp, shape = RoundedCornerShape(6.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Live Radio", color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                    Text(strings.t("nav.live_radio", "Live Radio"), color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
                     Spacer(Modifier.height(2.dp))
                     val subtitle = buildString {
-                        append("Worldwide internet radio directory")
-                        if (snapshot.stations.isNotEmpty()) append(" · ${snapshot.stations.size} stations")
-                        if (snapshot.favorites.isNotEmpty()) append(" · ${snapshot.favorites.size} favorites")
+                        append(strings.t("radio.subtitle", "Worldwide internet radio directory"))
+                        if (snapshot.stations.isNotEmpty()) append(" · ${strings.tf("radio.stations_count", snapshot.stations.size)}")
+                        if (snapshot.favorites.isNotEmpty()) append(" · ${strings.tf("radio.favorites_count", snapshot.favorites.size)}")
                     }
                     Text(subtitle, color = palette.textSecondary, fontSize = 13.sp)
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 DesktopPrimaryButton(
-                    label = if (pickingRandom) "Tuning..." else "Random Station",
+                    label = if (pickingRandom) strings.t("radio.tuning", "Tuning\u2026") else strings.t("radio.random_station", "Random Station"),
                     icon = DesktopReveraIcons.Shuffle,
                     enabled = !pickingRandom,
                     onClick = playRandomStation,
                 )
                 DesktopIconButton(
                     icon = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh stations",
+                    contentDescription = strings.t("radio.refresh", "Refresh stations"),
                     enabled = !snapshot.loading,
                     onClick = { scope.launch { services.radio.loadInitial() } },
                     size = 38.dp,
@@ -226,7 +230,11 @@ fun DesktopLiveRadioPage(
             DesktopSearchInput(
                 value = searchInput,
                 onValueChange = { searchInput = it },
-                placeholder = if (activeTab == RadioTab.BROWSE) "Search stations by name, genre, or country..." else "Filter favorite stations...",
+                placeholder = if (activeTab == RadioTab.BROWSE) {
+                    strings.t("radio.search_placeholder", "Search stations by name, genre, or country\u2026")
+                } else {
+                    strings.t("radio.filter_favorites", "Filter favorite stations\u2026")
+                },
                 onSubmit = { if (activeTab == RadioTab.BROWSE) runSearch(searchInput, snapshot.selectedTag) },
                 onClear = {
                     searchInput = ""
@@ -235,15 +243,15 @@ fun DesktopLiveRadioPage(
                 modifier = Modifier.weight(1f),
             )
             if (activeTab == RadioTab.BROWSE) {
-                DesktopSecondaryButton("Search", onClick = { runSearch(searchInput, snapshot.selectedTag) })
+                DesktopSecondaryButton(strings.t("search.title", "Search"), onClick = { runSearch(searchInput, snapshot.selectedTag) })
             }
             DesktopFilterPill(
-                label = RadioTab.BROWSE.label,
+                label = strings.t("radio.tab_browse", "Browse"),
                 selected = activeTab == RadioTab.BROWSE,
                 onClick = { activeTab = RadioTab.BROWSE },
             )
             DesktopFilterPill(
-                label = RadioTab.FAVORITES.label,
+                label = strings.t("radio.tab_favorites", "Favorites"),
                 count = snapshot.favorites.size.takeIf { it > 0 },
                 selected = activeTab == RadioTab.FAVORITES,
                 onClick = { activeTab = RadioTab.FAVORITES },
@@ -259,7 +267,7 @@ fun DesktopLiveRadioPage(
             ) {
                 item(key = "tag-all") {
                     DesktopFilterPill(
-                        label = "Top Stations",
+                        label = strings.t("radio.top_stations", "Top Stations"),
                         selected = snapshot.selectedTag == null,
                         onClick = { runSearch(searchInput, null) },
                     )
@@ -281,24 +289,32 @@ fun DesktopLiveRadioPage(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 activeTab == RadioTab.BROWSE && snapshot.loading && visibleStations.isEmpty() -> DesktopLoadingState(
-                    label = "Loading live radio stations...",
-                    detail = "Querying Radio Browser directory",
+                    label = strings.t("radio.loading_title", "Loading live radio stations\u2026"),
+                    detail = strings.t("radio.loading_detail", "Querying Radio Browser directory"),
                 )
 
                 activeTab == RadioTab.BROWSE && snapshot.error != null && visibleStations.isEmpty() -> DesktopErrorState(
-                    title = "Could not load radio stations",
+                    title = strings.t("radio.error_title", "Could not load radio stations"),
                     message = snapshot.error.orEmpty(),
                     onRetry = { runSearch(searchInput, snapshot.selectedTag) },
                 )
 
                 visibleStations.isEmpty() -> DesktopEmptyState(
-                    title = if (activeTab == RadioTab.FAVORITES) "No favorite stations yet" else "No matching stations found",
-                    detail = if (activeTab == RadioTab.FAVORITES) {
-                        "Heart any station while browsing Live Radio to save it for instant 1-click playback."
+                    title = if (activeTab == RadioTab.FAVORITES) {
+                        strings.t("radio.empty_favorites_title", "No favorite stations yet")
                     } else {
-                        "Try another genre tag, clear the search query, or roll a Random Station."
+                        strings.t("radio.empty_browse_title", "No matching stations found")
                     },
-                    actionLabel = if (activeTab == RadioTab.FAVORITES) "Browse Stations" else "Reset Filter",
+                    detail = if (activeTab == RadioTab.FAVORITES) {
+                        strings.t("radio.empty_favorites_detail", "Heart any station while browsing Live Radio to save it for instant 1-click playback.")
+                    } else {
+                        strings.t("radio.empty_browse_detail", "Try another genre tag, clear the search query, or roll a Random Station.")
+                    },
+                    actionLabel = if (activeTab == RadioTab.FAVORITES) {
+                        strings.t("radio.browse_stations", "Browse Stations")
+                    } else {
+                        strings.t("radio.reset_filter", "Reset Filter")
+                    },
                     onAction = {
                         if (activeTab == RadioTab.FAVORITES) {
                             activeTab = RadioTab.BROWSE
@@ -329,9 +345,15 @@ fun DesktopLiveRadioPage(
                                 onPlay = { playStation(station) },
                                 onToggleFavorite = {
                                     scope.launch {
-                                        runTrackAction(navigator, "Could not update favorite") {
+                                        runTrackAction(navigator, strings.t("radio.favorite_failed", "Could not update favorite")) {
                                             val added = services.radio.toggleFavorite(station)
-                                            navigator.showStatus(if (added) "Saved ${station.name} to favorites" else "Removed ${station.name} from favorites")
+                                            navigator.showStatus(
+                                                if (added) {
+                                                    strings.tf("radio.saved_favorite", station.name)
+                                                } else {
+                                                    strings.tf("radio.removed_favorite", station.name)
+                                                },
+                                            )
                                         }
                                     }
                                 },
@@ -360,6 +382,7 @@ private fun RadioStationRow(
     onToggleFavorite: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val favInteraction = remember { MutableInteractionSource() }
@@ -374,9 +397,9 @@ private fun RadioStationRow(
     ContextMenuArea(
         items = {
             listOf(
-                ContextMenuItem(if (isPlaying) "Pause" else "Play Station") { onPlay() },
-                ContextMenuItem(if (isFavorite) "Remove from Favorites" else "Add to Favorites") { onToggleFavorite() },
-                ContextMenuItem("Copy Stream URL") { copyToDesktopClipboard(station.streamUrl) },
+                ContextMenuItem(if (isPlaying) strings.t("hero.pause", "Pause") else strings.t("radio.play_station", "Play Station")) { onPlay() },
+                ContextMenuItem(if (isFavorite) strings.t("radio.remove_favorite", "Remove from Favorites") else strings.t("radio.add_favorite", "Add to Favorites")) { onToggleFavorite() },
+                ContextMenuItem(strings.t("menu.copy_stream_url", "Copy Stream URL")) { copyToDesktopClipboard(station.streamUrl) },
             )
         },
     ) {
@@ -406,7 +429,7 @@ private fun RadioStationRow(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = station.name.ifBlank { "Unnamed Station" },
+                        text = station.name.ifBlank { strings.t("radio.unnamed_station", "Unnamed Station") },
                         color = if (isCurrent) palette.accent else palette.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -453,7 +476,7 @@ private fun RadioStationRow(
                 ) {
                     Icon(
                         imageVector = if (isFavorite) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite,
-                        contentDescription = if (isFavorite) "Remove favorite" else "Add favorite",
+                        contentDescription = if (isFavorite) strings.t("radio.remove_favorite", "Remove from Favorites") else strings.t("radio.add_favorite", "Add to Favorites"),
                         tint = if (isFavorite) palette.accent else if (favHovered) palette.textPrimary else palette.textSecondary,
                         modifier = Modifier.size(19.dp),
                     )
@@ -470,7 +493,7 @@ private fun RadioStationRow(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = if (isPlaying) DesktopReveraIcons.Pause else DesktopReveraIcons.Play,
-                            contentDescription = if (isPlaying) "Pause ${station.name}" else "Play ${station.name}",
+                            contentDescription = "${if (isPlaying) strings.t("hero.pause", "Pause") else strings.t("hero.play", "Play")} ${station.name}",
                             modifier = Modifier.size(20.dp),
                         )
                     }

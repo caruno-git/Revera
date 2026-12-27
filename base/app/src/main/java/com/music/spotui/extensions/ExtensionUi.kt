@@ -115,6 +115,8 @@ import com.music.spotui.ui.theme.AppAccent
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.tone
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 
@@ -270,10 +272,14 @@ fun openFromExtension(uri: String) {
     val parts = uri.split(':')
     when (parts.getOrNull(1)) {
         "track" -> com.music.spotui.di.SongPlayer.playSong(uri)
-        "episode" -> com.music.spotui.di.SongPlayer.playSong("episode:${parts[2]}")
+        "episode" -> parts.getOrNull(2)?.takeIf { it.isNotBlank() }?.let { com.music.spotui.di.SongPlayer.playSong("episode:$it") }
         else -> com.music.spotui.data.api.InviteLinks.page.value = uri
     }
 }
+
+private suspend fun safeBlocks(hook: Hook, surface: Surface, input: String): Conflicts.Shown<String> = try {
+    Extensions.blocks(hook, surface, input)
+} catch (e: CancellationException) { throw e } catch (_: Exception) { Conflicts.Shown(emptyList(), emptyList()) }
 
 /** What a place is about, for the blocks' `tap`: `{ kind, uri, title, subtitle }`. */
 fun placeJson(kind: String, uri: String, title: String, subtitle: String = ""): String = buildJsonObject {
@@ -293,8 +299,8 @@ fun ExtensionBlocks(hook: Hook, surface: Surface, input: String, context: String
     val registry by Extensions.registry.collectAsState()
     val shown by produceState(Conflicts.Shown<String>(emptyList(), emptyList()), input, tick, registry) {
         // Typing: asked once the text rests.
-        if (delayMs > 0) kotlinx.coroutines.delay(delayMs)
-        value = runCatching { Extensions.blocks(hook, surface, input) }.getOrDefault(Conflicts.Shown(emptyList(), emptyList()))
+        if (delayMs > 0) delay(delayMs)
+        value = safeBlocks(hook, surface, input)
     }
     if (shielded() || shown.shown.isEmpty()) return
     Column(modifier.fillMaxWidth()) {
@@ -359,12 +365,8 @@ private fun BlockView(owner: String, b: Block, surface: Surface, context: String
         is Block.Items -> {
             b.title?.let { Text(it, color = AppText, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp)) }
             if (b.kind == ItemKind.TRACKS) b.items.forEach { item ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().clickable { openFromExtension(item.uri) }.padding(horizontal = 16.dp, vertical = 6.dp),
-                ) {
-                    GlideImage(model = item.image, contentDescription = null, contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)).background(tone(0xFF2A2A2A)))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { openFromExtension(item.uri) }.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    GlideImage(model = item.image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)).background(tone(0xFF2A2A2A)))
                     Column(Modifier.padding(start = 12.dp)) {
                         Text(item.title, color = AppText, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         item.subtitle?.let { Text(it, color = AppMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -373,8 +375,7 @@ private fun BlockView(owner: String, b: Block, surface: Surface, context: String
             } else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp)) {
                 b.items.forEach { item ->
                     Column(Modifier.width(140.dp).clickable { openFromExtension(item.uri) }.padding(6.dp)) {
-                        GlideImage(model = item.image, contentDescription = null, contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(128.dp).clip(if (b.kind == ItemKind.ARTISTS) CircleShape else RoundedCornerShape(8.dp)).background(tone(0xFF2A2A2A)))
+                        GlideImage(model = item.image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(128.dp).clip(if (b.kind == ItemKind.ARTISTS) CircleShape else RoundedCornerShape(8.dp)).background(tone(0xFF2A2A2A)))
                         Text(item.title, color = AppText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
                         item.subtitle?.let { Text(it, color = AppMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                     }
@@ -386,10 +387,7 @@ private fun BlockView(owner: String, b: Block, surface: Surface, context: String
 
 @Composable
 private fun ExtButton(label: String, icon: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier.clip(RoundedCornerShape(50)).background(tone(0xFF2A2A2A)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
-    ) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier.clip(RoundedCornerShape(50)).background(tone(0xFF2A2A2A)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp)) {
         Icon(blockIcon(icon), null, tint = AppText, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
         Text(label, color = AppText, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -408,7 +406,7 @@ fun ExtensionMenuEntries(surface: Surface, uri: String, title: String, subtitle:
     val input = remember(uri, title) { placeJson(surface.key.substringAfter('.'), uri, title, subtitle) }
     val tick by Extensions.blocksTick.collectAsState()
     val shown by produceState(Conflicts.Shown<String>(emptyList(), emptyList()), input, tick) {
-        value = runCatching { Extensions.blocks(Hook.MENU, surface, input) }.getOrDefault(Conflicts.Shown(emptyList(), emptyList()))
+        value = safeBlocks(Hook.MENU, surface, input)
     }
     if (shielded()) return
     var more by remember { mutableStateOf(false) }
@@ -462,7 +460,7 @@ fun ExtensionPlayerButtons(track: app.myspoti.extensions.TrackInfo?) {
     val context = remember(track) { placeJson("track", track.uri, track.title, track.artist) }
     val tick by Extensions.blocksTick.collectAsState()
     val shown by produceState(Conflicts.Shown<String>(emptyList(), emptyList()), input, tick) {
-        value = runCatching { Extensions.blocks(Hook.PLAYER, Surface.PLAYER, input) }.getOrDefault(Conflicts.Shown(emptyList(), emptyList()))
+        value = safeBlocks(Hook.PLAYER, Surface.PLAYER, input)
     }
     if (shielded() || (shown.shown.isEmpty() && shown.overflow.isEmpty())) return
     var more by remember { mutableStateOf(false) }

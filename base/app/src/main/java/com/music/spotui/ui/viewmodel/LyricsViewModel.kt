@@ -1,10 +1,13 @@
 package com.music.spotui.ui.viewmodel
 
+import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.myspoti.engine.R
 import com.music.spotui.data.api.LyricTranslate
 import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.data.entity.Lyrics
+import com.music.spotui.di.Graph
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -18,7 +21,7 @@ class LyricsViewModel(
     private val translateLines: (List<String>, String) -> LyricTranslate.Result? = LyricTranslate::translateLines,
     private val translationDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val translationNotice: (Int) -> Unit = { message ->
-        android.widget.Toast.makeText(com.music.spotui.di.Graph.app, message, android.widget.Toast.LENGTH_LONG).show()
+        Toast.makeText(Graph.app, message, Toast.LENGTH_LONG).show()
     },
 ) : ViewModel() {
 
@@ -42,12 +45,14 @@ class LyricsViewModel(
     companion object {
         /** How many consecutive lines one share takes (Spotify's own card takes five). */
         const val MAX_SHARED_LINES = 6
-
-
     }
 
     private val _state = MutableStateFlow<State>(State.Loading)
     val state: StateFlow<State> = _state
+
+    internal fun seedStateForTest(state: State) {
+        _state.value = state
+    }
 
     private var loadedKey: String? = null
     private var loadJob: Job? = null
@@ -203,7 +208,7 @@ class LyricsViewModel(
         }
     }
 
-    private fun loadedState(lyrics: com.music.spotui.data.entity.Lyrics) = State.Loaded(
+    private fun loadedState(lyrics: Lyrics) = State.Loaded(
         lyrics = lyrics,
         sourceLanguage = lyrics.language,
         translationChecked = lyrics.language != null,
@@ -227,15 +232,13 @@ class LyricsViewModel(
     }
 
     private fun translate(cur: State.Loaded, targetLang: String, showWhenDone: Boolean) {
-        _state.value = cur.copy(
-            translating = true,
-            translationRequested = showWhenDone,
-        )
+        _state.value = cur.copy(translating = true, translationRequested = showWhenDone)
         translateJob?.cancel()
         translateJob = viewModelScope.launch(translationDispatcher) {
             val lines = cur.lyrics.lines.map { it.text }
             // The lyrics' own translation (from the source, in this language) first; the machine only fills what it lacks.
-            cur.lyrics.translationsFor(targetLang)?.let { own ->
+            val own = cur.lyrics.translationsFor(targetLang)
+            if (own != null) {
                 val missing = lines.indices.filter { own[it] == null && lines[it].isNotBlank() && lines[it].trim() != "♪" }
                 val filled: Map<Int, String> = if (missing.isEmpty()) emptyMap()
                 else translateLines(missing.map { lines[it] }, targetLang)?.lines?.let { translated ->
@@ -245,55 +248,43 @@ class LyricsViewModel(
                     }
                 } ?: emptyMap()
                 val combined = List(lines.size) { own[it] ?: filled[it].orEmpty() }
-                val changed = LyricTranslate.hasChanges(lines, combined)
-                withContext(Dispatchers.Main) {
-                    val latest = _state.value as? State.Loaded ?: return@withContext
-                    if (latest.lyrics != cur.lyrics) return@withContext
-                    if (latest.translationRequested && !changed)
-                        translationNotice(app.myspoti.engine.R.string.lyrics_translation_unchanged)
-                    _state.value = latest.copy(
-                        translating = false,
-                        translationChecked = true,
-                        showTranslation = latest.translationRequested && changed,
-                        translationRequested = false,
-                        translations = combined.takeIf { changed },
-                        translationLanguage = targetLang.takeIf { changed },
-                        translationBySource = true,
-                    )
-                }
+                applyTranslationOutcome(cur.lyrics, targetLang, combined, LyricTranslate.hasChanges(lines, combined), bySource = true, detectedSourceLanguage = null)
                 return@launch
             }
             // A song's language describes the whole text, not every verse in a mixed-language song.
             // The translator batches foreign fragments when needed, only on an explicit request.
             val result = translateLines(lines, targetLang)
             val changed = if (result != null) LyricTranslate.hasChanges(lines, result.lines) else false
-            withContext(Dispatchers.Main) {
-                val latest = _state.value as? State.Loaded ?: return@withContext
-                if (latest.lyrics != cur.lyrics) return@withContext
-                if (result == null) {
-                    if (latest.translationRequested)
-                        translationNotice(app.myspoti.engine.R.string.lyrics_translation_unavailable)
-                    _state.value = latest.copy(
-                        translating = false,
-                        translationChecked = true,
-                        showTranslation = false,
-                        translationRequested = false,
-                    )
-                    return@withContext
-                }
-                if (latest.translationRequested && !changed)
-                    translationNotice(app.myspoti.engine.R.string.lyrics_translation_unchanged)
-                _state.value = latest.copy(
-                    translating = false,
-                    translationChecked = true,
-                    showTranslation = latest.translationRequested && changed,
-                    translationRequested = false,
-                    translations = result.lines.takeIf { changed },
-                    translationLanguage = targetLang.takeIf { changed },
-                    translationBySource = false,
-                    sourceLanguage = result.sourceLanguage,
-                )
+            applyTranslationOutcome(cur.lyrics, targetLang, result?.lines, changed, bySource = false, detectedSourceLanguage = result?.sourceLanguage)
+        }
+    }
+
+    private suspend fun applyTranslationOutcome(
+        expectedLyrics: Lyrics,
+        targetLang: String,
+        translatedLines: List<String>?,
+        changed: Boolean,
+        bySource: Boolean,
+        detectedSourceLanguage: String?,
+    ) {
+        withContext(Dispatchers.Main) {
+            val latest = _state.value as? State.Loaded ?: return@withContext
+            if (latest.lyrics != expectedLyrics) return@withContext
+            if (translatedLines == null) {
+                if (latest.translationRequested) translationNotice(R.string.lyrics_translation_unavailable)
+                _state.value = latest.copy(translating = false, translationChecked = true, showTranslation = false, translationRequested = false)
+                return@withContext
             }
+            if (latest.translationRequested && !changed) translationNotice(R.string.lyrics_translation_unchanged)
+            _state.value = latest.copy(
+                translating = false, translationChecked = true,
+                showTranslation = latest.translationRequested && changed,
+                translationRequested = false,
+                translations = translatedLines.takeIf { changed },
+                translationLanguage = targetLang.takeIf { changed },
+                translationBySource = bySource,
+                sourceLanguage = if (bySource) latest.sourceLanguage else detectedSourceLanguage,
+            )
         }
     }
 }

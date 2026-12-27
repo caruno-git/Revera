@@ -6,8 +6,6 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.widget.RemoteViews
 import app.myspoti.engine.R
 import com.music.spotui.di.SongPlayer
@@ -16,9 +14,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.util.concurrent.TimeUnit
 
 /**
  * Home screen widget (4x1): the current track with previous, play / pause and next.
@@ -26,7 +21,9 @@ import java.util.concurrent.TimeUnit
  */
 class NowPlayingWidget : AppWidgetProvider() {
 
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = render(context, manager, ids)
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        if (ids.isNotEmpty()) render(context, manager, ids)
+    }
 
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
@@ -42,16 +39,11 @@ class NowPlayingWidget : AppWidgetProvider() {
         private const val ACTION_TOGGLE = "app.myspoti.widget.TOGGLE"
         private const val ACTION_NEXT = "app.myspoti.widget.NEXT"
 
-        private const val COVER_SIZE = 160
-
         private data class Shown(val title: String, val artist: String, val coverUrl: String?, val playing: Boolean)
 
         @Volatile private var shown = Shown("", "", null, false)
-        @Volatile private var cover: Bitmap? = null
-        @Volatile private var coverUrl: String? = null
         @Volatile private var coverJob: Job? = null
         private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        private val http by lazy { OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build() }
 
         /** The track on screen changed (or its play state): redraw the widgets, if any. */
         fun show(context: Context, title: String, artist: String, coverUrl: String?, playing: Boolean) {
@@ -61,67 +53,50 @@ class NowPlayingWidget : AppWidgetProvider() {
             if (coverUrl == null) {
                 coverJob?.cancel()
                 coverJob = null
-                cover = null
-                this.coverUrl = null
+                NowPlayingWidgetCover.clear()
             }
             val app = context.applicationContext
             val manager = AppWidgetManager.getInstance(app)
-            val ids = manager.getAppWidgetIds(ComponentName(app, NowPlayingWidget::class.java))
+            val ids = widgetIds(app, manager)
             if (ids.isEmpty()) return
             render(app, manager, ids)
-            if (coverUrl != null && coverUrl != this.coverUrl) {
+            if (coverUrl != null && coverUrl != NowPlayingWidgetCover.cachedUrl()) {
                 coverJob?.cancel()
                 coverJob = io.launch {
-                    val bmp = runCatching {
-                        http.newCall(Request.Builder().url(coverUrl).build()).execute().use { r ->
-                            if (!r.isSuccessful) return@use null
-                            decodeScaledCover(r.body.bytes())
-                        }
-                    }.getOrNull() ?: return@launch
+                    val bmp = NowPlayingWidgetCover.fetch(coverUrl) ?: return@launch
                     // A later track may have replaced it meanwhile.
                     if (shown.coverUrl != coverUrl) {
                         bmp.recycle()
                         return@launch
                     }
-                    cover = bmp
-                    this@Companion.coverUrl = coverUrl
-                    render(app, manager, ids)
+                    NowPlayingWidgetCover.put(coverUrl, bmp)
+                    val activeIds = widgetIds(app, manager)
+                    if (activeIds.isNotEmpty()) render(app, manager, activeIds)
                 }
             }
         }
 
-        private fun decodeScaledCover(bytes: ByteArray): Bitmap? {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            val w = bounds.outWidth
-            val h = bounds.outHeight
-            if (w <= 0 || h <= 0) return null
-            var sample = 1
-            while (w / (sample * 2) >= COVER_SIZE && h / (sample * 2) >= COVER_SIZE) {
-                sample *= 2
-            }
-            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
-            if (decoded.width == COVER_SIZE && decoded.height == COVER_SIZE) return decoded
-            val scaled = Bitmap.createScaledBitmap(decoded, COVER_SIZE, COVER_SIZE, true)
-            if (scaled !== decoded) decoded.recycle()
-            return scaled
-        }
+        private fun widgetIds(app: Context, manager: AppWidgetManager): IntArray =
+            manager.getAppWidgetIds(ComponentName(app, NowPlayingWidget::class.java))
 
         private fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {
             val s = shown
             val views = RemoteViews(context.packageName, R.layout.widget_now_playing).apply {
                 setTextViewText(R.id.widget_title, s.title.ifBlank { context.getString(R.string.app_name) })
                 setTextViewText(R.id.widget_artist, s.artist)
-                val bmp = cover.takeIf { coverUrl == s.coverUrl }
+                val bmp = NowPlayingWidgetCover.bitmapFor(s.coverUrl)
                 if (bmp != null) setImageViewBitmap(R.id.widget_cover, bmp) else setImageViewResource(R.id.widget_cover, R.mipmap.ic_launcher)
                 setImageViewResource(R.id.widget_play, if (s.playing) app.myspoti.host.android.R.drawable.msp_ic_pause else app.myspoti.host.android.R.drawable.msp_ic_play)
                 setOnClickPendingIntent(R.id.widget_previous, action(context, ACTION_PREVIOUS, 1))
                 setOnClickPendingIntent(R.id.widget_play, action(context, ACTION_TOGGLE, 2))
                 setOnClickPendingIntent(R.id.widget_next, action(context, ACTION_NEXT, 3))
                 val open = context.packageManager.getLaunchIntentForPackage(context.packageName)
-                if (open != null) setOnClickPendingIntent(R.id.widget_root,
-                    PendingIntent.getActivity(context, 4, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                if (open != null) {
+                    setOnClickPendingIntent(
+                        R.id.widget_root,
+                        PendingIntent.getActivity(context, 4, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT),
+                    )
+                }
             }
             manager.updateAppWidget(ids, views)
         }

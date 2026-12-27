@@ -102,9 +102,7 @@ object BeatTracker {
         }
         if (best < 0) return FPS * 60 / 120
         // Parabolic interpolation of the peak.
-        val a = acf[best - 1]; val b = acf[best]; val c = acf[best + 1]
-        val d = (a - 2 * b + c).let { if (it == 0.0) 0.0 else 0.5 * (a - c) / it }
-        return best + d.coerceIn(-0.5, 0.5)
+        return best + parabolicOffset(acf[best - 1], acf[best], acf[best + 1])
     }
 
     /**
@@ -149,7 +147,7 @@ object BeatTracker {
         }
         // Fine: least squares on the peaks next to each beat.
         var first = bestPhase; var per = bestP
-        var kept = 0; var steady = 0.0; var drift = 0.0
+        var drift = 0.0
         val count = floor((to - 1 - first) / per).toInt() + 1
         if (count < 8) return null
         val peakT = DoubleArray(count); val peakW = DoubleArray(count)
@@ -159,15 +157,11 @@ object BeatTracker {
             for (k in 0 until count) {
                 val c = first + k * per
                 val lo = max(from, floor(c - win).toInt()); val hi = min(to - 2, (c + win).toInt() + 1)
-                var at = -1; var v = 0f
-                for (i in lo..hi) {
-                    val si = s[i]
-                    if (si > v && si >= (if (i > 0) s[i - 1] else 0f) && si >= (if (i < sLast) s[i + 1] else 0f)) { v = si; at = i }
-                }
-                if (at < 0 || v <= 0f) { peakW[k] = 0.0; continue }
+                val at = findLocalPeak(s, lo, hi, sLast)
+                if (at < 0) { peakW[k] = 0.0; continue }
+                val v = s[at]
                 val y0 = if (at > 0) s[at - 1] else v; val y2 = if (at < sLast) s[at + 1] else v
-                val den = y0 - 2 * v + y2
-                peakT[k] = at + if (den != 0f) (0.5 * (y0 - y2) / den).coerceIn(-0.5, 0.5) else 0.0
+                peakT[k] = at + parabolicOffset(y0.toDouble(), v.toDouble(), y2.toDouble())
                 peakW[k] = v.toDouble()
             }
             // Robust: weights cut for residuals over 6 % of a period.
@@ -193,9 +187,9 @@ object BeatTracker {
             residual[k] = if (peakW[k] > 0) peakT[k] - (first + k * per) else Double.NaN
             val w = max(peakW[k], 0.2)
             weightAll += w
-            if (peakW[k] > 0 && abs(residual[k]) <= tol) { weightOn += w; kept++ }
+            if (peakW[k] > 0 && abs(residual[k]) <= tol) weightOn += w
         }
-        steady = weightOn / weightAll
+        val steady = weightOn / weightAll
         // Drift: weighted mean residual over 8 consecutive beats, largest absolute value.
         for (k in 0..count - 8) {
             var sw = 0.0; var sr = 0.0
@@ -234,14 +228,10 @@ object BeatTracker {
         for (i in 0 until count) {
             val c = grid.beat(k0 + i) * FPS
             val lo = max(0, floor(c - win).toInt()); val hi = min(s.size - 2, (c + win).toInt() + 1)
-            var at = -1; var v = 0f
-            for (j in lo..hi) {
-                val sj = s[j]
-                if (sj > v && sj >= (if (j > 0) s[j - 1] else 0f) && sj >= (if (j < sLast) s[j + 1] else 0f)) { v = sj; at = j }
-            }
+            val at = findLocalPeak(s, lo, hi, sLast)
             if (at < 0) continue
             val r = at - c
-            res[i] = r; w[i] = v.toDouble()
+            res[i] = r; w[i] = s[at].toDouble()
             validRes[validCount++] = r
         }
         if (validCount < 8) return Quality(0.0, 999.0, count)
@@ -328,6 +318,15 @@ object BeatTracker {
         }
         return out
     }
+
+    private fun findLocalPeak(s: FloatArray, lo: Int, hi: Int, sLast: Int): Int {
+        var at = -1; var v = 0f
+        for (i in lo..hi) { val si = s[i]; if (si > v && si >= (if (i > 0) s[i - 1] else 0f) && si >= (if (i < sLast) s[i + 1] else 0f)) { v = si; at = i } }
+        return at
+    }
+
+    private fun parabolicOffset(y0: Double, y1: Double, y2: Double): Double =
+        (y0 - 2.0 * y1 + y2).let { if (it != 0.0) (0.5 * (y0 - y2) / it).coerceIn(-0.5, 0.5) else 0.0 }
 
     internal fun interp(x: FloatArray, t: Double): Double {
         if (t <= 0) return x.firstOrNull()?.toDouble() ?: 0.0

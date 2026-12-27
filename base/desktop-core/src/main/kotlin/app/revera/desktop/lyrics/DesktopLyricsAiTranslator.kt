@@ -16,7 +16,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetAddress
 import java.util.Locale
@@ -69,6 +68,7 @@ data class DesktopLyricsAiTestResult(
  */
 object DesktopLyricsAiTranslator {
     private const val MAX_RESPONSE_BYTES = 1024 * 1024
+    private const val OVERFLOW_MSG = "AI translate response too large"
     private const val MAX_BATCH_LINES = 50
     private const val DEFAULT_OLLAMA_PORT = 11434
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -180,7 +180,7 @@ object DesktopLyricsAiTranslator {
             val req = Request.Builder().url(url).get().build()
             probeClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return emptyList()
-                val body = readBoundedBody(resp.body) ?: return emptyList()
+                val body = readBoundedTranslateBody(resp.body, MAX_RESPONSE_BYTES, OVERFLOW_MSG)
                 parseOllamaTagsResponse(body)
             }
         }.getOrDefault(emptyList())
@@ -348,7 +348,7 @@ object DesktopLyricsAiTranslator {
         }
 
         aiClient.newCall(reqBuilder.build()).execute().use { resp ->
-            val responseText = readBoundedBody(resp.body).orEmpty()
+            val responseText = readBoundedTranslateBody(resp.body, MAX_RESPONSE_BYTES, OVERFLOW_MSG)
             if (!resp.isSuccessful) {
                 val detail = extractApiError(responseText)
                 throw IOException("HTTP ${resp.code}${if (detail != null) ": $detail" else ""}")
@@ -420,22 +420,5 @@ object DesktopLyricsAiTranslator {
         val locale = Locale.forLanguageTag(tag.replace('_', '-'))
         val name = locale.getDisplayLanguage(Locale.ENGLISH).trim()
         return name.ifEmpty { tag }
-    }
-
-    private fun readBoundedBody(body: okhttp3.ResponseBody): String? {
-        if (body.contentLength() > MAX_RESPONSE_BYTES) throw IOException("AI translate response too large")
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(8_192)
-        var total = 0
-        body.byteStream().use { input ->
-            while (true) {
-                val read = input.read(buf)
-                if (read < 0) break
-                total += read
-                if (total > MAX_RESPONSE_BYTES) throw IOException("AI translate response too large")
-                out.write(buf, 0, read)
-            }
-        }
-        return out.toByteArray().decodeToString()
     }
 }

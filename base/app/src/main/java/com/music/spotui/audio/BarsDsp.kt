@@ -27,9 +27,10 @@ class BarsDsp(
     private val barEdgesHz = FloatArray(barCount + 1).also { edges ->
         if (barCount > 0) {
             val safeMin = max(1f, minFreqHz)
-            val logRatio = (maxFreqHz / safeMin).toDouble()
+            val safeMax = max(safeMin + 1f, maxFreqHz)
+            val logRatio = (safeMax / safeMin).toDouble()
             for (i in 0..barCount) {
-                edges[i] = (minFreqHz * logRatio.pow(i.toDouble() / barCount)).toFloat()
+                edges[i] = (safeMin * logRatio.pow(i.toDouble() / barCount)).toFloat()
             }
         }
     }
@@ -59,6 +60,7 @@ class BarsDsp(
         outBars: FloatArray,
         outPeaks: FloatArray,
     ) {
+        if (sampleRateHz <= 0 || fftSize <= 0 || barCount <= 0 || magnitudes.isEmpty()) return
         val safeDt = dtMs.coerceIn(1f, 200f)
         val attackCoeff = 1f - exp(safeDt * invAttackMs)
         val releaseCoeff = 1f - exp(safeDt * invReleaseMs)
@@ -87,11 +89,7 @@ class BarsDsp(
                 if (m > energy) energy = m
             }
             // Convert linear magnitude to perceptual 0..1 bar height (-54 dB floor).
-            val target = if (energy <= MIN_MAG) {
-                0f
-            } else {
-                (1f + ln(energy) * INV_DB_RANGE).coerceIn(0f, 1f)
-            }
+            val target = if (energy <= MIN_MAG) 0f else (1f + ln(energy) * INV_DB_RANGE).coerceIn(0f, 1f)
 
             val prev = smoothed[i]
             val coeff = if (target > prev) attackCoeff else releaseCoeff

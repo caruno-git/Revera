@@ -4,13 +4,10 @@ package app.revera.desktop.ui.pages
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,18 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.PersonAdd
-import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -61,12 +46,10 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.ReveraStrings
 import app.revera.desktop.ui.formatDurationMs
-import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val HeroMenuShape = RoundedCornerShape(10.dp)
 private val HeroCoverShape = RoundedCornerShape(10.dp)
 private val ISO_DATE_PATTERN = Regex("""\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?""")
 
@@ -168,7 +151,9 @@ internal fun DesktopContextHero(
         (page.kind == MediaKind.ALBUM || page.kind == MediaKind.TRACK || page.kind == MediaKind.PLAYLIST)
     val creatorName = if (supportsCreatorRow) {
         page.primaryArtistName?.trim()?.takeIf { it.isNotEmpty() } ?: page.subtitle?.trim()?.takeIf { it.isNotEmpty() }
-    } else null
+    } else {
+        null
+    }
     val displayTitle = if (isLikedCollection) strings.t("nav.liked_songs") else page.title.ifBlank { strings.t("hero.untitled") }
     val titleFontSize = when {
         displayTitle.length <= 14 -> 52.sp
@@ -318,168 +303,43 @@ internal fun DesktopContextHero(
             }
         }
 
-        // Unified Action Bar with inline search field on the right.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 28.dp, end = 32.dp, top = 8.dp, bottom = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            FlowRow(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (!isUserProfile || page.tracks.isNotEmpty()) {
-                    HeroPlayButton(
-                        isPlaying = isPlayingContext,
-                        tooltip = if (isPlayingContext) strings.t("hero.pause") else strings.t("hero.play"),
-                        onClick = onPlay,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    HeroActionIconButton(
-                        icon = DesktopReveraIcons.Shuffle,
-                        contentDescription = strings.t("hero.shuffle"),
-                        active = shuffleActive,
-                        onClick = onToggleShuffle,
-                        isToggle = true,
-                        showActiveDot = true,
-                    )
-                }
-                if (!isLikedCollection && !isOwnProfile && !isOwnEditablePlaylist) {
-                    if (page.kind == MediaKind.ARTIST || isUserProfile) {
-                        HeroFollowButton(
-                            label = if (savedState) strings.t("hero.following") else strings.t("hero.follow"),
-                            saved = savedState,
-                            onClick = onToggleFollow,
-                        )
-                    } else {
-                        val saveLabel = if (savedState) strings.t("hero.saved") else strings.t("hero.save")
-                        HeroActionIconButton(
-                            icon = if (savedState) DesktopReveraIcons.FavoriteFilled else DesktopReveraIcons.Favorite,
-                            contentDescription = saveLabel,
-                            active = savedState,
-                            onClick = onToggleFollow,
-                            isToggle = true,
-                        )
-                    }
-                }
-                if (page.tracks.isNotEmpty() && !isUserProfile) {
-                    HeroActionIconButton(
-                        icon = DesktopReveraIcons.Downloads,
-                        contentDescription = strings.t("hero.download_all"),
-                        active = false,
-                        onClick = onDownloadAll,
-                    )
-                }
-                if (onShare != null) {
-                    HeroActionIconButton(
-                        icon = Icons.Rounded.Share,
-                        contentDescription = strings.t("hero.share"),
-                        active = false,
-                        onClick = onShare,
-                        iconSize = 19.dp,
-                    )
-                }
-                if (isOwnEditablePlaylist && onTogglePublic != null && isPlaylistPublic != null) {
-                    val isPrivate = !isPlaylistPublic
-                    HeroActionIconButton(
-                        icon = if (isPrivate) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                        contentDescription = if (isPrivate) strings.t("hero.make_public") else strings.t("hero.make_private"),
-                        active = isPrivate,
-                        onClick = { onTogglePublic(!isPlaylistPublic) },
-                        isToggle = true,
-                        iconSize = 19.dp,
-                    )
-                }
-                Box {
-                    HeroActionIconButton(
-                        icon = DesktopReveraIcons.More,
-                        contentDescription = strings.t("hero.more"),
-                        active = overflowExpanded,
-                        onClick = { overflowExpanded = true },
-                        accentWhenActive = false,
-                        iconSize = 22.dp,
-                    )
-                    DropdownMenu(
-                        expanded = overflowExpanded,
-                        onDismissRequest = { overflowExpanded = false },
-                        containerColor = palette.surfaceRaised,
-                        shape = HeroMenuShape,
-                        border = BorderStroke(1.dp, palette.border),
-                    ) {
-                        if (onShare != null) {
-                            HeroMenuItem(strings.t("hero.copy_link"), Icons.Rounded.Share, { overflowExpanded = false; onShare() })
-                        }
-                        val canStartRadio = !isLikedCollection &&
-                            (page.kind == MediaKind.ARTIST || page.kind == MediaKind.ALBUM || page.kind == MediaKind.PLAYLIST || page.kind == MediaKind.TRACK)
-                        if (canStartRadio) {
-                            HeroMenuItem(strings.t("hero.start_radio"), DesktopReveraIcons.Radio, { overflowExpanded = false; onStartRadio() })
-                        }
-                        if (page.kind == MediaKind.PLAYLIST && !isLikedCollection) {
-                            HeroMenuItem(if (isPinned) strings.t("hero.unpin") else strings.t("hero.pin"), DesktopReveraIcons.Pin, { overflowExpanded = false; onTogglePin() })
-                        }
-                        HeroMenuItem(strings.t("hero.refresh"), DesktopReveraIcons.Refresh, { overflowExpanded = false; onRefresh() }, enabled = !refreshing)
-                        if (page.editable && !isUserProfile) {
-                            HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 4.dp))
-                            if (isOwnEditablePlaylist && onTogglePublic != null && isPlaylistPublic != null) {
-                                val nextPublic = !isPlaylistPublic
-                                HeroMenuItem(
-                                    label = if (nextPublic) strings.t("hero.make_public") else strings.t("hero.make_private"),
-                                    icon = if (nextPublic) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
-                                    onClick = { overflowExpanded = false; onTogglePublic(nextPublic) },
-                                )
-                            }
-                            if (isOwnEditablePlaylist && onTogglePublished != null && isPlaylistPublished != null && isPlaylistPublic != false) {
-                                val nextPublished = !isPlaylistPublished
-                                HeroMenuItem(
-                                    label = if (nextPublished) strings.t("hero.add_to_profile") else strings.t("hero.remove_from_profile"),
-                                    icon = if (nextPublished) Icons.Rounded.Public else Icons.Rounded.VisibilityOff,
-                                    onClick = { overflowExpanded = false; onTogglePublished(nextPublished) },
-                                )
-                            }
-                            if (isOwnEditablePlaylist && onInviteCollaborators != null) {
-                                HeroMenuItem(strings.t("hero.invite_collaborators"), Icons.Rounded.PersonAdd, { overflowExpanded = false; onInviteCollaborators() })
-                            }
-                            if (canEditCover) {
-                                HeroMenuItem(strings.t("hero.change_cover"), Icons.Rounded.PhotoCamera, { overflowExpanded = false; pickCoverDirectly() })
-                                if (!page.imageUrl.isNullOrBlank() || localCoverOverride != null) {
-                                    HeroMenuItem(strings.t("hero.remove_cover"), Icons.Rounded.DeleteOutline, { overflowExpanded = false; onSetPlaylistCover(null, null) })
-                                }
-                            }
-                            HeroMenuItem(strings.t("hero.edit_details"), Icons.Rounded.Edit, { overflowExpanded = false; showRenameDialog = true })
-                            HeroMenuItem(strings.t("hero.delete"), Icons.Rounded.DeleteOutline, { overflowExpanded = false; showDeleteDialog = true }, destructive = true)
-                        }
-                    }
-                }
-            }
-
-            if (showFilterInput && onFilterQueryChange != null) {
-                Spacer(Modifier.width(12.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (!filteredCountLabel.isNullOrBlank()) {
-                        Text(
-                            text = filteredCountLabel,
-                            color = palette.textSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                    }
-                    HeroInlineFilterField(
-                        value = filterQuery,
-                        onValueChange = onFilterQueryChange,
-                        placeholder = strings.t("hero.find_in_list"),
-                        modifier = Modifier.width(216.dp),
-                    )
-                }
-            }
-        }
+        ContextHeroActionBar(
+            page = page,
+            isLikedCollection = isLikedCollection,
+            isUserProfile = isUserProfile,
+            isOwnProfile = isOwnProfile,
+            isOwnEditablePlaylist = isOwnEditablePlaylist,
+            canEditCover = canEditCover,
+            isPlayingContext = isPlayingContext,
+            shuffleActive = shuffleActive,
+            savedState = savedState,
+            isPinned = isPinned,
+            refreshing = refreshing,
+            isPlaylistPublic = isPlaylistPublic,
+            isPlaylistPublished = isPlaylistPublished,
+            localCoverOverride = localCoverOverride,
+            overflowExpanded = overflowExpanded,
+            onOverflowExpandedChange = { overflowExpanded = it },
+            onPlay = onPlay,
+            onToggleShuffle = onToggleShuffle,
+            onToggleFollow = onToggleFollow,
+            onDownloadAll = onDownloadAll,
+            onStartRadio = onStartRadio,
+            onTogglePin = onTogglePin,
+            onRefresh = onRefresh,
+            onShare = onShare,
+            onTogglePublic = onTogglePublic,
+            onTogglePublished = onTogglePublished,
+            onInviteCollaborators = onInviteCollaborators,
+            onPickCoverDirectly = pickCoverDirectly,
+            onRemoveCover = onSetPlaylistCover?.let { setCover -> { setCover(null, null) } },
+            onOpenRenameDialog = { showRenameDialog = true },
+            onOpenDeleteDialog = { showDeleteDialog = true },
+            filterQuery = filterQuery,
+            onFilterQueryChange = onFilterQueryChange,
+            showFilterInput = showFilterInput,
+            filteredCountLabel = filteredCountLabel,
+        )
     }
 
     if (showRenameDialog) {

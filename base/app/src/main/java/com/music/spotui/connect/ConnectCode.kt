@@ -1,10 +1,13 @@
 package com.music.spotui.connect
-import app.myspoti.host.android.AppLog
 
 import android.content.Context
+import android.util.Base64
+import app.myspoti.host.android.AppLog
 import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.spotify.bridge.LogMask
+import com.music.spotui.data.offline.OfflineCrypto
 import com.music.spotui.di.Graph
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.contentOrNull
@@ -50,7 +53,19 @@ object ConnectCode {
     private class Subject(val token: String, val clientId: String, val userAgent: String, val web: Boolean = false)
 
     private const val PREFS = "lan_connect_code"
-    private val http by lazy { OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).followRedirects(false).build() }
+    private const val GCM_NONCE_BYTES = 12
+    private const val GCM_TAG_BYTES = 16
+    private const val GCM_TAG_BITS = 128
+    private val http by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
     private val FORM = "application/x-www-form-urlencoded".toMediaType()
 
     /**
@@ -72,8 +87,14 @@ object ConnectCode {
         suspend fun next(): Minted? {
             while (at < order.size) {
                 val s = order[at++]
-                val subject = runCatching { subjects[s] ?: subject(s)?.also { subjects[s] = it } }
-                    .onFailure { log("code ${s.label}: no subject token (${it.javaClass.simpleName})") }.getOrNull() ?: continue
+                val subject = try {
+                    subjects[s] ?: subject(s)?.also { subjects[s] = it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log("code ${s.label}: no subject token (${e.javaClass.simpleName})")
+                    null
+                } ?: continue
                 exchange(s, subject)?.let { return Minted(s, it) }
             }
             return null
@@ -115,13 +136,14 @@ object ConnectCode {
     private suspend fun refreshed(account: String): Subject? {
         val refresh = storedRefresh(account) ?: return null
         val answer = post(CodeExchange.refreshForm(refresh), CodeExchange.DESKTOP_USER_AGENT)
-        log("desktop refresh: ${LogMask.redact(answer.summary)}")
-        if (!answer.isToken) {
+        log("desktop refresh: ${answer.summary}")
+        val token = answer.accessToken
+        if (!answer.isToken || token == null) {
             if (answer.status in 400..499) storeRefresh(account, null)
             return null
         }
         answer.refreshToken?.let { storeRefresh(account, it) }
-        return Subject(answer.accessToken!!, CodeExchange.DESKTOP_CLIENT_ID, CodeExchange.DESKTOP_USER_AGENT)
+        return Subject(token, CodeExchange.DESKTOP_CLIENT_ID, CodeExchange.DESKTOP_USER_AGENT)
     }
 
     /** Spotify's consent page for its desktop client, then its token; its refresh token is kept. */
@@ -137,10 +159,11 @@ object ConnectCode {
         }
         log("consent: code received")
         val answer = post(CodeExchange.consentForm(code, verifier), CodeExchange.DESKTOP_USER_AGENT)
-        log("consent token: ${LogMask.redact(answer.summary)}")
-        if (!answer.isToken) return null
+        log("consent token: ${answer.summary}")
+        val token = answer.accessToken
+        if (!answer.isToken || token == null) return null
         answer.refreshToken?.let { storeRefresh(account, it) }
-        return Subject(answer.accessToken!!, CodeExchange.DESKTOP_CLIENT_ID, CodeExchange.DESKTOP_USER_AGENT)
+        return Subject(token, CodeExchange.DESKTOP_CLIENT_ID, CodeExchange.DESKTOP_USER_AGENT)
     }
 
     /** A token Spotify's device-auth issues for [clientId], as the accesstoken login gets one (through the account's own path). */
@@ -168,8 +191,14 @@ object ConnectCode {
             .header("user-agent", userAgent).header("accept", "application/json")
             .apply { if (web) header("origin", "https://open.spotify.com").header("referer", "https://open.spotify.com/") }
             .build()
-        runCatching { http.newCall(request).execute().use { r -> CodeExchange.parse(r.code, r.body.string()) } }
-            .getOrElse { e -> log("token call failed: ${e.javaClass.simpleName}"); CodeExchange.parse(-1, "") }
+        try {
+            http.newCall(request).execute().use { r -> CodeExchange.parse(r.code, r.body.string()) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("token call failed: ${e.javaClass.simpleName}")
+            CodeExchange.parse(-1, "")
+        }
     }
 
     // The refresh token, sealed with the downloads' Keystore key (AES-GCM) and kept for one account only.
@@ -179,19 +208,20 @@ object ConnectCode {
         if (p.getString("refresh_for", null) != key(account)) return null
         val sealed = p.getString("refresh", null) ?: return null
         return runCatching {
-            val raw = android.util.Base64.decode(sealed, android.util.Base64.NO_WRAP)
+            val raw = Base64.decode(sealed, Base64.NO_WRAP)
+            if (raw.size < GCM_NONCE_BYTES + GCM_TAG_BYTES) return@runCatching null
             val c = Cipher.getInstance("AES/GCM/NoPadding")
-            c.init(Cipher.DECRYPT_MODE, com.music.spotui.data.offline.OfflineCrypto.key(Graph.app), GCMParameterSpec(128, raw.copyOfRange(0, 12)))
-            String(c.doFinal(raw, 12, raw.size - 12), Charsets.UTF_8)
+            c.init(Cipher.DECRYPT_MODE, OfflineCrypto.key(Graph.app), GCMParameterSpec(GCM_TAG_BITS, raw, 0, GCM_NONCE_BYTES))
+            String(c.doFinal(raw, GCM_NONCE_BYTES, raw.size - GCM_NONCE_BYTES), Charsets.UTF_8)
         }.getOrNull()
     }
 
     private fun storeRefresh(account: String, token: String?) {
         if (token == null) { prefs().edit().remove("refresh").remove("refresh_for").apply(); return }
         runCatching {
-            val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, com.music.spotui.data.offline.OfflineCrypto.key(Graph.app)) }
+            val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, OfflineCrypto.key(Graph.app)) }
             val sealed = c.iv + c.doFinal(token.toByteArray(Charsets.UTF_8))
-            prefs().edit().putString("refresh", android.util.Base64.encodeToString(sealed, android.util.Base64.NO_WRAP)).putString("refresh_for", key(account)).apply()
+            prefs().edit().putString("refresh", Base64.encodeToString(sealed, Base64.NO_WRAP)).putString("refresh_for", key(account)).apply()
         }.onFailure { log("desktop token not kept: ${it.javaClass.simpleName}") }
     }
 
@@ -200,5 +230,5 @@ object ConnectCode {
 
     private fun prefs() = Graph.app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun log(line: String) { AppLog.d("lan: sonos: $line") }
+    fun log(line: String) { AppLog.d("lan: sonos: ${LogMask.redact(line)}") }
 }

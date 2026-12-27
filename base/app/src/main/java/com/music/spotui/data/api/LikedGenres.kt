@@ -9,8 +9,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONArray
 
 /** Broad filters inferred from Spotify's artist genres, which are not track-level genres. */
@@ -61,15 +61,15 @@ object LikedGenres {
         onBatch(names.mapValues { LikedGenre.fromNames(it.value) })
         for (batch in ids.filterNot(names::containsKey).chunked(50)) {
             val fetched = withContext(Dispatchers.IO) {
-                val raw = runCatching {
+                val raw = apiCatching {
                     MyspotiRuntime.spotify.raw.get("https://api.spotify.com/v1/artists?ids=${batch.joinToString(",")}")
                 }.getOrNull() as? JsonObject ?: return@withContext emptyMap<String, List<String>>()
                 val artists = raw["artists"] as? JsonArray ?: return@withContext emptyMap<String, List<String>>()
                 val found = artists.mapNotNull { entry ->
                     val artist = entry as? JsonObject ?: return@mapNotNull null
-                    val id = artist["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                    val id = (artist["id"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
                     val genres = (artist["genres"] as? JsonArray).orEmpty()
-                        .mapNotNull { it.jsonPrimitive.contentOrNull }
+                        .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                     id to genres
                 }.toMap()
                 val prefs = context.getSharedPreferences(PREFS, 0).edit()

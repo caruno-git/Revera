@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 /** Builds a user-shareable web URL for a Spotify or YouTube Music URI, or null for local/private collections. */
 fun buildDesktopShareUrl(uri: Uri): String? {
@@ -25,7 +26,7 @@ fun buildDesktopShareUrl(uri: Uri): String? {
     if (trimmed.startsWith("spotify:")) {
         val parts = trimmed.split(':')
         if (parts.size < 3) return null
-        val kind = parts[1].lowercase()
+        val kind = parts[1].lowercase(Locale.ROOT)
         val id = parts.last().takeIf { it.isNotBlank() } ?: return null
         return when (kind) {
             "playlist", "track", "album", "artist", "show", "episode", "user" ->
@@ -36,7 +37,7 @@ fun buildDesktopShareUrl(uri: Uri): String? {
     if (trimmed.startsWith("ytmusic:")) {
         val parts = trimmed.split(':')
         if (parts.size < 3) return null
-        val kind = parts[1].lowercase()
+        val kind = parts[1].lowercase(Locale.ROOT)
         val id = parts.last().takeIf { it.isNotBlank() } ?: return null
         return when (kind) {
             "track" -> "https://music.youtube.com/watch?v=$id"
@@ -67,13 +68,11 @@ internal object DesktopPlaylistMutations {
         delay(450L)
     }
 
-    suspend fun setPublic(spotify: SpotifyApi, key: Uri, isPublic: Boolean) {
+    suspend fun setPublic(spotify: SpotifyApi, key: Uri, isPublic: Boolean) =
         spotify.playlists.setPublic(key, isPublic)
-    }
 
-    suspend fun setPublished(spotify: SpotifyApi, key: Uri, published: Boolean) {
+    suspend fun setPublished(spotify: SpotifyApi, key: Uri, published: Boolean) =
         spotify.playlists.setPublished(key, published)
-    }
 
     suspend fun createInviteLink(spotify: SpotifyApi, key: Uri): String =
         spotify.playlists.collaboratorInvite(key)

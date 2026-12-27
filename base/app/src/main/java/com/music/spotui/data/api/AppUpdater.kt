@@ -12,6 +12,7 @@ import android.os.Build
 import android.provider.Settings
 import app.myspoti.engine.BuildConfig
 import app.myspoti.engine.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,12 +54,8 @@ object AppUpdater {
     private const val ACTION = "app.myspoti.UPDATE_STATUS"
     private const val MAX_REDIRECTS = 5
     private val http by lazy {
-        OkHttpClient.Builder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .build()
+        OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+            .connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).writeTimeout(20, TimeUnit.SECONDS).build()
     }
 
     private class ApkSignatureMismatch(message: String) : SecurityException(message)
@@ -90,12 +87,13 @@ object AppUpdater {
             }
             // The installer session holds its own copy once committed; a failed download left a partial one.
             runCatching { apk.delete() }
-            result.exceptionOrNull()?.let {
-                android.util.Log.w("AppUpdater", "update failed", it)
-                _state.value = if (it is ApkSignatureMismatch) {
+            result.exceptionOrNull()?.let { err ->
+                if (err is CancellationException) { _state.value = State.Idle; throw err }
+                android.util.Log.w("AppUpdater", "update failed", err)
+                _state.value = if (err is ApkSignatureMismatch) {
                     State.Failed(app.getString(R.string.sys_update_conflict), onlyByHand = true)
                 } else {
-                    State.Failed(it.message ?: it.javaClass.simpleName)
+                    State.Failed(err.message ?: err.javaClass.simpleName)
                 }
             }
         } finally {
@@ -125,7 +123,7 @@ object AppUpdater {
         val validated = UpdateChecker.validateDirectApkUrl(release.apkUrl, release.version, BuildConfig.UPDATE_BASE_URL)
         var current = validated.toHttpUrlOrNull()
             ?: throw IOException("Refused untrusted update APK URL")
-        val dir = file.parentFile!!.apply { mkdirs() }
+        val dir = (file.parentFile ?: throw IOException("Missing update cache directory")).apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
         var redirects = 0
         while (true) {

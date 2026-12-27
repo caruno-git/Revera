@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.lyrics
 
+import app.myspoti.catalog.shared.ParsedLyricLine
+import app.myspoti.catalog.shared.SharedLyricsParser
 import app.revera.desktop.contracts.DesktopLyricLine
 import app.revera.desktop.contracts.DesktopLyricWord
 import app.revera.desktop.contracts.DesktopLyrics
@@ -11,147 +13,25 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
-import java.io.ByteArrayOutputStream
-import java.io.IOException
-import java.io.InputStream
-import java.util.Base64
-import java.util.Locale
-import java.util.zip.InflaterInputStream
 
 /**
  * Pure-JVM parsers for LRC (standard and enhanced word-synced `<mm:ss.xx>`), NetEase YRC,
- * KuGou KRC, LRCLIB JSON, LyricsPlus JSON, Genius HTML, and TTML (delegated to [DesktopTtmlParser]).
+ * KuGou KRC, LRCLIB JSON, LyricsPlus JSON, Genius HTML, and TTML (delegated to [SharedLyricsParser]
+ * and [DesktopTtmlParser]).
  */
 object DesktopLyricsParsers {
-    private const val MAX_KRC_BYTES = 1024 * 1024
-    private val KRC_KEY = intArrayOf(64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105)
-
-    private val WHITESPACE = Regex("\\s+")
-    private val LRC_TAG = Regex("""\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?]""")
-    private val WORD_LRC_TAG = Regex("""<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>""")
-    private val YRC_LINE = Regex("""^\[(\d+),(\d+)]""")
-    private val YRC_WORD = Regex("""\((\d+),(\d+),\d+\)([^(]*)""")
-    private val KRC_LINE = Regex("""^\[(\d+),(\d+)](.*)$""")
-    private val KRC_WORD = Regex("""<(\d+),(\d+),\d+>([^<]*)""")
-    private val GENIUS_CONTAINER = Regex("""<div[^>]*data-lyrics-container="true"[^>]*>""", RegexOption.IGNORE_CASE)
-    private val GENIUS_HEADER = Regex("""<div[^>]*data-exclude-from-selection="true"[^>]*>""", RegexOption.IGNORE_CASE)
-    private val HTML_BREAK = Regex("""<\s*(?:br\s*/?|/\s*(?:p|div|li|h[1-6]))\s*>""", RegexOption.IGNORE_CASE)
-    private val HTML_TAG = Regex("""<[^>]+>""")
-    private val HTML_NUM_ENTITY = Regex("""&#(x?[0-9a-fA-F]+);""")
 
     fun parseTtml(xml: String, trackKey: String = ""): DesktopLyrics? =
         DesktopTtmlParser.parse(xml, trackKey)
 
-    fun parseLrc(lrc: String): List<DesktopLyricLine> {
-        val out = ArrayList<DesktopLyricLine>()
-        for (rawLine in lrc.lineSequence()) {
-            val tags = LRC_TAG.findAll(rawLine).toList()
-            if (tags.isEmpty()) continue
-            val body = rawLine.substring(tags.last().range.last + 1).trim()
-            val wordMatches = WORD_LRC_TAG.findAll(body).toList()
-            for (tag in tags) {
-                val startMs = parseTimestampMs(tag.groupValues[1], tag.groupValues[2], tag.groupValues[3])
-                if (wordMatches.isNotEmpty()) {
-                    val words = buildEnhancedWords(body, wordMatches)
-                    val joined = words.joinToString("") { it.text }.replace(WHITESPACE, " ").trim()
-                    val text = joined.ifEmpty { "♪" }
-                    val endMs = words.lastOrNull()?.endMs
-                    out.add(DesktopLyricLine(startMs = startMs, endMs = endMs, text = text, words = words))
-                } else {
-                    out.add(DesktopLyricLine(startMs = startMs, text = body.ifEmpty { "♪" }))
-                }
-            }
-        }
-        val sorted = out.sortedBy { it.startMs }
-        return sorted.filterIndexed { i, line ->
-            !(line.text == "♪" && i > 0 && sorted[i - 1].text == "♪")
-        }
-    }
+    fun parseLrc(lrc: String): List<DesktopLyricLine> =
+        SharedLyricsParser.parseLrc(lrc, parseEnhancedWords = true).map(::toDesktopLine)
 
-    private fun buildEnhancedWords(body: String, matches: List<MatchResult>): List<DesktopLyricWord> {
-        val out = ArrayList<DesktopLyricWord>(matches.size)
-        for (i in matches.indices) {
-            val current = matches[i]
-            val startMs = parseTimestampMs(current.groupValues[1], current.groupValues[2], current.groupValues[3])
-            val next = matches.getOrNull(i + 1)
-            val endMs = next?.let { parseTimestampMs(it.groupValues[1], it.groupValues[2], it.groupValues[3]) }
-            val textEnd = next?.range?.first ?: body.length
-            val text = body.substring(current.range.last + 1, textEnd)
-            if (text.isNotEmpty()) {
-                out.add(DesktopLyricWord(startMs = startMs, endMs = endMs, text = text))
-            }
-        }
-        return out
-    }
-
-    private fun parseTimestampMs(minStr: String, secStr: String, fracStr: String): Long {
-        val minutes = minStr.toLongOrNull() ?: 0L
-        val seconds = secStr.toLongOrNull() ?: 0L
-        val fracMs = when (fracStr.length) {
-            0 -> 0L
-            1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
-            2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
-            else -> fracStr.take(3).toLongOrNull() ?: 0L
-        }
-        return minutes * 60_000L + seconds * 1_000L + fracMs
-    }
-
-    fun parseYrc(yrc: String): List<DesktopLyricLine> = yrc.lineSequence().mapNotNull { row ->
-        val head = YRC_LINE.find(row) ?: return@mapNotNull null
-        val lineStart = head.groupValues[1].toLongOrNull() ?: return@mapNotNull null
-        val lineDur = head.groupValues[2].toLongOrNull() ?: 0L
-        val words = YRC_WORD.findAll(row, head.range.last + 1).mapNotNull { m ->
-            val wordStart = m.groupValues[1].toLongOrNull() ?: return@mapNotNull null
-            val wordDur = m.groupValues[2].toLongOrNull() ?: 0L
-            val wordText = m.groupValues[3]
-            if (wordText.isEmpty()) null else DesktopLyricWord(wordStart, wordStart + wordDur, wordText)
-        }.toList()
-        val text = words.joinToString("") { it.text }.replace(WHITESPACE, " ").trim()
-        if (text.isEmpty() || text.contains(" : ")) {
-            null
-        } else {
-            DesktopLyricLine(
-                startMs = lineStart,
-                endMs = if (lineDur > 0L) lineStart + lineDur else null,
-                text = text,
-                words = words,
-            )
-        }
-    }.toList()
+    fun parseYrc(yrc: String): List<DesktopLyricLine> =
+        SharedLyricsParser.parseYrc(yrc).map(::toDesktopLine)
 
     fun parseKugou(content: String, trackKey: String = ""): DesktopLyrics? {
-        val krc = runCatching {
-            val raw = Base64.getMimeDecoder().decode(content)
-            if (raw.size <= 4) return null
-            val xored = ByteArray(raw.size - 4) { i ->
-                (raw[i + 4].toInt() xor KRC_KEY[i % KRC_KEY.size]).toByte()
-            }
-            InflaterInputStream(xored.inputStream()).use { readBounded(it, MAX_KRC_BYTES) }.decodeToString()
-        }.getOrNull() ?: return null
-
-        val lines = krc.lineSequence().mapNotNull { raw ->
-            val m = KRC_LINE.find(raw.trim()) ?: return@mapNotNull null
-            val start = m.groupValues[1].toLongOrNull() ?: return@mapNotNull null
-            val dur = m.groupValues[2].toLongOrNull() ?: 0L
-            val words = KRC_WORD.findAll(m.groupValues[3]).mapNotNull { w ->
-                val offset = w.groupValues[1].toLongOrNull() ?: return@mapNotNull null
-                val wDur = w.groupValues[2].toLongOrNull() ?: 0L
-                val wStart = start + offset
-                DesktopLyricWord(wStart, wStart + wDur, w.groupValues[3])
-            }.toList()
-            val text = words.joinToString("") { it.text }.trim()
-            if (text.isEmpty() || text.contains('：')) {
-                null
-            } else {
-                DesktopLyricLine(
-                    startMs = start,
-                    endMs = if (dur > 0L) start + dur else null,
-                    text = text,
-                    words = words,
-                )
-            }
-        }.toList()
-        if (lines.size < 3) return null
+        val lines = SharedLyricsParser.parseKrc(content)?.map(::toDesktopLine) ?: return null
         return DesktopLyrics(
             trackKey = trackKey,
             provider = "Kugou",
@@ -284,13 +164,11 @@ object DesktopLyricsParsers {
     }
 
     fun parseGeniusHtml(html: String, trackKey: String = ""): DesktopLyrics? {
-        val containers = GENIUS_CONTAINER.findAll(html).mapNotNull { m ->
-            val start = m.range.last + 1
-            val end = findClosingDiv(html, start)
-            if (end >= 0) html.substring(start, end) else null
-        }.toList()
+        val containers = SharedLyricsParser.extractGeniusContainers(html)
         if (containers.isEmpty()) return null
-        val plain = containers.joinToString("\n") { htmlToText(stripGeniusHeaders(it)) }.trim()
+        val plain = containers.joinToString("\n") {
+            SharedLyricsParser.htmlToPlainText(SharedLyricsParser.withoutGeniusHeader(it))
+        }.trim()
         val lines = plain.lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() && !(it.startsWith('[') && it.endsWith(']')) }
@@ -310,13 +188,13 @@ object DesktopLyricsParsers {
         val sb = StringBuilder()
         for (line in lyrics.lines) {
             if (lyrics.synced) {
-                sb.append('[').append(formatLrcClock(line.startMs)).append("] ")
+                sb.append('[').append(SharedLyricsParser.formatLrcClock(line.startMs)).append("] ")
                 if (line.words.isNotEmpty()) {
                     for (word in line.words) {
-                        sb.append('<').append(formatLrcClock(word.startMs)).append('>').append(word.text)
+                        sb.append('<').append(SharedLyricsParser.formatLrcClock(word.startMs)).append('>').append(word.text)
                     }
                     line.words.lastOrNull()?.endMs?.takeIf { it > 0L }?.let { end ->
-                        sb.append('<').append(formatLrcClock(end)).append('>')
+                        sb.append('<').append(SharedLyricsParser.formatLrcClock(end)).append('>')
                     }
                 } else {
                     sb.append(line.text)
@@ -329,85 +207,16 @@ object DesktopLyricsParsers {
         return sb.toString()
     }
 
-    private fun formatLrcClock(ms: Long): String {
-        val clamped = ms.coerceAtLeast(0L)
-        val minutes = clamped / 60_000L
-        val seconds = (clamped % 60_000L) / 1_000L
-        val centis = (clamped % 1_000L) / 10L
-        return String.format(Locale.ROOT, "%02d:%02d.%02d", minutes, seconds, centis)
-    }
-
-    private fun findClosingDiv(html: String, from: Int): Int {
-        var depth = 1
-        var i = from
-        while (i < html.length) {
-            when {
-                html.startsWith("<div", i, ignoreCase = true) -> depth++
-                html.startsWith("</div", i, ignoreCase = true) -> {
-                    depth--
-                    if (depth == 0) return i
-                }
-            }
-            i++
-        }
-        return -1
-    }
-
-    private fun stripGeniusHeaders(fragment: String): String {
-        var out = fragment
-        while (true) {
-            val match = GENIUS_HEADER.find(out) ?: return out
-            val end = findClosingDiv(out, match.range.last + 1)
-            if (end < 0) return out
-            val close = out.indexOf('>', end)
-            if (close < 0) return out
-            out = out.removeRange(match.range.first, close + 1)
-        }
-    }
-
-    private fun htmlToText(fragment: String): String {
-        val withBreaks = HTML_BREAK.replace(fragment, "\n")
-        val noTags = HTML_TAG.replace(withBreaks, "")
-        return decodeHtmlEntities(noTags)
-    }
-
-    private fun decodeHtmlEntities(text: String): String {
-        val decodedNumeric = HTML_NUM_ENTITY.replace(text) { m ->
-            val raw = m.groupValues[1]
-            val codePoint = if (raw.startsWith("x", ignoreCase = true)) {
-                raw.substring(1).toIntOrNull(16)
-            } else {
-                raw.toIntOrNull(10)
-            }
-            if (codePoint != null && Character.isValidCodePoint(codePoint)) {
-                String(Character.toChars(codePoint))
-            } else {
-                m.value
-            }
-        }
-        return decodedNumeric
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&#39;", "'")
-            .replace("&nbsp;", " ")
-    }
-
-    private fun readBounded(stream: InputStream, maxBytes: Int): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(8192)
-        var total = 0
-        while (true) {
-            val n = stream.read(buf)
-            if (n < 0) break
-            total += n
-            if (total > maxBytes) throw IOException("Compressed lyrics exceeded $maxBytes bytes")
-            out.write(buf, 0, n)
-        }
-        return out.toByteArray()
-    }
+    private fun toDesktopLine(line: ParsedLyricLine): DesktopLyricLine = DesktopLyricLine(
+        startMs = line.startMs,
+        endMs = line.endMs,
+        text = line.text,
+        words = line.words.map { w -> DesktopLyricWord(w.startMs, w.endMs, w.text) },
+        translation = line.translation,
+        romanization = line.romanization,
+        voice = line.voice,
+        background = line.background,
+    )
 
     private fun str(e: JsonElement?): String? = (e as? JsonPrimitive)?.contentOrNull
 

@@ -2,13 +2,11 @@
 package app.revera.desktop.runtime
 
 import app.myspoti.api.Device
-import app.myspoti.api.Player
 import app.myspoti.api.Repeat
 import app.myspoti.api.Uri
+import app.myspoti.api.sync.LocalNow
 import app.revera.desktop.audio.DesktopBuiltinAudioResolver
 import app.revera.desktop.audio.DesktopLibrespotService
-import app.revera.desktop.audio.DesktopLosslessAudioResolver
-import app.revera.desktop.audio.DesktopSoundCloudAudioFallback
 import app.revera.desktop.contracts.DesktopAbLoopState
 import app.revera.desktop.contracts.DesktopAudioEngine
 import app.revera.desktop.contracts.DesktopAudioTrack
@@ -29,22 +27,26 @@ import app.revera.desktop.contracts.DesktopRadioStation
 import app.revera.desktop.contracts.DesktopSettingsStore
 import app.revera.desktop.host.DesktopAuthSessionManager
 import app.revera.desktop.host.DesktopSlimChromiumAudioHost
+import app.revera.desktop.jam.DesktopJamController
+import app.revera.desktop.jam.ReveraJamMessageTypes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Coordinates desktop playback exclusively through Revera Desktop's native Rust Symphonia +
- * 32-bit DSP [DesktopAudioEngine], with zero browser/Widevine player dependency.
+ * 32-bit DSP [DesktopAudioEngine], with opt-in Slim Chromium Spotify TV fallback and Jam sync.
  */
-class DesktopPlaybackControllerImpl(
+class DesktopPlaybackControllerImpl internal constructor(
     private val settingsStore: DesktopSettingsStore,
     private val auth: DesktopAuthSession,
     private val library: DesktopLibraryStore,
@@ -58,6 +60,12 @@ class DesktopPlaybackControllerImpl(
     private val builtinAudioResolver: DesktopBuiltinAudioResolver? = null,
     private val librespotService: DesktopLibrespotService? = null,
     private val slimChromiumHost: DesktopSlimChromiumAudioHost? = null,
+    autoplayRecommender: DesktopAutoplayRecommender? = null,
+    private val autoplaySession: DesktopAutoplaySessionState? = null,
+    remoteTvTransport: RemoteSpotifyTvTransport? = null,
+    spotifyTvRecommendOverride: SpotifyTvRecommendFn? = null,
+    private val listenSyncObserver: ((LocalNow) -> Unit)? = null,
+    httpClient: OkHttpClient = OkHttpClient(),
 ) : DesktopPlaybackController, Closeable {
 
     private val _playback = MutableStateFlow(audioEngine.state.value)
@@ -85,18 +93,14 @@ class DesktopPlaybackControllerImpl(
         pauseAction = { pause() },
     )
     private val abLoopController = DesktopAbLoopController()
-    private val jamCoordinator = DesktopJamCoordinator(auth = auth, logger = logger, scope = scope)
     private val localPlayTracker = DesktopLocalPlayTracker()
-
-    override val sleepTimerRemainingMs: StateFlow<Long?> = sleepTimer.remainingMs
-    override val sleepTimerEndOfTrack: StateFlow<Boolean> = sleepTimer.endOfTrack
-    override val abLoop: StateFlow<DesktopAbLoopState> = abLoopController.state
-    override val jam: StateFlow<DesktopJamSnapshot> = jamCoordinator.jam
 
     private val routingToExtension = AtomicBoolean(false)
     private val activeContextUri = AtomicReference<String?>(null)
-    @Volatile
-    private var windowVisible: Boolean = true
+    private val jamControllerHolder = AtomicReference<DesktopJamController?>(null)
+    private val observerJobs = ArrayList<Job>(4)
+    @Volatile private var windowVisible: Boolean = true
+    @Volatile private var listenSyncSuppressed: Boolean = false
 
     private val slimBridge = DesktopSlimChromiumPlaybackBridge(
         scope = scope,
@@ -109,7 +113,49 @@ class DesktopPlaybackControllerImpl(
         isWindowVisible = { windowVisible },
         onPublishRemoteState = { state, updateOs -> publishPlaybackState(state, usingRemote = true, updateOs = updateOs) },
         onApplyRemoteVolumeUi = { v, m -> _playback.value = _playback.value.copy(volume = v, muted = m) },
+        autoplayRecommender = autoplayRecommender,
+        autoplaySession = autoplaySession,
+        remoteTransport = remoteTvTransport,
+        recommendOverride = spotifyTvRecommendOverride,
+        autoplaySuppressedProvider = { listenSyncSuppressed || jamControllerHolder.get()?.isGuestSyncActive() == true },
     )
+
+    private val directTransport = DesktopDirectPlaybackTransport(
+        audioEngine = audioEngine,
+        slimBridge = slimBridge,
+        logger = logger,
+        playbackProvider = { _playback.value },
+        updatePlaybackPosition = { clamped -> _playback.value = _playback.value.copy(positionMs = clamped) },
+        enrichTrack = ::enrichTrackWithDownload,
+        autoplaySession = autoplaySession,
+    )
+
+    internal val jamPlaybackBridge: CloseableDesktopJamPlaybackBridge = buildDesktopJamPlaybackBridge(
+        scope = scope,
+        directTransport = directTransport,
+        audioEngine = audioEngine,
+        slimBridge = slimBridge,
+        logger = logger,
+        enrichTrack = ::enrichTrackWithDownload,
+        autoplaySession = autoplaySession,
+        onClearAbLoopIfTrackChanged = { uri -> if (_playback.value.currentTrack?.uri != uri) abLoopController.clear() },
+        onSetActiveContext = { activeContextUri.set(it) },
+        onSetListenSyncSuppressed = { listenSyncSuppressed = it },
+    )
+    private val jamCoordinator = DesktopJamController(
+        auth = auth,
+        scope = scope,
+        logger = logger,
+        playbackBridge = jamPlaybackBridge,
+        httpClient = httpClient,
+    ).also(jamControllerHolder::set)
+
+    override val sleepTimerRemainingMs: StateFlow<Long?> = sleepTimer.remainingMs
+    override val sleepTimerEndOfTrack: StateFlow<Boolean> = sleepTimer.endOfTrack
+    override val abLoop: StateFlow<DesktopAbLoopState> = abLoopController.state
+    override val jam: StateFlow<DesktopJamSnapshot> = jamCoordinator.state
+
+    internal val isListenSyncSuppressed: Boolean get() = listenSyncSuppressed
 
     fun setWindowVisible(visible: Boolean) {
         windowVisible = visible
@@ -127,31 +173,46 @@ class DesktopPlaybackControllerImpl(
     }
 
     override suspend fun play(track: DesktopAudioTrack, contextTracks: List<DesktopAudioTrack>) {
+        if (jamCoordinator.trySendGuestCommand(ReveraJamMessageTypes.CMD_PLAY, track = track)) return
         if (contextTracks.size <= 1) activeContextUri.set(null)
         val enriched = enrichTrackWithDownload(track)
-        localPlayTracker.onExplicitPlayStarting(enriched)?.let(::recordLocalPlayAsync)
-        if (_playback.value.currentTrack?.uri != enriched.uri) abLoopController.clear()
+        val anchorTracks = if (contextTracks.isNotEmpty()) contextTracks else listOf(enriched)
+        val ctxUri = activeContextUri.get()
+        onExplicitTrackStarting(enriched)
         if (slimBridge.shouldRouteTrack(enriched)) {
             val remoteOrder = contextTracks.map { it.uri }.filter { it.startsWith("spotify:") }.takeIf { it.size > 1 }
-            val ctxUri = activeContextUri.get()?.takeIf { it.startsWith("spotify:") }
-            if (slimBridge.tryPlay(ctxUri ?: enriched.uri, enriched.uri.takeIf { ctxUri != null }, remoteOrder)) return
+            val spotifyCtx = ctxUri?.takeIf { it.startsWith("spotify:") }
+            if (slimBridge.tryPlay(
+                    uri = spotifyCtx ?: enriched.uri,
+                    startTrackUri = enriched.uri.takeIf { spotifyCtx != null },
+                    order = remoteOrder,
+                    seedTracks = anchorTracks,
+                )
+            ) {
+                return
+            }
         }
         slimBridge.deactivateAndPause()
         val queueList = if (contextTracks.isNotEmpty()) contextTracks.map(::enrichTrackWithDownload) else listOf(enriched)
         val startIndex = queueList.indexOfFirst { it.uri == enriched.uri && it.id == enriched.id }.takeIf { it >= 0 } ?: 0
+        autoplaySession?.resetForContext(ctxUri, queueList, startIndex)
         audioEngine.setQueue(queueList, startIndex = startIndex, play = true)
     }
 
     override suspend fun playContext(uri: Uri, startTrackUri: Uri?, order: List<Uri>?) {
         activeContextUri.set(uri)
-        if (slimBridge.shouldRouteContext(uri, startTrackUri) && slimBridge.tryPlay(uri, startTrackUri, order)) return
+        if (!jamCoordinator.isGuestSyncActive() && !uri.startsWith("spotify:station:") &&
+            slimBridge.shouldRouteContext(uri, startTrackUri) && slimBridge.tryPlay(uri, startTrackUri, order)
+        ) {
+            seedSpotifyTvContextAsync(scope, library, autoplaySession, logger, uri, startTrackUri) { activeContextUri.get() }
+            return
+        }
         slimBridge.deactivateAndPause()
         val context = library.loadContext(uri)
         if (context.tracks.isEmpty()) return
         val orderedTracks = if (!order.isNullOrEmpty()) {
             val byUri = context.tracks.associateBy { it.uri }
-            val mapped = order.mapNotNull { byUri[it] }
-            mapped.ifEmpty { context.tracks }
+            order.mapNotNull { byUri[it] }.ifEmpty { context.tracks }
         } else {
             context.tracks
         }
@@ -160,99 +221,19 @@ class DesktopPlaybackControllerImpl(
     }
 
     override suspend fun playWithSource(track: DesktopAudioTrack, sourceExtensionId: String?) {
-        val resumePos = if (_playback.value.currentTrack?.id == track.id) {
-            _playback.value.positionMs.coerceAtLeast(0L)
-        } else {
-            0L
-        }
-        val normalizedSourceId = sourceExtensionId?.takeIf { it.isNotBlank() }
-
-        if (normalizedSourceId == DesktopSlimChromiumAudioHost.PROVIDER_ID) {
-            if (!track.uri.startsWith("spotify:")) {
-                throw IllegalStateException("Spotify TV only supports Spotify tracks")
-            }
-            if (!settingsStore.current().slimChromiumSpotifyAudio) {
-                settingsStore.update { it.copy(slimChromiumSpotifyAudio = true) }
-            }
-            slimChromiumHost?.awaitReady(timeoutMs = 20_000L)
-            val played = slimBridge.tryPlay(
-                uri = track.uri,
-                startTrackUri = null,
-                order = null,
-                positionMs = resumePos,
-                waitTimeoutMs = 20_000L,
-            )
-            if (!played) {
-                val st = slimChromiumHost?.status?.value
-                val reason = st?.lastError?.takeIf { it.isNotBlank() }
-                    ?: if (st?.pairingRequired == true) "Pair Spotify TV at spotify.com/pair first"
-                    else "Spotify TV audio engine is not ready yet"
-                throw IllegalStateException(reason)
-            }
-            settingsStore.update { current ->
-                current.copy(perTrackSourceOverrides = current.perTrackSourceOverrides + (track.id to normalizedSourceId))
-            }
-            localPlayTracker.onExplicitPlayStarting(track)?.let(::recordLocalPlayAsync)
-            if (_playback.value.currentTrack?.uri != track.uri) abLoopController.clear()
-            return
-        }
-
-        if (normalizedSourceId == null) {
-            settingsStore.update { current ->
-                current.copy(perTrackSourceOverrides = current.perTrackSourceOverrides - track.id)
-            }
-            val clearedTrack = track.copy(sourceExtensionId = null)
-            if (slimBridge.shouldRouteTrack(clearedTrack) &&
-                slimBridge.tryPlay(track.uri, null, null, positionMs = resumePos)
-            ) {
-                localPlayTracker.onExplicitPlayStarting(clearedTrack)?.let(::recordLocalPlayAsync)
-                if (_playback.value.currentTrack?.uri != track.uri) abLoopController.clear()
-                return
-            }
-        }
-
-        val overridden = track.copy(
-            sourceExtensionId = normalizedSourceId,
-            streamUrl = null,
-            streamHeaders = emptyMap(),
-            dashManifest = null,
-            mimeType = null,
-            codec = null,
-            sampleRateHz = null,
-            bitDepth = null,
-            bitrateKbps = null,
+        executePlayWithSource(
+            track = track,
+            sourceExtensionId = sourceExtensionId,
+            currentPlayback = _playback.value,
+            settingsStore = settingsStore,
+            extensions = extensions,
+            audioEngine = audioEngine,
+            builtinAudioResolver = builtinAudioResolver,
+            slimChromiumHost = slimChromiumHost,
+            slimBridge = slimBridge,
+            resolveStream = ::resolveStreamForEngine,
+            onExplicitTrackStarting = ::onExplicitTrackStarting,
         )
-        val trackToPlay = if (normalizedSourceId != null && builtinAudioResolver != null) {
-            val resolved = resolveStreamForEngine(overridden, ahead = false)
-            val hasMedia = !resolved.localPath.isNullOrBlank() ||
-                !resolved.streamUrl.isNullOrBlank() ||
-                !resolved.dashManifest.isNullOrBlank()
-            if (!hasMedia) {
-                throw IllegalStateException("Track is not available on ${formatSourceLabel(normalizedSourceId)}")
-            }
-            resolved
-        } else {
-            overridden
-        }
-
-        slimBridge.deactivateAndPause()
-        settingsStore.update { current ->
-            val updated = if (normalizedSourceId == null) current.perTrackSourceOverrides - track.id
-            else current.perTrackSourceOverrides + (track.id to normalizedSourceId)
-            current.copy(perTrackSourceOverrides = updated)
-        }
-        localPlayTracker.onExplicitPlayStarting(trackToPlay)?.let(::recordLocalPlayAsync)
-        if (_playback.value.currentTrack?.uri != trackToPlay.uri) abLoopController.clear()
-        audioEngine.playTrack(trackToPlay, positionMs = resumePos)
-    }
-
-    private fun formatSourceLabel(sourceId: String): String = when (sourceId) {
-        DesktopLibrespotService.PROVIDER_ID -> "Spotify Direct"
-        DesktopSlimChromiumAudioHost.PROVIDER_ID -> "Spotify TV"
-        DesktopLosslessAudioResolver.PROVIDER_ID -> "Hi-Fi Lossless"
-        DesktopSoundCloudAudioFallback.PROVIDER_ID -> "SoundCloud"
-        DesktopBuiltinAudioResolver.PROVIDER_ID -> "YouTube Music"
-        else -> extensions.extensions.value.firstOrNull { it.id == sourceId }?.name?.ifBlank { sourceId } ?: sourceId
     }
 
     override suspend fun playRadioStation(station: DesktopRadioStation) {
@@ -261,60 +242,42 @@ class DesktopPlaybackControllerImpl(
         lyricsController.clearToIdle()
         abLoopController.clear()
         val baseTrack = station.toAudioTrack()
-        val track = if (station.hls && baseTrack.mimeType.isNullOrBlank()) baseTrack.copy(mimeType = HLS_MIME_TYPE) else baseTrack
+        val track = if (station.hls && baseTrack.mimeType.isNullOrBlank()) {
+            baseTrack.copy(mimeType = HLS_MIME_TYPE)
+        } else {
+            baseTrack
+        }
         localPlayTracker.onExplicitPlayStarting(track)?.let(::recordLocalPlayAsync)
         audioEngine.setQueue(listOf(track), startIndex = 0, play = true)
     }
 
-    override suspend fun togglePlayPause() = routePlayer(
-        remote = { p ->
-            val st = p.state.value
-            when {
-                st?.item == null -> _playback.value.currentTrack?.uri?.takeIf { it.startsWith("spotify:") }?.let { p.play(it) }
-                !st.isPaused -> p.pause()
-                else -> p.resume()
-            }
-        },
-        local = { audioEngine.togglePlayPause() },
-    )
+    override suspend fun togglePlayPause() {
+        val action = if (_playback.value.isPlaying) ReveraJamMessageTypes.CMD_PAUSE else ReveraJamMessageTypes.CMD_RESUME
+        if (jamCoordinator.trySendGuestCommand(action)) return
+        directTransport.togglePlayPause()
+    }
 
-    override suspend fun pause() = routePlayer(
-        remote = { if (it.state.value?.item != null) it.pause() },
-        local = { audioEngine.pause() },
-    )
+    override suspend fun pause() {
+        if (!jamCoordinator.trySendGuestCommand(ReveraJamMessageTypes.CMD_PAUSE)) directTransport.pause()
+    }
 
-    override suspend fun resume() = routePlayer(
-        remote = { p ->
-            if (p.state.value?.item == null) {
-                _playback.value.currentTrack?.uri?.takeIf { it.startsWith("spotify:") }?.let { p.play(it) }
-            } else {
-                p.resume()
-            }
-        },
-        local = { audioEngine.resume() },
-    )
+    override suspend fun resume() {
+        if (!jamCoordinator.trySendGuestCommand(ReveraJamMessageTypes.CMD_RESUME)) directTransport.resume()
+    }
 
-    override suspend fun seekTo(positionMs: Long) = routePlayer(
-        remote = { p ->
-            if (p.state.value?.item == null) return@routePlayer
-            val dur = _playback.value.durationMs
-            val clamped = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
-            slimBridge.markLocalSeek(clamped)
-            _playback.value = _playback.value.copy(positionMs = clamped)
-            p.seek(clamped)
-        },
-        local = { audioEngine.seekTo(positionMs) },
-    )
+    override suspend fun seekTo(positionMs: Long) {
+        if (!jamCoordinator.trySendGuestCommand(ReveraJamMessageTypes.CMD_SEEK, positionMs = positionMs.coerceAtLeast(0L))) {
+            directTransport.seekTo(positionMs)
+        }
+    }
 
-    override suspend fun next() = routePlayer(
-        remote = { p -> if (p.state.value?.item != null) p.next() },
-        local = { audioEngine.next() },
-    )
+    override suspend fun next() {
+        if (!jamCoordinator.trySendGuestCommand(ReveraJamMessageTypes.CMD_NEXT)) directTransport.next()
+    }
 
-    override suspend fun previous() = routePlayer(
-        remote = { p -> if (p.state.value?.item != null) p.previous() },
-        local = { audioEngine.previous() },
-    )
+    override suspend fun previous() {
+        if (!jamCoordinator.trySendGuestCommand(ReveraJamMessageTypes.CMD_PREVIOUS)) directTransport.previous()
+    }
 
     override suspend fun setVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
@@ -330,31 +293,19 @@ class DesktopPlaybackControllerImpl(
         slimBridge.onLocalMutedChanged(muted)
     }
 
-    override suspend fun setShuffle(enabled: Boolean) = routePlayer(
-        remote = { it.setShuffle(enabled) },
-        local = { audioEngine.setShuffle(enabled) },
-    )
+    override suspend fun setShuffle(enabled: Boolean) = directTransport.setShuffle(enabled)
 
-    override suspend fun setRepeat(mode: Repeat) = routePlayer(
-        remote = { it.setRepeat(mode) },
-        local = { audioEngine.setRepeat(mode) },
-    )
+    override suspend fun setRepeat(mode: Repeat) = directTransport.setRepeat(mode)
 
     override suspend fun enqueue(track: DesktopAudioTrack, playNext: Boolean) {
-        val remote = slimBridge.readyRemotePlayer()
-        if (remote != null && track.uri.startsWith("spotify:")) {
-            runCatching { remote.addToQueue(listOf(track.uri)) }
-            return
+        if (!jamCoordinator.trySendGuestCommand(ReveraJamMessageTypes.CMD_ENQUEUE, track = track)) {
+            directTransport.enqueue(track, playNext)
         }
-        audioEngine.enqueue(listOf(enrichTrackWithDownload(track)), playNext = playNext)
     }
 
     override suspend fun skipToQueueIndex(index: Int) = audioEngine.skipToIndex(index)
-
     override suspend fun moveQueueItem(fromIndex: Int, toIndex: Int) = audioEngine.moveInQueue(fromIndex, toIndex)
-
     override suspend fun removeQueueItem(index: Int) = audioEngine.removeFromQueue(index)
-
     override suspend fun clearQueue() = audioEngine.clearQueue()
 
     override suspend fun refreshDevices() {
@@ -393,55 +344,46 @@ class DesktopPlaybackControllerImpl(
     }
 
     override suspend fun setSleepTimerMinutes(minutes: Int?) = sleepTimer.setMinutes(minutes)
-
-    override suspend fun setSleepTimerEndOfTrack(enabled: Boolean) =
-        sleepTimer.setEndOfTrack(enabled, _playback.value.currentTrack?.uri)
-
-    override fun setAbLoopPointA() {
-        abLoopController.setPointA(_playback.value.currentTrack?.uri, _playback.value.positionMs)
-    }
-
-    override fun setAbLoopPointB() {
-        abLoopController.setPointB(_playback.value.currentTrack?.uri, _playback.value.positionMs)
-    }
-
+    override suspend fun setSleepTimerEndOfTrack(enabled: Boolean) = sleepTimer.setEndOfTrack(enabled, _playback.value.currentTrack?.uri)
+    override fun setAbLoopPointA() { abLoopController.setPointA(_playback.value.currentTrack?.uri, _playback.value.positionMs) }
+    override fun setAbLoopPointB() { abLoopController.setPointB(_playback.value.currentTrack?.uri, _playback.value.positionMs) }
     override fun clearAbLoop() = abLoopController.clear()
 
-    override suspend fun refreshJam() = jamCoordinator.refreshJam()
-
-    override suspend fun startJam() = jamCoordinator.startJam()
-
-    override suspend fun joinJam(token: String) = jamCoordinator.joinJam(token)
-
-    override suspend fun leaveJam() = jamCoordinator.leaveJam()
-
-    override suspend fun endJam() = jamCoordinator.endJam()
+    override suspend fun refreshJam() = jamCoordinator.refresh()
+    override suspend fun startJam() = jamCoordinator.start()
+    override suspend fun joinJam(token: String) = jamCoordinator.join(token)
+    override suspend fun leaveJam() = jamCoordinator.leave()
+    override suspend fun endJam() = jamCoordinator.end()
+    override fun startReveraRoom(allowGuestControl: Boolean, relayUrl: String?) = jamCoordinator.startReveraRoom(allowGuestControl, relayUrl)
+    override fun setJamMirrorEnabled(enabled: Boolean) = jamCoordinator.setMirrorEnabled(enabled)
+    override fun setJamGuestControl(allow: Boolean) = jamCoordinator.setGuestControl(allow)
 
     suspend fun resolveStreamForEngine(track: DesktopAudioTrack, ahead: Boolean): DesktopAudioTrack =
         DesktopPlaybackAdapters.resolveStreamForEngine(
-            track = track,
-            ahead = ahead,
-            downloads = downloads,
-            settingsStore = settingsStore,
-            extensions = extensions,
-            routingToExtension = routingToExtension,
-            builtinAudioResolver = builtinAudioResolver,
-            librespotService = librespotService,
+            track, ahead, downloads, settingsStore, extensions, routingToExtension, builtinAudioResolver, librespotService,
         )
 
     override fun close() {
+        observerJobs.forEach { it.cancel() }
+        observerJobs.clear()
         slimBridge.close()
         lyricsController.close()
         sleepTimer.close()
         jamCoordinator.close()
+        jamPlaybackBridge.close()
         (auth as? DesktopAuthSessionManager)?.listenSyncBridge?.detachHost()
+    }
+
+    private fun onExplicitTrackStarting(track: DesktopAudioTrack) {
+        localPlayTracker.onExplicitPlayStarting(track)?.let(::recordLocalPlayAsync)
+        if (_playback.value.currentTrack?.uri != track.uri) abLoopController.clear()
     }
 
     private fun enrichTrackWithDownload(track: DesktopAudioTrack): DesktopAudioTrack =
         DesktopPlaybackAdapters.enrichTrackWithDownload(track, downloads)
 
     private fun observeAudioEngine() {
-        scope.launch {
+        observerJobs += scope.launch {
             audioEngine.state.collect { localState ->
                 if (!slimBridge.isUsingRemote) {
                     publishPlaybackState(localState, usingRemote = false)
@@ -451,26 +393,8 @@ class DesktopPlaybackControllerImpl(
         }
     }
 
-    private suspend inline fun routePlayer(
-        remote: suspend (Player) -> Unit,
-        local: suspend () -> Unit,
-    ) {
-        val remotePlayer = slimBridge.readyRemotePlayer()
-        if (remotePlayer != null) {
-            try {
-                remote(remotePlayer)
-                return
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.debug(TAG, "Slim Chromium command failed: ${e.message}")
-            }
-        }
-        local()
-    }
-
     private fun observeSpotifyDevices() {
-        scope.launch {
+        observerJobs += scope.launch {
             auth.spotifyApi.collectLatest { api ->
                 if (api == null) {
                     _devices.value = emptyList()
@@ -487,6 +411,8 @@ class DesktopPlaybackControllerImpl(
         updateOs: Boolean = true,
     ) {
         _playback.value = state
+        jamCoordinator.onPlaybackObserved(state)
+        autoplaySession?.onPlaybackObserved(state)
         if (updateOs) {
             DesktopPlaybackAdapters.toOsMediaMetadata(
                 state = state,
@@ -517,7 +443,7 @@ class DesktopPlaybackControllerImpl(
     }
 
     private fun observeOsCommands() {
-        scope.launch {
+        observerJobs += scope.launch {
             os.commands.collect { cmd ->
                 try {
                     when (cmd) {
@@ -535,7 +461,7 @@ class DesktopPlaybackControllerImpl(
                 }
             }
         }
-        scope.launch {
+        observerJobs += scope.launch {
             os.seekCommands.collect { posMs ->
                 try {
                     seekTo(posMs)
@@ -566,8 +492,10 @@ class DesktopPlaybackControllerImpl(
     }
 
     private fun notifyListenSync(state: DesktopPlaybackState) {
-        val manager = auth as? DesktopAuthSessionManager ?: return
-        DesktopPlaybackAdapters.toLocalNow(state, audioEngine.dspConfig.value.speed)?.let(manager.listenSyncBridge::onLocal)
+        if (listenSyncSuppressed) return
+        val localNow = DesktopPlaybackAdapters.toLocalNow(state, audioEngine.dspConfig.value.speed) ?: return
+        listenSyncObserver?.invoke(localNow)
+            ?: (auth as? DesktopAuthSessionManager)?.listenSyncBridge?.onLocal(localNow)
     }
 
     companion object {

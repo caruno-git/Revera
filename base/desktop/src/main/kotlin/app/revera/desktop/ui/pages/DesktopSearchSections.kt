@@ -66,6 +66,7 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.desktopScrollbarStyle
 import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopLiveRadioCover
 import app.revera.desktop.ui.look.DesktopLocalFilesCover

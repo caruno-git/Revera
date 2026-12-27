@@ -2,6 +2,10 @@ package com.music.spotui.radio
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import androidx.compose.runtime.mutableStateOf
+import androidx.media3.common.MimeTypes
+import app.myspoti.engine.R
 import com.music.spotui.data.local.LocalTrack
 import com.music.spotui.di.Graph
 import com.music.spotui.di.LocalPlayer
@@ -9,6 +13,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Starts a Live Radio station by handing it to [LocalPlayer] as a one-item "queue" (no duration,
@@ -18,13 +24,13 @@ import kotlinx.coroutines.launch
  * session or notification exists here, so removing this file removes the feature cleanly.
  */
 object RadioPlayer {
-    private var started: RadioStation? = null
+    @Volatile private var started: RadioStation? = null
 
     /** Counts the stations started: a shuffle that finds its station after another was picked leaves it alone. */
-    private var playRequest = 0
+    private val playRequest = AtomicInteger(0)
 
     /** A random station is being looked for (the shuffle buttons show it, and are not pressed twice). */
-    val shuffling = androidx.compose.runtime.mutableStateOf(false)
+    val shuffling = mutableStateOf(false)
 
     enum class Shuffled { STARTED, NOTHING_FOUND, DIRECTORY_UNREACHABLE, SUPERSEDED }
 
@@ -64,11 +70,11 @@ object RadioPlayer {
         // A favorite saved before a stream was checked, say: never handed to a player that would fail on it.
         if (!RadioBrowserApi.playable(station.streamUrl)) return
         started = station
-        playRequest++
+        playRequest.incrementAndGet()
         RadioStreamInfo.begin(station.streamUrl)
         LocalPlayer.play(
             listOf(track(station)), 0,
-            context = Graph.app.getString(app.myspoti.engine.R.string.live_radio_title), contextUri = "",
+            context = Graph.app.getString(R.string.live_radio_title), contextUri = "",
         )
         scope.launch { RadioBrowserApi.reportClick(station.stationUuid) }
     }
@@ -83,11 +89,11 @@ object RadioPlayer {
     internal suspend fun shuffle(find: suspend () -> RadioStation?, start: (RadioStation) -> Unit): Shuffled {
         if (shuffling.value) return Shuffled.SUPERSEDED
         shuffling.value = true
-        val request = ++playRequest
+        val request = playRequest.incrementAndGet()
         try {
-            val station = try { find() } catch (e: java.io.IOException) { return Shuffled.DIRECTORY_UNREACHABLE }
+            val station = try { find() } catch (_: IOException) { return Shuffled.DIRECTORY_UNREACHABLE }
                 ?: return Shuffled.NOTHING_FOUND
-            if (playRequest != request) return Shuffled.SUPERSEDED
+            if (playRequest.get() != request) return Shuffled.SUPERSEDED
             start(station)
             return Shuffled.STARTED
         } finally {
@@ -97,7 +103,7 @@ object RadioPlayer {
 
     /** Leaves radio: only actually stops LocalPlayer if it is still on the station (not, say, a song since played). */
     fun stop() {
-        playRequest++
+        playRequest.incrementAndGet()
         if (LocalPlayer.current()?.isRadio == true) LocalPlayer.stop()
         started = null
         RadioStreamInfo.end()
@@ -111,19 +117,19 @@ object RadioPlayer {
         val station = current() ?: return
         val url = LocalPlayer.current()?.uri?.toString()?.takeIf { it.isNotBlank() } ?: station.streamUrl
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
-        context.startActivity(Intent.createChooser(send, context.getString(app.myspoti.engine.R.string.action_share_label)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        context.startActivity(Intent.createChooser(send, context.getString(R.string.action_share_label)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     /** The synthetic song id LocalPlayer/SongPlayer show [station] under, to match against Graph.currentSongState. */
     fun songIdFor(station: RadioStation): Int = ("local:" + stableId(station)).hashCode() and 0x7fffffff
 
     private fun track(station: RadioStation) = LocalTrack(
-        id = stableId(station), uri = android.net.Uri.parse(station.streamUrl),
+        id = stableId(station), uri = Uri.parse(station.streamUrl),
         title = station.name, artist = station.tags.firstOrNull()?.ifBlank { null } ?: station.country,
-        album = Graph.app.getString(app.myspoti.engine.R.string.live_radio_title), durationMs = 0L,
-        artUri = station.favicon.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse)
-            ?: android.net.Uri.parse("android.resource://${Graph.app.packageName}/drawable/live_radio_cover"),
-        isRadio = true, mimeType = androidx.media3.common.MimeTypes.APPLICATION_M3U8.takeIf { station.hls },
+        album = Graph.app.getString(R.string.live_radio_title), durationMs = 0L,
+        artUri = station.favicon.takeIf { it.isNotBlank() }?.let(Uri::parse)
+            ?: Uri.parse("android.resource://${Graph.app.packageName}/drawable/live_radio_cover"),
+        isRadio = true, mimeType = MimeTypes.APPLICATION_M3U8.takeIf { station.hls },
     )
 
     /**

@@ -17,6 +17,7 @@ import app.myspoti.spotify.sync.SpotifyListenSync
 import app.myspoti.spotify.sync.SpotifySyncRules
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
@@ -40,6 +41,7 @@ object WatchSync {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var app: Context
+    private var pickJob: Job? = null
 
     private val sync: SpotifyListenSync by lazy {
         SpotifyListenSync(
@@ -56,7 +58,7 @@ object WatchSync {
         app = context.applicationContext
         WatchEngine.init(app)
         scope.launch {
-            runCatching { PhoneLink(app).refreshSession() }.onFailure { Log.d(TAG, "mirror: setting not read: ${it.message}") }
+            wearCatchNonCancel { PhoneLink(app).refreshSession() }.onFailure { Log.d(TAG, "mirror: setting not read: ${it.message}") }
             sync.refresh()
         }
     }
@@ -73,6 +75,8 @@ object WatchSync {
     /** The watch's player stopped: the mirror ends, the engine's song paused, heard again at its quality. */
     fun stopped(reason: String) {
         if (!::app.isInitialized) return
+        pickJob?.cancel()
+        pickJob = null
         sync.stop(reason)
     }
 
@@ -81,7 +85,9 @@ object WatchSync {
 
     fun trackOf(t: WatchTrack) = SyncTrack(
         ids = t.uri.takeIf { it.startsWith(TRACK_PREFIX) }?.let { mapOf(SpotifySyncRules.PROVIDER to it.removePrefix(TRACK_PREFIX)) }.orEmpty(),
-        title = t.name, artists = t.artists, durationMs = t.durationMs,
+        title = t.name,
+        artists = t.artists,
+        durationMs = t.durationMs,
     )
 
     private object Host : ListenSyncHost {
@@ -109,21 +115,31 @@ object WatchSync {
         override fun playHereAgain() {
             val s = WatchEngine.current.value?.now?.value ?: return
             val item = NowPlaying(
-                kind = ItemKind.TRACK, uri = s.uri, uid = null, name = s.name,
+                kind = ItemKind.TRACK,
+                uri = s.uri,
+                uid = null,
+                name = s.name,
                 artists = s.artists.split(", ").filter { it.isNotBlank() }.map { ArtistRef("", it) },
-                album = null, imageUrl = s.imageUrl, durationMs = s.durationMs,
+                album = null,
+                imageUrl = s.imageUrl,
+                durationMs = s.durationMs,
             )
             val at = if (s.playing) s.positionMs + (System.currentTimeMillis() - s.atMs) else s.positionMs
             fromExtensions(item, at, "came to the watch")
         }
 
         private fun fromExtensions(item: NowPlaying, positionMs: Long, why: String) {
-            if (!item.uri.startsWith(TRACK_PREFIX)) { sync.stop("${item.uri} $why: not a song", pauseRemote = false); WatchLocal.stop(); return }
+            if (!item.uri.startsWith(TRACK_PREFIX)) {
+                sync.stop("${item.uri} $why: not a song", pauseRemote = false)
+                WatchLocal.stop()
+                return
+            }
             val track = WatchTrack(item.uri, item.name, item.artists.map { it.name }, item.album?.name.orEmpty(), item.durationMs, item.imageUrl)
             // The engine plays it now: unheard until the extensions answer (or heard again if they have nothing).
             WatchEngine.current.value?.setMuted(true)
-            scope.launch {
-                val found = runCatching { WatchExtensions.audio(track) }.getOrNull()
+            pickJob?.cancel()
+            pickJob = scope.launch {
+                val found = wearCatchNonCancel { WatchExtensions.audio(track) }.getOrNull()
                 if (found != null) {
                     Log.d(TAG, "mirror: ${item.uri} $why: played from ${found.second}")
                     WatchLocal.play(app, listOf(track), 0, found, positionMs = positionMs)
@@ -131,12 +147,20 @@ object WatchSync {
                     Log.d(TAG, "mirror: ${item.uri} $why: no extension has it, the account plays it on the watch")
                     sync.stop("no extension has ${item.uri}", pauseRemote = false)
                     WatchLocal.stop()
-                    WatchEngine.current.value?.let { it.lowestQuality = false; it.setMuted(false) }
+                    WatchEngine.current.value?.let {
+                        it.lowestQuality = false
+                        it.setMuted(false)
+                    }
                 }
             }
         }
 
-        override fun syncRunning(on: Boolean) { Log.d(TAG, "mirror: ${if (on) "on" else "off"}") }
-        override fun log(line: String) { Log.d(TAG, line) }
+        override fun syncRunning(on: Boolean) {
+            Log.d(TAG, "mirror: ${if (on) "on" else "off"}")
+        }
+
+        override fun log(line: String) {
+            Log.d(TAG, line)
+        }
     }
 }

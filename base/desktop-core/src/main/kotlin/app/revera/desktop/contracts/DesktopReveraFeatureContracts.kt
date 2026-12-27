@@ -201,6 +201,13 @@ data class DesktopTrackCredits(
     val source: String? = null,
 )
 
+enum class DesktopJamMode {
+    NONE,
+    SPOTIFY_JAM,
+    SPOTIFY_MIRROR,
+    REVERA_ROOM,
+}
+
 data class DesktopJamMember(
     val uri: Uri,
     val name: String,
@@ -211,11 +218,19 @@ data class DesktopJamMember(
 data class DesktopJamSnapshot(
     val available: Boolean = false,
     val active: Boolean = false,
+    val busy: Boolean = false,
     val sessionId: String? = null,
     val inviteUrl: String? = null,
     val isHost: Boolean = false,
     val members: List<DesktopJamMember> = emptyList(),
     val error: String? = null,
+    val mode: DesktopJamMode = DesktopJamMode.NONE,
+    val canHostSpotifyJam: Boolean = false,
+    val mirroringLocally: Boolean = false,
+    val allowGuestControl: Boolean = true,
+    val syncDriftMs: Long = 0L,
+    val syncStatus: String? = null,
+    val relayUrl: String? = null,
 )
 
 data class DesktopAbLoopState(

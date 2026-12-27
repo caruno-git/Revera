@@ -1,7 +1,13 @@
 package com.music.spotui.wear
-import app.myspoti.host.android.AppLog
 
 import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import app.myspoti.api.Image
+import app.myspoti.api.Track
+import app.myspoti.api.account.AccountProviders
+import app.myspoti.engine.R
+import app.myspoti.host.android.AppLog
 import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.host.android.NativeTokens
 import app.myspoti.pass.PassCrypto
@@ -9,24 +15,37 @@ import app.myspoti.pass.PassExtension
 import app.myspoti.pass.PassInvite
 import app.myspoti.pass.PassLink
 import app.myspoti.pass.PassPayload
+import app.myspoti.spotify.bridge.LogMask
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.TaskCompletionSource
 import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.WearableListenerService
+import com.music.spotui.data.preferences.AccountProviderPref
+import com.music.spotui.data.preferences.ConnectMirrorPref
+import com.music.spotui.di.AccountSync
+import com.music.spotui.pass.PassAndroid
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.Base64
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * What the watch's app asks the phone's: the account's session for the watch's own player (a
@@ -43,6 +62,7 @@ object WatchAnswers {
     const val LISTEN = "/orpheon/listen"
     private const val MAX_LISTS = 60
     private const val MAX_TRACKS = 500
+    private const val WATCH_COVER_MIN_PX = 200
 
     private fun spotify() = MyspotiRuntime.takeIf { it.isStarted }?.spotify ?: error("the phone's app is not started")
 
@@ -51,7 +71,7 @@ object WatchAnswers {
         LIBRARY -> library(context)
         TRACKS -> tracks(body)
         EXTENSIONS -> extensions(context)
-        LISTEN -> { com.music.spotui.di.AccountSync.watchReport(body); "ok" }
+        LISTEN -> { AccountSync.watchReport(body); "ok" }
         else -> error("unknown question")
     }
 
@@ -68,8 +88,7 @@ object WatchAnswers {
             put("userAgent", id.userAgent); put("browserVersion", id.browserVersion); put("secChUa", id.clientHints["sec-ch-ua"].orEmpty())
             put("acceptLanguage", id.acceptLanguage)
             // "Count extension plays on your account", Spotify chosen: the watch mirrors its own extension plays.
-            put("listenSync", com.music.spotui.data.preferences.ConnectMirrorPref.on &&
-                com.music.spotui.data.preferences.AccountProviderPref.id == app.myspoti.api.account.AccountProviders.SPOTIFY)
+            put("listenSync", ConnectMirrorPref.on && AccountProviderPref.id == AccountProviders.SPOTIFY)
             if (lan != null) {
                 put("lanSecret", lan.secret); put("lanPort", lan.port); put("lanId", lan.id)
                 PassInvite.localAddress()?.let { put("lanHost", it) }
@@ -82,7 +101,7 @@ object WatchAnswers {
         return buildJsonArray {
             add(buildJsonObject {
                 put("uri", "spotify:collection:tracks")
-                put("name", context.getString(app.myspoti.engine.R.string.collection_liked_songs_title))
+                put("name", context.getString(R.string.collection_liked_songs_title))
             })
             lists.forEach { p ->
                 add(buildJsonObject {
@@ -102,7 +121,7 @@ object WatchAnswers {
             var count = 0
             var offset: Int? = 0
             while (offset != null && count < MAX_TRACKS) {
-                val items: List<app.myspoti.api.Track>
+                val items: List<Track>
                 val nextOffset: Int?
                 if (uri == "spotify:collection:tracks") {
                     val page = s.library.likedTracks(offset, 50)
@@ -120,7 +139,7 @@ object WatchAnswers {
                         put("uri", t.uri)
                         put("name", t.name)
                         put("durationMs", t.durationMs)
-                        put("artists", buildJsonArray { t.artists.forEach { a -> add(kotlinx.serialization.json.JsonPrimitive(a.name)) } })
+                        put("artists", buildJsonArray { t.artists.forEach { a -> add(JsonPrimitive(a.name)) } })
                         val albumName = t.album?.name.orEmpty()
                         if (albumName.isNotBlank()) put("album", albumName)
                         pickWatchCover(t.album?.images)?.let { put("cover", it) }
@@ -132,9 +151,9 @@ object WatchAnswers {
         }.toString()
     }
 
-    private fun pickWatchCover(images: List<app.myspoti.api.Image>?): String? {
+    private fun pickWatchCover(images: List<Image>?): String? {
         if (images.isNullOrEmpty()) return null
-        var best: app.myspoti.api.Image? = null
+        var best: Image? = null
         for (img in images) {
             val w = img.width ?: continue
             if (w >= WATCH_COVER_MIN_PX && (best == null || w < (best.width ?: Int.MAX_VALUE))) {
@@ -144,11 +163,9 @@ object WatchAnswers {
         return best?.url ?: images.first().url
     }
 
-    private const val WATCH_COVER_MIN_PX = 200
-
     /** The extensions installed on the phone, as the pass carries them (packages, grants, state, store, settings). */
     private fun extensions(context: Context): String =
-        PassPayload.JSON.encodeToString(ListSerializer(PassExtension.serializer()), com.music.spotui.pass.PassAndroid.extensions(context))
+        PassPayload.JSON.encodeToString(ListSerializer(PassExtension.serializer()), PassAndroid.extensions(context))
 }
 
 /** The Data Layer side of [WatchAnswers]: small answers by message, the extensions (large) through a channel. */
@@ -159,8 +176,20 @@ class WearLinkService : WearableListenerService() {
         if (path !in REQUEST_PATHS) return null
         val out = TaskCompletionSource<ByteArray>()
         scope.launch {
-            val answer = runCatching { withTimeout(ANSWER_MS) { WatchAnswers.answer(applicationContext, path, data.decodeToString()) } }
-                .getOrElse { AppLog.d("watch: $path not answered (${it.message})"); "error: ${it.message ?: it.javaClass.simpleName}" }
+            val answer = try {
+                withTimeout(ANSWER_MS) { WatchAnswers.answer(applicationContext, path, data.decodeToString()) }
+            } catch (e: TimeoutCancellationException) {
+                val detail = LogMask.shown(e.message.orEmpty(), 120).ifBlank { e.javaClass.simpleName }
+                AppLog.d("watch: $path timed out ($detail)")
+                "error: $detail"
+            } catch (e: CancellationException) {
+                out.setException(e)
+                throw e
+            } catch (e: Exception) {
+                val detail = LogMask.shown(e.message.orEmpty(), 120).ifBlank { e.javaClass.simpleName }
+                AppLog.d("watch: $path not answered ($detail)")
+                "error: $detail"
+            }
             out.setResult(answer.encodeToByteArray())
         }
         return out.task
@@ -170,11 +199,22 @@ class WearLinkService : WearableListenerService() {
         if (channel.path != WatchAnswers.EXTENSIONS) return
         scope.launch {
             val client = Wearable.getChannelClient(applicationContext)
-            runCatching {
-                val text = runCatching { WatchAnswers.answer(applicationContext, channel.path, "") }.getOrElse { "error: ${it.message}" }
+            try {
+                val text = try {
+                    WatchAnswers.answer(applicationContext, channel.path, "")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    "error: ${LogMask.shown(e.message.orEmpty(), 120).ifBlank { e.javaClass.simpleName }}"
+                }
                 client.getOutputStream(channel).await().use { it.write(text.encodeToByteArray()) }
-            }.onFailure { AppLog.d("watch: extensions not sent (${it.message})") }
-            runCatching { client.close(channel).await() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.d("watch: extensions not sent (${LogMask.shown(e.message.orEmpty(), 120)})")
+            } finally {
+                withContext(NonCancellable) { runCatching { client.close(channel).await() } }
+            }
         }
     }
 
@@ -193,20 +233,27 @@ class WearLinkService : WearableListenerService() {
  * The phone answering its watch straight over the Wi-Fi ([PassLink], sealed with a secret the
  * watch got over the Data Layer), for when that link is down: Bluetooth off or out of range, the
  * phone's Google services unreachable. Runs while this app's process does, once a watch has asked
- * for the session; announced on the network (NSD, `_orpheon._tcp`) so the watch finds the phone
+ * for the session; announced on the network (NSD, `_revera._tcp`) so the watch finds the phone
  * again when its address changed.
  */
 object WatchLan {
     class Link(val secret: String, val port: Int, val id: String)
 
     private const val PREFS = "pass_watch_link"
+    private const val ANSWER_TIMEOUT_MS = 25_000L
+    private const val ANSWER_GRACE_MS = 2_000L
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var server: PassLink.Server? = null
     private var cachedLink: Link? = null
-    private var registered: android.net.nsd.NsdManager.RegistrationListener? = null
+    private var registered: NsdManager.RegistrationListener? = null
 
     /** Starts the server when a watch was ever linked (the app's start). */
     fun startIfLinked(context: Context) {
-        if (context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).contains("secret")) Thread { runCatching { ensure(context) } }.start()
+        val app = context.applicationContext
+        if (app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).contains("secret")) {
+            scope.launch { ensure(app) }
+        }
     }
 
     /** The link's secret, port and id, the server started; null when it could not start. */
@@ -220,7 +267,9 @@ object WatchLan {
             val app = context.applicationContext
             val raw = Base64.getUrlDecoder().decode(secret)
             // The same port as before when free: the watch keeps the last one it was told.
-            val s = runCatching { PassLink.Server(raw, prefs.getInt("port", 0), answer = answerer(app)) }.getOrElse { PassLink.Server(raw, 0, answer = answerer(app)) }.start()
+            val s = runCatching { PassLink.Server(raw, prefs.getInt("port", 0), answer = answerer(app)) }
+                .getOrElse { PassLink.Server(raw, 0, answer = answerer(app)) }
+                .start()
             prefs.edit().putInt("port", s.port).apply()
             server = s
             announce(app, s.port, id)
@@ -228,22 +277,46 @@ object WatchLan {
             s
         }
         Link(secret, running.port, id).also { cachedLink = it }
-    }.onFailure { AppLog.d("watch: Wi-Fi link not open (${it.message})") }.getOrNull()
+    }.onFailure { AppLog.d("watch: Wi-Fi link not open (${LogMask.shown(it.message.orEmpty(), 120)})") }.getOrNull()
 
     private fun answerer(context: Context): (String, String) -> String = { path, body ->
-        runBlocking { withTimeout(25_000) { WatchAnswers.answer(context, path, body) } }
+        val future = CompletableFuture<String>()
+        val job = scope.launch {
+            try {
+                future.complete(withTimeout(ANSWER_TIMEOUT_MS) { WatchAnswers.answer(context, path, body) })
+            } catch (e: TimeoutCancellationException) {
+                future.completeExceptionally(e)
+            } catch (e: CancellationException) {
+                future.cancel(false)
+                throw e
+            } catch (e: Exception) {
+                future.completeExceptionally(e)
+            }
+        }
+        try {
+            future.get(ANSWER_TIMEOUT_MS + ANSWER_GRACE_MS, TimeUnit.MILLISECONDS)
+        } catch (e: ExecutionException) {
+            throw (e.cause ?: e)
+        } catch (e: TimeoutException) {
+            job.cancel()
+            throw e
+        } catch (e: InterruptedException) {
+            job.cancel()
+            Thread.currentThread().interrupt()
+            throw e
+        }
     }
 
     private fun announce(context: Context, port: Int, id: String) = runCatching {
-        val nsd = context.getSystemService(android.net.nsd.NsdManager::class.java) ?: return@runCatching
-        val info = android.net.nsd.NsdServiceInfo().apply { serviceName = "Revera-$id"; serviceType = "_revera._tcp"; setPort(port) }
-        val listener = object : android.net.nsd.NsdManager.RegistrationListener {
-            override fun onServiceRegistered(i: android.net.nsd.NsdServiceInfo) {}
-            override fun onRegistrationFailed(i: android.net.nsd.NsdServiceInfo, code: Int) { AppLog.d("watch: not announced on the network ($code)") }
-            override fun onServiceUnregistered(i: android.net.nsd.NsdServiceInfo) {}
-            override fun onUnregistrationFailed(i: android.net.nsd.NsdServiceInfo, code: Int) {}
+        val nsd = context.getSystemService(NsdManager::class.java) ?: return@runCatching
+        val info = NsdServiceInfo().apply { serviceName = "Revera-$id"; serviceType = "_revera._tcp"; setPort(port) }
+        val listener = object : NsdManager.RegistrationListener {
+            override fun onServiceRegistered(i: NsdServiceInfo) = Unit
+            override fun onRegistrationFailed(i: NsdServiceInfo, code: Int) { AppLog.d("watch: not announced on the network ($code)") }
+            override fun onServiceUnregistered(i: NsdServiceInfo) = Unit
+            override fun onUnregistrationFailed(i: NsdServiceInfo, code: Int) = Unit
         }
-        nsd.registerService(info, android.net.nsd.NsdManager.PROTOCOL_DNS_SD, listener)
+        nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
         registered = listener
     }
 }

@@ -12,6 +12,7 @@ import javax.crypto.spec.SecretKeySpec
 object TvSyncCrypto {
     private const val AES_KEY_BYTES = 32
     private const val GCM_NONCE_BYTES = 12
+    private const val GCM_TAG_BYTES = 16
     private const val GCM_TAG_BITS = 128
 
     private val DEFAULT_INFO = "revera-tvsync-v1".toByteArray(Charsets.UTF_8)
@@ -24,8 +25,10 @@ object TvSyncCrypto {
         override fun initialValue(): Mac = Mac.getInstance("HmacSHA256")
     }
 
-    fun generatePairingSecret(bytes: Int = 32): ByteArray =
-        ByteArray(bytes).also { random.nextBytes(it) }
+    fun generatePairingSecret(bytes: Int = 32): ByteArray {
+        require(bytes > 0) { "Secret length must be positive" }
+        return ByteArray(bytes).also { random.nextBytes(it) }
+    }
 
     /**
      * Derives a 256-bit session key from a shared pairing secret and salt via HKDF-SHA256.
@@ -33,12 +36,16 @@ object TvSyncCrypto {
     fun deriveSessionKey(secret: ByteArray, salt: ByteArray, info: ByteArray = DEFAULT_INFO): ByteArray {
         val effectiveSalt = if (salt.isEmpty()) ZERO_SALT else salt
         val prk = hmacSha256(effectiveSalt, secret)
-        val mac = checkNotNull(hmacMac.get())
-        mac.init(SecretKeySpec(prk, "HmacSHA256"))
-        mac.update(info)
-        mac.update(1.toByte())
-        val t1 = mac.doFinal()
-        return if (t1.size == AES_KEY_BYTES) t1 else t1.copyOf(AES_KEY_BYTES)
+        try {
+            val mac = checkNotNull(hmacMac.get())
+            mac.init(SecretKeySpec(prk, "HmacSHA256"))
+            mac.update(info)
+            mac.update(1.toByte())
+            val t1 = mac.doFinal()
+            return if (t1.size == AES_KEY_BYTES) t1 else t1.copyOf(AES_KEY_BYTES)
+        } finally {
+            prk.fill(0)
+        }
     }
 
     /**
@@ -62,7 +69,7 @@ object TvSyncCrypto {
      */
     fun decrypt(key: ByteArray, payload: ByteArray, aad: ByteArray? = null): ByteArray {
         require(key.size == AES_KEY_BYTES) { "AES-256 key must be 32 bytes" }
-        require(payload.size > GCM_NONCE_BYTES + 16) { "Encrypted payload too short" }
+        require(payload.size >= GCM_NONCE_BYTES + GCM_TAG_BYTES) { "Encrypted payload too short" }
         val cipher = checkNotNull(aesGcmCipher.get())
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(GCM_TAG_BITS, payload, 0, GCM_NONCE_BYTES))
         if (aad != null) cipher.updateAAD(aad)

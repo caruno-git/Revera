@@ -7,17 +7,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,7 +28,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,6 +45,7 @@ import com.music.spotui.data.offline.OfflineStore
 import com.music.spotui.data.preferences.YtmAudioSourcePref
 import com.music.spotui.di.YtmRuntime
 import com.music.spotui.di.YtmWebPlayback
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.pages.ImmersiveChoiceRow
@@ -117,7 +112,7 @@ fun SourcePicker(modifier: Modifier = Modifier) {
     }
     if (ids.none { it != ACCOUNT_SOURCE } || uri.startsWith("spotify:episode:")) return
     val account = stringResource(R.string.sources_account)
-    val names = remember(ids, registry, account) { ids.associateWith { if (it == ACCOUNT_SOURCE) account else com.music.spotui.extensions.BuiltinAudioSources.name(it) ?: registry.find(it)?.name ?: it } }
+    val names = remember(ids, registry, account) { resolveAudioSourceNames(ids, registry, account) }
     val playing = remember(uri, local, answers, SongPlayer.routing, YtmWebPlayback.active) {
         when {
             SongPlayer.routing -> null
@@ -182,7 +177,14 @@ fun SourcePicker(modifier: Modifier = Modifier) {
     }
     if (signingIn) YtmSignInDialog(onSignedIn = {
         scope.launch {
-            if (runCatching { YtmRuntime.refreshSession() }.getOrDefault(false)) pick(BuiltinAudioSources.YTM)
+            val refreshed = try {
+                YtmRuntime.refreshSession()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (refreshed) pick(BuiltinAudioSources.YTM)
         }
     }, onDismiss = { signingIn = false })
     val c = SourceChoices(
@@ -213,9 +215,7 @@ private fun detailOf(c: SourceChoices, id: String): String? = when {
     id == c.trackOverride -> stringResource(R.string.source_pick_track_pinned)
     id == c.lead -> stringResource(R.string.source_pick_temporary)
     id == c.playing -> stringResource(R.string.source_pick_playing)
-    BuiltinAudioSources.playerRole(id, c.primaryAccount) == BuiltinAudioSources.PlayerRole.PRIMARY -> stringResource(R.string.sources_primary_player)
-    BuiltinAudioSources.playerRole(id, c.primaryAccount) == BuiltinAudioSources.PlayerRole.SECONDARY -> stringResource(R.string.sources_secondary_player)
-    else -> null
+    else -> audioSourceRoleLabel(id, c.primaryAccount)
 }
 
 @Composable
@@ -272,16 +272,16 @@ private fun ImmersiveSourcePicker(
         Column(Modifier.fillMaxWidth().clip(Immersive.Card).background(Immersive.Raised.copy(alpha = 0.92f))) {
             c.ids.forEachIndexed { i, id ->
                 ImmersiveChoiceRow(c.names[id] ?: id, selected = id == c.playing, detail = detailOf(c, id), onClick = { pick(id) })
-                if (i < c.ids.lastIndex || redownload != null || c.lead != null || c.trackOverride != null) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(Immersive.Separator))
+                if (i < c.ids.lastIndex || redownload != null || c.lead != null || c.trackOverride != null) ImmersiveCardDivider()
             }
             if (redownload != null && c.redownloadLabel != null) {
                 ImmersiveGroupRow(c.redownloadLabel, icon = Icons.Rounded.Refresh, onClick = redownload)
-                if (c.lead != null || c.trackOverride != null) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(Immersive.Separator))
+                if (c.lead != null || c.trackOverride != null) ImmersiveCardDivider()
             }
             if (c.trackOverride != null) {
                 ImmersiveGroupRow(stringResource(R.string.source_pick_track_reset), detail = stringResource(R.string.source_pick_track_reset_detail),
                     icon = Icons.Rounded.Restore, onClick = resetTrack)
-                if (c.lead != null) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(Immersive.Separator))
+                if (c.lead != null) ImmersiveCardDivider()
             }
             if (c.lead != null) ImmersiveGroupRow(stringResource(R.string.source_pick_reset), detail = stringResource(R.string.source_pick_reset_detail),
                 icon = Icons.Rounded.Restore, onClick = reset)
@@ -313,20 +313,13 @@ private fun ClassicSourcePicker(
         }
         if (c.canScopeTrack) ScopeToggle(c.trackOnly, onScopeChange, immersive = false, modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 8.dp))
         for (id in c.ids) {
-            val on = id == c.playing
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                    .selectable(selected = on, role = Role.RadioButton, onClick = { pick(id) })
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                RadioButton(selected = on, onClick = null, modifier = Modifier.padding(horizontal = 8.dp),
-                    colors = RadioButtonDefaults.colors(selectedColor = AppAccent, unselectedColor = AppMuted))
-                Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(c.names[id] ?: id, color = if (on) AppAccent else AppText, fontSize = 16.sp)
-                    detailOf(c, id)?.let { Text(it, color = if (id == c.lead || id == c.trackOverride) AppAccent else AppMuted, fontSize = 12.sp) }
-                }
-            }
+            ClassicRadioOptionRow(
+                label = c.names[id] ?: id,
+                selected = id == c.playing,
+                detail = detailOf(c, id),
+                detailColor = if (id == c.lead || id == c.trackOverride) AppAccent else AppMuted,
+                onClick = { pick(id) },
+            )
         }
         if (redownload != null && c.redownloadLabel != null) TextButton(onClick = redownload, modifier = Modifier.padding(horizontal = 8.dp)) {
             Text(c.redownloadLabel, color = AppAccent, fontSize = 14.sp)

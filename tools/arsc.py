@@ -81,7 +81,8 @@ def cfg_str(b, o):
     return '-'.join(parts) or 'default'
 
 def parse_table(path):
-    b = open(path, 'rb').read()
+    with open(path, 'rb') as f:
+        b = f.read()
     hsz = u16(b, 2)
     o = hsz
     gstr = None
@@ -143,7 +144,8 @@ def show(v, gstr, names):
     return fmt_val(v[0], v[1], gstr, names)
 
 def parse_axml(path, gstr_t, names):
-    b = open(path, 'rb').read()
+    with open(path, 'rb') as f:
+        b = f.read()
     o = u16(b, 2)
     strs, resmap, depth, out = [], [], 0, []
     while o < len(b):

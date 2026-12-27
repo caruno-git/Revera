@@ -61,11 +61,10 @@ object DiagnosticReport {
      */
     private val drmFact: String? by lazy {
         runCatching {
-            val drm = android.media.MediaDrm(java.util.UUID.fromString("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"))
-            try {
+            Widevine.withDrm { drm ->
                 fun p(k: String) = runCatching { drm.getPropertyString(k) }.getOrNull() ?: "?"
                 "widevine ${p("version")} level=${p("securityLevel")} hdcp=${p("hdcpLevel")}/${p("maxHdcpLevel")} vendor=${p("vendor")} algorithms=${p("algorithms")}"
-            } finally { if (android.os.Build.VERSION.SDK_INT >= 28) drm.close() else @Suppress("DEPRECATION") drm.release() }
+            }
         }.getOrElse { "MediaDrm failed: ${it.javaClass.simpleName} ${it.message?.take(80)}" }
     }
 

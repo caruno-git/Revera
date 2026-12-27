@@ -6,128 +6,93 @@
  */
 package com.music.spotui.ui.immersive.screens
 
-import com.music.spotui.ui.components.cappedPageWidth
-import com.music.spotui.ui.immersive.shell.immersiveHazeSource
-import com.music.spotui.ui.immersive.shell.immersiveChromeScroll
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.VisibilityThreshold
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import app.myspoti.engine.R
 import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.Features
 import com.music.spotui.data.api.ProfileCache
 import com.music.spotui.data.api.Response
+import com.music.spotui.data.api.YtmScreens
 import com.music.spotui.data.entity.AccountModel
-import com.music.spotui.data.entity.ArtistsModel
 import com.music.spotui.data.entity.LibraryEntry
+import com.music.spotui.data.local.LibraryChip
+import com.music.spotui.data.local.LibraryChips
 import com.music.spotui.data.local.LibraryOrder
+import com.music.spotui.data.local.LocalPlaylists
+import com.music.spotui.data.local.MediaLibrary
+import com.music.spotui.data.offline.OfflineDownloader
+import com.music.spotui.data.offline.OfflineStore
+import com.music.spotui.data.preferences.LocalFilesPref
 import com.music.spotui.data.preferences.isLibraryGridView
 import com.music.spotui.data.preferences.setLibraryGridView
-import com.music.spotui.ui.components.FastScrollbar
-import com.music.spotui.ui.components.pressHint
+import com.music.spotui.di.YtmRuntime
+import com.music.spotui.radio.RadioFeaturePref
 import com.music.spotui.ui.immersive.Immersive
-import com.music.spotui.ui.immersive.components.ImmersiveCover
-import com.music.spotui.ui.immersive.components.ImmersiveMessageState
-import com.music.spotui.ui.immersive.components.ImmersiveMoreButton
 import com.music.spotui.ui.immersive.components.ImmersiveSearchField
-import com.music.spotui.ui.immersive.components.SectionHeader
 import com.music.spotui.ui.immersive.components.immersiveClickable
-import com.music.spotui.ui.immersive.components.immersiveLibrarySkeleton
-import com.music.spotui.ui.immersive.components.immersiveThumbnailBorder
 import com.music.spotui.ui.immersive.shell.ImmersiveBarAction
 import com.music.spotui.ui.immersive.shell.ImmersiveLargeTitle
 import com.music.spotui.ui.immersive.shell.ImmersiveTopBar
-import com.music.spotui.ui.immersive.shell.immersiveTopContentPadding
 import com.music.spotui.ui.immersive.shell.rememberTopBarCollapse
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.navigation.TabReselect
 import com.music.spotui.ui.navigation.albumRoute
-import com.music.spotui.ui.navigation.artistRoute
 import com.music.spotui.ui.navigation.folderRoute
 import com.music.spotui.ui.navigation.localPlaylistRoute
-import com.music.spotui.ui.navigation.showRoute
 import com.music.spotui.ui.navigation.playlistRoute
+import com.music.spotui.ui.navigation.showRoute
 import com.music.spotui.ui.screens.ContextViewModel
 import com.music.spotui.ui.screens.LOCAL_PLAYLIST_PREFIX
 import com.music.spotui.ui.screens.LibraryCreateSheet
-import com.music.spotui.ui.screens.LibraryEntryCover
 import com.music.spotui.ui.screens.LibraryItemSheet
 import com.music.spotui.ui.viewmodel.LibraryViewModel
-import com.music.spotui.data.local.LibraryChip
-import com.music.spotui.data.local.LibraryChips
-import androidx.compose.runtime.saveable.rememberSaveable
 
 /** The chips under the title, in the Classic order; their logic is the shared [LibraryChips]. */
 private val LibraryChipLabels = listOf(
@@ -137,6 +102,15 @@ private val LibraryChipLabels = listOf(
     LibraryChip.ALBUMS to R.string.library_chip_albums,
     LibraryChip.PODCASTS to R.string.library_chip_podcasts,
     LibraryChip.SONGS to R.string.library_chip_songs,
+)
+
+/** The library rows that hold songs rather than a playlist, for [LibraryChips.apply]. */
+private val LIBRARY_SONG_IDS = setOf(
+    Api.HomeCache.LIKED_SONGS_ID,
+    YtmScreens.LIKED_MUSIC_URI,
+    Api.HomeCache.LOCAL_FILES_ID,
+    Api.HomeCache.DOWNLOADS_ID,
+    RadioFeaturePref.LIBRARY_ENTRY_ID,
 )
 
 /**
@@ -154,7 +128,7 @@ fun ImmersiveLibraryScreen(navController: NavController) {
     val showsLoad by vm.followedShows.collectAsState()
     val followedShows = (showsLoad as? Response.Success)?.data.orEmpty()
     val context = LocalContext.current
-    LaunchedEffect(com.music.spotui.di.YtmRuntime.chosen) { if (!com.music.spotui.di.YtmRuntime.chosen) ProfileCache.ensure(context) }
+    LaunchedEffect(YtmRuntime.chosen) { if (!YtmRuntime.chosen) ProfileCache.ensure(context) }
 
     // The first lists of the library load in the background, ready before a tap.
     LaunchedEffect((entries as? Response.Success)?.data?.take(8)?.map { it.spotifyId }) {
@@ -179,9 +153,9 @@ fun ImmersiveLibraryScreen(navController: NavController) {
     var searchActive by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var kind by rememberSaveable { mutableStateOf(LibraryChip.ALL) }
-    val podcastsShown = com.music.spotui.data.api.Features.PODCASTS && !com.music.spotui.di.YtmRuntime.chosen
-    LaunchedEffect(podcastsShown, kind, com.music.spotui.di.YtmRuntime.chosen) {
-        if (!LibraryChips.supported(kind, com.music.spotui.di.YtmRuntime.chosen, podcastsShown)) kind = LibraryChip.ALL
+    val podcastsShown = Features.PODCASTS && !YtmRuntime.chosen
+    LaunchedEffect(podcastsShown, kind, YtmRuntime.chosen) {
+        if (!LibraryChips.supported(kind, YtmRuntime.chosen, podcastsShown)) kind = LibraryChip.ALL
         else if (podcastsShown && kind == LibraryChip.PODCASTS) vm.loadFollowedShows()
     }
 
@@ -204,8 +178,14 @@ fun ImmersiveLibraryScreen(navController: NavController) {
     val artistSort = LibraryOrder.sort
     val (shownEntries, shownArtists) = remember(kind, allEntries, followedArtists, followedShows, searchQuery, myId, artistSort, podcastsShown) {
         val (byKind, artists) = LibraryChips.apply(
-            kind, allEntries, LibraryOrder.arrangeArtists(followedArtists, artistSort), LIBRARY_SONG_IDS, myId, followedShows,
-            setOf(Api.HomeCache.EPISODES_ID, Api.HomeCache.NEW_EPISODES_ID), podcastsShown,
+            kind,
+            allEntries,
+            LibraryOrder.arrangeArtists(followedArtists, artistSort),
+            LIBRARY_SONG_IDS,
+            myId,
+            followedShows,
+            setOf(Api.HomeCache.EPISODES_ID, Api.HomeCache.NEW_EPISODES_ID),
+            podcastsShown,
         )
         if (searchQuery.isBlank()) byKind to artists
         else byKind.filter {
@@ -218,8 +198,9 @@ fun ImmersiveLibraryScreen(navController: NavController) {
     val podcasts = kind == LibraryChip.PODCASTS
     val showsLoading = podcasts && showsLoad is Response.Loading
     val showsFailed = podcasts && showsLoad is Response.Error
-    val chipEmpty = if (podcasts && showsLoad is Response.Success && followedShows.isEmpty() && searchQuery.isBlank())
-        stringResource(R.string.library_podcasts_empty) else null
+    val chipEmpty = if (podcasts && showsLoad is Response.Success && followedShows.isEmpty() && searchQuery.isBlank()) {
+        stringResource(R.string.library_podcasts_empty)
+    } else null
     val chipError = if (showsFailed) stringResource(R.string.library_podcasts_error) else null
     val retry: () -> Unit = { if (showsFailed) vm.loadFollowedShows(); if (entries !is Response.Success) vm.load() }
 
@@ -246,44 +227,44 @@ fun ImmersiveLibraryScreen(navController: NavController) {
 
     val refreshing by vm.refreshing.collectAsState()
     Box(Modifier.fillMaxSize().background(Immersive.PageFill)) {
-      // Pull down to read the library again, as in the Classic look.
-      androidx.compose.material3.pulltorefresh.PullToRefreshBox(
-        isRefreshing = refreshing,
-        onRefresh = { vm.refresh() },
-        modifier = Modifier.fillMaxSize(),
-      ) {
-        if (gridView && !loading && !showsLoading) {
-            LibraryGrid(
-                gridState = gridState,
-                header = header,
-                entries = shownEntries,
-                artists = shownArtists,
-                loadFailed = entries !is Response.Success || showsFailed,
-                onRetry = retry,
-                navController = navController,
-                reorderLevel = reorderLevel,
-                pinned = pinned,
-                emptyText = chipEmpty,
-                errorText = chipError,
-            )
-        } else {
-            LibraryList(
-                listState = listState,
-                header = header,
-                loading = loading || showsLoading,
-                entries = shownEntries,
-                artists = shownArtists,
-                loadFailed = !loading && (entries !is Response.Success || showsFailed),
-                onRetry = retry,
-                navController = navController,
-                reorderLevel = reorderLevel,
-                pinned = pinned,
-                onMenu = { itemMenu = it },
-                emptyText = chipEmpty,
-                errorText = chipError,
-            )
+        // Pull down to read the library again, as in the Classic look.
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = { vm.refresh() },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            if (gridView && !loading && !showsLoading) {
+                LibraryGrid(
+                    gridState = gridState,
+                    header = header,
+                    entries = shownEntries,
+                    artists = shownArtists,
+                    loadFailed = entries !is Response.Success || showsFailed,
+                    onRetry = retry,
+                    navController = navController,
+                    reorderLevel = reorderLevel,
+                    pinned = pinned,
+                    emptyText = chipEmpty,
+                    errorText = chipError,
+                )
+            } else {
+                LibraryList(
+                    listState = listState,
+                    header = header,
+                    loading = loading || showsLoading,
+                    entries = shownEntries,
+                    artists = shownArtists,
+                    loadFailed = !loading && (entries !is Response.Success || showsFailed),
+                    onRetry = retry,
+                    navController = navController,
+                    reorderLevel = reorderLevel,
+                    pinned = pinned,
+                    onMenu = { itemMenu = it },
+                    emptyText = chipEmpty,
+                    errorText = chipError,
+                )
+            }
         }
-      }
         val collapse = if (gridView && !loading) gridCollapse(gridState) else rememberTopBarCollapse(listState)
         ImmersiveTopBar(title, collapse) {
             ImmersiveBarAction(
@@ -302,7 +283,9 @@ fun ImmersiveLibraryScreen(navController: NavController) {
             )
             // The whole 44 dp slot takes the tap, not only the 36 dp disc in it.
             Box(
-                Modifier.size(44.dp).immersiveClickable(onClick = { if (com.music.spotui.di.YtmRuntime.chosen) navController.navigate(Routes.Settings.route) else showAccount = true }),
+                Modifier.size(44.dp).immersiveClickable(
+                    onClick = { if (YtmRuntime.chosen) navController.navigate(Routes.Settings.route) else showAccount = true },
+                ),
                 contentAlignment = Alignment.Center,
             ) {
                 AvatarDisc(
@@ -326,12 +309,6 @@ fun ImmersiveLibraryScreen(navController: NavController) {
         }
     }
 }
-
-/** The library rows that hold songs rather than a playlist, for [LibraryChips.apply]. */
-private val LIBRARY_SONG_IDS = setOf(
-    Api.HomeCache.LIKED_SONGS_ID, com.music.spotui.data.api.YtmScreens.LIKED_MUSIC_URI, Api.HomeCache.LOCAL_FILES_ID, Api.HomeCache.DOWNLOADS_ID,
-    com.music.spotui.radio.RadioFeaturePref.LIBRARY_ENTRY_ID,
-)
 
 /** The collapse fraction (0..1) of a grid page, as [rememberTopBarCollapse] gives a list's. */
 @Composable
@@ -359,42 +336,56 @@ private fun libraryEntries(entries: Response<List<LibraryEntry>>): Pair<List<Lib
     val likedName = stringResource(R.string.collection_liked_songs_title)
     val radioName = stringResource(R.string.live_radio_title)
     val packageName = LocalContext.current.packageName
-    val hasDownloads = com.music.spotui.data.local.MediaLibrary.hasIndexedTracks ||
-        com.music.spotui.data.offline.OfflineStore.tracks.isNotEmpty() ||
-        com.music.spotui.data.offline.OfflineDownloader.requests.isNotEmpty()
-    val radioOn = com.music.spotui.radio.RadioFeaturePref.on
+    val hasDownloads = MediaLibrary.hasIndexedTracks ||
+        OfflineStore.tracks.isNotEmpty() ||
+        OfflineDownloader.requests.isNotEmpty()
+    val radioOn = RadioFeaturePref.on
     val base = (entries as? Response.Success)?.data ?: emptyList()
-    val localShown = com.music.spotui.data.preferences.LocalFilesPref.shown
-    val rootPinned = base.indexOfFirst { (it.spotifyId == Api.HomeCache.LIKED_SONGS_ID || it.uri == com.music.spotui.data.api.YtmScreens.LIKED_MUSIC_URI) } + (if (localShown) 2 else 1) +
+    val localShown = LocalFilesPref.shown
+    val rootPinned = base.indexOfFirst { it.spotifyId == Api.HomeCache.LIKED_SONGS_ID || it.uri == YtmScreens.LIKED_MUSIC_URI } +
+        (if (localShown) 2 else 1) +
         (if (radioOn) 1 else 0) + (if (hasDownloads) 1 else 0)
-    val all = base.map {
+    val assembled = base.map {
         if (it.spotifyId == Api.HomeCache.LIKED_SONGS_ID) it.copy(name = likedName, subtitle = "") else it
     }.let { list ->
         val local = LibraryEntry(
-            spotifyId = Api.HomeCache.LOCAL_FILES_ID, name = localName, subtitle = "",
-            coverUri = "android.resource://$packageName/drawable/local_files_cover", isPlaylist = true,
+            spotifyId = Api.HomeCache.LOCAL_FILES_ID,
+            name = localName,
+            subtitle = "",
+            coverUri = "android.resource://$packageName/drawable/local_files_cover",
+            isPlaylist = true,
         )
-        // Live Radio, right under Local Files — behind the Settings > Playback toggle.
+        // Live Radio, right under Local Files — behind the Settings > Library toggle.
         val radio = LibraryEntry(
-            spotifyId = com.music.spotui.radio.RadioFeaturePref.LIBRARY_ENTRY_ID, name = radioName, subtitle = "",
-            coverUri = "android.resource://$packageName/drawable/live_radio_cover", isPlaylist = true,
+            spotifyId = RadioFeaturePref.LIBRARY_ENTRY_ID,
+            name = radioName,
+            subtitle = "",
+            coverUri = "android.resource://$packageName/drawable/live_radio_cover",
+            isPlaylist = true,
         )
         val downloads = LibraryEntry(
-            spotifyId = Api.HomeCache.DOWNLOADS_ID, name = downloadsName, subtitle = "", coverUri = "", isPlaylist = true,
+            spotifyId = Api.HomeCache.DOWNLOADS_ID,
+            name = downloadsName,
+            subtitle = "",
+            coverUri = "",
+            isPlaylist = true,
         )
-        val at = list.indexOfFirst { (it.spotifyId == Api.HomeCache.LIKED_SONGS_ID || it.uri == com.music.spotui.data.api.YtmScreens.LIKED_MUSIC_URI) } + 1
+        val at = list.indexOfFirst { it.spotifyId == Api.HomeCache.LIKED_SONGS_ID || it.uri == YtmScreens.LIKED_MUSIC_URI } + 1
         // The phone's own playlists: files of this phone, not on the account.
-        val localLists = com.music.spotui.data.local.LocalPlaylists.list().map { p ->
+        val localLists = LocalPlaylists.list().map { p ->
             LibraryEntry(
-                spotifyId = LOCAL_PLAYLIST_PREFIX + p.id, name = p.name,
-                subtitle = localSubtitle, coverUri = "", isPlaylist = true,
+                spotifyId = LOCAL_PLAYLIST_PREFIX + p.id,
+                name = p.name,
+                subtitle = localSubtitle,
+                coverUri = "",
+                isPlaylist = true,
             )
         }
         list.take(at) + (if (localShown) listOf(local) else emptyList()) + (if (radioOn) listOf(radio) else emptyList()) +
             (if (hasDownloads) listOf(downloads) else emptyList()) + localLists + list.drop(at)
-    }.let { list ->
-        LibraryOrder.version
-        LibraryOrder.arrange(list, LibraryOrder.sort, LibraryOrder.custom(LibraryOrder.ROOT), rootPinned)
+    }
+    val all = remember(assembled, LibraryOrder.sort, LibraryOrder.version, rootPinned) {
+        LibraryOrder.arrange(assembled, LibraryOrder.sort, LibraryOrder.custom(LibraryOrder.ROOT), rootPinned)
     }
     return all to rootPinned
 }
@@ -460,7 +451,7 @@ private fun LibraryHeader(
             )
         }
         ImmersiveChipRow {
-            LibraryChipLabels.filter { LibraryChips.supported(it.first, com.music.spotui.di.YtmRuntime.chosen, com.music.spotui.data.api.Features.PODCASTS) }.forEach { (k, label) ->
+            LibraryChipLabels.filter { LibraryChips.supported(it.first, YtmRuntime.chosen, Features.PODCASTS) }.forEach { (k, label) ->
                 ImmersiveChip(stringResource(label), selected = k == kind) { onKind(k) }
             }
         }
@@ -476,437 +467,30 @@ internal fun Modifier.immersiveBleed(inset: Dp): Modifier = layout { measurable,
 }
 
 /** Albums, playlists and folders start loading under the finger. */
-private fun prefetchLibraryEntry(entry: LibraryEntry) = when {
+internal fun prefetchLibraryEntry(entry: LibraryEntry) = when {
     entry.isFolder || entry.spotifyId.startsWith(LOCAL_PLAYLIST_PREFIX) || entry.spotifyId.startsWith(Api.HomeCache.SHOW_PREFIX) -> Unit
-    entry.spotifyId == Api.HomeCache.LOCAL_FILES_ID || entry.spotifyId == Api.HomeCache.DOWNLOADS_ID || entry.spotifyId == Api.HomeCache.EPISODES_ID || entry.spotifyId == Api.HomeCache.NEW_EPISODES_ID -> Unit
-    entry.spotifyId == com.music.spotui.radio.RadioFeaturePref.LIBRARY_ENTRY_ID -> Unit
+    entry.spotifyId == Api.HomeCache.LOCAL_FILES_ID || entry.spotifyId == Api.HomeCache.DOWNLOADS_ID ||
+        entry.spotifyId == Api.HomeCache.EPISODES_ID || entry.spotifyId == Api.HomeCache.NEW_EPISODES_ID -> Unit
+    entry.spotifyId == RadioFeaturePref.LIBRARY_ENTRY_ID -> Unit
     entry.spotifyId == Api.HomeCache.LIKED_SONGS_ID -> ContextViewModel.prefetch("liked", "")
     entry.isPlaylist -> ContextViewModel.prefetch("playlist", entry.spotifyId)
     else -> ContextViewModel.prefetch("album", entry.spotifyId)
 }
 
-private fun openLibraryEntry(entry: LibraryEntry, navController: NavController) {
+internal fun openLibraryEntry(entry: LibraryEntry, navController: NavController) {
     if (entry.isFolder) navController.navigate(folderRoute(entry.folderUri, entry.name))
-    else if (entry.spotifyId.startsWith(LOCAL_PLAYLIST_PREFIX)) navController.navigate(localPlaylistRoute(entry.spotifyId.removePrefix(LOCAL_PLAYLIST_PREFIX)))
-    else if (entry.spotifyId.startsWith(Api.HomeCache.SHOW_PREFIX)) navController.navigate(showRoute(entry.uri.takeIf { it.startsWith("spotify:audiobook:") || it.startsWith("spotify:show:") } ?: entry.spotifyId.removePrefix(Api.HomeCache.SHOW_PREFIX), entry.name))
-    else if (entry.spotifyId == Api.HomeCache.DOWNLOADS_ID) navController.navigate(Routes.Downloads.route)
+    else if (entry.spotifyId.startsWith(LOCAL_PLAYLIST_PREFIX)) {
+        navController.navigate(localPlaylistRoute(entry.spotifyId.removePrefix(LOCAL_PLAYLIST_PREFIX)))
+    } else if (entry.spotifyId.startsWith(Api.HomeCache.SHOW_PREFIX)) {
+        val showKey = entry.uri.takeIf { it.startsWith("spotify:audiobook:") || it.startsWith("spotify:show:") }
+            ?: entry.spotifyId.removePrefix(Api.HomeCache.SHOW_PREFIX)
+        navController.navigate(showRoute(showKey, entry.name))
+    } else if (entry.spotifyId == Api.HomeCache.DOWNLOADS_ID) navController.navigate(Routes.Downloads.route)
     else if (entry.spotifyId == Api.HomeCache.LOCAL_FILES_ID) navController.navigate(Routes.LocalFiles.route)
-    else if (entry.spotifyId == com.music.spotui.radio.RadioFeaturePref.LIBRARY_ENTRY_ID) navController.navigate(Routes.LiveRadio.route)
+    else if (entry.spotifyId == RadioFeaturePref.LIBRARY_ENTRY_ID) navController.navigate(Routes.LiveRadio.route)
     else if (entry.spotifyId == Api.HomeCache.LIKED_SONGS_ID) navController.navigate(Routes.Liked.route)
     else if (entry.spotifyId == Api.HomeCache.EPISODES_ID) navController.navigate(Routes.Episodes.route)
     else if (entry.spotifyId == Api.HomeCache.NEW_EPISODES_ID) navController.navigate(Routes.NewEpisodes.route)
     else if (entry.isPlaylist) navController.navigate(playlistRoute(entry.spotifyId, entry.name))
     else navController.navigate(albumRoute(entry.name, entry.artists, entry.spotifyId))
-}
-
-/** The rows layout. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-internal fun LibraryList(
-    listState: LazyListState,
-    header: @Composable () -> Unit,
-    loading: Boolean,
-    entries: List<LibraryEntry>,
-    artists: List<ArtistsModel>,
-    loadFailed: Boolean,
-    onRetry: () -> Unit,
-    navController: NavController,
-    reorderLevel: String?,
-    pinned: Int,
-    onMenu: (LibraryEntry) -> Unit,
-    emptyText: String? = null,
-    errorText: String? = null,
-) {
-    val haptic = LocalHapticFeedback.current
-    val density = LocalDensity.current
-    // The rows as shown, moved live under the finger; saved when the finger lifts. One state
-    // for the screen's life: the drag gestures hold on to it.
-    var rows by remember { mutableStateOf(entries.distinctBy { LibraryOrder.key(it) }) }
-    var dragKey by remember { mutableStateOf<String?>(null) }
-    var dragOffset by remember { mutableStateOf(0f) }
-    val level by rememberUpdatedState(reorderLevel)
-    val fixed by rememberUpdatedState(pinned)
-    LaunchedEffect(entries) {
-        if (dragKey == null) rows = entries.distinctBy { LibraryOrder.key(it) }
-    }
-
-    // Moves the dragged row to the row its centre is over (pinned rows excluded).
-    fun follow() {
-        val key = dragKey ?: return
-        val info = listState.layoutInfo.visibleItemsInfo
-        val dragged = info.firstOrNull { it.key == key } ?: return
-        val centre = dragged.offset + dragOffset + dragged.size / 2f
-        val target = info.firstOrNull { it.key != key && it.key is String && centre.toInt() in it.offset until it.offset + it.size } ?: return
-        val from = rows.indexOfFirst { LibraryOrder.key(it) == key }
-        val to = rows.indexOfFirst { LibraryOrder.key(it) == target.key }
-        if (from < fixed || to < fixed || from < 0 || to < 0) return
-        // Keeps the list still when the first visible row is involved.
-        if (listState.firstVisibleItemIndex == from || listState.firstVisibleItemIndex == to) {
-            listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
-        }
-        rows = rows.toMutableList().apply { add(to, removeAt(from)) }
-        dragOffset += dragged.offset - target.offset
-    }
-
-    fun finish() {
-        val at = level
-        if (dragKey != null && at != null) LibraryOrder.saveCustom(at, rows.drop(fixed).map { LibraryOrder.key(it) })
-        dragKey = null
-        dragOffset = 0f
-    }
-
-    // Near the top or bottom edge, the list scrolls by itself while a row is dragged.
-    LaunchedEffect(dragKey) {
-        if (dragKey == null) return@LaunchedEffect
-        val edge = with(density) { 72.dp.toPx() }
-        while (dragKey != null) {
-            val info = listState.layoutInfo
-            val dragged = info.visibleItemsInfo.firstOrNull { it.key == dragKey }
-            if (dragged != null) {
-                val top = dragged.offset + dragOffset
-                val bottom = top + dragged.size
-                val speed = when {
-                    bottom > info.viewportEndOffset - edge -> 18f
-                    top < info.viewportStartOffset + edge -> -18f
-                    else -> 0f
-                }
-                if (speed != 0f) {
-                    val moved = listState.scrollBy(speed)
-                    dragOffset += moved
-                    follow()
-                }
-            }
-            withFrameNanos { }
-        }
-    }
-
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            contentPadding = PaddingValues(top = immersiveTopContentPadding(), bottom = Immersive.BottomChrome),
-            // Rows capped at a readable width, centred, on wide windows (they ran 1800 dp long);
-            // the grid layout keeps the whole width.
-            modifier = Modifier.fillMaxSize().cappedPageWidth().immersiveHazeSource().immersiveChromeScroll(),
-        ) {
-            item(key = "library:header") { header() }
-            if (loading) {
-                immersiveLibrarySkeleton()
-                return@LazyColumn
-            }
-            if (entries.isEmpty() && artists.isEmpty() && !loadFailed && emptyText == null) {
-                item(key = "library:empty") { ImmersiveMessageState(stringResource(R.string.library_empty)) }
-            }
-            itemsIndexed(rows, key = { _, e -> LibraryOrder.key(e) }) { index, entry ->
-                val key = LibraryOrder.key(entry)
-                val dragged = dragKey == key
-                val movable = reorderLevel != null && index >= pinned
-                LibraryEntryRow(
-                    entry = entry,
-                    onMenu = { onMenu(entry) },
-                    modifier = Modifier
-                        // Same modifier chain while dragging: changing its shape would rebuild the
-                        // gesture detector below and cancel the drag as soon as it starts.
-                        .animateItem(
-                            fadeInSpec = null, fadeOutSpec = null,
-                            placementSpec = if (dragged) null else spring(
-                                stiffness = Spring.StiffnessMediumLow,
-                                visibilityThreshold = IntOffset.VisibilityThreshold,
-                            ),
-                        )
-                        .zIndex(if (dragged) 1f else 0f)
-                        .graphicsLayer {
-                            translationY = if (dragged) dragOffset else 0f
-                            if (dragged) { scaleX = 1.03f; scaleY = 1.03f }
-                        }
-                        .background(if (dragged) Immersive.Raised else androidx.compose.ui.graphics.Color.Transparent, Immersive.CoverMedium)
-                        .pressHint { prefetchLibraryEntry(entry) }
-                        .immersiveClickable(onClick = { openLibraryEntry(entry, navController) }, pressedScale = 0.98f)
-                        // Inside the clickable, so a long press that ends without moving opens nothing.
-                        .then(
-                            if (!movable) Modifier else Modifier.pointerInput(key) {
-                                try {
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            dragKey = key
-                                            dragOffset = 0f
-                                        },
-                                        onDrag = { change, amount -> change.consume(); dragOffset += amount.y; follow() },
-                                        onDragEnd = { finish() },
-                                        onDragCancel = { finish() },
-                                    )
-                                } finally {
-                                    if (dragKey == key) finish()
-                                }
-                            },
-                        ),
-                )
-            }
-            // Artists followed on the account.
-            if (artists.isNotEmpty()) {
-                item(key = "library:artists-header") { SectionHeader(stringResource(R.string.song_dna_search_chip_followed_artists)) }
-                itemsIndexed(artists, key = { _, a -> "artist:${a.id.ifBlank { a.name }}" }) { _, artist ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .immersiveClickable(onClick = { navController.navigate(artistRoute(artist.name, artist.id)) }, pressedScale = 0.98f)
-                            .padding(horizontal = Immersive.Gutter, vertical = 4.dp),
-                    ) {
-                        ImmersiveCover(artist.coverUri, Modifier.size(52.dp), CircleShape)
-                        Column(Modifier.padding(start = 14.dp)) {
-                            Text(
-                                text = artist.name,
-                                style = Immersive.Body.copy(fontWeight = FontWeight.Medium),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(text = stringResource(R.string.artist_subtitle), style = Immersive.Subhead)
-                        }
-                    }
-                }
-            }
-            // A chip with nothing of its own (no show followed) says so under the rows it keeps.
-            if (emptyText != null && !loadFailed) item(key = "library:chip-empty") { ImmersiveMessageState(emptyText) }
-            if (loadFailed) {
-                item(key = "library:error") {
-                    ImmersiveMessageState(
-                        message = errorText ?: stringResource(R.string.library_error),
-                        actionLabel = stringResource(R.string.home_retry),
-                        onAction = onRetry,
-                    )
-                }
-            }
-        }
-        FastScrollbar(listState, Modifier.align(Alignment.CenterEnd))
-    }
-}
-
-/** One row of the library: a cover, the name, the creator or kind, a pin mark and the menu. */
-@Composable
-private fun LibraryEntryRow(entry: LibraryEntry, onMenu: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = Immersive.Gutter, vertical = 4.dp),
-    ) {
-        val shape = Immersive.CoverSmall
-        LibraryEntryCover(
-            entry,
-            Modifier.size(52.dp).clip(shape).background(Immersive.Raised).immersiveThumbnailBorder(shape),
-        )
-        Column(modifier = Modifier.padding(start = 14.dp).weight(1f)) {
-            Text(
-                text = entry.name,
-                style = Immersive.Body.copy(fontWeight = FontWeight.Medium),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (entry.pinned) {
-                    Icon(
-                        Icons.Rounded.PushPin, contentDescription = null, tint = Immersive.Accent,
-                        modifier = Modifier.padding(end = 4.dp).size(12.dp),
-                    )
-                }
-                Text(text = entry.subtitle, style = Immersive.Subhead, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        if (entry.uri.isNotBlank()) ImmersiveMoreButton(onClick = onMenu)
-    }
-}
-
-/** The grid layout: square covers with the name and creator underneath, artists as circles. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun LibraryGrid(
-    gridState: LazyGridState,
-    header: @Composable () -> Unit,
-    entries: List<LibraryEntry>,
-    artists: List<ArtistsModel>,
-    loadFailed: Boolean,
-    onRetry: () -> Unit,
-    navController: NavController,
-    reorderLevel: String?,
-    pinned: Int,
-    emptyText: String? = null,
-    errorText: String? = null,
-) {
-    val haptic = LocalHapticFeedback.current
-    val density = LocalDensity.current
-    // Same as the list view, in two dimensions: the tile follows the finger and takes the place
-    // of the tile its centre is over.
-    var rows by remember { mutableStateOf(entries.distinctBy { LibraryOrder.key(it) }) }
-    var dragKey by remember { mutableStateOf<String?>(null) }
-    var dragOffset by remember { mutableStateOf(Offset.Zero) }
-    val level by rememberUpdatedState(reorderLevel)
-    val fixed by rememberUpdatedState(pinned)
-    LaunchedEffect(entries) {
-        if (dragKey == null) rows = entries.distinctBy { LibraryOrder.key(it) }
-    }
-
-    fun follow() {
-        val key = dragKey ?: return
-        val info = gridState.layoutInfo.visibleItemsInfo
-        val dragged = info.firstOrNull { it.key == key } ?: return
-        val cx = dragged.offset.x + dragOffset.x + dragged.size.width / 2f
-        val cy = dragged.offset.y + dragOffset.y + dragged.size.height / 2f
-        val target = info.firstOrNull {
-            it.key != key && it.key is String &&
-                cx >= it.offset.x && cx < it.offset.x + it.size.width && cy >= it.offset.y && cy < it.offset.y + it.size.height
-        } ?: return
-        val from = rows.indexOfFirst { LibraryOrder.key(it) == key }
-        val to = rows.indexOfFirst { LibraryOrder.key(it) == target.key }
-        if (from < fixed || to < fixed || from < 0 || to < 0) return
-        if (gridState.firstVisibleItemIndex == from || gridState.firstVisibleItemIndex == to) {
-            gridState.requestScrollToItem(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
-        }
-        rows = rows.toMutableList().apply { add(to, removeAt(from)) }
-        dragOffset += Offset((dragged.offset.x - target.offset.x).toFloat(), (dragged.offset.y - target.offset.y).toFloat())
-    }
-
-    fun finish() {
-        val at = level
-        if (dragKey != null && at != null) LibraryOrder.saveCustom(at, rows.drop(fixed).map { LibraryOrder.key(it) })
-        dragKey = null
-        dragOffset = Offset.Zero
-    }
-
-    LaunchedEffect(dragKey) {
-        if (dragKey == null) return@LaunchedEffect
-        val edge = with(density) { 72.dp.toPx() }
-        while (dragKey != null) {
-            val info = gridState.layoutInfo
-            val dragged = info.visibleItemsInfo.firstOrNull { it.key == dragKey }
-            if (dragged != null) {
-                val top = dragged.offset.y + dragOffset.y
-                val bottom = top + dragged.size.height
-                val speed = when {
-                    bottom > info.viewportEndOffset - edge -> 18f
-                    top < info.viewportStartOffset + edge -> -18f
-                    else -> 0f
-                }
-                if (speed != 0f) {
-                    val moved = gridState.scrollBy(speed)
-                    dragOffset += Offset(0f, moved)
-                    follow()
-                }
-            }
-            withFrameNanos { }
-        }
-    }
-
-    LazyVerticalGrid(
-        state = gridState,
-        columns = GridCells.Fixed(com.music.spotui.ui.components.windowSize().columns(3, 170.dp)),
-        modifier = Modifier.fillMaxSize().immersiveHazeSource().immersiveChromeScroll(),
-        contentPadding = PaddingValues(
-            start = Immersive.Gutter, end = Immersive.Gutter,
-            top = immersiveTopContentPadding(), bottom = Immersive.BottomChrome,
-        ),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        item(key = "library:header", span = { GridItemSpan(maxLineSpan) }) {
-            Box(Modifier.immersiveBleed(Immersive.Gutter)) { header() }
-        }
-        if (entries.isEmpty() && artists.isEmpty() && !loadFailed && emptyText == null) {
-            item(key = "library:empty", span = { GridItemSpan(maxLineSpan) }) {
-                ImmersiveMessageState(stringResource(R.string.library_empty))
-            }
-        }
-        itemsIndexed(rows, key = { _, e -> LibraryOrder.key(e) }) { index, entry ->
-            val key = LibraryOrder.key(entry)
-            val dragged = dragKey == key
-            val movable = reorderLevel != null && index >= pinned
-            val shape = Immersive.CoverMedium
-            Column(
-                modifier = Modifier
-                    // Same modifier chain while dragging (see the list view).
-                    .animateItem(
-                        fadeInSpec = null, fadeOutSpec = null,
-                        placementSpec = if (dragged) null else spring(
-                            stiffness = Spring.StiffnessMediumLow,
-                            visibilityThreshold = IntOffset.VisibilityThreshold,
-                        ),
-                    )
-                    .zIndex(if (dragged) 1f else 0f)
-                    .graphicsLayer {
-                        translationX = if (dragged) dragOffset.x else 0f
-                        translationY = if (dragged) dragOffset.y else 0f
-                        if (dragged) { scaleX = 1.06f; scaleY = 1.06f }
-                    }
-                    .pressHint { prefetchLibraryEntry(entry) }
-                    .immersiveClickable(onClick = { openLibraryEntry(entry, navController) })
-                    .then(
-                        if (!movable) Modifier else Modifier.pointerInput(key) {
-                            try {
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        dragKey = key
-                                        dragOffset = Offset.Zero
-                                    },
-                                    onDrag = { change, amount -> change.consume(); dragOffset += amount; follow() },
-                                    onDragEnd = { finish() },
-                                    onDragCancel = { finish() },
-                                )
-                            } finally {
-                                if (dragKey == key) finish()
-                            }
-                        },
-                    ),
-            ) {
-                LibraryEntryCover(
-                    entry,
-                    Modifier.fillMaxWidth().aspectRatio(1f).clip(shape).background(Immersive.Raised).immersiveThumbnailBorder(shape),
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = entry.name,
-                    style = Immersive.Subhead.copy(color = Immersive.Text, fontWeight = FontWeight.Medium),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (entry.subtitle.isNotBlank()) {
-                    Text(text = entry.subtitle, style = Immersive.Caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-        if (artists.isNotEmpty()) {
-            item(key = "library:artists-header", span = { GridItemSpan(maxLineSpan) }) {
-                Box(Modifier.immersiveBleed(Immersive.Gutter)) { SectionHeader(stringResource(R.string.song_dna_search_chip_followed_artists)) }
-            }
-            itemsIndexed(artists, key = { _, a -> "artist:${a.id.ifBlank { a.name }}" }) { _, artist ->
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.immersiveClickable(onClick = { navController.navigate(artistRoute(artist.name, artist.id)) }),
-                ) {
-                    ImmersiveCover(artist.coverUri, Modifier.fillMaxWidth().aspectRatio(1f), CircleShape)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = artist.name,
-                        style = Immersive.Subhead.copy(color = Immersive.Text, fontWeight = FontWeight.Medium),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                    )
-                    Text(text = stringResource(R.string.artist_subtitle), style = Immersive.Caption, textAlign = TextAlign.Center)
-                }
-            }
-        }
-        if (emptyText != null && !loadFailed) {
-            item(key = "library:chip-empty", span = { GridItemSpan(maxLineSpan) }) { ImmersiveMessageState(emptyText) }
-        }
-        if (loadFailed) {
-            item(key = "library:error", span = { GridItemSpan(maxLineSpan) }) {
-                ImmersiveMessageState(
-                    message = errorText ?: stringResource(R.string.library_error),
-                    actionLabel = stringResource(R.string.home_retry),
-                    onAction = onRetry,
-                )
-            }
-        }
-    }
 }

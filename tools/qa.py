@@ -26,9 +26,10 @@ import argparse, glob, json, os, re, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+import adb_device  # noqa: E402
 import playback_test as pt  # noqa: E402
 
-PKG = "app.orpheon.beta.dev"
+PKG = pt.PKG
 LIGHT = "play_playlist,next,rapid_next,rapid_swipe,seek,pause_resume,mute"
 # A song of the test playlist without a Canvas: the player screen then shows only the bar moving.
 STILL_TRACK = "spotify:track:0cIR7aXpYCI1eKXMglSMS7"
@@ -39,11 +40,11 @@ def sh(*a, check=False, timeout=600):
 
 
 def adb(*a):
-    return sh(pt.ADB, *(["-s", pt.SERIAL] if pt.SERIAL else []), *a)
+    return sh(*adb_device.adb_cmd(a, serial=pt.SERIAL, adb_bin=pt.ADB))
 
 
 def licence_429():
-    return sum(1 for l in adb("logcat", "-d", "-s", "Myspoti:*").splitlines() if "http 429" in l and "widevine" in l)
+    return adb_device.count_widevine_429(adb("logcat", "-d", "-s", "Myspoti:*").splitlines())
 
 
 def step_build(out):
@@ -64,7 +65,8 @@ def step_unit(out):
                    capture_output=True, text=True)
     t = f = 0
     for p in glob.glob(os.path.join(ROOT, "base/*/build/test-results/*/*.xml")):
-        m = re.search(r'tests="(\d+)" skipped="\d+" failures="(\d+)" errors="(\d+)"', open(p).read())
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            m = re.search(r'tests="(\d+)" skipped="\d+" failures="(\d+)" errors="(\d+)"', fh.read())
         if m:
             t += int(m[1]); f += int(m[2]) + int(m[3])
     out["unit"] = {"tests": t, "failed": f}
@@ -194,8 +196,11 @@ def step_anim(out, label):
     time.sleep(3)
     w, h = map(int, re.search(r"(\d+)x(\d+)", adb("shell", "wm", "size")).groups())
     adb("shell", "dumpsys", "gfxinfo", PKG, "reset")
-    rec = subprocess.Popen([pt.ADB, "-s", pt.SERIAL, "shell", "screenrecord", "--time-limit", "4",
-                            "--size", f"{w // 2}x{h // 2}", "/sdcard/qa-anim.mp4"])
+    rec = subprocess.Popen(adb_device.adb_cmd(
+        ["shell", "screenrecord", "--time-limit", "4", "--size", f"{w // 2}x{h // 2}", "/sdcard/qa-anim.mp4"],
+        serial=pt.SERIAL,
+        adb_bin=pt.ADB,
+    ))
     time.sleep(0.8)
     adb("shell", "input", "tap", str(w * 28 // 100), str(h * 868 // 1000))  # open (the mini player)
     time.sleep(1.4)
@@ -237,7 +242,7 @@ def main():
     ap.add_argument("--save")
     ap.add_argument("--compare")
     a = ap.parse_args()
-    pt.SERIAL = a.serial or next((l.split()[0] for l in sh(pt.ADB, "devices").splitlines()[1:] if l.endswith("device")), None)
+    pt.SERIAL = a.serial or adb_device.first_device_serial(adb_bin=pt.ADB)
     out = {}
     if pt.HEADLESS and (a.perf or a.anim):
         sys.exit("PT_HEADLESS=1: --perf and --anim tap the screen; refused")
@@ -263,9 +268,11 @@ def main():
     keep = os.path.join(ROOT, "tools", "qa-results")
     if a.save:
         os.makedirs(keep, exist_ok=True)
-        json.dump(out, open(os.path.join(keep, a.save + ".json"), "w"), ensure_ascii=False, indent=1)
+        with open(os.path.join(keep, a.save + ".json"), "w", encoding="utf-8") as fh:
+            json.dump(out, fh, ensure_ascii=False, indent=1)
     if a.compare:
-        before = json.load(open(os.path.join(keep, a.compare + ".json")))
+        with open(os.path.join(keep, a.compare + ".json"), encoding="utf-8") as fh:
+            before = json.load(fh)
         print("--- before (" + a.compare + "):")
         print(json.dumps({k: before.get(k) for k in out}, ensure_ascii=False, indent=1))
 

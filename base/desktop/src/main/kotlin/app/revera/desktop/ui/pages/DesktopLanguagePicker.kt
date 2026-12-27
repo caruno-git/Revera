@@ -45,8 +45,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.Role
@@ -58,8 +64,9 @@ import androidx.compose.ui.unit.sp
 import app.revera.desktop.ui.DesktopAppLanguage
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.desktopScrollbarStyle
 import app.revera.desktop.ui.look.reveraPressable
-import app.revera.desktop.ui.player.desktopScrollbarStyle
+import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
 import java.util.Locale
 
 private val PickerTriggerShape = RoundedCornerShape(6.dp)
@@ -230,6 +237,7 @@ private fun LanguageSearchBox(
     onClear: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val trackFocus = rememberDesktopTextInputFocusCallback()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -241,33 +249,28 @@ private fun LanguageSearchBox(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Icon(
-            imageVector = Icons.Rounded.Search,
-            contentDescription = null,
-            tint = palette.textMuted,
-            modifier = Modifier.size(15.dp),
-        )
+        Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(15.dp))
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (query.isEmpty()) {
-                Text(
-                    text = placeholder,
-                    color = palette.textMuted,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text(placeholder, color = palette.textMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             BasicTextField(
                 value = query,
                 onValueChange = onQueryChange,
                 singleLine = true,
-                textStyle = TextStyle(
-                    fontFamily = LocalTextStyle.current.fontFamily,
-                    color = palette.textPrimary,
-                    fontSize = 12.sp,
-                ),
+                textStyle = TextStyle(fontFamily = LocalTextStyle.current.fontFamily, color = palette.textPrimary, fontSize = 12.sp),
                 cursorBrush = SolidColor(palette.accent),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { trackFocus(it.isFocused) }
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Escape && query.isNotEmpty()) {
+                            onClear()
+                            true
+                        } else {
+                            false
+                        }
+                    },
             )
         }
         if (query.isNotEmpty()) {
@@ -275,10 +278,7 @@ private fun LanguageSearchBox(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = null,
                 tint = palette.textSecondary,
-                modifier = Modifier
-                    .size(15.dp)
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .clickable(role = Role.Button, onClick = onClear),
+                modifier = Modifier.size(15.dp).pointerHoverIcon(PointerIcon.Hand).clickable(role = Role.Button, onClick = onClear),
             )
         }
     }

@@ -61,6 +61,10 @@ import app.revera.desktop.contracts.DesktopRecentEntry
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.ReveraStrings
+import app.revera.desktop.ui.copyToDesktopClipboard
+import app.revera.desktop.ui.desktopScrollbarStyle
 import app.revera.desktop.ui.formatDurationMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -80,6 +84,7 @@ fun DesktopRecentsPage(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val snapshot by services.library.recents.collectAsState()
     val playback by rememberTrackPlaybackSlice(services.playback)
@@ -102,15 +107,15 @@ fun DesktopRecentsPage(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                navigator.showStatus(e.message ?: "Could not refresh recents")
+                navigator.showStatus(e.message ?: strings.t("recents.refresh_failed", "Could not refresh recents"))
             }
         }
     }
 
-    val groupedEntries = remember(snapshot.entries) {
+    val groupedEntries = remember(snapshot.entries, strings) {
         val grouped = LinkedHashMap<String, MutableList<DesktopRecentEntry>>()
         for (entry in snapshot.entries) {
-            val bucket = recentDateBucket(entry.playedAtMs)
+            val bucket = recentDateBucket(entry.playedAtMs, strings)
             grouped.getOrPut(bucket) { mutableListOf() }.add(entry)
         }
         grouped.entries.map { it.key to it.value.toList() }
@@ -118,7 +123,7 @@ fun DesktopRecentsPage(
 
     val playEntry: (DesktopRecentEntry) -> Unit = { entry ->
         scope.launch {
-            runTrackAction(navigator, "Could not start playback") {
+            runTrackAction(navigator, strings.t("recents.playback_failed", "Could not start playback")) {
                 val isCurrent = playback.currentTrack?.uri == entry.uri
                 if (isCurrent) {
                     services.playback.togglePlayPause()
@@ -161,13 +166,13 @@ fun DesktopRecentsPage(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Recently Played", color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                Text(strings.t("recents.title", "Recently Played"), color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
                 Spacer(Modifier.height(2.dp))
-                Text("Your playback history across tracks, albums, playlists, and radio.", color = palette.textSecondary, fontSize = 13.sp)
+                Text(strings.t("recents.subtitle", "Your playback history across tracks, albums, playlists, and radio."), color = palette.textSecondary, fontSize = 13.sp)
             }
             DesktopIconButton(
                 icon = Icons.Rounded.Refresh,
-                contentDescription = "Refresh recently played",
+                contentDescription = strings.t("recents.refresh", "Refresh recently played"),
                 enabled = !snapshot.loading,
                 onClick = refreshAction,
                 size = 38.dp,
@@ -180,20 +185,20 @@ fun DesktopRecentsPage(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 snapshot.loading && snapshot.entries.isEmpty() -> DesktopLoadingState(
-                    label = "Loading listening history...",
-                    detail = "Fetching recently played items",
+                    label = strings.t("recents.loading_title", "Loading listening history\u2026"),
+                    detail = strings.t("recents.loading_detail", "Fetching recently played items"),
                 )
 
                 snapshot.error != null && snapshot.entries.isEmpty() -> DesktopErrorState(
-                    title = "Could not load recently played",
+                    title = strings.t("recents.error_title", "Could not load recently played"),
                     message = snapshot.error.orEmpty(),
                     onRetry = refreshAction,
                 )
 
                 snapshot.entries.isEmpty() -> DesktopEmptyState(
-                    title = "No recently played history yet",
-                    detail = "Play tracks, albums, playlists, or live radio stations and they will appear here grouped by day.",
-                    actionLabel = "Explore Home",
+                    title = strings.t("recents.empty_title", "No recently played history yet"),
+                    detail = strings.t("recents.empty_detail", "Play tracks, albums, playlists, or live radio stations and they will appear here grouped by day."),
+                    actionLabel = strings.t("recents.explore_home", "Explore Home"),
                     onAction = { navigator.navigate(DesktopRoute.Home) },
                     icon = Icons.Rounded.History,
                 )
@@ -252,6 +257,7 @@ private fun RecentEntryRow(
     onPlay: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val bg by animateColorAsState(
@@ -265,17 +271,17 @@ private fun RecentEntryRow(
         label = "recentRowBg",
     )
     val artShape = if (entry.kind == MediaKind.ARTIST) CircleShape else RoundedCornerShape(4.dp)
-    val typeBadge = entry.typeLabel?.takeIf { it.isNotBlank() } ?: mediaKindLabel(entry.kind)
+    val typeBadge = entry.typeLabel?.takeIf { it.isNotBlank() } ?: strings.kindLabel(entry.kind)
     val timeLabel = remember(entry.playedAtMs) {
         if (entry.playedAtMs <= 0L) "" else Instant.ofEpochMilli(entry.playedAtMs).atZone(ZoneId.systemDefault()).format(RECENTS_TIME_FMT)
     }
-    val contextItems = remember(entry.uri, isPlaying) {
+    val contextItems = remember(entry.uri, entry.kind, isPlaying, strings) {
         buildList {
-            add(ContextMenuItem(if (isPlaying) "Pause" else "Play") { onPlay() })
+            add(ContextMenuItem(if (isPlaying) strings.t("hero.pause", "Pause") else strings.t("hero.play", "Play")) { onPlay() })
             if (entry.kind != MediaKind.TRACK && entry.kind != MediaKind.EPISODE) {
-                add(ContextMenuItem("Open ${mediaKindLabel(entry.kind)}") { onOpen() })
+                add(ContextMenuItem(strings.tf("menu.open_kind", strings.kindLabel(entry.kind))) { onOpen() })
             }
-            add(ContextMenuItem("Copy URI") { copyToDesktopClipboard(entry.uri) })
+            add(ContextMenuItem(strings.t("menu.copy_uri", "Copy URI")) { copyToDesktopClipboard(entry.uri) })
         }
     }
 
@@ -299,7 +305,7 @@ private fun RecentEntryRow(
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = entry.title.ifBlank { "Untitled" },
+                    text = entry.title.ifBlank { strings.t("hero.untitled", "Untitled") },
                     color = if (isCurrent) palette.accent else palette.textPrimary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -314,7 +320,7 @@ private fun RecentEntryRow(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 DesktopStatusTag(typeBadge, palette.textSecondary)
                 entry.groupCount?.takeIf { it > 1 }?.let { count ->
-                    DesktopStatusTag("$count plays", palette.accent)
+                    DesktopStatusTag(strings.tf("recents.plays_count", count), palette.accent)
                 }
                 if (entry.durationMs > 0L) {
                     Text(formatDurationMs(entry.durationMs), color = palette.textSecondary, fontSize = 12.sp)
@@ -332,7 +338,7 @@ private fun RecentEntryRow(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            contentDescription = if (isPlaying) strings.t("hero.pause", "Pause") else strings.t("hero.play", "Play"),
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -342,13 +348,13 @@ private fun RecentEntryRow(
     }
 }
 
-private fun recentDateBucket(playedAtMs: Long): String {
-    if (playedAtMs <= 0L) return "Recent"
+private fun recentDateBucket(playedAtMs: Long, strings: ReveraStrings): String {
+    if (playedAtMs <= 0L) return strings.t("recents.bucket_recent", "Recent")
     val date = Instant.ofEpochMilli(playedAtMs).atZone(ZoneId.systemDefault()).toLocalDate()
     val today = LocalDate.now()
     return when (date) {
-        today -> "Today"
-        today.minusDays(1) -> "Yesterday"
+        today -> strings.t("date.today", "Today")
+        today.minusDays(1) -> strings.t("date.yesterday", "Yesterday")
         else -> date.format(RECENTS_DAY_FMT)
     }
 }

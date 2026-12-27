@@ -58,7 +58,7 @@ data class ProviderSpec(
  */
 internal object ProviderBridge {
     private const val MAX_PROVIDER_ANSWER = 8 * 1024 * 1024
-    private const val MAX_PROVIDER_CALLS_PER_MINUTE = 240
+    const val MAX_PROVIDER_CALLS_PER_MINUTE = 240
 
     fun http(
         id: String,
@@ -67,8 +67,7 @@ internal object ProviderBridge {
         refusal: (HttpRequest) -> String?,
         leftMs: () -> Long,
         remainingMs: () -> Int,
-        throttle: (ArrayDeque<Long>, Int, String) -> Unit,
-        times: ArrayDeque<Long>,
+        limiter: ExtSlidingWindowLimiter,
         timeLimit: () -> Throwable,
         wrapError: (String) -> RuntimeException,
     ): String {
@@ -76,11 +75,11 @@ internal object ProviderBridge {
         val req = runCatching { ExtJson.decodeFromString(HttpRequest.serializer(), requestJson) }
             .getOrElse { throw wrapError("provider.http: unreadable request") }
         refusal(req)?.let { throw wrapError(it.replaceFirst("http:", "provider.http:")) }
-        throttle(times, MAX_PROVIDER_CALLS_PER_MINUTE, "provider calls")
+        limiter.acquireOrThrow("provider calls", wrapError)
         val bounded = req.copy(timeout = req.timeout.coerceAtMost(remainingMs()))
         val response = try {
             runBlocking { withTimeout(leftMs()) { host.providerHttp(id, bounded) } }
-        } catch (e: TimeoutCancellationException) {
+        } catch (_: TimeoutCancellationException) {
             throw timeLimit()
         } catch (e: InterruptedException) {
             throw e

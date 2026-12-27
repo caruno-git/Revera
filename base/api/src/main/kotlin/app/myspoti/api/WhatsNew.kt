@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
+import java.time.format.DateTimeParseException
 
 /** What the "What's New" feed is narrowed to: none, or one of the Web Player's two pills. */
 enum class WhatsNewContent { ALL, MUSIC, PODCASTS }
@@ -50,21 +51,19 @@ fun whatsNewSections(items: List<WhatsNewItem>, nowMs: Long = System.currentTime
     return WhatsNewSections(newestFirst(items.take(split)), newestFirst(items.drop(split)))
 }
 
-private fun WhatsNewItem.isFresh(nowMs: Long): Boolean {
-    val at = isoMs(stateAt) ?: return state == WhatsNewState.NEW
-    return nowMs - at <= FRESH_MS
-}
-
 /** One hour, the Web Player's own window. */
 private const val FRESH_MS = 3_600_000L
+
+private fun WhatsNewItem.isFresh(nowMs: Long): Boolean =
+    isoMs(stateAt)?.let { nowMs - it <= FRESH_MS } ?: (state == WhatsNewState.NEW)
 
 /** Epoch ms of an ISO date or date-time ("2026-10-31", "2026-10-31T00:00:00Z"); null when unreadable. */
 private fun isoMs(iso: String?): Long? {
     if (iso.isNullOrBlank()) return null
-    if (iso.length == 10 && iso[4] == '-' && iso[7] == '-') {
-        return runCatching { LocalDate.parse(iso).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }.getOrNull()
-    }
-    return runCatching { OffsetDateTime.parse(iso).toInstant().toEpochMilli() }.getOrNull()
-        ?: runCatching { Instant.parse(iso).toEpochMilli() }.getOrNull()
-        ?: runCatching { LocalDate.parse(iso.take(10)).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }.getOrNull()
+    if (iso.length == 10 && iso[4] == '-' && iso[7] == '-') return localDateEpochMs(iso)
+    return parseEpochMs { OffsetDateTime.parse(iso).toInstant().toEpochMilli() }
+        ?: parseEpochMs { Instant.parse(iso).toEpochMilli() }
+        ?: localDateEpochMs(iso.take(10))
 }
+private fun localDateEpochMs(date: String): Long? = parseEpochMs { LocalDate.parse(date).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }
+private inline fun parseEpochMs(parse: () -> Long): Long? = try { parse() } catch (_: DateTimeParseException) { null }

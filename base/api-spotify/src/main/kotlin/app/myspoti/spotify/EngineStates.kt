@@ -98,7 +98,7 @@ object EngineStates {
         )
         val movedOn = page.next?.uri == n.uri
         return own.copy(
-            item = if (movedOn) own.item!!.copy(uid = page.next?.uid, explicit = page.next?.explicit ?: false) else own.item,
+            item = if (movedOn) own.item?.copy(uid = page.next?.uid, explicit = page.next?.explicit ?: false) else own.item,
             contextUri = n.contextUri ?: page.contextUri.takeIf { movedOn },
             contextName = page.contextName.takeIf { movedOn || (n.contextUri != null && n.contextUri == page.contextUri) },
             previous = pageItem.takeIf { movedOn },

@@ -1,5 +1,7 @@
 package com.music.spotui.audiobook
 
+import kotlinx.coroutines.CancellationException
+
 /**
  * Facade for resolving free public-domain audiobooks matching a catalog title/author.
  */
@@ -25,8 +27,13 @@ class FreeAudiobooks(
     )
 
     suspend fun findBestMatch(title: String, author: String? = null): MatchedBook? {
-        val candidates = runCatching { libriVox.searchByTitle(title, limit = 10) }
-            .getOrDefault(emptyList())
+        val candidates = try {
+            libriVox.searchByTitle(title, limit = 10)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
         var bestBook: LibriVox.Book? = null
         var bestAuthors: List<String> = emptyList()
         var bestScore = -1.0

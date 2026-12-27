@@ -1,6 +1,7 @@
 package com.music.spotui.radio
 
 import android.net.Uri
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -44,12 +45,12 @@ object RadioStreamInfo {
     fun opened(requested: Uri, resolved: Uri?, headers: Map<String, List<String>>) {
         val url = mainUrl
         if (url.isEmpty()) return
-        val scheme = requested.scheme?.lowercase()
+        val scheme = requested.scheme?.lowercase(Locale.ROOT)
         if (scheme != "http" && scheme != "https") return
         val requestedStr = requested.toString()
         val answer = Response(
             requestedStr, (resolved ?: requested).toString(),
-            headers.entries.mapNotNull { (k, v) -> k?.lowercase()?.let { it to v.joinToString(", ") } }.toMap(),
+            headers.entries.mapNotNull { (k, v) -> k?.lowercase(Locale.ROOT)?.let { it to v.joinToString(", ") } }.toMap(),
         )
         if (requestedStr == url) {
             // A new connection to the stream (a reconnect too): its bytes are counted from its start.
@@ -103,5 +104,5 @@ object RadioStreamInfo {
     fun measured(): Int? = lastKbps
 
     /** Case-insensitive header of the stream's own answer, or null. */
-    fun header(name: String): String? = (main ?: latest)?.headers?.get(name.lowercase())
+    fun header(name: String): String? = (main ?: latest)?.headers?.get(name.lowercase(Locale.ROOT))
 }

@@ -254,6 +254,12 @@ interface DesktopPlaybackController {
     suspend fun leaveJam() = Unit
 
     suspend fun endJam() = Unit
+
+    fun startReveraRoom(allowGuestControl: Boolean = true, relayUrl: String? = null) = Unit
+
+    fun setJamMirrorEnabled(enabled: Boolean) = Unit
+
+    fun setJamGuestControl(allow: Boolean) = Unit
 }
 
 data class DesktopAppServices(

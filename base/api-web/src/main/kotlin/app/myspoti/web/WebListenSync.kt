@@ -14,13 +14,9 @@ import app.myspoti.api.sync.QueueTake
 import app.myspoti.api.sync.SyncTrack
 import app.myspoti.api.sync.TrackIdResolver
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * The listen sync of a provider whose web player has no documented remote control (YouTube Music):
@@ -72,77 +68,46 @@ class WebListenSync(
         val watchMs: Long = 5_000,
     )
 
-    private val echo = ListenSyncRules.Echo(clock)
-    private val lock = Mutex()
-    private var generation = 0
+    private val state = WebSyncState()
+    private val commander = WebSyncCommander(page, scope, clock, ::log)
+    private val monitors = WebSyncMonitors(scope, clock, timing)
     private var attached = false
 
     @Volatile override var running = false
         private set
-    private var want: Want? = null
-    private var previousUri: String? = null
-    private var landed = false
-    private var retries = 0
-    private var resends = 0
-    private var selfResumes = 0
-    private var lastWeb: PageState? = null
-    private var gapFrom: Long? = null
-    private var stalled = false
-    private var localUri: String? = null
-    private var localWasPlaying = false
-    private var localAtMs = 0L
-    private var localAtTime = 0L
-    /** A play waits ([sendPlay]): coalescing fast skips, or backing off a song the page would not take. */
-    private var pendingStart = false
-    private var failedUri: String? = null
-    private var backoffStep = 0
-    /** A song left alone: the page kept pausing it by itself. Tried again only at the user's own play or seek. */
-    private var gaveUp: String? = null
-    private var note: String? = null
-    private var recoverUntil = 0L
-    private val recentPlays = ArrayDeque<Pair<String, Long>>()
-    /** A command runs now: the page reloading under a play is not "the page is back". */
-    @Volatile private var commanding = false
-    private var driftJob: Job? = null
-    private var watchJob: Job? = null
-    private var ending: Job? = null
-    private val watch = PageWatch(timing.pageStallMs)
-    /** When the page was last reloaded for a stall ([clock]); 0: never. */
-    private var stallReloadAt = 0L
 
-    private val recheck: Later = Later(scope) { recheckNow() }
+    private val recheck = Later(scope) { recheckNow() }
     private val sendPlay = Later(scope) { sendPlayNow() }
     private val stallCheck = Later(scope) {
         val now = host.local()
         if (!running || now?.buffering != true || !now.playing) return@Later
         log("the local player is buffering: the page waits for it")
-        stalled = true
+        state.stalled = true
         poke()
     }
 
     override fun attach() {
         if (attached) return
         attached = true
-        scope.launch { page.state.collect { s -> s?.let { watch.state(it, clock(), want?.uri) }; onPage(s) } }
+        scope.launch {
+            page.state.collect { s ->
+                s?.let { monitors.recordPageState(it, state.want?.uri) }
+                onPage(s)
+            }
+        }
         // The page usable again (an ad over, a reload not of the sync's own): put back in step.
         scope.launch {
             combine(page.ready, page.adPlaying) { ready, ad -> ready && !ad }.distinctUntilChanged()
-                .collect { usable -> if (usable && !commanding) pageBack() }
+                .collect { usable -> if (usable && !commander.commanding) pageBack() }
         }
     }
-
-    private fun pageUsable() = page.ready.value && !page.adPlaying.value
 
     private fun idOf(t: SyncTrack): String? = resolver.idFor(t, provider)?.takeIf(isTrackId)
 
     override fun onLocal(now: LocalNow) {
         val id = idOf(now.track)
         val uri = id.orEmpty()
-        val time = clock()
-        val expected = if (uri != localUri) null else localAtMs + if (localWasPlaying) time - localAtTime else 0L
-        val moved = ListenSyncRules.localMoved(localWasPlaying, now.playing, expected, now.positionMs)
-        if (uri != localUri) { localUri = uri; failedUri = null; backoffStep = 0; gaveUp = null; selfResumes = 0 }
-        localWasPlaying = now.playing; localAtMs = now.positionMs; localAtTime = time
+        val moved = state.updateLocal(uri, now.playing, now.positionMs, clock())
         if (now.rate != 1f) {
             if (running) stop("the song plays at ${now.rate}×, the page plays at 1× only")
             return
@@ -154,24 +119,38 @@ class WebListenSync(
         if (running) trackStall(now.playing, now.buffering)
         // The user's own play or seek tries a song again: one backing off, or one left alone.
         if (running && moved && now.playing) {
-            if (failedUri == uri && pendingStart) { log("tried again on the page at a play or seek: $uri"); sendPlay.runNow() }
-            else if (gaveUp == uri) { log("tried again on the page at a play or seek: $uri"); gaveUp = null; selfResumes = 0; note = null; start(uri, now.positionMs) ; return }
+            if (state.failedUri == uri && state.pendingStart) {
+                log("tried again on the page at a play or seek: $uri")
+                sendPlay.runNow()
+            } else if (state.gaveUp == uri) {
+                log("tried again on the page at a play or seek: $uri")
+                state.gaveUp = null
+                state.selfResumes = 0
+                state.note = null
+                start(uri, now.positionMs)
+                return
+            }
         }
-        val w = want
+        val w = state.want
         val local = ListenSyncRules.Local(uri, now.playing, now.positionMs, now.durationMs)
-        when (val lead = ListenSyncRules.onLocal(local, w, stalled, echo.quiet(), webAt(w), previousUri)) {
+        val webPos = state.webPositionAt(w, wallClock())
+        when (val lead = ListenSyncRules.onLocal(local, w, state.stalled, commander.isQuiet(), webPos, state.previousUri)) {
             Lead.Nothing -> {}
             is Lead.Start -> start(lead.uri, lead.positionMs)
-            Lead.Pause -> { want = w?.copy(paused = true); if (!pendingStart && gaveUp != w?.uri) command(timing.echoMs) { page.pause() } }
-            is Lead.Resume -> {
-                want = w?.copy(paused = false)
-                if (gaveUp == w?.uri) Unit
-                else if (pendingStart) sendPlay.runNow()
-                else command(timing.echoMs) { lead.alignMs?.let { page.seek(it) }; page.resume() }
+            Lead.Pause -> {
+                state.want = w?.copy(paused = true)
+                if (!state.pendingStart && state.gaveUp != w?.uri) commander.send(timing.echoMs) { page.pause() }
             }
-            is Lead.Align -> if (!pendingStart && gaveUp != w?.uri) {
-                log("${lead.ms - (webAt(w) ?: lead.ms)} ms out of step: the page is put back")
-                command(timing.echoMs) { page.seek(lead.ms) }
+            is Lead.Resume -> {
+                state.want = w?.copy(paused = false)
+                if (state.gaveUp != w?.uri) {
+                    if (state.pendingStart) sendPlay.runNow()
+                    else commander.send(timing.echoMs) { lead.alignMs?.let { page.seek(it) }; page.resume() }
+                }
+            }
+            is Lead.Align -> if (!state.pendingStart && state.gaveUp != w?.uri) {
+                log("${lead.ms - (webPos ?: lead.ms)} ms out of step: the page is put back")
+                commander.send(timing.echoMs) { page.seek(lead.ms) }
             }
         }
     }
@@ -179,8 +158,8 @@ class WebListenSync(
     /** The local song plays again from 0:00 (repeat): played anew on the page, a new play. */
     override fun onLocalRepeat() {
         if (!running) return
-        val uri = localUri ?: return
-        if (want?.uri != uri) return
+        val uri = state.localUri ?: return
+        if (state.want?.uri != uri) return
         start(uri, 0L)
     }
 
@@ -192,102 +171,97 @@ class WebListenSync(
     /** A state of the page: the sync's own echo, the page's own doing (put right), or the drift. */
     private fun onPage(s: PageState?) {
         if (!running || s == null) return
-        val w = want ?: return
+        val w = state.want ?: return
         val nowMs = wallClock()
         if (s.buffering || s.ad || page.adPlaying.value) {
-            if (gapFrom == null) gapFrom = lastWeb?.takeIf { it.trackId == w.uri }?.positionAt(nowMs)
+            if (state.gapFrom == null) state.gapFrom = state.lastWeb?.takeIf { it.trackId == w.uri }?.positionAt(nowMs)
             return
         }
         val id = s.trackId ?: return
         val web = ListenSyncRules.Remote(id, s.paused, s.positionAt(nowMs))
-        val before = lastWeb?.takeIf { it.trackId == w.uri }
+        val before = state.lastWeb?.takeIf { it.trackId == w.uri }
         val predicted = before?.takeIf { id == w.uri }?.positionAt(nowMs)
         val wantAt = if (id == w.uri) web.positionMs else before?.positionAt(nowMs)
         val wantLength = if (id == w.uri) s.durationMs else before?.durationMs ?: 0L
-        val gap = gapFrom
-        gapFrom = null
-        if (id == w.uri) lastWeb = s
-        if (id == w.uri && !s.paused) {
-            if (failedUri == w.uri) log("the page plays ${w.uri} again")
-            landed = true; failedUri = null; backoffStep = 0; note = null
-        }
+        val gap = state.gapFrom
+        state.gapFrom = null
+        if (id == w.uri) state.lastWeb = s
+        if (id == w.uri && !s.paused && state.markLanded(w.uri)) log("the page plays ${w.uri} again")
         val now = host.local() ?: return
         val local = ListenSyncRules.Local(idOf(now.track).orEmpty(), now.playing, now.positionMs, now.knownLengthMs ?: 0L)
-        val quiet = echo.quiet()
-        if (quiet) recheck.schedule(echo.remainingMs() + timing.recheckSlackMs)
-        val sure = landed && clock() >= recoverUntil
-        val f = ListenSyncRules.onRemote(web, w, local, quiet, sure, predicted, previousUri, gap, wantAt, wantLength, recentUris(), now.repeatsCurrent)
-        if (gaveUp == w.uri) return
-        when (f) {
+        val quiet = commander.isQuiet()
+        if (quiet) recheck.schedule(commander.echoRemainingMs() + timing.recheckSlackMs)
+        val sure = state.landed && clock() >= state.recoverUntil
+        val follow = ListenSyncRules.onRemote(
+            web, w, local, quiet, sure, predicted, state.previousUri, gap, wantAt, wantLength,
+            state.recentUris(clock()), now.repeatsCurrent,
+        )
+        if (state.gaveUp == w.uri) return
+        applyFollow(follow, web, w, local)
+    }
+
+    private fun applyFollow(follow: Follow, web: ListenSyncRules.Remote, w: Want, local: ListenSyncRules.Local) {
+        when (follow) {
             Follow.Nothing -> {}
-            Follow.Retry -> if (!pendingStart) {
-                if (retries++ < timing.maxRetries) { log("the page did not take ${w.uri}: played again"); playNow(w.uri) } else backOff(w)
+            Follow.Retry -> if (!state.pendingStart) {
+                if (state.retries++ < timing.maxRetries) { log("the page did not take ${w.uri}: played again"); playNow(w.uri) } else backOff(w)
             }
-            Follow.Resend -> if (!pendingStart) {
-                if (resends++ < timing.maxRetries + 1) { log("the page is still on ${web.uri}: ${w.uri} sent again"); playNow(w.uri) } else backOff(w)
+            Follow.Resend -> if (!state.pendingStart) {
+                if (state.resends++ < timing.maxRetries + 1) { log("the page is still on ${web.uri}: ${w.uri} sent again"); playNow(w.uri) } else backOff(w)
             }
             // Nobody else commands the page: a pause is its own (a prompt, a hidden page held). Resumed, not fought.
-            Follow.Pause -> if (selfResumes++ < timing.maxSelfResumes) {
+            Follow.Pause -> if (state.selfResumes++ < timing.maxSelfResumes) {
                 log("the page paused by itself: resumed")
-                command(timing.echoMs) { page.resume() }
+                commander.send(timing.echoMs) { page.resume() }
             } else giveUp(w, "the page keeps pausing by itself: ${w.uri} plays here alone")
-            Follow.Resume -> { log("the page plays while the local player is paused: paused"); command(timing.echoMs) { page.pause() } }
-            is Follow.Seek -> { log("the page moved by itself to ${f.ms} ms: put back"); command(timing.echoMs) { page.seek(local.positionMs) } }
+            Follow.Resume -> { log("the page plays while the local player is paused: paused"); commander.send(timing.echoMs) { page.pause() } }
+            is Follow.Seek -> { log("the page moved by itself to ${follow.ms} ms: put back"); commander.send(timing.echoMs) { page.seek(local.positionMs) } }
             // Another song on the page (its own autoplay or suggestion): never followed, the asked one is played again.
-            Follow.Next, Follow.Previous, is Follow.Play -> if (!pendingStart) {
-                if (retries++ < timing.maxRetries + 1) { log("the page went to ${web.uri} by itself: put back on ${w.uri}"); playNow(w.uri) } else backOff(w)
+            Follow.Next, Follow.Previous, is Follow.Play -> if (!state.pendingStart) {
+                if (state.retries++ < timing.maxRetries + 1) { log("the page went to ${web.uri} by itself: put back on ${w.uri}"); playNow(w.uri) } else backOff(w)
             }
-            is Follow.Align -> command(timing.echoMs) { page.seek(f.ms) }
-            Follow.Back -> if (!pendingStart) { log("the page went on by itself while the song is to play again here: put back on ${w.uri}"); playNow(w.uri) }
+            is Follow.Align -> commander.send(timing.echoMs) { page.seek(follow.ms) }
+            Follow.Back -> if (!state.pendingStart) { log("the page went on by itself while the song is to play again here: put back on ${w.uri}"); playNow(w.uri) }
         }
     }
 
     private fun recheckNow() {
         if (!running || !host.localActive || host.routing) return
-        if (echo.quiet()) { recheck.schedule(echo.remainingMs() + timing.recheckSlackMs); return }
+        if (commander.isQuiet()) { recheck.schedule(commander.echoRemainingMs() + timing.recheckSlackMs); return }
         onPage(page.state.value)
     }
 
     /** A song the page would not take: tried again after [ListenSyncRules.backoffMs] or at the next play or seek here. */
     private fun backOff(w: Want) {
-        val delayMs = ListenSyncRules.backoffMs(backoffStep++)
-        failedUri = w.uri
-        note = "the page would not play ${w.uri}"
+        val delayMs = state.markBackOff(w.uri, timing.maxRetries)
         log("the page would not play ${w.uri}: the stream plays alone, tried again in ${delayMs / 1000} s or at the next play or seek")
-        landed = false; lastWeb = null; gapFrom = null
-        retries = timing.maxRetries; resends = timing.maxRetries + 1
-        command(timing.echoMs) { page.pause() }
-        pendingStart = true
+        commander.send(timing.echoMs) { page.pause() }
         sendPlay.schedule(delayMs)
     }
 
     /** The page will not keep [w]'s song playing by itself: it is paused and left alone (the local song plays on). */
     private fun giveUp(w: Want, why: String) {
-        gaveUp = w.uri
-        note = why
+        state.markGiveUp(w.uri, why)
         log(why)
-        landed = false; lastWeb = null; gapFrom = null
-        pendingStart = false; sendPlay.cancel()
-        command(timing.echoMs) { page.pause() }
+        sendPlay.cancel()
+        commander.send(timing.echoMs) { page.pause() }
     }
 
     /** The page is usable again (an ad over, a reload): it is put back on the local song, where it is. */
     private fun pageBack() {
-        val w = want?.takeIf { running } ?: return
-        if (gaveUp == w.uri || pendingStart) return
-        recoverUntil = clock() + timing.recoverMs
-        val s = page.state.value
-        if (s?.trackId == w.uri) {
+        val w = state.want?.takeIf { running } ?: return
+        if (state.gaveUp == w.uri || state.pendingStart) return
+        state.recoverUntil = clock() + timing.recoverMs
+        if (page.state.value?.trackId == w.uri) {
             log("the page is back (ad over or reloaded): put back in step")
-            command(timing.echoMs) {
+            commander.send(timing.echoMs) {
                 page.seek(host.local()?.positionMs ?: 0L)
                 if (w.paused) page.pause() else page.resume()
             }
         } else {
             log("the page is back (ad over or reloaded): ${w.uri} played there again")
-            landed = false; retries = 0; resends = 0; lastWeb = null; gapFrom = null
-            pendingStart = true
-            echo.sent(timing.playEchoMs)
+            state.preparePageBackReplay()
+            commander.markEcho(timing.playEchoMs)
             sendPlay.schedule(timing.startCoalesceMs)
         }
     }
@@ -296,74 +270,74 @@ class WebListenSync(
         if (!running) {
             running = true
             host.syncRunning(true)
-            startDriftCheck()
-            startWatch()
+            monitors.start(
+                isAudible = { host.local()?.audible == true },
+                onDriftCheck = ::poke,
+                shouldExpectPlayback = ::expectsPlaybackAt,
+                onStallReload = {
+                    log("the page's playback stands still: loaded again, ${state.want?.uri} put back once it is ready")
+                    state.clearForStallReload()
+                    commander.reloadPage()
+                },
+            )
             log("on")
         }
-        previousUri = want?.uri
-        want = Want(uri, paused = false); landed = false; retries = 0; resends = 0; lastWeb = null; gapFrom = null
-        failedUri = null; backoffStep = 0; selfResumes = 0
+        state.beginTrack(uri)
         log("$uri plays unheard on $provider from $at ms")
-        pendingStart = true
-        echo.sent(timing.playEchoMs)
+        commander.markEcho(timing.playEchoMs)
         sendPlay.schedule(timing.startCoalesceMs)
     }
 
+    private fun expectsPlaybackAt(now: Long): Boolean {
+        val w = state.want ?: return false
+        return running && !w.paused && state.landed && commander.isUsable() && !state.pendingStart && !state.stalled &&
+            state.gaveUp != w.uri && state.failedUri != w.uri && now >= state.recoverUntil && host.local()?.audible == true
+    }
+
     private fun sendPlayNow() {
-        val w = want?.takeIf { running } ?: return
-        if (!pendingStart || w.paused) return
-        pendingStart = false
+        val w = state.want?.takeIf { running } ?: return
+        if (!state.pendingStart || w.paused) return
+        state.pendingStart = false
         playNow(w.uri)
     }
 
     /** Plays [uri] on the page from the local position (read when the page can seek). */
     private fun playNow(uri: String) {
-        recentPlays.addLast(uri to clock())
-        while (recentPlays.size > MAX_RECENT) recentPlays.removeFirst()
+        state.recordPlay(uri, clock())
         recheck.schedule(timing.playEchoMs + timing.recheckSlackMs)
-        command(timing.playEchoMs) { live ->
-            if (!live()) return@command
+        commander.send(timing.playEchoMs) { live ->
+            if (!live()) return@send
             page.play(uri) { host.local()?.positionMs ?: 0L }
         }
-    }
-
-    private fun recentUris(): List<String> {
-        if (recentPlays.isEmpty()) return emptyList()
-        val since = clock() - RECENT_MS
-        val out = ArrayList<String>(recentPlays.size)
-        for (entry in recentPlays) {
-            if (entry.second >= since) out.add(entry.first)
-        }
-        return out
     }
 
     override fun stop(reason: String, pauseRemote: Boolean): Boolean {
         if (!running) return false
         running = false
-        generation++
-        want = null; previousUri = null; lastWeb = null; gapFrom = null; landed = false; stalled = false
-        recheck.cancel(); sendPlay.cancel(); pendingStart = false; recentPlays.clear(); stallCheck.cancel()
-        driftJob?.cancel(); driftJob = null
-        watchJob?.cancel(); watchJob = null
-        echo.clear()
+        state.clearForStop()
+        recheck.cancel()
+        sendPlay.cancel()
+        stallCheck.cancel()
+        monitors.stop()
         host.syncRunning(false)
         log("off: $reason")
         // The page never plays by itself: what it played for the sync is paused (nobody would hear it).
-        ending = scope.launch {
-            lock.withLock { runCatching { page.release() }.onFailure { log("ending: pause failed: ${it.message}") } }
-        }
+        commander.stopAndRelease()
         return true
     }
 
-    override suspend fun awaitEnded() { ending?.join() }
+    override suspend fun awaitEnded() { commander.awaitEnded() }
 
     override val waitsBack: Boolean get() = false
 
     override fun leaving(device: String) { stop("playback moved to $device") }
 
     override fun refresh() {
-        if (!host.enabled) { stop("the setting was turned off or the account signed out"); failedUri = null; gaveUp = null }
-        else scope.launch { poke() }
+        if (!host.enabled) {
+            stop("the setting was turned off or the account signed out")
+            state.failedUri = null
+            state.gaveUp = null
+        } else scope.launch { poke() }
     }
 
     private fun poke() {
@@ -371,80 +345,20 @@ class WebListenSync(
         host.local()?.let(::onLocal)
     }
 
-    private fun webAt(w: Want?): Long? = if (gapFrom != null) null else
-        lastWeb?.takeIf { w != null && it.trackId == w.uri && !it.buffering }?.positionAt(wallClock())
-
     private fun trackStall(playing: Boolean, buffering: Boolean) {
         if (playing && buffering) {
-            if (!stalled && !stallCheck.pending) stallCheck.schedule(timing.stallMs)
+            if (!state.stalled && !stallCheck.pending) stallCheck.schedule(timing.stallMs)
         } else {
             stallCheck.cancel()
-            stalled = false
-        }
-    }
-
-    private fun startDriftCheck() {
-        driftJob?.cancel()
-        driftJob = scope.launch {
-            while (true) {
-                delay(timing.driftCheckMs)
-                if (host.local()?.audible == true) poke()
-            }
-        }
-    }
-
-    /**
-     * The page's own playback looked at every [Timing.watchMs] while it should play the asked song
-     * (landed, not paused, no ad, nothing pending): standing still for [Timing.pageStallMs] (buffering
-     * for good, a clock that does not move, a page that posts nothing any more), it is loaded again
-     * once (then not before [Timing.pageReloadGapMs]); it gets the song back as after any reload.
-     */
-    private fun startWatch() {
-        if (timing.pageStallMs <= 0) return
-        watchJob?.cancel()
-        watch.reset(clock())
-        watchJob = scope.launch {
-            while (true) {
-                delay(timing.watchMs)
-                val now = clock()
-                val w = want
-                val expects = running && w != null && !w.paused && landed && pageUsable() && !pendingStart && !stalled &&
-                    gaveUp != w.uri && failedUri != w.uri && now >= recoverUntil && host.local()?.audible == true
-                if (!watch.stalled(now, expects)) continue
-                if (stallReloadAt > 0 && now - stallReloadAt < timing.pageReloadGapMs) continue
-                stallReloadAt = now
-                log("the page's playback stands still: loaded again, ${w?.uri} put back once it is ready")
-                landed = false; lastWeb = null; gapFrom = null
-                watch.reset(now)
-                lock.withLock { runCatching { page.reload() }.onFailure { log("reload failed: ${it.message}") } }
-            }
-        }
-    }
-
-    /** Sends [block] after the sync's earlier commands; its answers are its echo for [echoMs]. Held while the page is not usable. */
-    private fun command(echoMs: Long, block: suspend (live: () -> Boolean) -> Unit) {
-        echo.sent(echoMs)
-        val gen = generation
-        val live = { gen == generation }
-        scope.launch {
-            lock.withLock {
-                if (!live()) return@withLock
-                if (!pageUsable()) { log("held: the page is in an ad, loading or signed out"); return@withLock }
-                commanding = true
-                try {
-                    runCatching { block(live) }.onFailure { log("command failed: ${it.message}") }
-                } finally {
-                    commanding = false
-                }
-                if (live()) echo.sent(echoMs)
-            }
+            state.stalled = false
         }
     }
 
     override fun status() = ListenSyncStatus(
-        provider, host.enabled, running, want?.uri?.let { "$provider:track:$it" }, want?.paused, landed, webAt(want),
-        handedAway = false, failedUri = (failedUri ?: gaveUp)?.let { "$provider:track:$it" },
-        remoteControl = false, note = note ?: if (running && !page.ready.value) "the page is loading or signed out" else null,
+        provider, host.enabled, running, state.want?.uri?.let { "$provider:track:$it" }, state.want?.paused,
+        state.landed, state.webPositionAt(state.want, wallClock()),
+        handedAway = false, failedUri = (state.failedUri ?: state.gaveUp)?.let { "$provider:track:$it" },
+        remoteControl = false, note = state.note ?: if (running && !page.ready.value) "the page is loading or signed out" else null,
     )
 
     /** The provider's queue is not read or written: no documented way. */
@@ -458,19 +372,4 @@ class WebListenSync(
         const val RECENT_MS = 15_000L
         const val MAX_RECENT = 4
     }
-}
-
-/** A delayed run of [block] on [scope] that a new [schedule] replaces. */
-internal class Later(private val scope: CoroutineScope, private val block: () -> Unit) {
-    private var job: Job? = null
-    val pending: Boolean get() = job?.isActive == true
-
-    fun schedule(delayMs: Long) {
-        job?.cancel()
-        job = scope.launch { delay(delayMs); job = null; block() }
-    }
-
-    fun cancel() { job?.cancel(); job = null }
-
-    fun runNow() { cancel(); block() }
 }

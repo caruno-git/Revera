@@ -7,11 +7,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.text.Normalizer
@@ -31,8 +29,12 @@ object GeniusMeaning {
 
     private const val BASE = "https://genius.com/api"
     private const val KEEP = 12
+    private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
     private val json = Json { ignoreUnknownKeys = true }
-    private val http by lazy { OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).build() }
+    private val http by lazy {
+        OkHttpClient.Builder().connectTimeout(6, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS).build()
+    }
     /** title|artist → the meaning, or null when Genius has none (not asked again this session). */
     private val recent = java.util.Collections.synchronizedMap(object : LinkedHashMap<String, Meaning?>(KEEP, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Meaning?>?) = size > KEEP
@@ -61,11 +63,10 @@ object GeniusMeaning {
         val cleanTitle = clean(title)
         val artists = artist.split(',', '&').map { norm(it) }.filter { it.isNotBlank() }
         val q = "$cleanTitle ${artist.substringBefore(',')}"
-        val hits = get("$BASE/search/song?per_page=5&q=${java.net.URLEncoder.encode(q, "UTF-8")}")
-            ?.obj("response")?.get("sections")?.jsonArray?.firstOrNull()?.jsonObject?.get("hits")?.jsonArray.orEmpty()
+        val hits = (get("$BASE/search/song?per_page=5&q=${java.net.URLEncoder.encode(q, "UTF-8")}")
+            ?.obj("response")?.arr("sections")?.firstOrNull() as? JsonObject)?.arr("hits").orEmpty()
         // The right song: one of its artists, and its title (without "feat." / "Remastered" asides).
-        val song = hits.map { it.jsonObject.obj("result") }.firstOrNull { r ->
-            r ?: return@firstOrNull false
+        val song = hits.mapNotNull { (it as? JsonObject)?.obj("result") }.firstOrNull { r ->
             val names = norm(r.str("artist_names").orEmpty())
             val t = norm(clean(r.str("title").orEmpty()))
             artists.any { names.contains(it) } && (t == norm(cleanTitle) || t.startsWith(norm(cleanTitle)) || norm(cleanTitle).startsWith(t))
@@ -74,13 +75,13 @@ object GeniusMeaning {
         val meaning = coroutineScope {
             val about = async { get("$BASE/songs/$id?text_format=plain")?.obj("response")?.obj("song")?.obj("description")?.str("plain") }
             val notes = async {
-                get("$BASE/referents?song_id=$id&text_format=plain&per_page=50")?.obj("response")?.get("referents")?.jsonArray.orEmpty()
+                get("$BASE/referents?song_id=$id&text_format=plain&per_page=50")?.obj("response")?.arr("referents").orEmpty()
                     .mapNotNull { e ->
-                        val r = e.jsonObject
+                        val r = e as? JsonObject ?: return@mapNotNull null
                         // Genius's own "?" (empty) and the song-wide notes are left out: lines only.
                         val fragment = r.str("fragment")?.trim().orEmpty()
                         // The best liked explanation of the line; one voted down (negative) is never shown.
-                        val best = r["annotations"]?.jsonArray.orEmpty().map { it.jsonObject }
+                        val best = r.arr("annotations").orEmpty().mapNotNull { it as? JsonObject }
                             .map { a -> Triple(a.obj("body")?.str("plain")?.trim().orEmpty(), a.str("votes_total")?.toIntOrNull() ?: 0, a.str("url").orEmpty()) }
                             .filter { (body, votes) -> body.isNotBlank() && body != "?" && votes >= 0 }
                             .maxByOrNull { it.second }
@@ -118,7 +119,7 @@ object GeniusMeaning {
         prefetchFor = trackId
         prefetchJob?.cancel()
         prefetchJob = scope.launch {
-            val m = runCatching { find(title, artist) }.getOrNull() ?: return@launch
+            val m = apiCatching { find(title, artist) }.getOrNull() ?: return@launch
             withContext(Dispatchers.Main.immediate) { current.value = trackId to m }
             if (!com.music.spotui.data.DataSaver.metered) pretranslate(m, lang)
         }
@@ -127,14 +128,40 @@ object GeniusMeaning {
     private const val MAX_TRANSLATED = 240
     private const val MAX_SAME_LANGUAGE = 40
 
-    /** Translations already done ("lang|text" → text), shown as each one arrives (LRU-bounded on Main). */
-    private val translated = androidx.compose.runtime.mutableStateMapOf<String, String>()
-    private val translatedOrder = ArrayDeque<String>()
-    private val translatedMirror = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private class BoundedMirrorMap<V : Any>(private val maxSize: Int) {
+        private val state = androidx.compose.runtime.mutableStateMapOf<String, V>()
+        private val order = ArrayDeque<String>()
+        private val mirror = java.util.concurrent.ConcurrentHashMap<String, V>()
+
+        operator fun get(key: String): V? = state[key]
+        fun peekMirror(key: String): V? = mirror[key]
+        fun containsMirror(key: String): Boolean = mirror.containsKey(key)
+
+        suspend fun put(key: String, value: V) {
+            mirror[key] = value
+            withContext(Dispatchers.Main.immediate) { insertOnMain(key, value) }
+        }
+
+        suspend fun putIfAbsent(key: String, value: V) {
+            if (mirror.putIfAbsent(key, value) != null) return
+            withContext(Dispatchers.Main.immediate) {
+                if (state[key] == null) insertOnMain(key, value)
+            }
+        }
+
+        private fun insertOnMain(key: String, value: V) {
+            state[key] = value; order.remove(key); order.addLast(key)
+            while (order.size > maxSize) {
+                val evicted = order.removeFirst()
+                state.remove(evicted); mirror.remove(evicted)
+            }
+        }
+    }
+
+    /** Translations already done ("lang|text" -> text), shown as each one arrives (LRU-bounded on Main). */
+    private val translated = BoundedMirrorMap<String>(MAX_TRANSLATED)
     /** Meanings (url|lang) Genius wrote in the reader's own language: nothing to translate (LRU-bounded on Main). */
-    private val sameLanguage = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
-    private val sameLanguageOrder = ArrayDeque<String>()
-    private val sameLanguageMirror = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private val sameLanguage = BoundedMirrorMap<Boolean>(MAX_SAME_LANGUAGE)
     /** Plain concurrent set for IO-thread deduplication; UI state is mirrored on Main. */
     private val inFlight = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     private val inFlightState = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
@@ -157,47 +184,17 @@ object GeniusMeaning {
     /** Whether [text] is being translated into [lang] right now. */
     fun isTranslating(text: String, lang: String): Boolean = inFlightState["$lang|$text"] == true
 
-    private suspend fun putTranslated(k: String, value: String) {
-        translatedMirror[k] = value
-        withContext(Dispatchers.Main.immediate) {
-            translated[k] = value
-            translatedOrder.remove(k)
-            translatedOrder.addLast(k)
-            while (translatedOrder.size > MAX_TRANSLATED) {
-                val evicted = translatedOrder.removeFirst()
-                translated.remove(evicted)
-                translatedMirror.remove(evicted)
-            }
-        }
-    }
-
-    private suspend fun putSameLanguage(k: String, same: Boolean) {
-        if (sameLanguageMirror.putIfAbsent(k, same) != null) return
-        withContext(Dispatchers.Main.immediate) {
-            if (sameLanguage[k] == null) {
-                sameLanguage[k] = same
-                sameLanguageOrder.remove(k)
-                sameLanguageOrder.addLast(k)
-                while (sameLanguageOrder.size > MAX_SAME_LANGUAGE) {
-                    val evicted = sameLanguageOrder.removeFirst()
-                    sameLanguage.remove(evicted)
-                    sameLanguageMirror.remove(evicted)
-                }
-            }
-        }
-    }
-
     private suspend fun translateNow(m: Meaning, text: String, lang: String) {
         val k = "$lang|$text"
         val langKey = "${m.url}|$lang"
-        if (translatedMirror.containsKey(k) || sameLanguageMirror[langKey] == true) return
+        if (translated.containsMirror(k) || sameLanguage.peekMirror(langKey) == true) return
         if (inFlight.putIfAbsent(k, true) != null) return
         withContext(Dispatchers.Main.immediate) { inFlightState[k] = true }
         try {
             val r = LyricTranslate.translateLines(text.split('\n'), lang) ?: return
             val same = r.sourceLanguage?.substringBefore('-')?.equals(lang.substringBefore('-'), ignoreCase = true) == true
-            putSameLanguage(langKey, same)
-            if (!same) putTranslated(k, r.lines.joinToString("\n"))
+            sameLanguage.putIfAbsent(langKey, same)
+            if (!same) translated.put(k, r.lines.joinToString("\n"))
         } finally {
             inFlight.remove(k)
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) { inFlightState.remove(k) }
@@ -210,7 +207,7 @@ object GeniusMeaning {
         scope.launch(translateSlots) {
             // The first answer says the language: nothing more is sent when it is the reader's.
             translateNow(m, texts.firstOrNull() ?: return@launch, lang)
-            if (sameLanguageMirror["${m.url}|$lang"] == false) texts.drop(1).forEach { requestTranslation(m, it, lang) }
+            if (sameLanguage.peekMirror("${m.url}|$lang") == false) texts.drop(1).forEach { requestTranslation(m, it, lang) }
         }
     }
 
@@ -220,14 +217,15 @@ object GeniusMeaning {
             .header("Accept", "application/json").build()
         http.newCall(req).execute().use { r ->
             if (!r.isSuccessful) { if (r.code == 404) return null; error("Genius ${r.code}") }
-            return json.parseToJsonElement(r.body.string()).jsonObject
+            val body = r.body.byteStream().readBoundedBytes(MAX_RESPONSE_BYTES).decodeToString()
+            return json.parseToJsonElement(body) as? JsonObject
         }
     }
 
     private fun key(title: String, artist: String) = "$title|$artist"
-    private fun JsonObject.obj(name: String): JsonObject? = (this[name] as? JsonObject)
-    private fun JsonObject.str(name: String): String? = (this[name] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-    private fun JsonArray?.orEmpty(): List<JsonElement> = this ?: emptyList()
+    private fun JsonObject.obj(name: String): JsonObject? = this[name] as? JsonObject
+    private fun JsonObject.arr(name: String): JsonArray? = this[name] as? JsonArray
+    private fun JsonObject.str(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
 
     private val FEAT_RE = Regex("""\s*[(\[](feat|ft|with|prod)[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
     private val EDITION_RE = Regex("""\s+-\s+.*(remaster|version|edit|live|mix|mono|stereo).*$""", RegexOption.IGNORE_CASE)

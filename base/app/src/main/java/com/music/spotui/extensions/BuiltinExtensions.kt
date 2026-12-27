@@ -1,23 +1,22 @@
 package com.music.spotui.extensions
 
 import android.app.Application
+import app.myspoti.engine.BuildConfig
+import app.myspoti.extensions.Catalog
 import app.myspoti.extensions.ExtensionException
 import app.myspoti.extensions.ExtensionPackage
 import app.myspoti.extensions.PublisherSignature
 import app.myspoti.extensions.Snapshot
+import app.myspoti.extensions.UpdateGate
+import com.music.spotui.data.preferences.GeniusPref
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /** Reserved identities and publisher trust live in the APK, never in an extension's manifest. */
 object BuiltinExtensions {
     enum class Kind { LYRICS, PROVIDER }
 
-    data class BuiltinSpec(
-        val id: String,
-        val asset: String,
-        val updateUrl: String,
-        val kind: Kind,
-        val defaultEnabled: () -> Boolean = { true },
-    )
+    data class BuiltinSpec(val id: String, val asset: String, val updateUrl: String, val kind: Kind, val defaultEnabled: () -> Boolean = { true })
 
     val sources = listOf("spotify", "amll", "betterlyrics", "lyricsplus", "lrcred", "kugou", "lrclib", "netease", "genius")
     private const val LYRICS_PREFIX = "app.revera.builtin.lyrics."
@@ -25,20 +24,8 @@ object BuiltinExtensions {
     private const val CHANNEL = "https://revera.caruno.wtf/carunodev/Revera/releases/download/builtin-extensions"
 
     val specs: List<BuiltinSpec> = sources.map { source ->
-        BuiltinSpec(
-            id = LYRICS_PREFIX + source,
-            asset = "$source.zip",
-            updateUrl = "$CHANNEL/$source.zip",
-            kind = Kind.LYRICS,
-            defaultEnabled = { source != "genius" || com.music.spotui.data.preferences.GeniusPref.on },
-        )
-    } + BuiltinSpec(
-        id = YTMUSIC_ID,
-        asset = "ytmusic.zip",
-        updateUrl = "$CHANNEL/ytmusic.zip",
-        kind = Kind.PROVIDER,
-        defaultEnabled = { true },
-    )
+        BuiltinSpec(LYRICS_PREFIX + source, "$source.zip", "$CHANNEL/$source.zip", Kind.LYRICS) { source != "genius" || GeniusPref.on }
+    } + BuiltinSpec(YTMUSIC_ID, "ytmusic.zip", "$CHANNEL/ytmusic.zip", Kind.PROVIDER)
 
     private val specsById: Map<String, BuiltinSpec> = specs.associateBy { it.id }
 
@@ -52,7 +39,7 @@ object BuiltinExtensions {
     fun contains(id: String) = id in specsById
     fun isLyrics(id: String) = specsById[id]?.kind == Kind.LYRICS
     fun isProvider(id: String) = specsById[id]?.kind == Kind.PROVIDER
-    fun enabled(source: String): Boolean = Extensions.registry.value.find(id(source))?.enabled == true
+    fun enabled(source: String): Boolean = !Extensions.isReady || (Extensions.registry.value.find(id(source))?.enabled == true)
     fun ytmEnabled(): Boolean = !Extensions.isReady || (Extensions.registry.value.find(YTMUSIC_ID)?.enabled == true)
 
     /**
@@ -70,7 +57,7 @@ object BuiltinExtensions {
     private suspend fun ensureBundledLoaded() {
         if (bundledLoaded) return
         val app = appRef ?: return
-        val loaded = java.util.concurrent.ConcurrentHashMap<String, Pair<ByteArray, ExtensionPackage>>()
+        val loaded = ConcurrentHashMap<String, Pair<ByteArray, ExtensionPackage>>()
         ExtensionStartup.runBounded(specs) { spec ->
             val zip = app.assets.open("builtin-extensions/${spec.asset}").use { it.readBytes() }
             val pkg = ExtensionPackage.read(zip)
@@ -106,11 +93,13 @@ object BuiltinExtensions {
             val before = Extensions.registry.value.find(id)
             if (before != null) {
                 val running = Extensions.pkg(id)
-                if (running != null && runCatching { verify(running) }.isSuccess && before.sha256 == running.sha256 && before.versionCode >= pkg.manifest.versionCode) return@forEach
-                if (before.versionCode < pkg.manifest.versionCode && running != null && runCatching { verify(running) }.isSuccess) {
-                    // A newer bundled baseline follows the same permission gate as an external update.
-                    stage(zip, pkg, manual = true)
-                    return@forEach
+                if (running != null && runCatching { verify(running) }.isSuccess) {
+                    if (before.sha256 == running.sha256 && before.versionCode >= pkg.manifest.versionCode) return@forEach
+                    if (before.versionCode < pkg.manifest.versionCode) {
+                        // A newer bundled baseline follows the same permission gate as an external update.
+                        stage(zip, pkg, manual = true)
+                        return@forEach
+                    }
                 }
             }
             val folder = File(Extensions.dir, id).apply { mkdirs() }
@@ -145,11 +134,15 @@ object BuiltinExtensions {
         if (pkg.manifest.versionCode <= e.versionCode) return ExtensionUpdates.Result.UP_TO_DATE
         if (!manual && pkg.manifest.versionCode <= e.declinedVersionCode) return ExtensionUpdates.Result.DECLINED
         ExtensionUpdates.blocked(id, pkg.sha256)?.let { return ExtensionUpdates.Result.BLOCKED }
-        if (!app.myspoti.extensions.Catalog.Entry(id, pkg.manifest.name, pkg.manifest.version, pkg.manifest.versionCode, pkg.manifest.apiVersion, pkg.manifest.author, url = "", sha256 = "", minAppVersion = pkg.manifest.minAppVersion).compatible(app.myspoti.engine.BuildConfig.VERSION_NAME)) return ExtensionUpdates.Result.INCOMPATIBLE
+        val compatEntry = Catalog.Entry(
+            id, pkg.manifest.name, pkg.manifest.version, pkg.manifest.versionCode,
+            pkg.manifest.apiVersion, pkg.manifest.author, url = "", sha256 = "", minAppVersion = pkg.manifest.minAppVersion,
+        )
+        if (!compatEntry.compatible(BuildConfig.VERSION_NAME)) return ExtensionUpdates.Result.INCOMPATIBLE
         val accepted = e.accepted?.toManifest() ?: Extensions.manifest(id)
         val plan = InstallPlan.of(pkg.manifest, e, accepted) as? InstallPlan.Update ?: return ExtensionUpdates.Result.FAILED
         // Publisher authentication does not grant new capabilities: those use the consent card.
-        val changes = app.myspoti.extensions.UpdateGate.diff(e.accepted ?: Snapshot.of(accepted ?: pkg.manifest, null), Snapshot.of(pkg.manifest, null, pkg.script))
+        val changes = UpdateGate.diff(e.accepted ?: Snapshot.of(accepted ?: pkg.manifest, null), Snapshot.of(pkg.manifest, null, pkg.script))
         if (changes.isNotEmpty()) {
             Extensions.writeBytesAtomically(File(Extensions.dir, "$id/staging.zip"), bytes)
             Extensions.update { r -> r.find(id)?.let { r.put(it.copy(pendingUpdate = PendingUpdate(KeptVersion(pkg.manifest.version, pkg.manifest.versionCode, pkg.sha256), changes, pkg.manifest.changelog))) } ?: r }

@@ -9,16 +9,13 @@ import app.myspoti.api.account.SignedOut
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.Call
@@ -58,9 +55,7 @@ class InnerTube(
     internal val mutationVersion = AtomicLong(0L)
 
     /** Drops the cached cookie header (e.g. on sign-out or account switch). */
-    fun invalidateCookies() {
-        cachedAuth = null
-    }
+    fun invalidateCookies() { cachedAuth = null }
 
     private suspend fun cookieAuth(): CachedCookie? {
         val now = System.currentTimeMillis()
@@ -86,38 +81,44 @@ class InnerTube(
 
     /** Execute only the supported service commands supplied by YTM's own item menus. */
     suspend fun execute(command: JsonObject) {
-        val feedback = command["feedbackEndpoint"] as? JsonObject
-        val like = command["likeEndpoint"] as? JsonObject
-        val edit = command["playlistEditEndpoint"] as? JsonObject
+        val feedback = command.obj("feedbackEndpoint")
+        val like = command.obj("likeEndpoint")
+        val edit = command.obj("playlistEditEndpoint")
         when {
-            feedback != null -> {
-                val token = (feedback["feedbackToken"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-                    ?: throw IllegalArgumentException("YTM feedback token missing")
-                val answer = post("feedback", body { put("feedbackTokens", JsonArray(listOf(JsonPrimitive(token)))) })
-                val responses = answer["feedbackResponses"] as? JsonArray
-                check(responses?.any { (it as? JsonObject)?.get("isProcessed")?.jsonPrimitive?.booleanOrNull == true } == true &&
-                    responses.none { (it as? JsonObject)?.get("isProcessed")?.jsonPrimitive?.booleanOrNull == false }) { "YouTube Music did not apply the action" }
-            }
-            like != null -> {
-                val status = (like["status"] as? JsonPrimitive)?.contentOrNull
-                val endpoint = when (status) { "LIKE" -> "like/like"; "INDIFFERENT" -> "like/removelike"; "DISLIKE" -> "like/dislike"; else -> throw IllegalArgumentException("Unsupported YTM rating") }
-                val target = like["target"] as? JsonObject ?: throw IllegalArgumentException("YTM rating target missing")
-                require(target.keys.any { it == "videoId" || it == "playlistId" }) { "Unsupported YTM rating target" }
-                post(endpoint, body { put("target", target); like["likeParams"]?.let { put("params", it) } })
-            }
-            edit != null -> {
-                require(!edit["playlistId"]?.jsonPrimitive?.contentOrNull.isNullOrBlank())
-                val answer = post("browse/edit_playlist", body { edit.forEach { (k, v) -> put(k, v) } })
-                val status = answer["status"]?.jsonPrimitive?.contentOrNull
-                check(status == null || status == "STATUS_SUCCEEDED") { "YouTube Music refused playlist edit" }
-            }
+            feedback != null -> executeFeedback(feedback)
+            like != null -> executeLike(like)
+            edit != null -> executePlaylistEdit(edit)
             else -> throw IllegalArgumentException("Unsupported YouTube Music action")
         }
         mutationVersion.incrementAndGet()
     }
 
+    private suspend fun executeFeedback(feedback: JsonObject) {
+        val token = feedback.str("feedbackToken")?.takeIf { it.isNotBlank() } ?: throw IllegalArgumentException("YTM feedback token missing")
+        val responses = post("feedback", body { put("feedbackTokens", JsonArray(listOf(JsonPrimitive(token)))) }).arr("feedbackResponses")
+        check(responses?.any { it.asObj()?.bool("isProcessed") == true } == true &&
+            responses.none { it.asObj()?.bool("isProcessed") == false }) { "YouTube Music did not apply the action" }
+    }
+
+    private suspend fun executeLike(like: JsonObject) {
+        val endpoint = when (like.str("status")) {
+            "LIKE" -> "like/like"; "INDIFFERENT" -> "like/removelike"; "DISLIKE" -> "like/dislike"
+            else -> throw IllegalArgumentException("Unsupported YTM rating")
+        }
+        val target = like.obj("target") ?: throw IllegalArgumentException("YTM rating target missing")
+        require(target.keys.any { it == "videoId" || it == "playlistId" }) { "Unsupported YTM rating target" }
+        post(endpoint, body { put("target", target); like["likeParams"]?.let { put("params", it) } })
+    }
+
+    private suspend fun executePlaylistEdit(edit: JsonObject) {
+        require(!edit.str("playlistId").isNullOrBlank())
+        val status = post("browse/edit_playlist", body { edit.forEach { (k, v) -> put(k, v) } }).str("status")
+        check(status == null || status == "STATUS_SUCCEEDED") { "YouTube Music refused playlist edit" }
+    }
+
     /** The next page of a list, by the token its previous page gave. */
-    suspend fun browseMore(token: String): JsonObject = post("browse", body { put("continuation", token) }, mapOf("ctoken" to token, "continuation" to token, "type" to "next"))
+    suspend fun browseMore(token: String): JsonObject =
+        post("browse", body { put("continuation", token) }, mapOf("ctoken" to token, "continuation" to token, "type" to "next"))
 
     suspend fun search(query: String): JsonObject = post("search", body { put("query", query) })
 
@@ -126,12 +127,10 @@ class InnerTube(
 
     internal suspend fun request(endpoint: String, payload: JsonObject): JsonObject =
         post(endpoint, body { payload.forEach { (k, v) -> put(k, v) } }).also {
-            if (endpoint.contains("edit") || endpoint.startsWith("like/") || endpoint == "feedback") {
-                mutationVersion.incrementAndGet()
-            }
+            if (endpoint.contains("edit") || endpoint.startsWith("like/") || endpoint == "feedback") mutationVersion.incrementAndGet()
         }
 
-    private inline fun body(fill: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): JsonObject = buildJsonObject {
+    private inline fun body(fill: JsonObjectBuilder.() -> Unit): JsonObject = buildJsonObject {
         putJsonObject("context") {
             putJsonObject("client") {
                 put("clientName", "WEB_REMIX")
@@ -174,15 +173,15 @@ class InnerTube(
                                 invalidateCookies()
                                 throw SignedOut(Ytm.PROVIDER)
                             }
-                            if (!r.isSuccessful) throw YtmHttpFailure(r.code, r.header("Retry-After")?.toLongOrNull()?.times(1000))
+                            if (!r.isSuccessful) throw YtmHttpFailure(r.code, r.header("Retry-After")?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.times(1000L))
                             val text = r.body.string()
-                            val parsed = runCatching { json.parseToJsonElement(text).jsonObject }
-                                .getOrElse { throw IOException("${Ytm.PROVIDER}: $endpoint answer is not JSON") }
+                            val parsed = try { json.parseToJsonElement(text) as? JsonObject } catch (_: SerializationException) { null }
+                                ?: throw IOException("${Ytm.PROVIDER}: $endpoint answer is not JSON")
                             if (parsed["error"] != null) throw IOException("${Ytm.PROVIDER}: $endpoint rejected the action")
                             parsed
                         }
                         if (cont.isActive) cont.resume(answer)
-                    } catch (e: Throwable) {
+                    } catch (e: Exception) {
                         if (cont.isActive) cont.resumeWithException(e)
                     }
                 }

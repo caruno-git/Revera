@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
@@ -50,6 +51,7 @@ import app.revera.desktop.contracts.DesktopExtensionCatalogEntry
 import app.revera.desktop.contracts.DesktopExtensionRepoStatus
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.rememberDesktopArtwork
+import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
 import java.util.Locale
 
 @Composable
@@ -357,6 +359,7 @@ internal fun CatalogUrlInputDialog(
 ) {
     val palette = LocalReveraPalette.current
     var text by remember { mutableStateOf("") }
+    val trackFocus = rememberDesktopTextInputFocusCallback()
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = palette.textPrimary,
         unfocusedTextColor = palette.textPrimary,
@@ -377,20 +380,12 @@ internal fun CatalogUrlInputDialog(
                     singleLine = true,
                     placeholder = { Text(placeholder, color = palette.textMuted, fontSize = 13.sp) },
                     colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { trackFocus(it.isFocused) },
                 )
             }
         },
-        confirmButton = {
-            DesktopPrimaryButton(
-                label = confirmLabel,
-                enabled = text.trim().isNotEmpty(),
-                onClick = { onConfirm(text.trim()) },
-            )
-        },
-        dismissButton = {
-            DesktopSecondaryButton(label = "Cancel", onClick = onDismiss)
-        },
+        confirmButton = { DesktopPrimaryButton(label = confirmLabel, enabled = text.trim().isNotEmpty(), onClick = { onConfirm(text.trim()) }) },
+        dismissButton = { DesktopSecondaryButton(label = "Cancel", onClick = onDismiss) },
     )
 }
 

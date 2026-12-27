@@ -5,9 +5,15 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import java.nio.FloatBuffer
+import java.util.Arrays
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
@@ -138,118 +144,94 @@ object MelFrontend {
     }
 
     internal fun fillChunk(
-        mono: FloatArray,
-        from: Int,
-        n: Int,
-        totalFrames: Int,
-        startFrame: Int,
-        chunkFrames: Int,
-        flat: FloatArray,
-        cancelled: () -> Boolean,
+        mono: FloatArray, from: Int, n: Int, totalFrames: Int, startFrame: Int, chunkFrames: Int,
+        flat: FloatArray, cancelled: () -> Boolean,
     ) {
         val re = DoubleArray(FFT_N); val im = DoubleArray(FFT_N); val mag = DoubleArray(FFT_N / 2 + 1)
-        val halfFft = FFT_N / 2
-        val inv32 = 1.0 / 32.0
         for (idx in 0 until chunkFrames) {
             val t = startFrame + idx
             if (t !in 0 until totalFrames) continue
             if (idx and 63 == 0 && cancelled()) throw InterruptedException("analysis cancelled")
-            val frameStart = t * HOP - halfFft
-            if (frameStart >= 0 && frameStart + FFT_N <= n) {
-                val srcBase = from + frameStart
-                for (i in 0 until FFT_N) re[i] = mono[srcBase + i] * window[i]
-            } else {
-                for (i in 0 until FFT_N) {
-                    var at = frameStart + i
-                    while (at < 0 || at >= n) at = if (at < 0) -at else 2 * n - 2 - at
-                    re[i] = mono[from + at] * window[i]
-                }
-            }
-            java.util.Arrays.fill(im, 0.0)
-            fft.transform(re, im)
-            for (k in 0..halfFft) mag[k] = sqrt(re[k] * re[k] + im[k] * im[k]) * inv32
-            val base = idx * MELS
-            for (m in 0 until MELS) {
-                var s = 0.0
-                val fm = filters[m]
-                for (k in first[m] until last[m]) s += mag[k] * fm[k]
-                flat[base + m] = Math.log1p(1000 * s).toFloat()
-            }
+            computeMelFrame(mono, from, n, t, re, im, mag, flat, idx * MELS)
         }
     }
 
     private fun slice(mono: FloatArray, from: Int, n: Int, out: Array<FloatArray>, t0: Int, t1: Int, cancelled: () -> Boolean) {
         val re = DoubleArray(FFT_N); val im = DoubleArray(FFT_N); val mag = DoubleArray(FFT_N / 2 + 1)
-        val halfFft = FFT_N / 2
-        val inv32 = 1.0 / 32.0
         for (t in t0 until t1) {
             if (t and 63 == 0 && cancelled()) throw InterruptedException("analysis cancelled")
-            val frameStart = t * HOP - halfFft
-            if (frameStart >= 0 && frameStart + FFT_N <= n) {
-                val srcBase = from + frameStart
-                for (i in 0 until FFT_N) re[i] = mono[srcBase + i] * window[i]
-            } else {
-                for (i in 0 until FFT_N) {
-                    var at = frameStart + i
-                    while (at < 0 || at >= n) at = if (at < 0) -at else 2 * n - 2 - at
-                    re[i] = mono[from + at] * window[i]
-                }
+            computeMelFrame(mono, from, n, t, re, im, mag, out[t], 0)
+        }
+    }
+
+    private fun computeMelFrame(
+        mono: FloatArray, from: Int, n: Int, frameIndex: Int,
+        re: DoubleArray, im: DoubleArray, mag: DoubleArray, dest: FloatArray, destOffset: Int,
+    ) {
+        val halfFft = FFT_N / 2; val inv32 = 1.0 / 32.0
+        val frameStart = frameIndex * HOP - halfFft
+        if (frameStart >= 0 && frameStart + FFT_N <= n) {
+            val srcBase = from + frameStart
+            for (i in 0 until FFT_N) re[i] = mono[srcBase + i] * window[i]
+        } else {
+            for (i in 0 until FFT_N) {
+                var at = frameStart + i
+                while (at < 0 || at >= n) at = if (at < 0) -at else 2 * n - 2 - at
+                re[i] = mono[from + at] * window[i]
             }
-            java.util.Arrays.fill(im, 0.0)
-            fft.transform(re, im)
-            for (k in 0..halfFft) mag[k] = sqrt(re[k] * re[k] + im[k] * im[k]) * inv32
-            val row = out[t]
-            for (m in 0 until MELS) {
-                var s = 0.0
-                val fm = filters[m]
-                for (k in first[m] until last[m]) s += mag[k] * fm[k]
-                row[m] = Math.log1p(1000 * s).toFloat()
-            }
+        }
+        Arrays.fill(im, 0.0)
+        fft.transform(re, im)
+        for (k in 0..halfFft) mag[k] = sqrt(re[k] * re[k] + im[k] * im[k]) * inv32
+        for (m in 0 until MELS) {
+            var s = 0.0; val fm = filters[m]
+            for (k in first[m] until last[m]) s += mag[k] * fm[k]
+            dest[destOffset + m] = Math.log1p(1000 * s).toFloat()
         }
     }
 }
 
 private val automixPool: ThreadPoolExecutor by lazy {
     val size = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
-    ThreadPoolExecutor(
-        size,
-        size,
-        30L,
-        TimeUnit.SECONDS,
-        LinkedBlockingQueue(),
-    ) { r -> Thread(r, "automix-worker").apply { isDaemon = true } }.apply {
-        allowCoreThreadTimeOut(true)
-    }
+    ThreadPoolExecutor(size, size, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()) { r ->
+        Thread(r, "automix-worker").apply { isDaemon = true }
+    }.apply { allowCoreThreadTimeOut(true) }
 }
 
 /** Runs [task] for 0 until [count] on up to [threads] pooled threads; the first failure is thrown. */
 internal fun parallel(count: Int, threads: Int, task: (Int) -> Unit) {
     if (threads <= 1 || count <= 1) { for (i in 0 until count) task(i); return }
-    val next = java.util.concurrent.atomic.AtomicInteger()
-    val error = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+    val next = AtomicInteger()
+    val error = AtomicReference<Throwable?>()
+    val aborted = AtomicBoolean(false)
     val runLoop = Runnable {
-        while (error.get() == null) {
-            val i = next.getAndIncrement()
-            if (i >= count) break
-            try { task(i) } catch (t: Throwable) { error.compareAndSet(null, t) }
+        var caughtException = false
+        try {
+            while (!aborted.get() && error.get() == null) {
+                val i = next.getAndIncrement()
+                if (i >= count) break
+                task(i)
+            }
+        } catch (e: Exception) {
+            caughtException = true; aborted.set(true); error.compareAndSet(null, e)
+        } finally {
+            if (!caughtException && next.get() < count && error.get() == null) aborted.set(true)
         }
     }
-    val helpers = min(threads, count) - 1
-    val handles = List(helpers) {
-        val started = java.util.concurrent.atomic.AtomicBoolean(false)
-        val done = java.util.concurrent.CountDownLatch(1)
+    val handles = List(min(threads, count) - 1) {
+        val started = AtomicBoolean(false); val done = CountDownLatch(1)
         val future = automixPool.submit {
             if (!started.compareAndSet(false, true)) return@submit
             try { runLoop.run() } finally { done.countDown() }
         }
         Triple(started, done, future)
     }
-    runLoop.run()
-    for ((started, done, future) in handles) {
-        if (started.compareAndSet(false, true)) {
-            future.cancel(false)
-        } else {
-            done.await()
+    try { runLoop.run() } finally {
+        for ((started, done, future) in handles) {
+            if (started.compareAndSet(false, true)) future.cancel(false) else {
+                done.await()
+                try { future.get() } catch (e: ExecutionException) { error.compareAndSet(null, e.cause ?: e) }
+            }
         }
     }
     error.get()?.let { throw it }

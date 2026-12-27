@@ -50,7 +50,7 @@ class LocalAlbumScreenTest {
 
     @Before fun installLocalAlbum() {
         val app = RuntimeEnvironment.getApplication()
-        Graph::class.java.getDeclaredField("app").apply { isAccessible = true }.set(null, app)
+        Graph.setAppForTest(app)
         shadowOf(app).grantPermissions(LocalMusic.permission)
         ShadowContentResolver.registerProviderInternal("media", object : ContentProvider() {
             override fun onCreate() = true

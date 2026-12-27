@@ -1,43 +1,38 @@
 package com.music.spotui.extensions
-import app.myspoti.host.android.AppLog
 
+import app.myspoti.engine.BuildConfig
 import app.myspoti.extensions.Archive
 import app.myspoti.extensions.BlockList
 import app.myspoti.extensions.Catalog
 import app.myspoti.extensions.CodeDiff
-import app.myspoti.extensions.RepoIds
+import app.myspoti.extensions.CodeHost
+import app.myspoti.extensions.Discovery
 import app.myspoti.extensions.ExtensionException
 import app.myspoti.extensions.ExtensionPackage
 import app.myspoti.extensions.GitHub
-import app.myspoti.extensions.Discovery
 import app.myspoti.extensions.GitHubRepo
 import app.myspoti.extensions.Manifest
 import app.myspoti.extensions.Origin
-import app.myspoti.extensions.SafeNet
+import app.myspoti.extensions.RepoIds
 import app.myspoti.extensions.Snapshot
 import app.myspoti.extensions.UpdateGate
+import app.myspoti.host.android.AppLog
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Extensions installed from GitHub: the download (the release's package, else the archive of
- * the tag or the default branch, cut down to a package), the daily update check and its gate
- * ([UpdateGate]: an update that asks nothing new is applied, anything else waits for the user's
- * OK on an "Update needs your OK" card while the old version runs), revert, and the kill switch
- * (the official repository's `blocked.json`, read once a day).
+ * Extensions installed from GitHub: package downloads, the daily update check and [UpdateGate],
+ * staging/accept/decline/revert, and the kill switch (`blocked.json`).
  *
- * The extension's copy on the phone is complete: a repository deleted or unreachable changes
- * nothing to what runs, the extension is only marked "source gone".
+ * The extension's copy on the phone is complete: a deleted or unreachable repository changes
+ * nothing to what runs; the extension is only marked "source gone".
  */
 object ExtensionUpdates {
     private const val DAY_MS = 24 * 3600 * 1000L
@@ -47,7 +42,13 @@ object ExtensionUpdates {
     class Fetched(val zip: ByteArray, val pkg: ExtensionPackage, val origin: Origin?)
 
     /** What a check found, for the "Check for updates" button. */
-    enum class Result { UP_TO_DATE, APPLIED, WAITING, REPO_CHANGED, NEEDS_OK, DECLINED, SOURCE_GONE, INCOMPATIBLE, BLOCKED, NOT_FROM_GITHUB, FAILED }
+    enum class Result {
+        UP_TO_DATE, APPLIED, WAITING, REPO_CHANGED, NEEDS_OK, DECLINED,
+        SOURCE_GONE, INCOMPATIBLE, BLOCKED, NOT_FROM_GITHUB, FAILED,
+    }
+
+    /** One HTTP answer: [status], bounded [body], redirect [location] when not followed, and [finalUrl]. */
+    internal class Answer(val status: Int, val body: ByteArray?, val location: String?, val finalUrl: String)
 
     private val _blocks = MutableStateFlow(BlockList.EMPTY)
     val blocks: StateFlow<BlockList> = _blocks.asStateFlow()
@@ -55,122 +56,66 @@ object ExtensionUpdates {
     /** The ids being checked now (a spinner on the button). */
     val checking = MutableStateFlow<Set<String>>(emptySet())
 
+    /** Ids whose Accept runs: a second tap meanwhile does nothing. */
+    private val accepting = ConcurrentHashMap.newKeySet<String>()
+
     fun blocked(id: String, sha256: String?): Catalog.Block? = _blocks.value.blocks(id, sha256)
 
-    // ── Downloads ──
+    // ── Downloads & host lookups ──
 
-    /** One answer: [status], the [body] (at most the limit asked), the redirect [location] when not followed, the [finalUrl]. */
-    internal class Answer(val status: Int, val body: ByteArray?, val location: String?, val finalUrl: String)
+    internal fun get(
+        url: String,
+        max: Int,
+        follow: Boolean = true,
+        accept: String? = null,
+        method: String = "GET",
+        body: String? = null,
+        token: String? = null,
+    ): Answer = ExtensionUpdateHttp.get(url, max, follow, accept, method, body, token)
 
-    private const val MAX_REDIRECTS = 5
+    internal fun cached(url: String, maxAgeMs: Long, max: Int = MAX_TEXT, force: Boolean = false): String? =
+        ExtensionUpdateHttp.cached(url, maxAgeMs, max, force)
 
-    private val httpClient by lazy {
-        SafeNet.client.newBuilder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .build()
-    }
-
-    /** https only, no cookies, routed through [SafeNet.client] with manual redirect validation and cross-origin Authorization stripping. */
-    internal fun get(url: String, max: Int, follow: Boolean = true, accept: String? = null, method: String = "GET", body: String? = null, token: String? = null): Answer {
-        val initial = url.toHttpUrlOrNull()
-        if (initial == null || initial.scheme != "https" || initial.host.isBlank()) throw ExtensionException("an https address is needed")
-        SafeNet.checkUrlHost(initial.host)
-        if (com.music.spotui.data.DataSaver.active) throw ExtensionException("the data saver is on")
-        var currentUrl: okhttp3.HttpUrl = initial
-        var currentMethod = method
-        var currentBody = body
-        var redirects = 0
-        while (true) {
-            val sameOrigin = currentUrl.scheme == initial.scheme && currentUrl.host == initial.host && currentUrl.port == initial.port
-            val rb = Request.Builder()
-                .url(currentUrl)
-                .header("User-Agent", "Revera-Extensions/1")
-                .header("Cache-Control", "no-cache")
-                .header("Pragma", "no-cache")
-            accept?.let { rb.header("Accept", it) }
-            if (token != null && sameOrigin) rb.header("Authorization", "Bearer $token")
-            val reqBody = when {
-                currentBody != null -> currentBody.toByteArray().toRequestBody(
-                    (if (currentBody.startsWith("{")) "application/json" else "application/x-www-form-urlencoded").toMediaType()
-                )
-                currentMethod == "POST" || currentMethod == "PUT" || currentMethod == "PATCH" -> ByteArray(0).toRequestBody(null)
-                else -> null
-            }
-            rb.method(currentMethod, reqBody)
-            httpClient.newCall(rb.build()).execute().use { r ->
-                val status = r.code
-                val location = r.header("Location")
-                if (follow && location != null && status in setOf(301, 302, 303, 307, 308)) {
-                    if (++redirects > MAX_REDIRECTS) throw ExtensionException("too many redirects")
-                    val next = currentUrl.resolve(location) ?: throw ExtensionException("invalid redirect address")
-                    if (next.scheme != "https" || next.host.isBlank()) throw ExtensionException("an https address is needed")
-                    SafeNet.checkUrlHost(next.host)
-                    if (status == 303 || ((status == 301 || status == 302) && currentMethod == "POST")) {
-                        currentMethod = "GET"
-                        currentBody = null
-                    }
-                    currentUrl = next
-                    return@use
-                }
-                val bytes = if (status in 200..299) {
-                    r.body.byteStream().use { s ->
-                        val out = java.io.ByteArrayOutputStream()
-                        val buf = ByteArray(16 * 1024)
-                        while (true) {
-                            val n = s.read(buf)
-                            if (n < 0) break
-                            out.write(buf, 0, n)
-                            if (out.size() > max) throw ExtensionException("larger than ${max / 1024} KB")
-                        }
-                        out.toByteArray()
-                    }
-                } else null
-                return Answer(status, bytes, location, currentUrl.toString())
-            }
-        }
-    }
-
-    /**
-     * The newest release's tag, read from GitHub's redirect (no API call), and the repository the
-     * redirect points into (another one when it moved); nulls without a release. A missing
-     * repository is told by its archive or manifest answering 404, not by this page.
-     */
     private fun latestTag(repo: GitHubRepo): Pair<String?, String?> {
         val a = get(repo.latestRelease, MAX_TEXT, follow = false)
         return GitHub.tagFromLocation(a.location) to GitHub.repoOf(a.location)
     }
 
-    /** [ref], with `HEAD` turned into the default branch's name where the host's file addresses need one (Codeberg). */
+    /** [ref], with `HEAD` resolved to the default branch name where the host's raw URLs require one. */
     private fun concrete(repo: GitHubRepo, ref: String): String {
         if (ref != GitHubRepo.HEAD) return ref
         val api = repo.defaultBranchApi ?: return ref
         return runCatching { get(api, MAX_TEXT).body?.decodeToString()?.let(Discovery::parseDefaultBranch) }.getOrNull() ?: "main"
     }
 
-    /** The numeric ids the host gives [repo] and its owner (null when the host does not answer: nothing is pinned then). */
+    /** Numeric repository/owner ids from the host (null when unreachable: nothing is pinned then). */
     internal fun identity(repo: GitHubRepo): RepoIds? = runCatching {
-        val a = get(Discovery.identityUrl(repo), MAX_TEXT, accept = if (repo.host == app.myspoti.extensions.CodeHost.GITHUB) "application/vnd.github+json" else null)
+        val accept = if (repo.host == CodeHost.GITHUB) "application/vnd.github+json" else null
+        val a = get(Discovery.identityUrl(repo), MAX_TEXT, accept = accept)
         if (a.status in 200..299) a.body?.decodeToString()?.let { Discovery.parseIdentity(repo.host, it) } else null
     }.getOrNull()
 
     private class SourceGone : ExtensionException("its GitHub repository is gone")
 
     /**
-     * The complete extension from [repo]: at [ref] when given (a tag when [tag]), else the newest
-     * release (its [GitHub.ASSET], else its archive), else the default branch's archive. An
-     * archive is cut down to the package; [expectSha], when given, must be the download's or the
-     * package's sha256.
+     * Fetches the complete extension from [repo]: at [ref] when given, else the newest release
+     * (asset or archive), else the default branch archive.
      */
-    suspend fun fromGitHub(repo: GitHubRepo, ref: String? = null, tag: Boolean = false, expectSha: String? = null): Fetched = withContext(Dispatchers.IO) {
+    suspend fun fromGitHub(
+        repo: GitHubRepo,
+        ref: String? = null,
+        tag: Boolean = false,
+        expectSha: String? = null,
+    ): Fetched = withContext(Dispatchers.IO) {
         var at = ref
         var isTag = tag
         var movedTo: String? = null
         if (at == null) latestTag(repo).let { (t, r) -> at = t; isTag = t != null; movedTo = r }
         var asset = false
         var answer: Answer? = null
-        if (isTag && at != null) {
-            answer = repo.releaseAsset(at!!)?.let { get(it, GitHub.MAX_ARCHIVE) }?.takeIf { it.status in 200..299 }
+        val tagRef = at
+        if (isTag && tagRef != null) {
+            answer = repo.releaseAsset(tagRef)?.let { get(it, GitHub.MAX_ARCHIVE) }?.takeIf { it.status in 200..299 }
             asset = answer != null
         }
         if (answer == null) {
@@ -180,64 +125,101 @@ object ExtensionUpdates {
         }
         val raw = answer.body ?: throw ExtensionException("${repo.host.label} sent nothing")
         val zip = Archive.toPackage(raw)
-        if (expectSha != null && ExtensionPackage.sha256(raw) != expectSha.lowercase() && ExtensionPackage.sha256(zip) != expectSha.lowercase())
+        if (expectSha != null && ExtensionPackage.sha256(raw) != expectSha.lowercase() && ExtensionPackage.sha256(zip) != expectSha.lowercase()) {
             throw ExtensionException("the package is not the one the store lists (sha256 differs)")
+        }
         val pkg = ExtensionPackage.read(zip)
         val from = movedTo ?: GitHub.repoOf(answer.finalUrl) ?: repo.slug
         val ids = identity(GitHubRepo.parse(from) ?: repo)
-        Fetched(zip, pkg, Origin(from, at ?: GitHubRepo.HEAD, isTag, commit = if (asset) null else Archive.commit(raw), asset = asset, repoId = ids?.repo, ownerId = ids?.owner))
+        Fetched(
+            zip,
+            pkg,
+            Origin(
+                from,
+                at ?: GitHubRepo.HEAD,
+                isTag,
+                commit = if (asset) null else Archive.commit(raw),
+                asset = asset,
+                repoId = ids?.repo,
+                ownerId = ids?.owner,
+            ),
+        )
     }
 
-    // ── Updates ──
+    // ── Periodic & manual update checks ──
 
-    /** Once at launch, then every few hours while the app runs: the kill switch and the updates that are due. */
+    /** Once at launch, then every 6 hours while running: refresh the kill switch and due updates. */
     suspend fun daily() {
         while (true) {
-            runCatching { refreshBlocks() }.onFailure { AppLog.d("ext: blocked.json not read: ${it.message}") }
-            runCatching { checkAll(force = false) }
+            try {
+                refreshBlocks()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.d("ext: blocked.json not read: ${e.message}")
+            }
+            try {
+                checkAll(force = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.d("ext: periodic update check failed: ${e.message}")
+            }
             delay(6 * 3600 * 1000L)
         }
     }
 
-    /** Every extension from GitHub not checked for a day ([force]: all of them). */
+    /** Every extension from GitHub or built-ins not checked for a day ([force]: all of them). */
     suspend fun checkAll(force: Boolean) {
         val now = System.currentTimeMillis()
-        Extensions.registry.value.extensions.filter { (it.origin != null || BuiltinExtensions.contains(it.id)) && (force || now - it.lastCheck > DAY_MS) }.forEach { check(it.id, manual = force) }
+        Extensions.registry.value.extensions
+            .filter { (it.origin != null || BuiltinExtensions.contains(it.id)) && (force || now - it.lastCheck > DAY_MS) }
+            .forEach { check(it.id, manual = force) }
     }
 
-    /**
-     * Looks for a newer version of [id] on GitHub. Not newer, or the one the user declined
-     * (unless [manual]): nothing. Newer: downloaded to `staging.zip` and weighed against what
-     * the user accepted; asks nothing new: applied (the running one kept to revert to); else it
-     * waits there, listed on the card, while the old one keeps running.
-     */
+    /** Checks for a newer version of [id], applying harmless updates or staging gated ones. */
     suspend fun check(id: String, manual: Boolean): Result = withContext(Dispatchers.IO) {
         val e = Extensions.registry.value.find(id) ?: return@withContext Result.FAILED
         if (BuiltinExtensions.contains(id)) {
             checking.value = checking.value + id
             try {
-                val result = try { BuiltinExtensions.check(id, manual) }
-                catch (c: kotlinx.coroutines.CancellationException) { throw c }
-                catch (ex: Exception) { Extensions.log(id, "built-in update failed: ${ex.message}"); Result.FAILED }
-                if (result != Result.FAILED) Extensions.update { r -> r.find(id)?.let { r.put(it.copy(lastCheck = System.currentTimeMillis())) } ?: r }
+                val result = try {
+                    BuiltinExtensions.check(id, manual)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (ex: Exception) {
+                    Extensions.log(id, "built-in update failed: ${ex.message}")
+                    Result.FAILED
+                }
+                if (result != Result.FAILED) {
+                    Extensions.update { r -> r.find(id)?.let { r.put(it.copy(lastCheck = System.currentTimeMillis())) } ?: r }
+                }
                 return@withContext result
-            } finally { checking.value = checking.value - id }
+            } finally {
+                checking.value = checking.value - id
+            }
         }
         val origin = e.origin ?: return@withContext Result.NOT_FROM_GITHUB
         val repo = origin.gitHub() ?: return@withContext Result.NOT_FROM_GITHUB
         checking.value = checking.value + id
         try {
-            val result = runCatching { checkOnce(e, origin, repo, manual) }.getOrElse { t ->
-                if (t is SourceGone) {
-                    Extensions.update { r -> r.find(id)?.let { r.put(it.copy(sourceGone = true)) } ?: r }
-                    if (!e.sourceGone) Extensions.log(id, "its GitHub repository ${origin.repo} is gone: it keeps running from the copy on the phone")
-                    Result.SOURCE_GONE
-                } else {
-                    Extensions.log(id, "update check failed: ${t.message ?: t}")
-                    Result.FAILED
+            val result = try {
+                checkOnce(e, origin, repo, manual)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: SourceGone) {
+                Extensions.update { r -> r.find(id)?.let { r.put(it.copy(sourceGone = true)) } ?: r }
+                if (!e.sourceGone) {
+                    Extensions.log(id, "its GitHub repository ${origin.repo} is gone: it keeps running from the copy on the phone")
                 }
+                Result.SOURCE_GONE
+            } catch (ex: Exception) {
+                Extensions.log(id, "update check failed: ${ex.message ?: ex}")
+                Result.FAILED
             }
-            if (result != Result.FAILED) Extensions.update { r -> r.find(id)?.let { r.put(it.copy(lastCheck = System.currentTimeMillis())) } ?: r }
+            if (result != Result.FAILED) {
+                Extensions.update { r -> r.find(id)?.let { r.put(it.copy(lastCheck = System.currentTimeMillis())) } ?: r }
+            }
             result
         } finally {
             checking.value = checking.value - id
@@ -246,7 +228,6 @@ object ExtensionUpdates {
 
     private suspend fun checkOnce(e: InstalledExtension, origin: Origin, repo: GitHubRepo, manual: Boolean): Result {
         val id = e.id
-        // Where to look: the newest release when it came from one (or one appeared), else its branch.
         val (tag, movedTo) = latestTag(repo)
         val ref = tag ?: if (origin.tag) GitHubRepo.HEAD else origin.ref
         val manifestAnswer = get(repo.raw(concrete(repo, ref), "manifest.json"), MAX_TEXT)
@@ -254,34 +235,46 @@ object ExtensionUpdates {
         val listed = manifestAnswer.body?.let { runCatching { Manifest.parse(it.decodeToString()) }.getOrNull() }
         val head = tag == null
         if (e.sourceGone) Extensions.update { r -> r.find(id)?.let { r.put(it.copy(sourceGone = false)) } ?: r }
-        // A release without a manifest at its root (its package only in the asset) is read in full.
-        // A tag is immutable: the same version code there is the same code. A branch can change under the same version.
-        if (listed != null && (listed.versionCode < e.versionCode || listed.versionCode == e.versionCode && !head)) return Result.UP_TO_DATE
-        val newer = listed != null && listed.versionCode > e.versionCode
-        if (newer && !manual && listed!!.versionCode == e.declinedVersionCode) return Result.DECLINED
-        if (newer && e.pendingUpdate?.kept?.versionCode == listed!!.versionCode) return Result.NEEDS_OK
-        val f = fromGitHub(repo, tag ?: ref, tag = tag != null).let { f -> movedTo?.let { Fetched(f.zip, f.pkg, f.origin?.copy(repo = it)) } ?: f }
+        if (listed != null) {
+            if (listed.versionCode < e.versionCode || (listed.versionCode == e.versionCode && !head)) return Result.UP_TO_DATE
+            if (listed.versionCode > e.versionCode) {
+                if (!manual && listed.versionCode == e.declinedVersionCode) return Result.DECLINED
+                if (e.pendingUpdate?.kept?.versionCode == listed.versionCode) return Result.NEEDS_OK
+            }
+        }
+        val f = fromGitHub(repo, tag ?: ref, tag = tag != null).let { fetched ->
+            movedTo?.let { Fetched(fetched.zip, fetched.pkg, fetched.origin?.copy(repo = it)) } ?: fetched
+        }
         val m = f.pkg.manifest
-        if (m.versionCode < e.versionCode || m.versionCode == e.versionCode && (!head || f.pkg.sha256 == e.sha256)) return Result.UP_TO_DATE
-        if (!manual && m.versionCode == e.declinedVersionCode && (e.declinedSha == null || e.declinedSha == f.pkg.sha256)) return Result.DECLINED
+        if (m.versionCode < e.versionCode || (m.versionCode == e.versionCode && (!head || f.pkg.sha256 == e.sha256))) {
+            return Result.UP_TO_DATE
+        }
+        if (!manual && m.versionCode == e.declinedVersionCode && (e.declinedSha == null || e.declinedSha == f.pkg.sha256)) {
+            return Result.DECLINED
+        }
         if (blocked(m.id, f.pkg.sha256) != null) return Result.BLOCKED
-        if (!Catalog.Entry(m.id, m.name, m.version, m.versionCode, m.apiVersion, m.author, url = "", sha256 = "", minAppVersion = m.minAppVersion)
-                .compatible(app.myspoti.engine.BuildConfig.VERSION_NAME)) return Result.INCOMPATIBLE
+        val compatEntry = Catalog.Entry(
+            m.id, m.name, m.version, m.versionCode, m.apiVersion, m.author,
+            url = "", sha256 = "", minAppVersion = m.minAppVersion,
+        )
+        if (!compatEntry.compatible(BuildConfig.VERSION_NAME)) return Result.INCOMPATIBLE
         val running = Extensions.pkg(id)
         var accepted = e.accepted ?: Extensions.manifest(id)?.let { Snapshot.of(it, origin.repo) } ?: return Result.FAILED
-        // Installs from before the code and the repository were pinned: pinned now, from what runs and what the host says, without asking.
+        // Installs from before code and repository identity were pinned: pin now without re-asking.
         if (accepted.scriptSha == null || accepted.repoId == null) {
-            val ids = if (accepted.repoId == null) (origin.repoId?.let { RepoIds(it, origin.ownerId.orEmpty()) }?.takeIf { it.owner.isNotEmpty() } ?: identity(repo)) else null
+            val ids = if (accepted.repoId == null) {
+                origin.repoId?.let { RepoIds(it, origin.ownerId.orEmpty()) }?.takeIf { it.owner.isNotEmpty() } ?: identity(repo)
+            } else null
             accepted = accepted.copy(
                 scriptSha = accepted.scriptSha ?: running?.script?.let(Snapshot::scriptHash),
-                repoId = accepted.repoId ?: ids?.repo, ownerId = accepted.ownerId ?: ids?.owner,
+                repoId = accepted.repoId ?: ids?.repo,
+                ownerId = accepted.ownerId ?: ids?.owner,
             )
             Extensions.update { r -> r.find(id)?.let { r.put(it.copy(accepted = accepted)) } ?: r }
         }
         val next = Snapshot.of(m, f.origin?.repo, f.pkg.script, f.origin)
         val code = CodeDiff.of(running?.let { mapOf(it.manifest.main to it.script) }.orEmpty(), mapOf(m.main to f.pkg.script))
         val now = System.currentTimeMillis()
-        // The user asked now (the button): no wait. Else the clock runs from when this very package was first seen.
         val firstSeen = if (manual) null else if (e.seenSha == f.pkg.sha256 && e.seenAt > 0) e.seenAt else now
         val kept = KeptVersion(m.version, m.versionCode, f.pkg.sha256, f.origin)
         return when (val d = UpdateGate.decide(accepted, next, code, firstSeen, now)) {
@@ -300,33 +293,32 @@ object ExtensionUpdates {
                 val plan = updatePlan(m, e, accepted.toManifest()) ?: return Result.UP_TO_DATE
                 Extensions.install(f.zip, f.pkg, Grants.replacing(m, plan.refused), e.source, origin = f.origin, accepted = false)
                 val pinned = accepted.copy(scriptSha = next.scriptSha ?: accepted.scriptSha)
-                Extensions.update { r -> r.find(id)?.let { r.put(it.copy(accepted = pinned, pendingUpdate = null, updateBlocked = null, seenSha = null, seenAt = 0)) } ?: r }
+                Extensions.update { r ->
+                    r.find(id)?.let { r.put(it.copy(accepted = pinned, pendingUpdate = null, updateBlocked = null, seenSha = null, seenAt = 0)) } ?: r
+                }
                 Extensions.log(id, "updated by itself to ${m.version}: it asks nothing new (${code.lines} lines changed)")
                 Result.APPLIED
             }
             is UpdateGate.Decision.Ask -> {
                 Extensions.writeBytesAtomically(File(Extensions.dir, "$id/staging.zip"), f.zip)
-                Extensions.update { r -> r.find(id)?.let { r.put(it.copy(updateBlocked = null, pendingUpdate = PendingUpdate(kept, d.changes, m.changelog))) } ?: r }
+                Extensions.update { r ->
+                    r.find(id)?.let { r.put(it.copy(updateBlocked = null, pendingUpdate = PendingUpdate(kept, d.changes, m.changelog))) } ?: r
+                }
                 Extensions.log(id, "${m.version} waits for your OK: ${d.changes.joinToString { "${it.kind.name.lowercase()} ${it.key}" }}")
                 Result.NEEDS_OK
             }
         }
     }
 
-    /**
-     * [m] as an update of [e]: a newer version code, or (a branch can change under the same version
-     * code) the same one with other code. [InstallPlan.of] calls the latter [InstallPlan.NotNewer],
-     * which left Accept doing nothing on a same-version code update.
-     */
     private fun updatePlan(m: Manifest, e: InstalledExtension, installed: Manifest?): InstallPlan.Update? =
         when (val plan = InstallPlan.of(m, e, installed)) {
             is InstallPlan.Update -> plan
-            is InstallPlan.NotNewer -> if (m.versionCode == e.versionCode)
-                (InstallPlan.of(m, e.copy(versionCode = e.versionCode - 1), installed) as? InstallPlan.Update)?.copy(from = e) else null
+            is InstallPlan.NotNewer -> if (m.versionCode == e.versionCode) {
+                (InstallPlan.of(m, e.copy(versionCode = e.versionCode - 1), installed) as? InstallPlan.Update)?.copy(from = e)
+            } else null
             is InstallPlan.Fresh -> null
         }
 
-    /** The staged update of [id], read and checked against what was staged. */
     private fun staged(id: String): ExtensionPackage? {
         val e = Extensions.registry.value.find(id) ?: return null
         val p = e.pendingUpdate ?: return null
@@ -334,14 +326,7 @@ object ExtensionUpdates {
         return runCatching { ExtensionPackage.read(bytes) }.getOrNull()?.takeIf { it.sha256 == p.kept.sha256 }
     }
 
-    /** Ids whose Accept runs: a second tap meanwhile does nothing. */
-    private val accepting = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-
-    /**
-     * The user read the card and accepted: the staged version is installed with all it lists
-     * granted (but the actions unticked before, still waiting on their own card), and becomes the
-     * accepted snapshot. Each outcome goes to the extension's log and Logcat.
-     */
+    /** Accepts the staged update of [id] and installs it as the new accepted snapshot. */
     suspend fun accept(id: String) = withContext(Dispatchers.IO) {
         if (!accepting.add(id)) {
             AppLog.d("ext $id: update Accept ignored: already running")
@@ -371,9 +356,19 @@ object ExtensionUpdates {
             }
             val grant = Grants.replacing(p.manifest, plan.refused)
             val zip = File(Extensions.dir, "$id/staging.zip").readBytes()
-            runCatching {
-                Extensions.install(zip, p, grant, e.source, clashes = Extensions.clashes(p.manifest), origin = e.pendingUpdate?.kept?.origin, accepted = true)
-            }.onFailure { Extensions.log(id, "update to ${p.manifest.version} accepted but failed: ${it.message ?: it}") }.getOrThrow()
+            try {
+                Extensions.install(
+                    zip, p, grant, e.source,
+                    clashes = Extensions.clashes(p.manifest),
+                    origin = e.pendingUpdate?.kept?.origin,
+                    accepted = true,
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (ex: Exception) {
+                Extensions.log(id, "update to ${p.manifest.version} accepted but failed: ${ex.message ?: ex}")
+                throw ex
+            }
             Extensions.update { r -> r.find(id)?.let { r.put(it.copy(pendingUpdate = null)) } ?: r }
             Extensions.log(id, "update to ${p.manifest.version} accepted and installed")
         } finally {
@@ -381,23 +376,31 @@ object ExtensionUpdates {
         }
     }
 
-    /** "Keep current": the staged version is dropped and not offered again (a newer one will be). */
+    /** "Keep current": drops the staged version and declines it until a newer version arrives. */
     fun keepCurrent(id: String) {
         val e = Extensions.registry.value.find(id) ?: return
         File(Extensions.dir, "$id/staging.zip").delete()
-        Extensions.update { r -> r.find(id)?.let { r.put(it.copy(pendingUpdate = null, declinedVersionCode = e.pendingUpdate?.kept?.versionCode ?: it.declinedVersionCode, declinedSha = e.pendingUpdate?.kept?.sha256 ?: it.declinedSha)) } ?: r }
+        Extensions.update { r ->
+            r.find(id)?.let {
+                r.put(
+                    it.copy(
+                        pendingUpdate = null,
+                        declinedVersionCode = e.pendingUpdate?.kept?.versionCode ?: it.declinedVersionCode,
+                        declinedSha = e.pendingUpdate?.kept?.sha256 ?: it.declinedSha,
+                    ),
+                )
+            } ?: r
+        }
         Extensions.log(id, "kept ${e.version}: ${e.pendingUpdate?.kept?.version} declined")
     }
 
-    /**
-     * Back to the version kept on disk; the one left becomes the kept one (so a second tap undoes
-     * it), and it is not applied again by itself.
-     */
+    /** Reverts [id] to `previous.zip`, swapping the current package into `previous.zip`. */
     suspend fun revert(id: String) = withContext(Dispatchers.IO) {
         val e = Extensions.registry.value.find(id) ?: return@withContext
         val prev = e.previous ?: throw ExtensionException("no previous version on the phone")
         val folder = File(Extensions.dir, id)
-        val bytes = runCatching { File(folder, "previous.zip").readBytes() }.getOrElse { throw ExtensionException("the previous version is missing") }
+        val bytes = runCatching { File(folder, "previous.zip").readBytes() }
+            .getOrElse { throw ExtensionException("the previous version is missing") }
         val p = ExtensionPackage.read(bytes)
         if (p.manifest.id != id) throw ExtensionException("the previous package belongs to another extension")
         BuiltinExtensions.verify(p)
@@ -410,7 +413,10 @@ object ExtensionUpdates {
         Extensions.writeBytesAtomically(File(folder, "previous.zip"), current)
         Extensions.packages[id] = p
         val now = e.copy(
-            version = prev.version, versionCode = prev.versionCode, sha256 = prev.sha256, origin = prev.origin ?: e.origin,
+            version = prev.version,
+            versionCode = prev.versionCode,
+            sha256 = prev.sha256,
+            origin = prev.origin ?: e.origin,
             granted = Grants.replacing(p.manifest, refused),
             previous = KeptVersion(e.version, e.versionCode, e.sha256, e.origin),
             declinedVersionCode = maxOf(e.declinedVersionCode, e.versionCode),
@@ -420,16 +426,16 @@ object ExtensionUpdates {
         Extensions.start(now)
     }
 
-    // ── The kill switch ──
+    // ── Kill switch ──
 
     private val blocksFile get() = File(Extensions.dir, "cache/blocked.json")
 
-    /** The last list read, at launch, before the network answers. */
+    /** Loads the last cached blocklist at launch before the network answers. */
     fun readCachedBlocks() {
         runCatching { _blocks.value = BlockList.parse(blocksFile.readText()) }
     }
 
-    /** Reads `blocked.json` (once a day; [force]: now) and turns off what it blocks. */
+    /** Refreshes `blocked.json` (daily or when [force]) and disables matching extensions. */
     suspend fun refreshBlocks(force: Boolean = false) = withContext(Dispatchers.IO) {
         val f = blocksFile
         if (force || !f.isFile || System.currentTimeMillis() - f.lastModified() > DAY_MS) {
@@ -440,31 +446,9 @@ object ExtensionUpdates {
             writeAtomically(f, if (a.status == 404) "{}" else text)
         }
         Extensions.registry.value.extensions.forEach { e ->
-            blocked(e.id, e.sha256)?.let { b -> if (e.enabled) Extensions.disable(e.id, "blocked by Revera: ${b.reason.ifBlank { "no reason given" }}") }
+            blocked(e.id, e.sha256)?.let { b ->
+                if (e.enabled) Extensions.disable(e.id, "blocked by Revera: ${b.reason.ifBlank { "no reason given" }}")
+            }
         }
-    }
-
-    // ── A small cache of GitHub answers (the store's search, manifests, ratings) ──
-
-    /**
-     * [url]'s body, from the cache when younger than [maxAgeMs], else fetched and kept; null on 404.
-     * [force] (Refresh) skips the cache and reports a failure instead of falling back to the old copy.
-     */
-    internal fun cached(url: String, maxAgeMs: Long, max: Int = MAX_TEXT, force: Boolean = false): String? {
-        val f = File(Extensions.dir, "cache/" + ExtensionPackage.sha256(url.toByteArray()).take(24))
-        if (!force && f.isFile && System.currentTimeMillis() - f.lastModified() < maxAgeMs) return f.readText().ifEmpty { null }
-        val a = runCatching { get(url, max, accept = if (url.startsWith("https://api.github.com/")) "application/vnd.github+json" else null) }
-            .getOrElse { if (f.isFile && !force) return f.readText().ifEmpty { null } else throw it }
-        if (a.status == 404) { writeAtomically(f, ""); return null }
-        if (a.status !in 200..299) {
-            // A rate limit (403 / 429) keeps the old copy even on Refresh: hosts allow few searches a minute without an account.
-            val limited = a.status == 403 || a.status == 429
-            if (f.isFile && (!force || limited)) return f.readText().ifEmpty { null }
-            val host = runCatching { java.net.URI(url).host }.getOrNull() ?: "the host"
-            throw ExtensionException("$host answered ${a.status}" + if (limited) " (too many requests: try again in a few minutes)" else "")
-        }
-        val text = a.body?.decodeToString().orEmpty()
-        writeAtomically(f, text)
-        return text
     }
 }

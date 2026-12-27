@@ -3,64 +3,104 @@ package com.music.spotui.di
 import android.app.Application
 import app.myspoti.api.account.AccountProviders
 import app.myspoti.host.android.MyspotiRuntime
+import com.music.spotui.data.DataSaver
+import com.music.spotui.data.DataSaverGlide
+import com.music.spotui.data.NetworkStatus
 import com.music.spotui.data.api.Api
+import com.music.spotui.data.api.BadgeClient
+import com.music.spotui.data.api.SupportReminder
+import com.music.spotui.data.catalog.CatalogRuntime
+import com.music.spotui.data.local.LibraryOrder
+import com.music.spotui.data.local.ListenHistory
+import com.music.spotui.data.local.LocalPlaylists
+import com.music.spotui.data.local.MediaLibrary
+import com.music.spotui.data.offline.OfflineCollections
+import com.music.spotui.data.offline.OfflineDownloader
+import com.music.spotui.data.offline.OfflineStore
+import com.music.spotui.data.offline.PodcastDownloader
+import com.music.spotui.data.preferences.AccountProviderPref
+import com.music.spotui.data.preferences.LocalFilesPref
+import com.music.spotui.data.preferences.SpotifyAudioSourcePref
+import com.music.spotui.data.preferences.applyCrossfade
+import com.music.spotui.data.preferences.applyStreamingQuality
+import com.music.spotui.data.preferences.getCrossfadeSeconds
+import com.music.spotui.extensions.Extensions
+import com.music.spotui.podcast.SponsorSkip
+import com.music.spotui.radio.RadioFavoritesStore
+import com.music.spotui.radio.RadioFeaturePref
 import com.music.spotui.ui.repository.AppRepository
+import com.music.spotui.wear.WatchLan
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-/** Manual replacement for Spotui's Hilt graph: app-wide singletons. */
+/** Manual replacement for Spotui's Hilt graph: app-wide singletons and ordered startup phases. */
 object Graph {
     lateinit var app: Application
         private set
 
+    internal fun setAppForTest(application: Application) {
+        app = application
+    }
+
     fun init(application: Application) {
         app = application
-        // The data saver first: on a metered network with it on, nothing may go out, not even the page.
-        com.music.spotui.data.DataSaver.init(application)
-        com.music.spotui.data.NetworkStatus.init(application)
-        // The Spotify session: hidden Web Player + API (operation hashes refresh themselves). The page
-        // loads now when used for the library or enabled as an audio source; otherwise at first
-        // use, and never while the data saver holds the network.
-        val saver = com.music.spotui.data.DataSaver.active
-        MyspotiRuntime.start(application, loadPage = !saver &&
-            (com.music.spotui.data.preferences.AccountProviderPref.id == AccountProviders.SPOTIFY ||
-                com.music.spotui.data.preferences.SpotifyAudioSourcePref.on), held = saver)
-        // Metadata (searches, albums, artists) from the providers in the user's order, Spotify among them when signed in.
-        com.music.spotui.data.catalog.CatalogRuntime.install()
-        // The account provider other than Spotify the user chose (YouTube Music): its hidden page, once signed in.
-        com.music.spotui.di.YtmRuntime.startIfChosen()
-        // The streaming quality the user chose, set on the player at every page load.
-        com.music.spotui.data.preferences.applyStreamingQuality(application)
-        // The crossfade length (0 = off), in the player from the first song on.
-        com.music.spotui.data.preferences.applyCrossfade(com.music.spotui.data.preferences.getCrossfadeSeconds(application))
-        com.music.spotui.data.local.ListenHistory.init(application)
-        // Downloaded songs (private storage), and the downloads left unfinished last time.
-        // Supporter thank-yous (accent colour) before any screen draws.
-        com.music.spotui.data.api.SupportReminder.init(application)
-        com.music.spotui.data.api.BadgeClient.init(application)
-        com.music.spotui.data.offline.OfflineStore.init(application)
-        com.music.spotui.data.local.MediaLibrary.start(application)
-        com.music.spotui.data.offline.OfflineCollections.init(application)
+        initNetworkGuards(application)
+        initAccountRuntimes(application)
+        initPlaybackAndBranding(application)
+        initStorageAndQueues(application)
+        initExtensionsAndFeatures(application)
+    }
+
+    /** Phase 1: Data saver and connectivity state before any network or WebView work starts. */
+    private fun initNetworkGuards(application: Application) {
+        DataSaver.init(application)
+        NetworkStatus.init(application)
+    }
+
+    /** Phase 2: Account runtimes (Spotify Web Player/API, metadata catalog, YouTube Music). */
+    private fun initAccountRuntimes(application: Application) {
+        val saver = DataSaver.active
+        val loadSpotifyPage = !saver &&
+            (AccountProviderPref.id == AccountProviders.SPOTIFY || SpotifyAudioSourcePref.on)
+        MyspotiRuntime.start(application, loadPage = loadSpotifyPage, held = saver)
+        CatalogRuntime.install()
+        YtmRuntime.startIfChosen()
+    }
+
+    /** Phase 3: Playback defaults, listen history, and supporter accents before any screen draws. */
+    private fun initPlaybackAndBranding(application: Application) {
+        applyStreamingQuality(application)
+        applyCrossfade(getCrossfadeSeconds(application))
+        ListenHistory.init(application)
+        SupportReminder.init(application)
+        BadgeClient.init(application)
+    }
+
+    /** Phase 4: Local library stores, offline collections, outbox, Glide guard, and pending downloads. */
+    private fun initStorageAndQueues(application: Application) {
+        OfflineStore.init(application)
+        MediaLibrary.start(application)
+        OfflineCollections.init(application)
         SongPlayer.startLibraryOutbox(application)
-        com.music.spotui.data.offline.OfflineCollections.refreshAll(application)
-        com.music.spotui.data.local.LocalPlaylists.init(application)
-        com.music.spotui.data.local.LibraryOrder.init(application)
-        runCatching { com.music.spotui.data.DataSaverGlide.install(application) }
-        com.music.spotui.data.offline.OfflineDownloader.resumePending()
+        OfflineCollections.refreshAll(application)
+        LocalPlaylists.init(application)
+        LibraryOrder.init(application)
+        runCatching { DataSaverGlide.install(application) }
+        OfflineDownloader.resumePending()
         // Podcast pending queue reads JSON synchronously; run off the main thread.
         MyspotiRuntime.scope.launch(Dispatchers.IO) {
-            com.music.spotui.data.offline.PodcastDownloader.resumePending()
+            PodcastDownloader.resumePending()
         }
-        // Installed extensions: each enabled one loads in its own sandbox, off the main thread.
-        com.music.spotui.extensions.Extensions.init(application)
-        // Live Radio: its own setting and favorites file (see com.music.spotui.radio).
-        com.music.spotui.radio.RadioFeaturePref.init(application)
-        com.music.spotui.data.preferences.LocalFilesPref.init(application)
-        // A watch linked before reaches this phone over the Wi-Fi too, while the app runs.
-        com.music.spotui.wear.WatchLan.startIfLinked(application)
-        com.music.spotui.radio.RadioFavoritesStore.init(application)
-        // SponsorBlock for podcasts: idle until turned on in the settings.
-        com.music.spotui.podcast.SponsorSkip.init()
+    }
+
+    /** Phase 5: Sandboxed extensions and optional features (Live Radio, Local Files, Watch LAN, SponsorBlock). */
+    private fun initExtensionsAndFeatures(application: Application) {
+        Extensions.init(application)
+        RadioFeaturePref.init(application)
+        LocalFilesPref.init(application)
+        WatchLan.startIfLinked(application)
+        RadioFavoritesStore.init(application)
+        SponsorSkip.init()
     }
 
     val api: Api by lazy { Api(app) }

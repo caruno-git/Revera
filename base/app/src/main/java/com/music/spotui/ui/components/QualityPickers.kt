@@ -1,6 +1,5 @@
 package com.music.spotui.ui.components
 
-import com.music.spotui.ui.theme.tone
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppAccent
@@ -8,8 +7,6 @@ import com.music.spotui.ui.theme.AppAccent
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.height
 import androidx.compose.ui.draw.clip
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.pages.ImmersiveChoiceRow
@@ -116,6 +113,12 @@ fun DownloadQualityModePicker(modifier: Modifier = Modifier) {
 
 private class Option<T>(val value: T, val label: Int, val detail: Int)
 
+private val AskDownloadQualityChoices = listOf(
+    Option(DownloadQuality.SMALL, R.string.quality_download_small, R.string.quality_download_small_detail),
+    Option(DownloadQuality.CD, R.string.quality_download_cd, R.string.quality_download_cd_detail),
+    Option(DownloadQuality.HI_RES, R.string.quality_download_hires, R.string.quality_download_hires_detail),
+)
+
 @Composable
 private fun <T> QualityGroup(
     title: String, detail: String, options: List<Option<T>>, selected: T,
@@ -129,7 +132,7 @@ private fun <T> QualityGroup(
             Column(Modifier.fillMaxWidth().clip(Immersive.Card).background(Immersive.Raised.copy(alpha = 0.92f))) {
                 options.forEachIndexed { i, o ->
                     ImmersiveChoiceRow(stringResource(o.label), selected = o.value == selected, detail = stringResource(o.detail), onClick = { onSelect(o.value) })
-                    if (i < options.lastIndex) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(Immersive.Separator))
+                    if (i < options.lastIndex) ImmersiveCardDivider()
                 }
             }
         }
@@ -141,20 +144,12 @@ private fun <T> QualityGroup(
         Text(detail, color = AppMuted, fontSize = 13.sp,
             modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 4.dp))
         for (o in options) {
-            val on = o.value == selected
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                    .selectable(selected = on, role = Role.RadioButton, onClick = { onSelect(o.value) })
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                RadioButton(selected = on, onClick = null, modifier = Modifier.padding(horizontal = 8.dp),
-                    colors = RadioButtonDefaults.colors(selectedColor = AppAccent, unselectedColor = AppMuted))
-                Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(stringResource(o.label), color = if (on) AppAccent else AppText, fontSize = 16.sp)
-                    Text(stringResource(o.detail), color = AppMuted, fontSize = 12.sp)
-                }
-            }
+            ClassicRadioOptionRow(
+                label = stringResource(o.label),
+                selected = o.value == selected,
+                detail = stringResource(o.detail),
+                onClick = { onSelect(o.value) },
+            )
         }
     }
 }
@@ -217,19 +212,14 @@ fun DownloadAskHost() {
         return
     }
     val action = DownloadAsk.pending ?: return
-    val choices = listOf(
-        Option(DownloadQuality.SMALL, R.string.quality_download_small, R.string.quality_download_small_detail),
-        Option(DownloadQuality.CD, R.string.quality_download_cd, R.string.quality_download_cd_detail),
-        Option(DownloadQuality.HI_RES, R.string.quality_download_hires, R.string.quality_download_hires_detail),
-    )
     LookAlertDialog(
         onDismissRequest = { DownloadAsk.pending = null },
-        containerColor = tone(0xFF282828),
+        containerColor = ClassicSheetBackground,
         title = { Text(stringResource(R.string.quality_download_title), color = AppText) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 DownloadQualityModePicker()
-                for (o in choices) {
+                for (o in AskDownloadQualityChoices) {
                     Column(
                         Modifier.fillMaxWidth().heightIn(min = 52.dp)
                             .selectable(selected = false, role = Role.Button, onClick = {
@@ -264,14 +254,9 @@ private fun TrackDownloadAskDialog(prompt: DownloadAsk.TrackPrompt, onDismiss: (
     }
     var rememberSource by remember(trackKey) { mutableStateOf(selectedSource != null) }
     var selectedQuality by remember(trackKey) { mutableStateOf(DownloadQuality.CD) }
-    val choices = listOf(
-        Option(DownloadQuality.SMALL, R.string.quality_download_small, R.string.quality_download_small_detail),
-        Option(DownloadQuality.CD, R.string.quality_download_cd, R.string.quality_download_cd_detail),
-        Option(DownloadQuality.HI_RES, R.string.quality_download_hires, R.string.quality_download_hires_detail),
-    )
     LookAlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = tone(0xFF282828),
+        containerColor = ClassicSheetBackground,
         title = { Text(stringResource(if (prompt.askSource && !prompt.askQuality) R.string.track_sources_download else R.string.quality_download_title), color = AppText) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -305,7 +290,7 @@ private fun TrackDownloadAskDialog(prompt: DownloadAsk.TrackPrompt, onDismiss: (
                 }
                 if (prompt.askQuality) {
                     DownloadQualityModePicker()
-                    choices.forEach { o ->
+                    AskDownloadQualityChoices.forEach { o ->
                         val on = selectedQuality == o.value
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -348,7 +333,7 @@ private fun NeedSourceDialog() {
     val accent = if (immersive) Immersive.Accent else AppAccent
     LookAlertDialog(
         onDismissRequest = close,
-        containerColor = tone(0xFF282828),
+        containerColor = ClassicSheetBackground,
         title = { Text(stringResource(R.string.downloads_need_source_title), color = ink) },
         text = { Text(stringResource(R.string.downloads_need_source_detail), color = if (immersive) Immersive.TextSecondary else AppMuted, fontSize = 14.sp) },
         confirmButton = {

@@ -2,6 +2,7 @@ package com.music.spotui.video
 
 import java.text.Normalizer
 import java.util.Locale
+import kotlin.math.abs
 
 /**
  * Which search results can be the music video of a track, and in which order. Pure (no network,
@@ -106,12 +107,12 @@ internal object MusicVideoMatch {
      * Preference among the accepted candidates: the artist's own channel first, then a name that
      * says it is the official clip, then a length that is the track's own.
      */
-    private fun preference(e: Entry, title: String, artist: String, durationMs: Long): Int {
+    private fun preference(e: Entry, artist: String, durationMs: Long): Int {
         val a = tokens(primaryArtist(artist))
         var score = 0
         if (channelTokens(e.uploader) == a) score += 4
         if (officialWords.containsMatchIn(fold(e.name))) score += 2
-        if (durationMs > 0 && kotlin.math.abs(e.durationSec * 1000 - durationMs) <= 5_000) score += 1
+        if (durationMs > 0 && abs(e.durationSec * 1000 - durationMs) <= 5_000) score += 1
         return score
     }
 
@@ -126,5 +127,5 @@ internal object MusicVideoMatch {
                 titleMatches(e.name, title) && artistMatches(e, artist) &&
                     !isOtherVersion(e.name, title) && durationMatches(e.durationSec, durationMs)
             }
-            .sortedByDescending { i -> preference(entries[i], title, artist, durationMs) }
+            .sortedByDescending { i -> preference(entries[i], artist, durationMs) }
 }

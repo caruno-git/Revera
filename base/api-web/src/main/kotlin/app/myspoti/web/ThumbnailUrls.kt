@@ -2,6 +2,7 @@
 package app.myspoti.web
 
 import java.net.URI
+import java.net.URISyntaxException
 
 /** Google image CDN size parameters describe a rendition, not the resolution of its source. */
 object ThumbnailUrls {
@@ -25,10 +26,8 @@ object ThumbnailUrls {
     /** Requests a larger rendition without changing the crop, format, query or aspect ratio. */
     fun google(url: String, minPx: Int): String {
         if (minPx <= 0 || !url.startsWith("https://")) return url
-        if (!url.contains("googleusercontent.com", ignoreCase = true) &&
-            !url.contains("ggpht.com", ignoreCase = true)
-        ) return url
-        val uri = runCatching { URI(url) }.getOrNull() ?: return url
+        if (!url.contains("googleusercontent.com", ignoreCase = true) && !url.contains("ggpht.com", ignoreCase = true)) return url
+        val uri = try { URI(url) } catch (_: URISyntaxException) { return url }
         if (uri.scheme != "https" || !hosts.matches(uri.host.orEmpty().lowercase()) || uri.rawUserInfo != null) return url
         val path = uri.rawPath.orEmpty()
         val eq = path.lastIndexOf('=')

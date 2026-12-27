@@ -227,7 +227,7 @@ object OfflineCollections {
                     withContext(Dispatchers.Main) { sync(page) }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
-                } catch (e: Throwable) {
+                } catch (e: Exception) {
                     Log.w(TAG, "${c.name} not refreshed: ${e.javaClass.simpleName}: ${e.message}")
                 }
             }

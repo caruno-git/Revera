@@ -1,59 +1,32 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.lyrics
 
+import app.myspoti.catalog.shared.SharedLyricsParser
 import app.revera.desktop.contracts.DesktopLyricLine
 import app.revera.desktop.contracts.DesktopLyricWord
 import app.revera.desktop.contracts.DesktopLyrics
-import java.text.Normalizer
-import java.util.Locale
 import kotlin.math.abs
 
 /**
  * Pure-JVM lyrics text normalization, song-matching, and extra-layer (translation, romanization,
- * backing vocal, duet voice) alignment helpers.
+ * backing vocal, duet voice) alignment helpers. Delegates core matching and clock parsing to
+ * [SharedLyricsParser].
  */
 object DesktopLyricsMatch {
     private const val ATTACH_TOLERANCE_MS = 500L
     private const val ALIGN_TOLERANCE_MS = 1_500L
     private const val MAX_ALIGN_SHIFT_MS = 20_000L
 
-    private val COMBINING_ACCENTS = Regex("[\\u0300-\\u036f]")
-    private val NOT_WORD = Regex("[^\\p{L}\\p{N}\\p{M}]+")
-    private val FEAT_TAG = Regex("""\s*[(\[][^)\]]*(feat\.?|ft\.?|with )[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
-    private val BRACKET_TAG = Regex(
-        """\s*[(\[][^)\]]*(remaster|remastered|live|version|edit|mono|stereo|deluxe|bonus)[^)\]]*[)\]]""",
-        RegexOption.IGNORE_CASE,
-    )
-    private val GENIUS_ASIDE = Regex("""\s*\([^)]*\)""")
-    private val LAST_ASIDE = Regex("""\s*\([^)]*\)\s*$""")
     private val PAREN_ASIDE = Regex("""\s*\([^()]*\)""")
     private val WHITESPACE = Regex("\\s+")
 
-    fun fold(text: String): String {
-        val decomposed = Normalizer.normalize(text, Normalizer.Form.NFD).replace(COMBINING_ACCENTS, "")
-        val plain = Normalizer.normalize(decomposed, Normalizer.Form.NFC)
-        return plain
-            .lowercase(Locale.ROOT)
-            .replace("ß", "ss")
-            .replace("æ", "ae")
-            .replace("œ", "oe")
-            .replace("ø", "o")
-            .replace("đ", "dj")
-            .replace("ł", "l")
-    }
+    fun fold(text: String): String = SharedLyricsParser.fold(text)
 
-    fun key(text: String): String = fold(text).filter { it.isLetterOrDigit() }
+    fun key(text: String): String = SharedLyricsParser.matchKey(text)
 
-    private fun words(text: String): Set<String> =
-        fold(text).split(NOT_WORD).filter { it.isNotEmpty() }.toSet()
+    fun sameArtist(first: String, second: String): Boolean = SharedLyricsParser.sameArtist(first, second)
 
-    fun sameArtist(first: String, second: String): Boolean {
-        val firstKey = key(first)
-        return firstKey.isNotEmpty() && (firstKey == key(second) || words(first) == words(second))
-    }
-
-    fun cleanTitle(title: String): String =
-        title.substringBefore(" - ").replace(FEAT_TAG, "").replace(BRACKET_TAG, "").trim()
+    fun cleanTitle(title: String): String = SharedLyricsParser.cleanTitle(title)
 
     fun isPlausibleMatch(
         candTitle: String,
@@ -62,13 +35,7 @@ object DesktopLyricsMatch {
         title: String,
         artist: String,
         durationSec: Int,
-    ): Boolean {
-        if (!sameArtist(candArtist, artist)) return false
-        val candKey = key(cleanTitle(candTitle))
-        val targetKey = key(title)
-        if (candKey.isEmpty() || candKey != targetKey) return false
-        return durationSec <= 0 || candDurationSec <= 0 || abs(candDurationSec - durationSec) <= 3
-    }
+    ): Boolean = SharedLyricsParser.isPlausibleMatch(candTitle, candArtist, candDurationSec, title, artist, durationSec)
 
     fun sameSong(
         candTitle: String,
@@ -77,17 +44,7 @@ object DesktopLyricsMatch {
         title: String,
         artist: String,
         durationMs: Long,
-    ): Boolean {
-        if (key(artist).isEmpty()) return false
-        val candidateArtists = candArtist.split(',', '&', '、', '/') + candArtist
-        if (candidateArtists.none { sameArtist(it, artist) }) return false
-        val targetKey = key(title)
-        val candKey = key(cleanTitle(candTitle))
-        if (targetKey.isEmpty() || !(candKey == targetKey || candKey.startsWith(targetKey) || targetKey.startsWith(candKey))) {
-            return false
-        }
-        return durationMs <= 0L || candDurationMs <= 0L || abs(candDurationMs - durationMs) <= 4_000L
-    }
+    ): Boolean = SharedLyricsParser.sameSong(candTitle, candArtist, candDurationMs, title, artist, durationMs)
 
     fun geniusMatch(
         candTitle: String,
@@ -95,37 +52,14 @@ object DesktopLyricsMatch {
         primaryArtist: String,
         title: String,
         artist: String,
-    ): Boolean {
-        if (key(artist).isEmpty()) return false
-        val cleanedNames = artistNames.replace(GENIUS_ASIDE, "")
-        val artists = cleanedNames.split(',', '&', '/') + cleanedNames + primaryArtist.replace(GENIUS_ASIDE, "")
-        if (artists.none { it.isNotBlank() && sameArtist(it.trim(), artist) }) return false
-        fun bare(raw: String): String {
-            val cleaned = cleanTitle(raw)
-            return key(cleaned.replace(LAST_ASIDE, "")).ifEmpty { key(cleaned) }
-        }
-        val candBare = bare(candTitle)
-        val targetBare = bare(title)
-        return candBare.isNotEmpty() && candBare == targetBare
-    }
+    ): Boolean = SharedLyricsParser.geniusMatch(candTitle, artistNames, primaryArtist, title, artist)
 
-    fun voiceOf(agent: String?): Int? =
-        agent?.trim()?.removePrefix("v")?.toIntOrNull()?.takeIf { it >= 0 }?.let { if (it >= 1000) 0 else it }
+    fun voiceOf(agent: String?): Int? = SharedLyricsParser.voiceOf(agent)
 
-    fun backingText(text: String): String? =
-        text.replace(WHITESPACE, " ").trim().removeSurrounding("(", ")").trim().ifEmpty { null }
+    fun backingText(text: String): String? = SharedLyricsParser.backingText(text)
 
     /** Parses TTML clock strings ("11.859", "11.859s", "1:02.345", "00:01:02.345") into milliseconds, or -1 if invalid. */
-    fun parseClockMs(raw: String?): Long {
-        if (raw.isNullOrBlank()) return -1L
-        val parts = raw.trim().removeSuffix("s").split(':')
-        var seconds = 0.0
-        for (part in parts) {
-            val parsed = part.toDoubleOrNull() ?: return -1L
-            seconds = seconds * 60.0 + parsed
-        }
-        return (seconds * 1000.0).toLong()
-    }
+    fun parseClockMs(raw: String?): Long = SharedLyricsParser.parseClockMs(raw)
 
     fun attachExtras(
         lines: List<DesktopLyricLine>,

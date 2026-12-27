@@ -149,7 +149,7 @@ object DashFlacRemuxer {
         return destinationFile
     }
 
-    private fun writeFlacHeader(out: OutputStream, streamInfo: ByteArray) {
+    internal fun writeFlacHeader(out: OutputStream, streamInfo: ByteArray) {
         out.write(FLAC_MAGIC)
         out.write(0x80)
         out.write((streamInfo.size ushr 16) and 0xFF)

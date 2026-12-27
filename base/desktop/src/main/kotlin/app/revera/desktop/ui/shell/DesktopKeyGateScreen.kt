@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -66,6 +67,7 @@ import app.revera.desktop.ui.ReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraBrandLogo
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.reveraPressable
+import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -91,6 +93,7 @@ fun DesktopKeyGateScreen(
     var busy by remember { mutableStateOf(false) }
     var openingGetKey by remember { mutableStateOf(false) }
     var feedbackError by remember { mutableStateOf<String?>(null) }
+    val trackFocus = rememberDesktopTextInputFocusCallback()
 
     val lockedState = keyState as? DesktopAccessKeyState.Locked
     val stateReasonMessage = lockedState
@@ -239,6 +242,7 @@ fun DesktopKeyGateScreen(
                                 cursorBrush = SolidColor(palette.accent),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .onFocusChanged { trackFocus(it.isFocused) }
                                     .onPreviewKeyEvent { keyEvent ->
                                         if (keyEvent.type == KeyEventType.KeyDown &&
                                             (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)

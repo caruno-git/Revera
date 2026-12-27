@@ -1,9 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.pages
 
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.Image
@@ -13,10 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -27,36 +22,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -76,11 +58,11 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopMediaItem
 import app.revera.desktop.ui.DesktopArtworkLoader
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.copyToDesktopClipboard
 import app.revera.desktop.ui.look.DesktopReveraIcons
-import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 internal val LIKED_SONGS_ACCENT = Color(0xFFFF4F7B)
@@ -93,7 +75,6 @@ private val ClassicShortcutTileShape = RoundedCornerShape(4.dp)
 private val ImmersiveShortcutTileShape = RoundedCornerShape(6.dp)
 private val ClassicShortcutArtShape = RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp)
 private val ImmersiveShortcutArtShape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp)
-private val FeedbackCardShape = RoundedCornerShape(6.dp)
 private val LikedSongsGradientBrush = Brush.linearGradient(listOf(Color(0xFF1C161B), Color(0xFF110E12)))
 private val LikedSongsBorderColor = LIKED_SONGS_ACCENT.copy(alpha = 0.28f)
 private val FallbackArtworkIconTint = Color.White.copy(alpha = 0.62f)
@@ -105,6 +86,7 @@ fun DesktopLikedSongsCover(
     modifier: Modifier = Modifier,
     shape: Shape = DefaultArtworkShape,
 ) {
+    val strings = LocalReveraStrings.current
     // Deep obsidian editorial tile with subtle rose edge gives Liked Songs a distinct Revera mark.
     Box(
         modifier = modifier
@@ -116,7 +98,7 @@ fun DesktopLikedSongsCover(
     ) {
         Icon(
             imageVector = DesktopReveraIcons.FavoriteFilled,
-            contentDescription = "Liked Songs",
+            contentDescription = strings.t("nav.liked_songs", "Liked Songs"),
             tint = LIKED_SONGS_ACCENT,
             modifier = Modifier.size((size * 0.44f).coerceIn(18.dp, 88.dp)),
         )
@@ -135,11 +117,12 @@ fun DesktopArtworkBox(
     maxDimensionPx: Int = 224,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val bitmap = rememberDesktopArtwork(coverUrl = coverUrl, localPath = localPath, services = services, maxDimensionPx = maxDimensionPx)
     if (bitmap != null) {
         Image(
             bitmap = bitmap,
-            contentDescription = fallbackLabel.ifBlank { "Cover artwork" },
+            contentDescription = fallbackLabel.ifBlank { strings.t("media.cover_artwork", "Cover artwork") },
             contentScale = ContentScale.Crop,
             filterQuality = FilterQuality.Low,
             modifier = modifier.clip(shape),
@@ -171,11 +154,17 @@ fun DesktopMediaCard(
     onTogglePin: (() -> Unit)? = null,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var hoverSettled by remember { mutableStateOf(false) }
     LaunchedEffect(hovered) {
-        if (hovered) { delay(70L); hoverSettled = true } else hoverSettled = false
+        if (hovered) {
+            delay(70L)
+            hoverSettled = true
+        } else {
+            hoverSettled = false
+        }
     }
     val isArtist = item.kind == MediaKind.ARTIST
     val isLiked = item.uri == LIKED_SONGS_URI
@@ -194,17 +183,17 @@ fun DesktopMediaCard(
     val latestOnPlay by rememberUpdatedState(onPlay)
     val latestOnTogglePin by rememberUpdatedState(onTogglePin)
     val hasPinHandler = onTogglePin != null
-    val contextItemsProvider: () -> List<ContextMenuItem> = remember(item.uri, item.kind, isPinned, hasPinHandler) {
+    val contextItemsProvider: () -> List<ContextMenuItem> = remember(item.uri, item.kind, isPinned, hasPinHandler, strings) {
         {
             buildList {
-                add(ContextMenuItem("Play") { latestOnPlay() })
+                add(ContextMenuItem(strings.t("hero.play", "Play")) { latestOnPlay() })
                 if (item.kind != MediaKind.TRACK && item.kind != MediaKind.EPISODE) {
-                    add(ContextMenuItem("Open ${mediaKindLabel(item.kind)}") { latestOnClick() })
+                    add(ContextMenuItem(strings.tf("menu.open_kind", strings.kindLabel(item.kind))) { latestOnClick() })
                 }
                 if (hasPinHandler) {
-                    add(ContextMenuItem(if (isPinned) "Unpin Playlist" else "Pin Playlist") { latestOnTogglePin?.invoke() })
+                    add(ContextMenuItem(if (isPinned) strings.t("hero.unpin", "Unpin Playlist") else strings.t("hero.pin", "Pin Playlist")) { latestOnTogglePin?.invoke() })
                 }
-                add(ContextMenuItem("Copy URI") { copyToDesktopClipboard(item.uri) })
+                add(ContextMenuItem(strings.t("menu.copy_uri", "Copy URI")) { copyToDesktopClipboard(item.uri) })
             }
         }
     }
@@ -242,7 +231,11 @@ fun DesktopMediaCard(
                                 .pointerHoverIcon(PointerIcon.Hand),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.PushPin, if (isPinned) "Unpin playlist" else "Pin playlist", modifier = Modifier.size(15.dp))
+                                Icon(
+                                    Icons.Rounded.PushPin,
+                                    if (isPinned) strings.t("hero.unpin", "Unpin Playlist") else strings.t("hero.pin", "Pin Playlist"),
+                                    modifier = Modifier.size(15.dp),
+                                )
                             }
                         }
                     }
@@ -260,7 +253,7 @@ fun DesktopMediaCard(
                                 .pointerHoverIcon(PointerIcon.Hand),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(DesktopReveraIcons.Play, "Play ${item.title}", tint = palette.onAccent, modifier = Modifier.size(22.dp))
+                                Icon(DesktopReveraIcons.Play, "${strings.t("hero.play", "Play")} ${item.title}", tint = palette.onAccent, modifier = Modifier.size(22.dp))
                             }
                         }
                     }
@@ -278,7 +271,7 @@ fun DesktopMediaCard(
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    text = item.subtitle?.takeIf { it.isNotBlank() } ?: mediaKindLabel(item.kind),
+                    text = item.subtitle?.takeIf { it.isNotBlank() } ?: strings.kindLabel(item.kind),
                     color = palette.textSecondary,
                     fontSize = 12.sp,
                     textAlign = if (isArtist) TextAlign.Center else TextAlign.Start,
@@ -302,11 +295,17 @@ fun DesktopShortcutTile(
     onHoverTint: ((Color?) -> Unit)? = null,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var hoverSettled by remember { mutableStateOf(false) }
     LaunchedEffect(hovered) {
-        if (hovered) { delay(70L); hoverSettled = true } else hoverSettled = false
+        if (hovered) {
+            delay(70L)
+            hoverSettled = true
+        } else {
+            hoverSettled = false
+        }
     }
     val isLiked = item.uri == LIKED_SONGS_URI
     val bitmap = if (isLiked) null else rememberDesktopArtwork(coverUrl = item.imageUrl, localPath = null, services = services, maxDimensionPx = 96)
@@ -322,12 +321,12 @@ fun DesktopShortcutTile(
     val tileBg = if (hovered) palette.surfaceHover else palette.surfaceRaised
     val latestOnClick by rememberUpdatedState(onClick)
     val latestOnPlay by rememberUpdatedState(onPlay)
-    val contextItemsProvider: () -> List<ContextMenuItem> = remember(item.uri) {
+    val contextItemsProvider: () -> List<ContextMenuItem> = remember(item.uri, strings) {
         {
             listOf(
-                ContextMenuItem("Play") { latestOnPlay() },
-                ContextMenuItem("Open") { latestOnClick() },
-                ContextMenuItem("Copy URI") { copyToDesktopClipboard(item.uri) },
+                ContextMenuItem(strings.t("hero.play", "Play")) { latestOnPlay() },
+                ContextMenuItem(strings.t("menu.open", "Open")) { latestOnClick() },
+                ContextMenuItem(strings.t("menu.copy_uri", "Copy URI")) { copyToDesktopClipboard(item.uri) },
             )
         }
     }
@@ -373,160 +372,10 @@ fun DesktopShortcutTile(
                             .pointerHoverIcon(PointerIcon.Hand),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(DesktopReveraIcons.Play, "Play ${item.title}", tint = palette.onAccent, modifier = Modifier.size(18.dp))
+                            Icon(DesktopReveraIcons.Play, "${strings.t("hero.play", "Play")} ${item.title}", tint = palette.onAccent, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun DesktopHorizontalShelf(
-    title: String,
-    modifier: Modifier = Modifier,
-    subtitle: String? = null,
-    trailing: (@Composable () -> Unit)? = null,
-    contentSpacing: Dp = 14.dp,
-    content: LazyListScope.() -> Unit,
-) {
-    val rowState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    val hoverInteraction = remember { MutableInteractionSource() }
-    val shelfHovered by hoverInteraction.collectIsHoveredAsState()
-    val canScrollBackward by remember(rowState) { derivedStateOf { rowState.canScrollBackward } }
-    val canScrollForward by remember(rowState) { derivedStateOf { rowState.canScrollForward } }
-    val scrollBackward: () -> Unit = remember(scope, rowState) {
-        {
-            scope.launch { rowState.animateScrollToItem((rowState.firstVisibleItemIndex - 3).coerceAtLeast(0)) }
-        }
-    }
-    val scrollForward: () -> Unit = remember(scope, rowState) {
-        {
-            scope.launch { rowState.animateScrollToItem(rowState.firstVisibleItemIndex + 3) }
-        }
-    }
-
-    Column(modifier = modifier.fillMaxWidth().hoverable(hoverInteraction), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        DesktopSectionHeader(title = title, subtitle = subtitle, trailing = trailing)
-        Box(modifier = Modifier.fillMaxWidth()) {
-            LazyRow(
-                state = rowState,
-                horizontalArrangement = Arrangement.spacedBy(contentSpacing),
-                contentPadding = PaddingValues(end = 8.dp),
-                modifier = Modifier.fillMaxWidth(),
-                content = content,
-            )
-            androidx.compose.animation.AnimatedVisibility(
-                visible = shelfHovered && canScrollBackward,
-                enter = fadeIn(tween(140)),
-                exit = fadeOut(tween(140)),
-                modifier = Modifier.align(Alignment.CenterStart).padding(start = 4.dp),
-            ) {
-                ShelfScrollArrow(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Scroll $title left", scrollBackward)
-            }
-            androidx.compose.animation.AnimatedVisibility(
-                visible = shelfHovered && canScrollForward,
-                enter = fadeIn(tween(140)),
-                exit = fadeOut(tween(140)),
-                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
-            ) {
-                ShelfScrollArrow(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Scroll $title right", scrollForward)
-            }
-        }
-    }
-}
-
-@Composable
-private fun ShelfScrollArrow(icon: ImageVector, contentDescription: String, onClick: () -> Unit) {
-    val palette = LocalReveraPalette.current
-    val baseMod = Modifier
-        .size(36.dp)
-        .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
-        .shadow(6.dp, CircleShape)
-        .clip(CircleShape)
-        .background(palette.surfaceRaised.copy(alpha = 0.94f))
-        .pointerHoverIcon(PointerIcon.Hand)
-    Box(modifier = baseMod, contentAlignment = Alignment.Center) {
-        Icon(icon, contentDescription, tint = palette.textPrimary, modifier = Modifier.size(22.dp))
-    }
-}
-
-@Composable
-fun DesktopEmptyState(
-    title: String,
-    detail: String,
-    modifier: Modifier = Modifier,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null,
-    secondaryActionLabel: String? = null,
-    onSecondaryAction: (() -> Unit)? = null,
-    icon: ImageVector = Icons.Rounded.MusicNote,
-) {
-    val palette = LocalReveraPalette.current
-    val cardMod = Modifier.clip(FeedbackCardShape).background(palette.surface)
-    Box(modifier = modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 24.dp), contentAlignment = Alignment.Center) {
-        Column(modifier = Modifier.widthIn(max = 460.dp).then(cardMod).padding(horizontal = 28.dp, vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(30.dp))
-            Spacer(Modifier.height(12.dp))
-            Text(title, color = palette.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(6.dp))
-            Text(detail, color = palette.textSecondary, fontSize = 13.sp, lineHeight = 19.sp, textAlign = TextAlign.Center)
-            if ((actionLabel != null && onAction != null) || (secondaryActionLabel != null && onSecondaryAction != null)) {
-                Spacer(Modifier.height(18.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (actionLabel != null && onAction != null) DesktopPrimaryButton(label = actionLabel, onClick = onAction)
-                    if (secondaryActionLabel != null && onSecondaryAction != null) DesktopSecondaryButton(label = secondaryActionLabel, onClick = onSecondaryAction)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun DesktopLoadingState(label: String, modifier: Modifier = Modifier, detail: String? = null) {
-    val palette = LocalReveraPalette.current
-    Box(modifier = modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 24.dp), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            CircularProgressIndicator(color = palette.accent, trackColor = palette.surfaceRaised, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
-            Text(label, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            if (!detail.isNullOrBlank()) Text(detail, color = palette.textSecondary, fontSize = 12.sp, textAlign = TextAlign.Center)
-        }
-    }
-}
-
-@Composable
-fun DesktopErrorState(
-    title: String,
-    message: String,
-    onRetry: () -> Unit,
-    modifier: Modifier = Modifier,
-    retryLabel: String = "Retry",
-    secondaryLabel: String? = null,
-    onSecondary: (() -> Unit)? = null,
-) {
-    val palette = LocalReveraPalette.current
-    Box(modifier = modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 24.dp), contentAlignment = Alignment.Center) {
-        Column(
-            modifier = Modifier.widthIn(max = 500.dp).clip(FeedbackCardShape).background(palette.destructive.copy(alpha = 0.10f)).padding(horizontal = 28.dp, vertical = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = palette.destructive, modifier = Modifier.size(30.dp))
-            Spacer(Modifier.height(10.dp))
-            Text(title, color = palette.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = message.ifBlank { "The request did not complete. Check your connection and try again." },
-                color = palette.textSecondary,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                DesktopPrimaryButton(label = retryLabel, icon = Icons.Rounded.Refresh, onClick = onRetry)
-                if (secondaryLabel != null && onSecondary != null) DesktopSecondaryButton(label = secondaryLabel, onClick = onSecondary)
             }
         }
     }

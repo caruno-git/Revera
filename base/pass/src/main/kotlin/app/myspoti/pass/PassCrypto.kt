@@ -22,10 +22,18 @@ import javax.crypto.spec.SecretKeySpec
 object PassCrypto {
     private val random = SecureRandom()
     private const val INFO = "orpheon-pass-v1"
+    private const val NONCE_BYTES = 12
+    private const val KEY_BYTES = 32
+    private const val GCM_TAG_BYTES = 16
+    private const val GCM_TAG_BITS = 128
 
-    fun keyPair(): KeyPair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1"), random) }.generateKeyPair()
+    fun keyPair(): KeyPair =
+        KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1"), random) }.generateKeyPair()
 
-    fun randomBytes(n: Int) = ByteArray(n).also(random::nextBytes)
+    fun randomBytes(n: Int): ByteArray {
+        require(n >= 0) { "length must be non-negative" }
+        return ByteArray(n).also(random::nextBytes)
+    }
 
     fun publicKey(encoded: ByteArray): PublicKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(encoded))
 
@@ -35,24 +43,48 @@ object PassCrypto {
     fun seal(receiverKey: ByteArray, token: ByteArray, plain: ByteArray): Sealed {
         val mine = keyPair()
         val key = derive(mine, publicKey(receiverKey), token)
-        val nonce = randomBytes(12)
-        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce)); updateAAD(token) }
-        return Sealed(mine.public.encoded, nonce, c.doFinal(plain))
+        try {
+            val nonce = randomBytes(NONCE_BYTES)
+            val c = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(GCM_TAG_BITS, nonce))
+                updateAAD(token)
+            }
+            return Sealed(mine.public.encoded, nonce, c.doFinal(plain))
+        } finally {
+            key.fill(0)
+        }
     }
 
     /** Throws when the box was not sealed for [mine] and [token] (a forged or altered transfer). */
     fun open(mine: KeyPair, token: ByteArray, sealed: Sealed): ByteArray {
+        require(sealed.nonce.size == NONCE_BYTES) { "invalid nonce length" }
+        require(sealed.box.size >= GCM_TAG_BYTES) { "ciphertext too short" }
         val key = derive(mine, publicKey(sealed.senderKey), token)
-        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, sealed.nonce)); updateAAD(token) }
-        return c.doFinal(sealed.box)
+        try {
+            val c = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(GCM_TAG_BITS, sealed.nonce))
+                updateAAD(token)
+            }
+            return c.doFinal(sealed.box)
+        } finally {
+            key.fill(0)
+        }
     }
 
     private fun derive(mine: KeyPair, theirs: PublicKey, token: ByteArray): ByteArray {
         val shared = KeyAgreement.getInstance("ECDH").apply { init(mine.private); doPhase(theirs, true) }.generateSecret()
-        // HKDF (RFC 5869): extract with the token as salt, one block of expand.
-        val prk = hmac(token, shared)
-        return hmac(prk, INFO.encodeToByteArray() + byteArrayOf(1)).copyOf(32)
+        var prk: ByteArray? = null
+        try {
+            // HKDF (RFC 5869): extract with the token as salt, one block of expand.
+            val extracted = hmac(token, shared)
+            prk = extracted
+            return hmac(extracted, INFO.encodeToByteArray() + byteArrayOf(1)).copyOf(KEY_BYTES)
+        } finally {
+            shared.fill(0)
+            prk?.fill(0)
+        }
     }
 
-    private fun hmac(key: ByteArray, data: ByteArray): ByteArray = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }.doFinal(data)
+    private fun hmac(key: ByteArray, data: ByteArray): ByteArray =
+        Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }.doFinal(data)
 }

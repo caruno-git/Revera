@@ -57,6 +57,7 @@ import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.copyToDesktopClipboard
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
@@ -239,7 +240,7 @@ fun DesktopNowPlayingPanel(
     val onShareAction: () -> Unit = {
         val shareTarget = buildDesktopShareUrl(track.uri)
             ?: listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" - ").ifBlank { track.uri }
-        if (copyPlayerTextToClipboard(shareTarget)) {
+        if (copyToDesktopClipboard(shareTarget)) {
             navigator.showStatus(s.t("hero.link_copied"))
         } else {
             navigator.showStatus(shareTarget)

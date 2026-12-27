@@ -7,6 +7,7 @@ package com.music.spotui.ui.immersive.shell
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
@@ -67,10 +68,7 @@ fun rememberImmersiveHazeState(): HazeState = remember { HazeState() }
  */
 /** Lightweight single-pass translucent surface used when [LocalLiteGlass] bypasses live shaders. */
 internal val LiteGlassBrush: Brush = Brush.verticalGradient(
-    listOf(
-        Color(0xFF282830).copy(alpha = 0.90f),
-        Color(0xFF1A1A20).copy(alpha = 0.94f),
-    ),
+    listOf(Color(0xFF282830).copy(alpha = 0.90f), Color(0xFF1A1A20).copy(alpha = 0.94f)),
 )
 
 /** Subtle rim border paired with [LiteGlassBrush] so floating controls stay legible over artwork. */
@@ -140,7 +138,7 @@ internal fun Modifier.immersiveGlassSurface(
     shape: Shape,
     state: HazeState? = LocalImmersiveHaze.current,
     liquid: Boolean = true,
-    interactionSource: androidx.compose.foundation.interaction.InteractionSource? = null,
+    interactionSource: InteractionSource? = null,
 ): Modifier {
     val lite = LocalLiteGlass.current
     val page = if (lite) null else LocalImmersiveBackdrop.current

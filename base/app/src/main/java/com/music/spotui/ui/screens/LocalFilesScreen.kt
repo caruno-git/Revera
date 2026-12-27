@@ -15,7 +15,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -325,8 +324,7 @@ internal fun LocalFoldersSheet(onChanged: () -> Unit, onDismiss: () -> Unit) {
             LazyColumn {
                 items(folders.size, key = { i -> folders[i].first }, contentType = { "folder_row" }) { i ->
                     val (folder, count) = folders[i]
-                    @Suppress("UNUSED_EXPRESSION") version
-                    val shown = !com.music.spotui.data.local.LocalFolders.isExcluded(context, folder)
+                    val shown = remember(version, folder) { !com.music.spotui.data.local.LocalFolders.isExcluded(context, folder) }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),

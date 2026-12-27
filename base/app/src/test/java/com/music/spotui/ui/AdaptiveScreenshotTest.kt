@@ -94,16 +94,13 @@ abstract class AdaptiveScreenshotTest(private val size: String) {
 
     @Before fun setUp() {
         // The view models' defaults read Graph.api, which only needs the application.
-        Graph::class.java.getDeclaredField("app").apply { isAccessible = true }.set(null, RuntimeEnvironment.getApplication())
-        val st = Graph.currentSongState
-        fun set(name: String, v: Any) {
-            @Suppress("UNCHECKED_CAST")
-            (st.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(st) as androidx.compose.runtime.MutableState<Any>).value = v
-        }
-        set("_title", "Breathe Deeper (Extended Version With A Long Title)")
-        set("_singer", "Tame Impala, Lil Yachty")
-        set("_album", "The Slow Rush")
-        set("_playingState", true)
+        Graph.setAppForTest(RuntimeEnvironment.getApplication())
+        Graph.currentSongState.seedStateForTest(
+            title = "Breathe Deeper (Extended Version With A Long Title)",
+            singer = "Tame Impala, Lil Yachty",
+            album = "The Slow Rush",
+            playingState = true,
+        )
         offlineRuntime()
     }
 
@@ -189,22 +186,6 @@ abstract class AdaptiveScreenshotTest(private val size: String) {
         return if (key == null) p[T::class.java] else p[key, T::class.java]
     }
 
-    private fun Any.poke(field: String, value: Any?) {
-        var c: Class<*>? = javaClass
-        while (c != null) {
-            runCatching { c!!.getDeclaredField(field) }.getOrNull()?.let { f ->
-                f.isAccessible = true
-                val cur = f.get(this)
-                if (cur is kotlinx.coroutines.flow.MutableStateFlow<*>) {
-                    @Suppress("UNCHECKED_CAST") (cur as kotlinx.coroutines.flow.MutableStateFlow<Any?>).value = value
-                } else f.set(this, value)
-                return
-            }
-            c = c.superclass
-        }
-        error("no field $field")
-    }
-
     // ---- made-up data ----
 
     private fun song(i: Int, title: String, artist: String) =
@@ -249,9 +230,15 @@ abstract class AdaptiveScreenshotTest(private val size: String) {
     private val album = ContextPageModel("spotify:album:al1", "album", "Currents (Deluxe Edition)", "",
         description = "", ownerName = "Tame Impala", metaLine = "Album • 2015", tracks = songs)
 
-    private fun seedArtist() = seed<ArtistViewModel>().apply { poke("loadedOverview", "a1"); poke("_overview", Response.Success(this@AdaptiveScreenshotTest.overview)) }
-    private fun seedAlbum() = seed<ContextViewModel>("album:al1").apply { poke("key", "album:al1"); poke("_page", Response.Success(album)) }
-    private fun seedSearch() = seed<SearchViewModel>().apply { query = "tame"; poke("_results", Response.Success(this@AdaptiveScreenshotTest.results)) }
+    private fun seedArtist() = seed<ArtistViewModel>().apply {
+        seedStateForTest("a1", Response.Success(this@AdaptiveScreenshotTest.overview))
+    }
+    private fun seedAlbum() = seed<ContextViewModel>("album:al1").apply {
+        seedStateForTest("album:al1", Response.Success(album))
+    }
+    private fun seedSearch() = seed<SearchViewModel>().apply {
+        seedStateForTest("tame", Response.Success(this@AdaptiveScreenshotTest.results))
+    }
 
     // ---- shells ----
 
@@ -400,8 +387,7 @@ abstract class AdaptiveScreenshotTest(private val size: String) {
     }
 
     @After fun dropHost() {
-        app.myspoti.host.android.MyspotiRuntime::class.java.getDeclaredField("host").apply { isAccessible = true }
-            .set(app.myspoti.host.android.MyspotiRuntime, null)
+        app.myspoti.host.android.MyspotiRuntime.clearHostForTest()
     }
 
     @Test fun classicSettings() = bareHost().let { shoot("classic-settings") {
@@ -551,7 +537,7 @@ abstract class AdaptiveScreenshotTest(private val size: String) {
         fun pause() = rule.onAllNodes(androidx.compose.ui.test.hasContentDescription("Pause"), useUnmergedTree = true)
             .fetchSemanticsNodes().first().boundsInRoot
         fun at(state: com.music.spotui.ui.viewmodel.LyricsViewModel.State): androidx.compose.ui.geometry.Rect {
-            vm.poke("_state", state)
+            vm.seedStateForTest(state)
             rule.mainClock.advanceTimeBy(1_000)
             return pause()
         }

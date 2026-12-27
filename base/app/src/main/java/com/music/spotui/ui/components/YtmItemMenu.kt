@@ -6,12 +6,39 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.rounded.AddCircleOutline
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.ArrowCircleDown
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.NotInterested
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.ThumbDownOffAlt
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import app.myspoti.engine.R
+import app.myspoti.host.android.AppLog
 import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.ytmusic.YtmActions
 import app.myspoti.ytmusic.YtmHome
@@ -21,7 +48,11 @@ import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.data.entity.providerUri
 import com.music.spotui.di.Graph
 import com.music.spotui.di.YtmRuntime
-import com.music.spotui.ui.immersive.sheets.*
+import com.music.spotui.ui.immersive.sheets.ImmersiveSheet
+import com.music.spotui.ui.immersive.sheets.ImmersiveSheetDivider
+import com.music.spotui.ui.immersive.sheets.ImmersiveSheetHeader
+import com.music.spotui.ui.immersive.sheets.ImmersiveSheetRow
+import com.music.spotui.ui.immersive.sheets.LocalImmersiveSheetTint
 import com.music.spotui.ui.navigation.isImmersive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -61,7 +92,11 @@ fun YtmItemMenu(
                 YtmRuntime.account.actions.rating(entry.uri)
                 if (currentPlaylistId != null && currentPlaylistId != "LM") removable = YtmRuntime.account.actions.editablePlaylist("ytmusic:playlist:$currentPlaylistId")
             } else if (entry.uri.startsWith("ytmusic:playlist:")) editable = YtmRuntime.account.actions.editablePlaylist(entry.uri)
-        } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.d("ytm menu: init failed: ${e.message}")
+        }
     }
     fun mutate(action: suspend () -> Unit) {
         MyspotiRuntime.scope.launch {
