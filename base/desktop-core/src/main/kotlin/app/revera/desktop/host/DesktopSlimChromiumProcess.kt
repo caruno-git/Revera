@@ -3,11 +3,21 @@ package app.revera.desktop.host
 
 import app.revera.desktop.contracts.DesktopBrowserInfo
 import app.revera.desktop.contracts.DesktopPlatform
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URI
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
@@ -33,6 +43,7 @@ internal object DesktopSlimChromiumProcess {
         "GPUCache", "Default/GPUCache", "Default/Code Cache",
     )
     private val LOCK_FILES = listOf("SingletonLock", "SingletonSocket", "SingletonCookie", "lockfile")
+    private val json = Json { ignoreUnknownKeys = true }
 
     fun defaultUserAgent(platform: DesktopPlatform = DesktopSlimBrowserDiscovery.detectPlatform()): String =
         when (platform) {
@@ -127,6 +138,38 @@ internal object DesktopSlimChromiumProcess {
         if (!exited && proc.isAlive) {
             runCatching { proc.descendants().forEach { it.destroyForcibly() } }
             runCatching { proc.destroyForcibly() }
+        }
+    }
+
+    /**
+     * Synchronous best-effort `Browser.close` over CDP for [java.io.Closeable.close], ensuring
+     * de-elevated / relaunched Edge or Chrome workers exit cleanly when Revera quits.
+     */
+    fun closeBrowserBlocking(cdpUrl: String?, httpClient: OkHttpClient) {
+        if (cdpUrl.isNullOrBlank()) return
+        runCatching {
+            val verText = httpClient.newCall(Request.Builder().url("$cdpUrl/json/version").get().build()).execute().use {
+                if (!it.isSuccessful) return@runCatching
+                it.body.string()
+            }
+            val wsUrl = json.parseToJsonElement(verText).jsonObject["webSocketDebuggerUrl"]?.jsonPrimitive?.contentOrNull
+                ?: return@runCatching
+            val latch = CountDownLatch(1)
+            val ws = httpClient.newWebSocket(Request.Builder().url(wsUrl).build(), object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send("""{"id":1,"method":"Browser.close"}""")
+                }
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (text.startsWith("{\"id\":1")) latch.countDown()
+                }
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = latch.countDown()
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = latch.countDown()
+            })
+            try {
+                latch.await(1_500L, TimeUnit.MILLISECONDS)
+            } finally {
+                ws.close(1000, null)
+            }
         }
     }
 }

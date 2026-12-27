@@ -49,4 +49,42 @@ object CdpBrowser {
             }.toSet()
         } finally { socket.close(1000, null) }
     }
+
+    /**
+     * Gracefully closes the entire Chromium/Edge browser process tree via CDP `Browser.close`.
+     * Essential when Windows de-elevation or a launcher stub hands off to a sibling browser PID.
+     */
+    suspend fun closeBrowser(cdpUrl: String) {
+        val version = withContext(Dispatchers.IO) {
+            http.newCall(Request.Builder().url("$cdpUrl/json/version").build()).execute().use {
+                if (!it.isSuccessful) return@use ""
+                it.body.string()
+            }
+        }
+        if (version.isBlank()) return
+        val ws = json.parseToJsonElement(version).jsonObject["webSocketDebuggerUrl"]?.jsonPrimitive?.contentOrNull
+            ?: return
+        val done = CompletableDeferred<Unit>()
+        val socket = http.newWebSocket(Request.Builder().url(ws).build(), object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send("""{"id":1,"method":"Browser.close"}""")
+            }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (text.startsWith("{\"id\":1")) done.complete(Unit)
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                done.complete(Unit)
+            }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                done.complete(Unit)
+            }
+        })
+        try {
+            withTimeout(2_000) { done.await() }
+        } catch (_: Exception) {
+            // Browser process may close the WebSocket before sending a response.
+        } finally {
+            socket.close(1000, null)
+        }
+    }
 }

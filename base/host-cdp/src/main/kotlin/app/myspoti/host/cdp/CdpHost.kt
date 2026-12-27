@@ -490,7 +490,8 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                 url.startsWith("https://accounts.spotify.com")
             } ?: pages.firstOrNull { target ->
                 val url = target["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                url.isBlank() || url == "about:blank" || url.startsWith("chrome://newtab")
+                url.isBlank() || url == "about:blank" ||
+                    url.startsWith("chrome://newtab") || url.startsWith("edge://newtab")
             }
         }
 
@@ -507,7 +508,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             }
             val parsedTargets = json.parseToJsonElement(targets).jsonArray.map { it.jsonObject }
             val page = selectTargetPage(parsedTargets) ?: withContext(Dispatchers.IO) {
-                val created = http.newCall(Request.Builder().url("$cdpUrl/json/new?$initialUrl").put(okhttp3.RequestBody.EMPTY).build())
+                val created = http.newCall(Request.Builder().url("$cdpUrl/json/new?about:blank").put(okhttp3.RequestBody.EMPTY).build())
                     .execute().use { it.body.string() }
                 json.parseToJsonElement(created).jsonObject
             }
@@ -564,7 +565,9 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                 ).awaitAll()
             }
             host.setAdBlockEnabled(AdBlock.active.value)
-            if (currentUrl.isBlank() || currentUrl == "about:blank" || currentUrl.startsWith("chrome://newtab")) {
+            if (currentUrl.isBlank() || currentUrl == "about:blank" ||
+                currentUrl.startsWith("chrome://newtab") || currentUrl.startsWith("edge://newtab")
+            ) {
                 host.navigate(initialUrl)
             }
             return host

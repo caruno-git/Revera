@@ -332,4 +332,31 @@ class DesktopSlimChromiumAudioTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun awaitCdpEndpointSurvivesCleanLauncherHandoffAndFailsFastOnCrash() = runBlocking {
+        // Case 1: Windows Edge/Chrome de-elevation launcher exits with code 0 before sibling binds CDP.
+        val probeAttempts = AtomicInteger(0)
+        val handoffOk = DesktopSlimChromiumAudioHost.awaitCdpEndpoint(
+            probe = { probeAttempts.incrementAndGet() >= 4 },
+            isLauncherAlive = { false },
+            launcherExitCode = { 0 },
+            timeoutMs = 5_000L,
+            pollIntervalMs = 10L,
+            handoffGraceMs = 1_000L,
+        )
+        assertTrue(handoffOk)
+        assertEquals(4, probeAttempts.get())
+
+        // Case 2: Process crashes with non-zero exit code and CDP never comes up -> returns false promptly.
+        val crashOk = DesktopSlimChromiumAudioHost.awaitCdpEndpoint(
+            probe = { false },
+            isLauncherAlive = { false },
+            launcherExitCode = { 13 },
+            timeoutMs = 5_000L,
+            pollIntervalMs = 10L,
+            nonZeroExitGraceMs = 40L,
+        )
+        assertFalse(crashOk)
+    }
 }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.host
 
+import app.myspoti.host.cdp.CdpBrowser
 import app.myspoti.host.cdp.CdpHost
 import app.myspoti.pass.PassCookie
 import app.myspoti.spotify.AccountPlan
@@ -34,6 +35,7 @@ import okhttp3.Request
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -96,13 +98,14 @@ class DesktopSlimChromiumAudioHost internal constructor(
     }
 
     private var activeProcess: Process? = null
+    private var activeCdpUrl: String? = null
     private var activeCdpHost: CdpHost? = null
     private var activeWorkerJob: Job? = null
     private var activePairingJob: Job? = null
     private var activeBrowserName: String = ""
     @Volatile private var latestCookies: List<PassCookie> = emptyList()
 
-    private val profileDir: File = File(paths.browserProfileDir, "slim-spotify-tv")
+    private var activeProfileDir: File = File(paths.browserProfileDir, "slim-spotify-tv")
 
     suspend fun start(
         cookies: List<PassCookie>,
@@ -112,7 +115,10 @@ class DesktopSlimChromiumAudioHost internal constructor(
     ): Boolean = lock.withLock {
         if (closed.get()) return@withLock false
         latestCookies = DesktopSessionCookieVault.sanitizeCookies(cookies)
-        if (_tvPlayer.value?.ready?.value == true && activeProcess?.isAlive == true) {
+        if (_tvPlayer.value?.ready?.value == true &&
+            activeCdpHost != null &&
+            (activeProcess?.isAlive == true || isCdpEndpointAlive(activeCdpUrl))
+        ) {
             setAdBlockEnabledInternal(adBlockEnabled && !isPremiumAccount)
             return@withLock true
         }
@@ -162,15 +168,21 @@ class DesktopSlimChromiumAudioHost internal constructor(
         )
 
         try {
+            val targetProfileDir = File(
+                paths.browserProfileDir,
+                "slim-spotify-tv-${browser.kind.name.lowercase(Locale.ROOT)}",
+            )
+            activeProfileDir = targetProfileDir
             val port = withContext(Dispatchers.IO) {
-                DesktopSlimChromiumProcess.prepareProfileDirectory(profileDir)
+                DesktopSlimChromiumProcess.prepareProfileDirectory(targetProfileDir)
                 DesktopSlimChromiumProcess.allocateLoopbackPort()
             }
             val args = DesktopSlimChromiumProcess.buildSlimCommand(
                 browser = browser,
-                profileDir = profileDir,
+                profileDir = targetProfileDir,
                 port = port,
             )
+            val cdpUrl = DesktopSlimChromiumProcess.loopbackUri(port).toString()
             val proc = withContext(Dispatchers.IO) {
                 ProcessBuilder(args)
                     .redirectErrorStream(true)
@@ -178,9 +190,9 @@ class DesktopSlimChromiumAudioHost internal constructor(
                     .start()
             }
             activeProcess = proc
+            activeCdpUrl = cdpUrl
             runCatching { childLifecycleBinder(proc.pid()) }
 
-            val cdpUrl = DesktopSlimChromiumProcess.loopbackUri(port).toString()
             if (!waitForCdpEndpoint(port, proc)) {
                 throw IOException("${browser.name} did not expose CDP debugging port within ${CDP_READY_TIMEOUT_MS / 1000}s")
             }
@@ -394,6 +406,9 @@ class DesktopSlimChromiumAudioHost internal constructor(
         _tvPlayer.value = null
         runCatching { activeCdpHost?.close() }
         activeCdpHost = null
+        val cdpUrl = activeCdpUrl
+        activeCdpUrl = null
+        DesktopSlimChromiumProcess.closeBrowserBlocking(cdpUrl, httpClient)
         DesktopSlimChromiumProcess.terminateProcess(activeProcess)
         activeProcess = null
         hostJob.cancel()
@@ -462,32 +477,53 @@ class DesktopSlimChromiumAudioHost internal constructor(
         _tvPlayer.value = null
         runCatching { host?.close() }
         activeCdpHost = null
+        val cdpUrl = activeCdpUrl
+        activeCdpUrl = null
+        if (!cdpUrl.isNullOrBlank()) {
+            runCatching { CdpBrowser.closeBrowser(cdpUrl) }
+        }
         val proc = activeProcess
         activeProcess = null
         if (proc != null) {
             withContext(Dispatchers.IO) { DesktopSlimChromiumProcess.terminateProcess(proc) }
         }
         if (clearProfileCookies) {
-            withContext(Dispatchers.IO) { runCatching { profileDir.deleteRecursively() } }
+            withContext(Dispatchers.IO) {
+                runCatching { activeProfileDir.deleteRecursively() }
+                runCatching { File(paths.browserProfileDir, "slim-spotify-tv").deleteRecursively() }
+            }
+        }
+    }
+
+    private suspend fun isCdpEndpointAlive(cdpUrl: String?): Boolean {
+        if (cdpUrl.isNullOrBlank()) return false
+        return withContext(Dispatchers.IO) {
+            try {
+                httpClient.newCall(Request.Builder().url("$cdpUrl/json/version").get().build()).execute().use {
+                    it.isSuccessful
+                }
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 
     private suspend fun waitForCdpEndpoint(port: Int, proc: Process): Boolean {
-        val deadline = System.currentTimeMillis() + CDP_READY_TIMEOUT_MS
         val url = DesktopSlimChromiumProcess.loopbackUri(port, "/json/version").toString()
-        while (System.currentTimeMillis() < deadline) {
-            if (!proc.isAlive) return false
-            val ok = withContext(Dispatchers.IO) {
-                try {
-                    httpClient.newCall(Request.Builder().url(url).get().build()).execute().use { it.isSuccessful }
-                } catch (_: Exception) {
-                    false
+        return awaitCdpEndpoint(
+            probe = {
+                withContext(Dispatchers.IO) {
+                    try {
+                        httpClient.newCall(Request.Builder().url(url).get().build()).execute().use { it.isSuccessful }
+                    } catch (_: Exception) {
+                        false
+                    }
                 }
-            }
-            if (ok) return true
-            delay(CDP_POLL_INTERVAL_MS)
-        }
-        return false
+            },
+            isLauncherAlive = { proc.isAlive },
+            launcherExitCode = { runCatching { proc.exitValue() }.getOrNull() },
+            timeoutMs = CDP_READY_TIMEOUT_MS,
+        )
     }
 
     companion object {
@@ -498,6 +534,38 @@ class DesktopSlimChromiumAudioHost internal constructor(
         private const val TV_BOOT_TIMEOUT_MS = 18_000L
         private const val HARMONY_READY_TIMEOUT_MS = 15_000L
         private const val CDP_POLL_INTERVAL_MS = 150L
+        private const val LAUNCHER_HANDOFF_GRACE_MS = 10_000L
+        private const val NONZERO_EXIT_GRACE_MS = 2_500L
+
+        /**
+         * Polls CDP readiness while tolerating clean Windows launcher/de-elevation handoffs where
+         * the initial `msedge.exe`/`chrome.exe` stub exits with code 0 after spawning the real
+         * headless browser process on the same `--remote-debugging-port`.
+         */
+        internal suspend fun awaitCdpEndpoint(
+            probe: suspend () -> Boolean,
+            isLauncherAlive: () -> Boolean,
+            launcherExitCode: () -> Int?,
+            timeoutMs: Long = CDP_READY_TIMEOUT_MS,
+            pollIntervalMs: Long = CDP_POLL_INTERVAL_MS,
+            handoffGraceMs: Long = LAUNCHER_HANDOFF_GRACE_MS,
+            nonZeroExitGraceMs: Long = NONZERO_EXIT_GRACE_MS,
+            clockMs: () -> Long = System::currentTimeMillis,
+        ): Boolean {
+            val deadline = clockMs() + timeoutMs
+            var exitedAtMs = 0L
+            while (clockMs() < deadline) {
+                if (probe()) return true
+                if (!isLauncherAlive()) {
+                    val now = clockMs()
+                    if (exitedAtMs == 0L) exitedAtMs = now
+                    val grace = if (launcherExitCode() == 0) handoffGraceMs else nonZeroExitGraceMs
+                    if (now - exitedAtMs >= grace) return false
+                }
+                delay(pollIntervalMs)
+            }
+            return probe()
+        }
 
         internal fun buildSlimCommand(
             browser: DesktopBrowserInfo,
