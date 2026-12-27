@@ -166,6 +166,7 @@ data class DesktopSettings(
     val adBlockEnabled: Boolean = true,
     val debugModeEnabled: Boolean = false,
     val showCanvasVideos: Boolean = true,
+    val snowfallEnabled: Boolean = true,
 )
 
 interface DesktopSettingsStore {

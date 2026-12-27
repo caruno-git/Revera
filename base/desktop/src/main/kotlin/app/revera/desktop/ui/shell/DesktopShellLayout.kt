@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +47,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.isMetaPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -58,6 +60,10 @@ import app.revera.desktop.ui.DesktopArtworkLoader
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.look.DesktopSnowLedgeRegistry
+import app.revera.desktop.ui.look.DesktopSnowfallOverlay
+import app.revera.desktop.ui.look.DesktopSnowfallProvider
+import app.revera.desktop.ui.look.DesktopSnowfallSimulation
 import app.revera.desktop.ui.look.DesktopWallpaperLayer
 import app.revera.desktop.ui.look.LocalDesktopBackdrop
 import app.revera.desktop.ui.look.LocalDesktopOverlayInsets
@@ -65,6 +71,7 @@ import app.revera.desktop.ui.look.ReveraPageTransition
 import app.revera.desktop.ui.look.desktopBackdropSource
 import app.revera.desktop.ui.look.rememberDesktopLayerBackdrop
 import app.revera.desktop.ui.look.reveraLiquidGlass
+import app.revera.desktop.ui.look.snowLedge
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -254,6 +261,10 @@ fun DesktopAppShell(
                 if (currentBanner != null) lastBannerMessage = currentBanner
 
                 val pageBackdrop = rememberDesktopLayerBackdrop()
+                val snowRegistry = remember { DesktopSnowLedgeRegistry() }
+                val snowSimulation = remember { DesktopSnowfallSimulation() }
+                val snowEnabledState by rememberUpdatedState(settings.snowfallEnabled)
+                val snowDensityState by rememberUpdatedState(scaledDensity.density)
                 val rightPanelOpen = rightPanel != DesktopRightPanel.NONE
                 val sidebarVisualWidth by animateDpAsState(
                     targetValue = if (settings.sidebarCollapsed) SidebarCollapsedWidth else liveSidebarWidthDp.dp,
@@ -288,32 +299,58 @@ fun DesktopAppShell(
                     persistShellSetting(scope, services, "rightPanelWidthReset") { it.copy(rightPanelWidthDp = RIGHT_PANEL_DEFAULT_DP.toInt()) }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(palette.outerFrame)
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    if (event.type == PointerEventType.Scroll &&
-                                        (event.keyboardModifiers.isCtrlPressed || event.keyboardModifiers.isMetaPressed)
-                                    ) {
-                                        var deltaY = 0f
-                                        for (change in event.changes) {
-                                            deltaY += change.scrollDelta.y
-                                            change.consume()
+                DesktopSnowfallProvider(snowRegistry) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(palette.outerFrame)
+                            .onGloballyPositioned { snowRegistry.updateRootCoordinates(it) }
+                            .pointerInput(Unit) {
+                                var prevX = Float.NaN
+                                var prevY = Float.NaN
+                                var prevNanos = 0L
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        if (event.type == PointerEventType.Move && snowEnabledState) {
+                                            val pos = event.changes.firstOrNull()?.position
+                                            val nowNanos = System.nanoTime()
+                                            if (pos != null) {
+                                                if (!prevX.isNaN() && prevNanos > 0L) {
+                                                    val dtSec = ((nowNanos - prevNanos).coerceIn(4_000_000L, 120_000_000L)) / 1_000_000_000f
+                                                    val vx = (pos.x - prevX) / dtSec
+                                                    val vy = (pos.y - prevY) / dtSec
+                                                    snowSimulation.sweepPointer(
+                                                        x = pos.x,
+                                                        y = pos.y,
+                                                        vx = vx,
+                                                        vy = vy,
+                                                        radius = 34f * snowDensityState,
+                                                    )
+                                                }
+                                                prevX = pos.x
+                                                prevY = pos.y
+                                                prevNanos = nowNanos
+                                            }
                                         }
-                                        if (deltaY != 0f) {
-                                            val step = if (deltaY < 0f) UI_SCALE_STEP else -UI_SCALE_STEP
-                                            liveScale = (((liveScale + step) * 20f).roundToInt() / 20f)
-                                                .coerceIn(UI_SCALE_MIN, UI_SCALE_MAX)
+                                        if (event.type == PointerEventType.Scroll &&
+                                            (event.keyboardModifiers.isCtrlPressed || event.keyboardModifiers.isMetaPressed)
+                                        ) {
+                                            var deltaY = 0f
+                                            for (change in event.changes) {
+                                                deltaY += change.scrollDelta.y
+                                                change.consume()
+                                            }
+                                            if (deltaY != 0f) {
+                                                val step = if (deltaY < 0f) UI_SCALE_STEP else -UI_SCALE_STEP
+                                                liveScale = (((liveScale + step) * 20f).roundToInt() / 20f)
+                                                    .coerceIn(UI_SCALE_MIN, UI_SCALE_MAX)
+                                            }
                                         }
                                     }
                                 }
-                            }
-                        },
-                ) {
+                            },
+                    ) {
                     if (palette.hasWallpaper) {
                         DesktopWallpaperLayer(
                             wallpaperPath = settings.wallpaperPath, dimPercent = settings.wallpaperDimPercent,
@@ -347,6 +384,7 @@ fun DesktopAppShell(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxHeight()
+                                            .snowLedge(id = "sidebar_card", maxHeight = 16.dp, overhang = 2.dp, seedScale = 0.50f)
                                             .reveraLiquidGlass(
                                                 shape = FloatingPanelShape,
                                                 elevated = true,
@@ -382,6 +420,11 @@ fun DesktopAppShell(
                                         ),
                                 ) { DesktopTopBar(services, navigator, onOpenWelcome) }
 
+                                val rightPanelSnowModifier = if (rightPanelOpen) {
+                                    Modifier.snowLedge(id = "right_panel_card", maxHeight = 16.dp, overhang = 2.dp, seedScale = 0.50f)
+                                } else {
+                                    Modifier
+                                }
                                 ImmersiveRightPanelOverlay(
                                     visible = rightPanelOpen,
                                     panel = lastVisiblePanel,
@@ -394,7 +437,8 @@ fun DesktopAppShell(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .fillMaxHeight()
-                                        .padding(end = 12.dp, top = 12.dp, bottom = FloatingPlayerBarHeight + 22.dp),
+                                        .padding(end = 12.dp, top = 12.dp, bottom = FloatingPlayerBarHeight + 22.dp)
+                                        .then(rightPanelSnowModifier),
                                 )
 
                                 Box(
@@ -403,6 +447,7 @@ fun DesktopAppShell(
                                         .fillMaxWidth()
                                         .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
                                         .height(FloatingPlayerBarHeight)
+                                        .snowLedge(id = "player_bar", maxHeight = 62.dp, overhang = 5.dp, seedScale = 0.78f)
                                         .reveraLiquidGlass(
                                             shape = FloatingPlayerShape,
                                             elevated = true,
@@ -440,6 +485,7 @@ fun DesktopAppShell(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxHeight()
+                                        .snowLedge(id = "sidebar_card", maxHeight = 16.dp, overhang = 2.dp, seedScale = 0.50f)
                                         .clip(ClassicCardShape)
                                         .background(cardBg)
                                         .border(1.dp, cardBorder, ClassicCardShape),
@@ -460,6 +506,7 @@ fun DesktopAppShell(
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxHeight()
+                                        .snowLedge(id = "center_card", maxHeight = 18.dp, overhang = 2.dp, seedScale = 0.52f)
                                         .clip(ClassicCardShape)
                                         .background(palette.pageFill)
                                         .border(1.dp, cardBorder, ClassicCardShape),
@@ -487,6 +534,7 @@ fun DesktopAppShell(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(ClassicPlayerBarHeight)
+                                    .snowLedge(id = "player_bar", maxHeight = 62.dp, overhang = 5.dp, seedScale = 0.78f)
                                     .background(if (palette.hasWallpaper) palette.playerBar.copy(alpha = 0.90f) else palette.playerBar),
                             ) {
                                 playerBarContent()
@@ -518,6 +566,15 @@ fun DesktopAppShell(
                         ) {
                             Box(Modifier.fillMaxSize().background(Color.Black)) { immersiveOverlayContent() }
                         }
+                    }
+
+                    DesktopSnowfallOverlay(
+                        enabled = settings.snowfallEnabled,
+                        registry = snowRegistry,
+                        simulation = snowSimulation,
+                        liteGpuMode = palette.liteGpuMode,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                     }
                 }
             }

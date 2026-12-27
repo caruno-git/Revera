@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -50,6 +51,7 @@ import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.snowLedge
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -131,10 +133,14 @@ fun DesktopTopBar(
                 onClear = { navigator.updateSearchQuery("") },
                 classicPill = true,
                 onBrowseClick = { navigator.navigate(DesktopRoute.Search("")) },
-                modifier = Modifier.widthIn(min = 240.dp, max = 460.dp).weight(1f, fill = false),
+                modifier = Modifier
+                    .widthIn(min = 240.dp, max = 460.dp)
+                    .weight(1f, fill = false)
+                    .snowLedge(id = "search_bar", maxHeight = 16.dp, overhang = 2.5.dp, seedScale = 0.62f),
             )
         }
 
+        val scope = rememberCoroutineScope()
         if (settings.showTopBarUpdates) {
             val whatsNewTooltip = if (whatsNew.unseenCount > 0) {
                 strings.tf("topbar.whats_new_unread", whatsNew.unseenCount)
@@ -166,6 +172,16 @@ fun DesktopTopBar(
             )
         }
         TopBarActionButton(
+            tooltip = "Snowfall",
+            icon = Icons.Rounded.AcUnit,
+            active = settings.snowfallEnabled,
+            onClick = {
+                scope.launch {
+                    services.settings.update { it.copy(snowfallEnabled = !it.snowfallEnabled) }
+                }
+            },
+        )
+        TopBarActionButton(
             tooltip = strings.t("topbar.settings"),
             icon = DesktopReveraIcons.Settings,
             active = currentRoute is DesktopRoute.Settings,
@@ -178,7 +194,6 @@ fun DesktopTopBar(
         val connected = authState as? DesktopAuthState.Connected
         val profileUri = remember(connected) { connected?.resolvedUserUri() }
         var accountMenuOpen by remember { mutableStateOf(false) }
-        val scope = rememberCoroutineScope()
         val menuItemColors = MenuDefaults.itemColors(
             textColor = palette.textPrimary,
             leadingIconColor = palette.textSecondary,
