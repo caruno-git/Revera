@@ -66,12 +66,12 @@ internal object CdpAdBlockScript {
     for (let t = 0; t < tracks.length; t++) {
       const tr = tracks[t];
       if (!isAdTrack(tr)) continue;
-      if (typeof tr.ms_played_until_update !== 'number' || tr.ms_played_until_update > 12000) {
-        tr.ms_played_until_update = 12000;
+      if (typeof tr.ms_played_until_update !== 'number' || tr.ms_played_until_update <= 0 || tr.ms_played_until_update > 250) {
+        tr.ms_played_until_update = 250;
         changed = true;
       }
-      if (typeof tr.ms_playing_update_interval !== 'number' || tr.ms_playing_update_interval > 1000) {
-        tr.ms_playing_update_interval = 1000;
+      if (typeof tr.ms_playing_update_interval !== 'number' || tr.ms_playing_update_interval <= 0 || tr.ms_playing_update_interval > 250) {
+        tr.ms_playing_update_interval = 250;
         changed = true;
       }
     }
@@ -110,7 +110,6 @@ internal object CdpAdBlockScript {
     };
 
     for (let i = 0; i < states.length; i++) {
-      if (isAdState(i)) continue;
       const st = states[i];
       if (!st || !st.transitions) continue;
       const advIdx = nextIdx(i, 'advance');
@@ -121,12 +120,14 @@ internal object CdpAdBlockScript {
           changed = true;
         }
       }
-      const showIdx = nextIdx(i, 'show_next');
-      if (showIdx !== null && isAdState(showIdx)) {
-        const replacement = findPostAdTransition(i);
-        if (replacement) {
-          st.transitions.show_next = replacement;
-          changed = true;
+      if (!isAdState(i)) {
+        const showIdx = nextIdx(i, 'show_next');
+        if (showIdx !== null && isAdState(showIdx)) {
+          const replacement = findPostAdTransition(i);
+          if (replacement) {
+            st.transitions.show_next = replacement;
+            changed = true;
+          }
         }
       }
       const skipIdx = nextIdx(i, 'skip_next');
@@ -138,7 +139,9 @@ internal object CdpAdBlockScript {
         }
       }
     }
-    const refObj = (root.state_ref && typeof root.state_ref === 'object') ? root.state_ref : root.updated_state_ref;
+    // Only rewrite root.state_ref (replace_state commands). Never mutate root.updated_state_ref,
+    // because Harmony _handleStateUpdateResponse validates state_id equality against the sent state_ref.
+    const refObj = (root.state_ref && typeof root.state_ref === 'object') ? root.state_ref : null;
     if (refObj && Number.isInteger(Number(refObj.state_index)) && isAdState(Number(refObj.state_index))) {
       let cur = Number(refObj.state_index), hops = 0;
       while (cur !== null && isAdState(cur) && hops < 8) {
@@ -152,6 +155,22 @@ internal object CdpAdBlockScript {
         changed = true;
       }
     }
+    const updRef = (root.updated_state_ref && typeof root.updated_state_ref === 'object') ? root.updated_state_ref : null;
+    if (updRef && Number.isInteger(Number(updRef.state_index))) {
+      const updIdx = Number(updRef.state_index);
+      if (isAdState(updIdx) && nextIdx(updIdx, 'advance') !== null) {
+        window.__reveraAdHasNext = true;
+        setTimeout(() => {
+          try {
+            document.querySelectorAll('audio,video').forEach(el => {
+              if (!el.__reveraAdFastForward && !isAdAudioSrc(String(el.currentSrc || el.src || ''))) return;
+              if (el.ended) el.dispatchEvent(new Event('ended'));
+              else if (Number.isFinite(el.duration) && el.duration > 0.2) el.currentTime = Math.max(0, el.duration - 0.05);
+            });
+          } catch (e) { void e; }
+        }, 35);
+      }
+    }
     if (changed) stats.rewrittenStates++;
     return changed;
   };
@@ -163,7 +182,8 @@ internal object CdpAdBlockScript {
       if (p.includes('/ad-logic/v1/ads') || p.includes('/ad-logic/v2/ads') ||
           p.includes('/ad-logic/v1/slots') || p.includes('/ad-logic/v2/slots') ||
           p.includes('/ad-logic/flashcards') || p.includes('/audio-ads/') ||
-          p.includes('/sponsorships/') || /\/ads\/v\d+\//.test(p)) {
+          p.includes('/sponsorships/') || p.includes('/leavebehinds/') ||
+          p.includes('/sponsoredplaylist/') || /\/ads\/v\d+\//.test(p)) {
         return true;
       }
     } catch (e) { void e; }
@@ -359,7 +379,7 @@ internal object CdpAdBlockScript {
         el.__reveraAdFastForward = true;
         if (!el.muted) el.muted = true;
         if (el.volume > SILENT) el.volume = SILENT;
-        const targetRate = (el.currentTime >= 26 && !window.__reveraAdHasNext) ? 4.0 : 16.0;
+        const targetRate = (el.currentTime >= 31 && !window.__reveraAdHasNext) ? 2.0 : 16.0;
         if (rateDesc && rateDesc.get && Math.abs(rateDesc.get.call(el) - targetRate) > 0.1) setNativeRate(el, targetRate);
       } else {
         if (el.__reveraAdFastForward) {

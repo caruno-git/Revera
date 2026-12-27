@@ -30,6 +30,7 @@ internal interface RemoteSpotifyTvTransport {
     fun isPlayerStalled(player: Player): StateFlow<Boolean>
     suspend fun awaitReady(timeoutMs: Long): Boolean
     suspend fun refreshState(player: Player)
+    suspend fun resetContentCache(player: Player): Boolean = false
     suspend fun setAdMuted(muted: Boolean)
     suspend fun setPlaybackRate(speed: Float, preservesPitch: Boolean)
 }
@@ -52,6 +53,8 @@ internal class HostRemoteSpotifyTvTransport(
     override suspend fun refreshState(player: Player) {
         (player as? DesktopSpotifyTvPlayer)?.refreshState()
     }
+    override suspend fun resetContentCache(player: Player): Boolean =
+        (player as? DesktopSpotifyTvPlayer)?.resetContentCache() ?: false
     override suspend fun setAdMuted(muted: Boolean) = host.setAdMuted(muted)
     override suspend fun setPlaybackRate(speed: Float, preservesPitch: Boolean) =
         host.setPlaybackRate(speed, preservesPitch)

@@ -15,6 +15,9 @@ class CdpAdBlockTest {
             "https://adstudio-assets.scdn.co/audio/promo-spot.mp3",
             "https://audio-fa.scdn.co/mp3-ad/1234567890abcdef.mp3",
             "https://adeventtracker.spotify.com/v1/event",
+            "https://aet.spotify.com/v2/t?p=AABZq89tdJMeqCGq",
+            "https://spclient.wg.spotify.com/leavebehinds/v1/eligible",
+            "https://spclient.wg.spotify.com/sponsoredplaylist/v1/list",
             "https://gae2-spclient.spotify.com/ads/v1/slots/audio",
             "https://spclient.wg.spotify.com/sponsorships/v1/active",
             "https://spclient.wg.spotify.com/ad-logic/v2/ads?market=US",
@@ -81,11 +84,18 @@ class CdpAdBlockTest {
         assertTrue(script.contains("this.responseType === 'json'"))
         assertTrue(script.contains("WebSocket.prototype.addEventListener"))
         assertTrue(script.contains("st.transitions.skip_next"))
-        assertTrue(script.contains("ms_played_until_update"))
+        assertTrue(script.contains("ms_played_until_update = 250"))
+        assertTrue(script.contains("ms_playing_update_interval = 250"))
+        assertTrue(script.contains("const refObj = (root.state_ref && typeof root.state_ref === 'object') ? root.state_ref : null;"))
+        assertTrue(script.contains("p.includes('/leavebehinds/')"))
+        assertTrue(script.contains("p.includes('/sponsoredplaylist/')"))
         assertTrue(script.contains("__reveraAdFastForward"))
         assertTrue(script.contains("window.__reveraOnTvAdState"))
         assertTrue(script.contains("window.__reveraSetAdBlockEnabled"))
         assertTrue(script.contains("window.__reveraSetAdMuted"))
+
+        val emeScript = CdpEmeAudioSync.DOCUMENT_START_SCRIPT
+        assertTrue(emeScript.contains("el.playbackRate > 0 && Math.abs(el.playbackRate - rate) > 0.001"))
     }
 
     @Test

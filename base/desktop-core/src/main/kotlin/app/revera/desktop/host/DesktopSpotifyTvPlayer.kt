@@ -88,6 +88,14 @@ class DesktopSpotifyTvPlayer internal constructor(
         updateStateFromJson(obj)
     }
 
+    suspend fun resetContentCache(): Boolean = try {
+        cdpHost.evaluateAsyncValue("window.__reveraTv.resetContentCache()") == "true"
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
+    }
+
     override suspend fun play(
         contextUri: Uri,
         trackUri: Uri?,

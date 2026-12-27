@@ -5,15 +5,16 @@ package app.revera.desktop.host
  * Document-start JavaScript bridge for Spotify TV (`https://api-partner.spotify.com/tvapp?platform=vidaa`).
  *
  * Uses Spotify TV's built-in `window.__debug.init(store, platform)` hook to bind directly to
- * `platform.sessionsHandler` and `platform.player` (`HarmonyPlayer`) without fragile webpack
- * scraping, delivering 128 kbps AAC Free playback with full transport, volume, queue, and state sync.
+ * `platform.sessionsHandler` and `platform.player` (`HarmonyPlayer`), routing Free playback
+ * through [DesktopSpotifyTvDirectScript]'s local Widevine MSE queue engine so server-side
+ * `track-playback/v1/devices` ads are completely bypassed.
  */
 internal object DesktopSpotifyTvBridgeScript {
     const val SPOTIFY_TV_URL = "https://api-partner.spotify.com/tvapp?platform=vidaa"
     const val SPOTIFY_TV_CLIENT_ID = "9482191078c54913873b2fffb3a44ed5"
     const val SPOTIFY_TV_SCOPE = "umbrella-tv streaming"
 
-    const val DOCUMENT_START_SCRIPT: String = """
+    private const val BRIDGE_BODY_SCRIPT: String = """
 (() => {
   if (window.__reveraTvBridgeInstalled) return;
   window.__reveraTvBridgeInstalled = true;
@@ -52,6 +53,15 @@ internal object DesktopSpotifyTvBridgeScript {
       document.querySelectorAll('audio,video').forEach(applyOne);
     } catch (e) { void e; }
   };
+
+  const directEngine = typeof window.__reveraTvCreateDirectEngine === 'function'
+    ? window.__reveraTvCreateDirectEngine({
+        post,
+        getPlayer: () => activePlayer,
+        getVolume: () => desiredVolume,
+        applyElementVolume,
+      })
+    : null;
 
   try {
     const origMediaPlay = HTMLMediaElement.prototype.play;
@@ -148,6 +158,7 @@ internal object DesktopSpotifyTvBridgeScript {
   };
 
   const emitState = st => {
+    if (directEngine && directEngine.isActive()) return;
     const norm = normalizeState(st);
     try {
       const isAd = Boolean(norm && norm.item && norm.item.kind === 'AD');
@@ -167,8 +178,12 @@ internal object DesktopSpotifyTvBridgeScript {
     stateSub = null;
     activePlayer = player || null;
     if (!activePlayer) {
+      if (directEngine) directEngine.deactivate();
       post({ type: 'tv_player_lost' });
       return;
+    }
+    if (typeof window.__reveraTvInstallHarmonyCacheGuard === 'function') {
+      window.__reveraTvInstallHarmonyCacheGuard(activePlayer);
     }
     try {
       if (activePlayer.state && typeof activePlayer.state.subscribe === 'function') {
@@ -219,7 +234,12 @@ internal object DesktopSpotifyTvBridgeScript {
   };
 
   const ensureHarmony = async () => {
-    if (activePlayer && activePlayer.harmony) return activePlayer.harmony;
+    if (activePlayer && activePlayer.harmony) {
+      if (typeof window.__reveraTvInstallHarmonyCacheGuard === 'function') {
+        window.__reveraTvInstallHarmonyCacheGuard(activePlayer);
+      }
+      return activePlayer.harmony;
+    }
     if (tvPlatform && tvPlatform.player && typeof tvPlatform.player.getState === 'function') {
       const current = tvPlatform.player.getState();
       if (current && current.harmony) {
@@ -233,6 +253,12 @@ internal object DesktopSpotifyTvBridgeScript {
   window.__reveraTv = {
     isBooted: () => Boolean(tvPlatform && tvPlatform.sessionsHandler),
     isPlayerReady: () => Boolean(activePlayer && activePlayer.harmony),
+    resetContentCache: async () => {
+      if (typeof window.__reveraTvResetHarmonyCache === 'function') {
+        return window.__reveraTvResetHarmonyCache(activePlayer);
+      }
+      return false;
+    },
     loginWithTokens: async (accessToken, expiresInSec, refreshToken) => {
       if (!tvPlatform || !tvPlatform.sessionsHandler) throw new Error('Spotify TV platform not booted');
       const sh = tvPlatform.sessionsHandler;
@@ -261,15 +287,18 @@ internal object DesktopSpotifyTvBridgeScript {
       throw new Error('Spotify TV sessionsHandler missing token login method');
     },
     logout: async () => {
+      if (directEngine) directEngine.deactivate();
       if (tvPlatform && tvPlatform.sessionsHandler && typeof tvPlatform.sessionsHandler.logout === 'function') {
         await tvPlatform.sessionsHandler.logout();
       }
     },
     getState: () => {
+      if (directEngine && directEngine.isActive()) return directEngine.getState();
       if (!activePlayer || !activePlayer.state || typeof activePlayer.state.getState !== 'function') return null;
       return normalizeState(activePlayer.state.getState());
     },
     refreshState: async () => {
+      if (directEngine && directEngine.isActive()) return directEngine.refreshState();
       const h = await ensureHarmony();
       const st = await h.getCurrentState();
       const norm = normalizeState(st);
@@ -277,6 +306,15 @@ internal object DesktopSpotifyTvBridgeScript {
       return norm;
     },
     play: async (uri, trackUri, order) => {
+      await ensureHarmony();
+      if (directEngine && directEngine.canHandlePlay(uri, trackUri, order)) {
+        const handled = await directEngine.play(uri, trackUri, order);
+        if (handled) {
+          applyElementVolume(desiredVolume);
+          return true;
+        }
+      }
+      if (directEngine) directEngine.deactivate();
       const h = await ensureHarmony();
       const list = Array.isArray(order) ? order.filter(u => typeof u === 'string' && u.startsWith('spotify:')) : [];
       const opts = {};
@@ -308,44 +346,52 @@ internal object DesktopSpotifyTvBridgeScript {
       return true;
     },
     pause: async () => {
+      if (directEngine && directEngine.isActive()) return directEngine.pause();
       const h = await ensureHarmony();
       await h.pause();
       return true;
     },
     resume: async () => {
+      if (directEngine && directEngine.isActive()) return directEngine.resume();
       const h = await ensureHarmony();
       await h.resume();
       applyElementVolume(desiredVolume);
       return true;
     },
     seek: async ms => {
+      if (directEngine && directEngine.isActive()) return directEngine.seek(ms);
       const h = await ensureHarmony();
       await h.seek(Math.max(0, Math.round(Number(ms || 0))));
       return true;
     },
     next: async () => {
+      if (directEngine && directEngine.isActive()) return directEngine.next();
       const h = await ensureHarmony();
       await h.nextTrack();
       return true;
     },
     previous: async () => {
+      if (directEngine && directEngine.isActive()) return directEngine.previous();
       const h = await ensureHarmony();
       if (typeof h.smartPreviousTrack === 'function') await h.smartPreviousTrack();
       else await h.previousTrack();
       return true;
     },
     setShuffle: async on => {
+      if (directEngine && directEngine.isActive()) return directEngine.setShuffle(on);
       const h = await ensureHarmony();
       await h.setShuffle(Boolean(on));
       return true;
     },
     setRepeat: async mode => {
+      if (directEngine && directEngine.isActive()) return directEngine.setRepeat(mode);
       const h = await ensureHarmony();
       const num = mode === 'TRACK' ? 2 : (mode === 'CONTEXT' ? 1 : 0);
       await h.setRepeatMode(num);
       return true;
     },
     addToQueue: async uris => {
+      if (directEngine && directEngine.isActive()) return directEngine.addToQueue(uris);
       const h = await ensureHarmony();
       const clean = Array.isArray(uris) ? uris.filter(Boolean) : [];
       if (clean.length === 0) return true;
@@ -363,7 +409,6 @@ internal object DesktopSpotifyTvBridgeScript {
     setVolume: async level => {
       const clamped = Math.max(0, Math.min(1, Number(level)));
       applyElementVolume(clamped);
-      // Fire-and-forget Harmony volume sync: h.setVolume can stall on TV profiles when idle.
       ensureHarmony().then(h => {
         if (h && typeof h.setVolume === 'function') {
           Promise.resolve(h.setVolume(clamped)).catch(() => {});
@@ -373,6 +418,7 @@ internal object DesktopSpotifyTvBridgeScript {
     },
     setSpeed: async speed => {
       const clamped = Math.max(0.5, Math.min(2.0, Number(speed || 1.0)));
+      if (directEngine && directEngine.isActive()) return directEngine.setSpeed(clamped);
       if (window.__reveraSetPlaybackRate) window.__reveraSetPlaybackRate(clamped, true);
       try {
         const h = await ensureHarmony();
@@ -405,4 +451,7 @@ internal object DesktopSpotifyTvBridgeScript {
   };
 })();
 """
+
+    val DOCUMENT_START_SCRIPT: String =
+        DesktopSpotifyTvDirectScript.DIRECT_ENGINE_SCRIPT + "\n" + BRIDGE_BODY_SCRIPT
 }

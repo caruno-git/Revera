@@ -263,7 +263,7 @@ internal class DesktopSpotifyTvAutoplayDriver(
                 if (selected.isEmpty() || !isAutoplayRunActive(expectedGen)) return@withLock
                 val postState = player.state.value
                 if (postState != null) {
-                    val postItem = eligibleAutoplayTrackItem(postState, requirePlaying = false) ?: return@withLock
+                    val postItem = eligibleAutoplayTrackItem(postState, requirePlaying = true) ?: return@withLock
                     val postNextUp = player.queue.value?.nextUp ?: listOfNotNull(postState.next)
                     if (postNextUp.count { it.provider != QUEUE_PROVIDER } > 0) return@withLock
                     selected = filterCandidates(selected, postItem.toRemoteSpotifyAudioTrack(), postNextUp)
@@ -287,7 +287,8 @@ internal class DesktopSpotifyTvAutoplayDriver(
         generation.get() == expectedGen && activeProvider() && !autoplaySuppressedProvider() && settingsStore.current().autoplayEnabled
 
     private fun eligibleAutoplayTrackItem(state: PlayerState, requirePlaying: Boolean): NowPlaying? {
-        if (state.repeat != Repeat.OFF || (requirePlaying && state.isPaused)) return null
+        if (state.repeat != Repeat.OFF) return null
+        if (requirePlaying && (state.isPaused || (state.isBuffering && state.positionMs <= 0L))) return null
         val item = state.item ?: return null
         return item.takeIf { it.kind == ItemKind.TRACK && !DesktopAutoplaySessionState.isAdUri(it.uri) }
     }

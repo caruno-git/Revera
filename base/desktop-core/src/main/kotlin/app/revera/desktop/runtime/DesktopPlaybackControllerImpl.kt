@@ -66,6 +66,8 @@ class DesktopPlaybackControllerImpl internal constructor(
     spotifyTvRecommendOverride: SpotifyTvRecommendFn? = null,
     private val listenSyncObserver: ((LocalNow) -> Unit)? = null,
     httpClient: OkHttpClient = OkHttpClient(),
+    adStallRecoveryDelayMs: Long = DesktopSlimChromiumPlaybackBridge.DEFAULT_AD_STALL_RECOVERY_DELAY_MS,
+    trackStallRecoveryDelayMs: Long = DesktopSlimChromiumPlaybackBridge.DEFAULT_TRACK_STALL_RECOVERY_DELAY_MS,
 ) : DesktopPlaybackController, Closeable {
 
     private val _playback = MutableStateFlow(audioEngine.state.value)
@@ -118,6 +120,9 @@ class DesktopPlaybackControllerImpl internal constructor(
         remoteTransport = remoteTvTransport,
         recommendOverride = spotifyTvRecommendOverride,
         autoplaySuppressedProvider = { listenSyncSuppressed || jamControllerHolder.get()?.isGuestSyncActive() == true },
+        onStalledTrackFallback = ::fallbackFromStalledSpotifyTv,
+        adStallRecoveryDelayMs = adStallRecoveryDelayMs,
+        trackStallRecoveryDelayMs = trackStallRecoveryDelayMs,
     )
 
     private val directTransport = DesktopDirectPlaybackTransport(
@@ -201,23 +206,58 @@ class DesktopPlaybackControllerImpl internal constructor(
 
     override suspend fun playContext(uri: Uri, startTrackUri: Uri?, order: List<Uri>?) {
         activeContextUri.set(uri)
+        val isSingleItemUri = uri.startsWith("spotify:track:") || uri.startsWith("spotify:episode:")
+        val preloadedContext = if (!isSingleItemUri && !uri.startsWith("spotify:station:")) {
+            runCatching { library.loadContext(uri) }.getOrNull()
+        } else {
+            null
+        }
+        val orderedTracks = if (preloadedContext != null && preloadedContext.tracks.isNotEmpty()) {
+            if (!order.isNullOrEmpty()) {
+                val byUri = preloadedContext.tracks.associateBy { it.uri }
+                order.mapNotNull { byUri[it] }.ifEmpty { preloadedContext.tracks }
+            } else {
+                preloadedContext.tracks
+            }
+        } else {
+            emptyList()
+        }
+        val startIdx = if (orderedTracks.isNotEmpty()) {
+            startTrackUri?.let { target -> orderedTracks.indexOfFirst { it.uri == target } }?.takeIf { it >= 0 } ?: 0
+        } else {
+            0
+        }
+        val resolvedStartUri = orderedTracks.getOrNull(startIdx)?.uri ?: startTrackUri
+        val resolvedOrder = orderedTracks.map { it.uri }.filter { it.startsWith("spotify:") }
+            .takeIf { it.isNotEmpty() } ?: order
+
         if (!jamCoordinator.isGuestSyncActive() && !uri.startsWith("spotify:station:") &&
-            slimBridge.shouldRouteContext(uri, startTrackUri) && slimBridge.tryPlay(uri, startTrackUri, order)
+            slimBridge.shouldRouteContext(uri, resolvedStartUri) &&
+            slimBridge.tryPlay(
+                uri = uri,
+                startTrackUri = resolvedStartUri,
+                order = resolvedOrder,
+                seedTracks = orderedTracks,
+            )
         ) {
-            seedSpotifyTvContextAsync(scope, library, autoplaySession, logger, uri, startTrackUri) { activeContextUri.get() }
+            if (orderedTracks.isEmpty()) {
+                seedSpotifyTvContextAsync(scope, library, autoplaySession, logger, uri, resolvedStartUri) { activeContextUri.get() }
+            }
             return
         }
         slimBridge.deactivateAndPause()
-        val context = library.loadContext(uri)
-        if (context.tracks.isEmpty()) return
-        val orderedTracks = if (!order.isNullOrEmpty()) {
-            val byUri = context.tracks.associateBy { it.uri }
-            order.mapNotNull { byUri[it] }.ifEmpty { context.tracks }
-        } else {
-            context.tracks
+        val finalTracks = orderedTracks.ifEmpty {
+            val loaded = library.loadContext(uri).tracks
+            if (loaded.isEmpty()) return
+            if (!order.isNullOrEmpty()) {
+                val byUri = loaded.associateBy { it.uri }
+                order.mapNotNull { byUri[it] }.ifEmpty { loaded }
+            } else {
+                loaded
+            }
         }
-        val startIdx = startTrackUri?.let { target -> orderedTracks.indexOfFirst { it.uri == target } }?.takeIf { it >= 0 } ?: 0
-        play(orderedTracks[startIdx], orderedTracks)
+        val nativeIdx = resolvedStartUri?.let { target -> finalTracks.indexOfFirst { it.uri == target } }?.takeIf { it >= 0 } ?: 0
+        play(finalTracks[nativeIdx], finalTracks)
     }
 
     override suspend fun playWithSource(track: DesktopAudioTrack, sourceExtensionId: String?) {
@@ -489,6 +529,21 @@ class DesktopPlaybackControllerImpl internal constructor(
                 onPlayRemotePick = { track, posMs -> play(track); if (posMs > 0L) seekTo(posMs) },
             ),
         )
+    }
+
+    private suspend fun fallbackFromStalledSpotifyTv(track: DesktopAudioTrack) {
+        val cleanTrack = enrichTrackWithDownload(
+            track.copy(
+                sourceExtensionId = null,
+                streamUrl = null,
+                streamHeaders = emptyMap(),
+                dashManifest = null,
+                mimeType = null,
+                codec = null,
+                bitrateKbps = null,
+            ),
+        )
+        audioEngine.playTrack(cleanTrack, positionMs = 0L)
     }
 
     private fun notifyListenSync(state: DesktopPlaybackState) {

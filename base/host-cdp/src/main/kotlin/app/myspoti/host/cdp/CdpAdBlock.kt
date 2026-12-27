@@ -66,8 +66,12 @@ object CdpAdBlock {
         "*://*.moatads.com/*",
         "*://*.adsafeprotected.com/*",
         "*://adeventtracker.spotify.com/*",
+        "*://aet.spotify.com/*",
+        "*://*.aet.spotify.com/*",
         "*://*.spotify.com/ads/*",
         "*://*.spotify.com/sponsorships/*",
+        "*://*.spotify.com/leavebehinds/*",
+        "*://*.spotify.com/sponsoredplaylist/*",
         "*://*.spotify.com/ad-logic/flashcards*",
         "*://*.spotify.com/ad-logic/v1/ads*",
         "*://*.spotify.com/ad-logic/v2/ads*",
@@ -124,7 +128,7 @@ object CdpAdBlock {
      * at Chromium's 16x playbackRate so Harmony reports full `msPlayed` to Spotify's backend.
      */
     private const val SILENT_MP3_FRAME_BYTES: Int = 72
-    private const val SILENT_MP3_FRAME_COUNT: Int = 445
+    private const val SILENT_MP3_FRAME_COUNT: Int = 900
     internal const val SILENT_MP3_BYTE_LENGTH: Int = SILENT_MP3_FRAME_BYTES * SILENT_MP3_FRAME_COUNT
     internal val SILENT_MP3_BASE64: String by lazy {
         val frame = ByteArray(SILENT_MP3_FRAME_BYTES)

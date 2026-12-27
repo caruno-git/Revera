@@ -43,6 +43,9 @@ internal class DesktopSlimChromiumPlaybackBridge(
     remoteTransport: RemoteSpotifyTvTransport? = null,
     recommendOverride: SpotifyTvRecommendFn? = null,
     autoplaySuppressedProvider: () -> Boolean = { false },
+    private val onStalledTrackFallback: (suspend (DesktopAudioTrack) -> Unit)? = null,
+    private val adStallRecoveryDelayMs: Long = AD_STALL_RECOVERY_DELAY_MS,
+    private val trackStallRecoveryDelayMs: Long = TRACK_STALL_RECOVERY_DELAY_MS,
 ) {
     private val transport: RemoteSpotifyTvTransport? = remoteTransport ?: host?.let(::HostRemoteSpotifyTvTransport)
     private val active = AtomicBoolean(false)
@@ -81,6 +84,8 @@ internal class DesktopSlimChromiumPlaybackBridge(
     @Volatile private var lastMusicOrder: List<Uri>? = null
     @Volatile private var lastObservedNextTrackUri: Uri? = null
     @Volatile private var lastAdRecoveryUri: String? = null
+    @Volatile private var stalledTrackUri: String? = null
+    @Volatile private var stalledTrackAttempts: Int = 0
     private var observeJob: Job? = null
 
     val isUsingRemote: Boolean
@@ -143,6 +148,8 @@ internal class DesktopSlimChromiumPlaybackBridge(
             active.set(true)
             remoteClock.clearSeekHold()
             if (!uri.startsWith("spotify:ad:")) {
+                stalledTrackUri = null
+                stalledTrackAttempts = 0
                 lastMusicContextUri = uri
                 lastMusicTrackUri = startTrackUri ?: uri.takeIf { it.startsWith("spotify:track:") }
                 lastMusicOrder = order
@@ -352,20 +359,27 @@ internal class DesktopSlimChromiumPlaybackBridge(
                 if (active.get()) {
                     autoplayDriver?.onRemoteState(player, remote, effectiveQueue, mapped)
                 }
-                if (adBlockOn && isAd && remote.isBuffering && remote.positionMs == 0L) {
+                if (!isAd && (!remote.isBuffering || remote.positionMs > 0L)) {
+                    stalledTrackUri = null
+                    stalledTrackAttempts = 0
+                }
+                if (adBlockOn && isAd && !remote.isPaused && (remote.isBuffering || remote.next == null)) {
                     val adUri = remote.item?.uri.orEmpty()
+                    val initialAdPos = remote.positionMs
                     if (adUri.isNotBlank() && lastAdRecoveryUri != adUri) {
-                        delay(AD_STALL_RECOVERY_DELAY_MS)
+                        delay(adStallRecoveryDelayMs)
                         val latest = player.state.value
                         val stillStuckOnSameAd = active.get() &&
                             latest?.item?.uri == adUri &&
-                            latest.isBuffering &&
-                            latest.positionMs == 0L
+                            !latest.isPaused &&
+                            ((latest.isBuffering && latest.positionMs == 0L) ||
+                                (latest.next == null && abs(latest.positionMs - initialAdPos) < 500L))
                         if (stillStuckOnSameAd) {
                             lastAdRecoveryUri = adUri
                             val nextTrack = latest.next?.uri?.takeIf { it.startsWith("spotify:track:") }
                                 ?: lastObservedNextTrackUri?.takeIf { it != lastMusicTrackUri }
                                 ?: resolveNextFromLastOrder()
+                                ?: lastMusicTrackUri
                             val recoveryCtx = lastMusicContextUri?.takeIf { !it.startsWith("spotify:ad:") }
                             logger.warn(TAG, "Spotify TV ad stalled ($adUri), recovering to ${nextTrack ?: recoveryCtx}")
                             runRemoteSafely("recover stalled ad") {
@@ -380,6 +394,48 @@ internal class DesktopSlimChromiumPlaybackBridge(
                                 }
                             }
                             return@collectLatest
+                        }
+                    }
+                }
+                if (!isAd && !remote.isPaused && remote.isBuffering && remote.positionMs == 0L) {
+                    val trackUri = remote.item?.uri?.takeIf { it.startsWith("spotify:track:") }.orEmpty()
+                    if (trackUri.isNotBlank()) {
+                        if (stalledTrackUri != trackUri) {
+                            stalledTrackUri = trackUri
+                            stalledTrackAttempts = 0
+                        }
+                        if (stalledTrackAttempts < 2) {
+                            delay(trackStallRecoveryDelayMs)
+                            val latest = player.state.value
+                            val stillStalled = active.get() &&
+                                latest?.item?.uri == trackUri &&
+                                !latest.isPaused &&
+                                latest.isBuffering &&
+                                latest.positionMs == 0L
+                            if (stillStalled) {
+                                val attempt = ++stalledTrackAttempts
+                                if (attempt == 1) {
+                                    logger.warn(TAG, "Spotify TV track stalled at 0:00 ($trackUri), resetting Harmony cache and retrying")
+                                    runRemoteSafely("reset stalled Harmony cache") { transport.resetContentCache(player) }
+                                    val recoveryCtx = lastMusicContextUri?.takeIf { !it.startsWith("spotify:ad:") }
+                                    runRemoteSafely("replay stalled track") {
+                                        if (recoveryCtx != null && !recoveryCtx.startsWith("spotify:track:")) {
+                                            player.play(recoveryCtx, trackUri = trackUri, order = lastMusicOrder)
+                                        } else {
+                                            player.play(trackUri, trackUri = null, order = lastMusicOrder)
+                                        }
+                                    }
+                                    return@collectLatest
+                                }
+                                val fallbackTrack = stampedTrack
+                                val fallbackHandler = onStalledTrackFallback
+                                if (fallbackTrack != null && fallbackHandler != null) {
+                                    logger.warn(TAG, "Spotify TV track still stalled after retry ($trackUri), falling back to native engine")
+                                    deactivateAndPause()
+                                    fallbackHandler(fallbackTrack)
+                                    return@collectLatest
+                                }
+                            }
                         }
                     }
                 }
@@ -424,7 +480,10 @@ internal class DesktopSlimChromiumPlaybackBridge(
     companion object {
         private const val TAG = "SpotifyTvPlayback"
         private const val READY_WAIT_TIMEOUT_MS = 12_000L
-        private const val AD_STALL_RECOVERY_DELAY_MS = 4_000L
+        internal const val DEFAULT_AD_STALL_RECOVERY_DELAY_MS = 4_000L
+        internal const val DEFAULT_TRACK_STALL_RECOVERY_DELAY_MS = 5_500L
+        private const val AD_STALL_RECOVERY_DELAY_MS = DEFAULT_AD_STALL_RECOVERY_DELAY_MS
+        private const val TRACK_STALL_RECOVERY_DELAY_MS = DEFAULT_TRACK_STALL_RECOVERY_DELAY_MS
         private const val MIN_SYNC_MULTIPLIER = 0.95f
         private const val MAX_SYNC_MULTIPLIER = 1.05f
         private const val SYNC_RATE_EPSILON = 0.0005f

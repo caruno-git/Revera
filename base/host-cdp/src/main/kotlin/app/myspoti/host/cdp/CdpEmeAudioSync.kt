@@ -27,7 +27,7 @@ object CdpEmeAudioSync {
       if ('preservesPitch' in el && el.preservesPitch !== preserves) el.preservesPitch = preserves;
       if ('webkitPreservesPitch' in el && el.webkitPreservesPitch !== preserves) el.webkitPreservesPitch = preserves;
       if (Math.abs((el.defaultPlaybackRate || 1.0) - rate) > 0.001) el.defaultPlaybackRate = rate;
-      if (Math.abs((el.playbackRate || 1.0) - rate) > 0.001) el.playbackRate = rate;
+      if (el.playbackRate > 0 && Math.abs(el.playbackRate - rate) > 0.001) el.playbackRate = rate;
     } catch (e) { void e; }
   };
   const guardRate = el => {
