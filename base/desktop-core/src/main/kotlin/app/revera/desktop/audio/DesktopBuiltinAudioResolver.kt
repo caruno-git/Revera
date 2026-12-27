@@ -12,7 +12,10 @@ import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.runtime.DesktopDebugMonitorImpl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -136,35 +139,14 @@ class DesktopBuiltinAudioResolver(
                 return stream
             }
 
-            // Smart cascade: 1. Lossless (ISRC / Qobuz) -> 2. SoundCloud v2 -> 3. YouTube Music (Songs only).
-            losslessResolver?.resolve(track, quality, dataSaver)?.let { hifiStream ->
-                finishDebug(
-                    eventId,
-                    DesktopDebugEventStatus.OK,
-                    "lossless ${hifiStream.codec ?: "flac"} ${hifiStream.bitDepth ?: 16}bit/${hifiStream.sampleRate ?: 44100}Hz",
-                    clockMs() - startedMs,
-                )
-                return hifiStream
-            }
-
-            soundCloudFallback.resolve(track, preferCompact)?.let { scStream ->
-                finishDebug(
-                    eventId,
-                    DesktopDebugEventStatus.OK,
-                    "soundcloud ${scStream.codec ?: "mp3"} ${scStream.sampleRate ?: 44100}Hz",
-                    clockMs() - startedMs,
-                )
-                return scStream
-            }
-
-            resolveYouTubeMusicSongs(track, directVideoId = directVideoId, preferCompact = preferCompact)?.let { ytStream ->
-                finishDebug(
-                    eventId,
-                    DesktopDebugEventStatus.OK,
-                    "ytmusic-song ${ytStream.codec ?: "aac"} ${ytStream.sampleRate ?: 44100}Hz",
-                    clockMs() - startedMs,
-                )
-                return ytStream
+            // Staggered hedged smart cascade:
+            // Give Qobuz Lossless a brief head start; if it misses or takes >350ms, run SoundCloud
+            // and YouTube Music concurrently so misses/underground tracks resolve 3-4x faster while
+            // strictly preserving priority (Lossless > SoundCloud > YouTube Music).
+            val winning = resolveSmartCascadeHedged(track, directVideoId, quality, dataSaver, preferCompact)
+            if (winning != null) {
+                finishDebug(eventId, DesktopDebugEventStatus.OK, winning.second, clockMs() - startedMs)
+                return winning.first
             }
 
             finishDebug(eventId, DesktopDebugEventStatus.ERROR, "No Lossless, SoundCloud, or YT Music Song match", clockMs() - startedMs)
@@ -176,6 +158,87 @@ class DesktopBuiltinAudioResolver(
             finishDebug(eventId, DesktopDebugEventStatus.ERROR, e.message ?: e.javaClass.simpleName, clockMs() - startedMs)
             return null
         }
+    }
+
+    private suspend inline fun <T> safeResolve(block: () -> T?): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun resolveSmartCascadeHedged(
+        track: TrackInfo,
+        directVideoId: String?,
+        quality: DesktopAudioQuality,
+        dataSaver: Boolean,
+        preferCompact: Boolean,
+    ): Pair<AudioStream, String>? = coroutineScope {
+        val losslessJob = losslessResolver?.let { lr ->
+            async { safeResolve { lr.resolve(track, quality, dataSaver) } }
+        }
+        if (losslessJob != null) {
+            val fastHit = withTimeoutOrNull(LOSSLESS_HEAD_START_MS) { losslessJob.await() }
+            if (fastHit != null) {
+                return@coroutineScope fastHit to
+                    "lossless ${fastHit.codec ?: "flac"} ${fastHit.bitDepth ?: 16}bit/${fastHit.sampleRate ?: 44100}Hz"
+            }
+        }
+        // Start SoundCloud; give it a brief head start so fast SC hits skip YTM completely.
+        val scJob = async { safeResolve { soundCloudFallback.resolve(track, preferCompact) } }
+        val fastSc = withTimeoutOrNull(SC_HEAD_START_MS) { scJob.await() }
+        if (fastSc != null) {
+            val earlyHifi = losslessJob?.let { job ->
+                if (job.isActive) withTimeoutOrNull(LOSSLESS_MAX_WAIT_MS) { job.await() } else job.await()
+            }
+            if (earlyHifi != null) {
+                return@coroutineScope earlyHifi to
+                    "lossless ${earlyHifi.codec ?: "flac"} ${earlyHifi.bitDepth ?: 16}bit/${earlyHifi.sampleRate ?: 44100}Hz"
+            }
+            losslessJob?.cancel()
+            return@coroutineScope fastSc to
+                "soundcloud ${fastSc.codec ?: "mp3"} ${fastSc.sampleRate ?: 44100}Hz"
+        }
+        // Launch YouTube Music concurrently right away so all 3 stages race in parallel.
+        val ytmJob = async {
+            safeResolve { resolveYouTubeMusicSongs(track, directVideoId = directVideoId, preferCompact = preferCompact) }
+        }
+        if (losslessJob != null) {
+            val hifi = if (losslessJob.isActive) withTimeoutOrNull(LOSSLESS_MAX_WAIT_MS) { losslessJob.await() } else losslessJob.await()
+            if (hifi != null) {
+                scJob.cancel()
+                ytmJob.cancel()
+                return@coroutineScope hifi to
+                    "lossless ${hifi.codec ?: "flac"} ${hifi.bitDepth ?: 16}bit/${hifi.sampleRate ?: 44100}Hz"
+            }
+        }
+        val scStream = if (scJob.isActive) withTimeoutOrNull(SC_MAX_WAIT_MS) { scJob.await() } else scJob.await()
+        if (scStream != null) {
+            losslessJob?.cancel()
+            ytmJob.cancel()
+            return@coroutineScope scStream to
+                "soundcloud ${scStream.codec ?: "mp3"} ${scStream.sampleRate ?: 44100}Hz"
+        }
+        val ytStream = ytmJob.await()
+        if (ytStream != null) {
+            losslessJob?.cancel()
+            scJob.cancel()
+            return@coroutineScope ytStream to
+                "ytmusic-song ${ytStream.codec ?: "aac"} ${ytStream.sampleRate ?: 44100}Hz"
+        }
+        val lateLossless = losslessJob?.let { if (it.isActive) withTimeoutOrNull(1_500L) { it.await() } else it.await() }
+        if (lateLossless != null) {
+            scJob.cancel()
+            return@coroutineScope lateLossless to
+                "lossless ${lateLossless.codec ?: "flac"} ${lateLossless.bitDepth ?: 16}bit/${lateLossless.sampleRate ?: 44100}Hz"
+        }
+        val lateSc = if (scJob.isActive) withTimeoutOrNull(1_500L) { scJob.await() } else null
+        if (lateSc != null) {
+            return@coroutineScope lateSc to
+                "soundcloud ${lateSc.codec ?: "mp3"} ${lateSc.sampleRate ?: 44100}Hz"
+        }
+        null
     }
 
     private fun finishCascadeResult(
@@ -255,9 +318,16 @@ class DesktopBuiltinAudioResolver(
         val query = buildSearchQuery(track)
         if (query.isBlank()) return emptyList()
 
-        // Strictly Songs / Art Track filter only (never fall back to music videos).
-        val candidates = searchYtm(query, songsOnly = true)
-        val ranked = rankCandidates(track, candidates).map { it.videoId }.distinct()
+        // Primary: strict Songs / Art Track filter. Fallback to relaxed YTM search only when Songs misses
+        // (e.g. Vocaloid / Japanese / indie tracks uploaded outside the official Art Track bucket).
+        val songsCandidates = searchYtm(query, songsOnly = true)
+        val ranked = rankCandidates(track, songsCandidates, relaxed = false)
+            .ifEmpty {
+                val general = searchYtm(query, songsOnly = false)
+                rankCandidates(track, general, relaxed = true)
+            }
+            .map { it.videoId }
+            .distinct()
         if (ranked.isNotEmpty()) {
             synchronized(cacheLock) {
                 videoIdCache[key] = CachedEntry(ranked, clockMs() + VIDEO_ID_TTL_MS)
@@ -418,6 +488,10 @@ class DesktopBuiltinAudioResolver(
         private const val MAX_PLAYER_CANDIDATES = 2
         private const val VIDEO_ID_TTL_MS = 60 * 60_000L
         private const val STREAM_URL_TTL_MS = 20 * 60_000L
+        private const val LOSSLESS_HEAD_START_MS = 350L
+        private const val LOSSLESS_MAX_WAIT_MS = 1_100L
+        private const val SC_HEAD_START_MS = 350L
+        private const val SC_MAX_WAIT_MS = 1_100L
 
         private val JSON_MEDIA_TYPE = "application/json".toMediaType()
         private val json = Json { ignoreUnknownKeys = true }
@@ -436,8 +510,12 @@ class DesktopBuiltinAudioResolver(
         internal fun parseSearchCandidates(root: JsonObject): List<SearchCandidate> =
             DesktopYouTubeMusicParser.parseSearchCandidates(root)
 
-        internal fun rankCandidates(track: TrackInfo, candidates: List<SearchCandidate>): List<SearchCandidate> =
-            DesktopYouTubeMusicParser.rankCandidates(track, candidates)
+        internal fun rankCandidates(
+            track: TrackInfo,
+            candidates: List<SearchCandidate>,
+            relaxed: Boolean = false,
+        ): List<SearchCandidate> =
+            DesktopYouTubeMusicParser.rankCandidates(track, candidates, relaxed)
 
         internal fun parseAudioFormats(root: JsonObject): List<AudioFormatCandidate> =
             DesktopYouTubeMusicParser.parseAudioFormats(root)

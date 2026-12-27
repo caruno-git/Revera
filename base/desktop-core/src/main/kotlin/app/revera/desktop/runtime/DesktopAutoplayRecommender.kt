@@ -16,6 +16,9 @@ import app.revera.desktop.contracts.DesktopTrackSource
 import app.revera.desktop.runtime.DesktopLibraryMappers.toAudioTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -29,14 +32,17 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.Locale
 
 /**
- * Multi-source autoplay radio recommender used whenever a playlist or queue finishes:
- * 1. Spotify Seed Radio (when a Spotify account is connected and the seed is a Spotify track)
- * 2. Signed-in YouTube Music Watch-Next Radio (personalized when YTM account is connected)
- * 3. Anonymous YouTube Music Watch-Next Radio (`RDAMVM<videoId>`, zero login required)
- * 4. SoundCloud v2 Related Tracks (underground / indie artists missing from Spotify/YTM)
- * 5. Local Library fallback (same artist first, then unplayed local tracks when offline)
+ * Multi-source, whole-playlist autoplay radio recommender:
+ * 1. Spotify Playlist/Context Radio (`spotify:playlist:` / `spotify:album:`) or parallel multi-seed Spotify Radio
+ * 2. Parallel multi-seed YouTube Music Watch-Next Radio (authenticated first, then anonymous pure HTTP)
+ * 3. Parallel multi-seed SoundCloud v2 Related Tracks (underground / SC-native artists)
+ * 4. Local Library fallback (matching playlist artists first when offline)
+ *
+ * Interleaves tracks round-robin across seeds so recommendations mirror the entire playlist rather
+ * than only the final played track, and filters out non-music clutter (YTPMV, memes, nightcore, etc.).
  */
 internal class DesktopAutoplayRecommender(
     private val auth: DesktopAuthSession,
@@ -44,78 +50,115 @@ internal class DesktopAutoplayRecommender(
     private val builtinAudioResolver: DesktopBuiltinAudioResolver,
     private val httpClient: OkHttpClient,
     private val logger: DesktopLogger,
+    private val contextUriProvider: () -> String? = { null },
     private val ytmNextEndpointUrl: String = YTM_NEXT_URL,
 ) {
     suspend fun recommend(
-        seedTrack: DesktopAudioTrack,
+        seedTracks: List<DesktopAudioTrack>,
         excludeKeys: Set<String>,
         maxResults: Int = DEFAULT_MAX_RESULTS,
     ): List<DesktopAudioTrack> {
-        if (seedTrack.isLive) return emptyList()
-        val seedInfo = seedTrack.toTrackInfo()
+        val validSeeds = seedTracks.filterNot { it.isLive }
+        if (validSeeds.isEmpty()) return emptyList()
+        val allowedNoise = extractSeedNoiseTerms(validSeeds)
 
-        // Stage 1: Spotify seed radio (works for Free & Premium Spotify sessions too).
-        if (seedTrack.uri.startsWith("spotify:track:") && auth.spotifyApi.value?.ready?.value == true) {
-            val spotifyRadio = trySpotifyRadio(seedTrack, excludeKeys, maxResults)
-            if (spotifyRadio.isNotEmpty()) {
-                logger.debug(TAG, "Autoplay via Spotify Radio: ${spotifyRadio.size} tracks from '${seedTrack.title}'")
-                return spotifyRadio
+        // Stage 1: Spotify whole-playlist radio first, then parallel multi-seed Spotify track radio.
+        if (auth.spotifyApi.value?.ready?.value == true) {
+            val spotifyTracks = trySpotifyPlaylistAndMultiSeedRadio(validSeeds, excludeKeys, allowedNoise, maxResults)
+            if (spotifyTracks.isNotEmpty()) {
+                logger.debug(TAG, "Autoplay via Spotify Radio (${validSeeds.size} seeds): ${spotifyTracks.size} tracks")
+                return spotifyTracks
             }
         }
 
-        // Stage 2 & 3: YouTube Music Watch-Next Radio (authenticated first, then anonymous pure HTTP).
-        val videoId = runCatching { builtinAudioResolver.findPrimaryYtmVideoId(seedInfo) }.getOrNull()
-        if (!videoId.isNullOrBlank()) {
-            val ytmAuthRadio = trySignedInYtmRadio(videoId, excludeKeys, maxResults)
-            if (ytmAuthRadio.isNotEmpty()) {
-                logger.debug(TAG, "Autoplay via YTM Account Radio: ${ytmAuthRadio.size} tracks from '${seedTrack.title}'")
-                return ytmAuthRadio
-            }
-            val ytmAnonRadio = tryAnonymousYtmRadio(videoId, excludeKeys, maxResults)
-            if (ytmAnonRadio.isNotEmpty()) {
-                logger.debug(TAG, "Autoplay via YTM Radio: ${ytmAnonRadio.size} tracks from '${seedTrack.title}'")
-                return ytmAnonRadio
-            }
+        // Stage 2 & 3: Parallel multi-seed YouTube Music Watch-Next Radio (authenticated or anonymous).
+        val ytmTracks = tryMultiSeedYtmRadio(validSeeds, excludeKeys, allowedNoise, maxResults)
+        if (ytmTracks.isNotEmpty()) {
+            logger.debug(TAG, "Autoplay via YTM Multi-Seed Radio (${validSeeds.size} seeds): ${ytmTracks.size} tracks")
+            return ytmTracks
         }
 
-        // Stage 4: SoundCloud v2 related tracks (ideal for underground / SC-native artists).
-        val scRelated = trySoundCloudRelated(seedInfo, excludeKeys, maxResults)
-        if (scRelated.isNotEmpty()) {
-            logger.debug(TAG, "Autoplay via SoundCloud Related: ${scRelated.size} tracks from '${seedTrack.title}'")
-            return scRelated
+        // Stage 4: Parallel multi-seed SoundCloud v2 related tracks (underground / SC-native playlists).
+        val scTracks = tryMultiSeedSoundCloudRelated(validSeeds, excludeKeys, allowedNoise, maxResults)
+        if (scTracks.isNotEmpty()) {
+            logger.debug(TAG, "Autoplay via SoundCloud Multi-Seed Related (${validSeeds.size} seeds): ${scTracks.size} tracks")
+            return scTracks
         }
 
         // Stage 5: Local library fallback when offline or remote radio unavailable.
-        return recommendFromLocalLibrary(seedTrack, excludeKeys, maxResults)
+        return recommendFromLocalLibrary(validSeeds, excludeKeys, maxResults)
     }
 
-    private suspend fun trySpotifyRadio(
-        seedTrack: DesktopAudioTrack,
+    private suspend fun trySpotifyPlaylistAndMultiSeedRadio(
+        seeds: List<DesktopAudioTrack>,
         excludeKeys: Set<String>,
-        maxResults: Int,
-    ): List<DesktopAudioTrack> = try {
-        val page = library.startRadioFrom(seedTrack.uri) ?: return emptyList()
-        filterCandidates(page.tracks, seedTrack, excludeKeys, maxResults)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        logger.debug(TAG, "Spotify radio failed for '${seedTrack.title}': ${e.message}")
-        emptyList()
-    }
-
-    private suspend fun trySignedInYtmRadio(
-        videoId: String,
-        excludeKeys: Set<String>,
+        allowedNoise: Set<String>,
         maxResults: Int,
     ): List<DesktopAudioTrack> {
+        val contextUri = contextUriProvider()?.trim().orEmpty()
+        if (contextUri.startsWith("spotify:playlist:") || contextUri.startsWith("spotify:album:")) {
+            val playlistRadio = try {
+                library.startRadioFrom(contextUri)?.tracks.orEmpty()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.debug(TAG, "Spotify playlist radio failed for $contextUri: ${e.message}")
+                emptyList()
+            }
+            val filtered = filterCandidates(playlistRadio, seeds, excludeKeys, allowedNoise, maxResults)
+            if (filtered.isNotEmpty()) return filtered
+        }
+
+        val spotifySeeds = seeds.filter { it.uri.startsWith("spotify:track:") }.take(MAX_REMOTE_SEEDS)
+        if (spotifySeeds.isEmpty()) return emptyList()
+        val perSeedLists = coroutineScope {
+            spotifySeeds.map { seed ->
+                async {
+                    try {
+                        library.startRadioFrom(seed.uri)?.tracks.orEmpty()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        logger.debug(TAG, "Spotify track radio failed for '${seed.title}': ${e.message}")
+                        emptyList()
+                    }
+                }
+            }.awaitAll()
+        }
+        val interleaved = interleaveRoundRobin(perSeedLists)
+        return filterCandidates(interleaved, seeds, excludeKeys, allowedNoise, maxResults)
+    }
+
+    private suspend fun tryMultiSeedYtmRadio(
+        seeds: List<DesktopAudioTrack>,
+        excludeKeys: Set<String>,
+        allowedNoise: Set<String>,
+        maxResults: Int,
+    ): List<DesktopAudioTrack> {
+        val chosen = seeds.take(MAX_REMOTE_SEEDS)
+        val perSeedLists = coroutineScope {
+            chosen.map { seed ->
+                async {
+                    val videoId = runCatching { builtinAudioResolver.findPrimaryYtmVideoId(seed.toTrackInfo()) }
+                        .getOrNull()
+                        ?: return@async emptyList<DesktopAudioTrack>()
+                    val signedIn = trySignedInYtmRadio(videoId)
+                    signedIn.ifEmpty { tryAnonymousYtmRadio(videoId) }
+                }
+            }.awaitAll()
+        }
+        val interleaved = interleaveRoundRobin(perSeedLists)
+        return filterCandidates(interleaved, seeds, excludeKeys, allowedNoise, maxResults)
+    }
+
+    private suspend fun trySignedInYtmRadio(videoId: String): List<DesktopAudioTrack> {
         val ytm = auth.ytmAccount.value?.takeIf { it.signedIn.value } ?: return emptyList()
         return try {
             val page = YtmQueueRecommendations(ytm.api).load("ytmusic:track:$videoId")
-            val mapped = page.tracks.map { t ->
+            page.tracks.map { t ->
                 val base = t.toAudioTrack(DesktopTrackSource.YTMUSIC)
                 base.copy(title = sanitizeVideoTitle(base.title))
             }
-            filterCandidates(mapped, seedTrack = null, excludeKeys = excludeKeys, maxResults = maxResults)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -124,11 +167,7 @@ internal class DesktopAutoplayRecommender(
         }
     }
 
-    private suspend fun tryAnonymousYtmRadio(
-        videoId: String,
-        excludeKeys: Set<String>,
-        maxResults: Int,
-    ): List<DesktopAudioTrack> {
+    private suspend fun tryAnonymousYtmRadio(videoId: String): List<DesktopAudioTrack> {
         val payload = buildJsonObject {
             putJsonObject("context") {
                 putJsonObject("client") {
@@ -152,40 +191,52 @@ internal class DesktopAutoplayRecommender(
             .header("X-YouTube-Client-Version", WEB_REMIX_VERSION)
             .build()
         val root = executeJson(request) ?: return emptyList()
-        val parsed = parseYtmWatchNextTracks(root)
-        return filterCandidates(parsed, seedTrack = null, excludeKeys = excludeKeys, maxResults = maxResults)
+        return parseYtmWatchNextTracks(root)
     }
 
-    private suspend fun trySoundCloudRelated(
-        seedInfo: TrackInfo,
+    private suspend fun tryMultiSeedSoundCloudRelated(
+        seeds: List<DesktopAudioTrack>,
         excludeKeys: Set<String>,
+        allowedNoise: Set<String>,
         maxResults: Int,
-    ): List<DesktopAudioTrack> = try {
-        val related = builtinAudioResolver.findRelatedSoundCloudTracks(seedInfo, limit = maxResults + 6)
-        filterCandidates(related, seedTrack = null, excludeKeys = excludeKeys, maxResults = maxResults)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        logger.debug(TAG, "SoundCloud related lookup failed: ${e.message}")
-        emptyList()
+    ): List<DesktopAudioTrack> {
+        val chosen = seeds.take(MAX_REMOTE_SEEDS)
+        val perSeedLimit = ((maxResults / chosen.size.coerceAtLeast(1)) + 5).coerceAtLeast(8)
+        val perSeedLists = coroutineScope {
+            chosen.map { seed ->
+                async {
+                    try {
+                        builtinAudioResolver.findRelatedSoundCloudTracks(seed.toTrackInfo(), limit = perSeedLimit)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        logger.debug(TAG, "SoundCloud related lookup failed for '${seed.title}': ${e.message}")
+                        emptyList()
+                    }
+                }
+            }.awaitAll()
+        }
+        val interleaved = interleaveRoundRobin(perSeedLists)
+        return filterCandidates(interleaved, seeds, excludeKeys, allowedNoise, maxResults)
     }
 
     private fun recommendFromLocalLibrary(
-        seedTrack: DesktopAudioTrack,
+        seeds: List<DesktopAudioTrack>,
         excludeKeys: Set<String>,
         maxResults: Int,
     ): List<DesktopAudioTrack> {
         val localTracks = library.localLibrary.value.tracks
         if (localTracks.isEmpty()) return emptyList()
-        val seedArtistLower = seedTrack.artist.substringBefore(',').trim().lowercase()
+        val seedArtists = seeds.mapNotNull {
+            it.artist.substringBefore(',').trim().lowercase(Locale.ROOT).takeIf { name -> name.isNotEmpty() }
+        }.toSet()
         val mapped = localTracks.map { it.toAudioTrack() }
-        val sameArtist = mapped.filter {
-            seedArtistLower.isNotBlank() && it.artist.lowercase().contains(seedArtistLower)
+        val sameArtist = mapped.filter { t ->
+            val low = t.artist.lowercase(Locale.ROOT)
+            seedArtists.any { low.contains(it) }
         }.shuffled()
-        val others = mapped.filterNot {
-            seedArtistLower.isNotBlank() && it.artist.lowercase().contains(seedArtistLower)
-        }.shuffled()
-        return filterCandidates(sameArtist + others, seedTrack, excludeKeys, maxResults)
+        val others = mapped.filterNot { it in sameArtist }.shuffled()
+        return filterCandidates(sameArtist + others, seeds, excludeKeys, emptySet(), maxResults)
     }
 
     private suspend fun executeJson(request: Request): JsonObject? = withContext(Dispatchers.IO) {
@@ -217,6 +268,9 @@ internal class DesktopAutoplayRecommender(
     companion object {
         private const val TAG = "DesktopAutoplay"
         private const val DEFAULT_MAX_RESULTS = 15
+        private const val MAX_REMOTE_SEEDS = 3
+        private const val MIN_AUTOPLAY_DURATION_MS = 50_000L
+        private const val MAX_AUTOPLAY_DURATION_MS = 12 * 60_000L
         private const val YTM_NEXT_URL = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false"
         private const val WEB_REMIX_VERSION = "1.20251103.01.00"
         private const val DESKTOP_UA =
@@ -225,6 +279,13 @@ internal class DesktopAutoplayRecommender(
         private val VIDEO_SUFFIX_REGEX = Regex(
             """\s*[\(\[]\s*(official\s+(music\s+|lyric\s+|audio\s+)?video|official\s+audio|official\s+mv|music\s+video|lyric\s+video|hd|4k)\s*[\)\]]\s*$""",
             RegexOption.IGNORE_CASE,
+        )
+        private val AUTOPLAY_JUNK_TERMS = listOf(
+            "ytpmv", "ytp ", "meme", "parody", "earrape", "1 hour", "10 hours", "10 hour",
+            "looped", "nightcore", "daycore", "slowed", "sped up", "sped-up", "8d audio",
+            "reaction", "tutorial", "gameplay", "full album", "compilation", "mashup",
+            "amv", "mmd", "shorts", "tiktok", "karaoke", "cover by", "piano cover",
+            "guitar cover", "live at ", "animated", "cartoon", "cartoons",
         )
         private val JSON_MEDIA_TYPE = "application/json".toMediaType()
         private val json = Json { ignoreUnknownKeys = true }
@@ -238,6 +299,32 @@ internal class DesktopAutoplayRecommender(
                 }
             }
             return current
+        }
+
+        internal fun interleaveRoundRobin(lists: List<List<DesktopAudioTrack>>): List<DesktopAudioTrack> {
+            val nonEmpty = lists.filter { it.isNotEmpty() }
+            if (nonEmpty.isEmpty()) return emptyList()
+            if (nonEmpty.size == 1) return nonEmpty.first()
+            val maxLen = nonEmpty.maxOf { it.size }
+            val out = ArrayList<DesktopAudioTrack>(nonEmpty.sumOf { it.size })
+            for (i in 0 until maxLen) {
+                for (bucket in nonEmpty) {
+                    if (i < bucket.size) out += bucket[i]
+                }
+            }
+            return out
+        }
+
+        internal fun isAutoplayJunk(track: DesktopAudioTrack, allowedNoise: Set<String> = emptySet()): Boolean {
+            if (track.durationMs in 1L until MIN_AUTOPLAY_DURATION_MS) return true
+            if (track.durationMs > MAX_AUTOPLAY_DURATION_MS) return true
+            val combined = "${track.title} ${track.artist}".lowercase(Locale.ROOT)
+            return AUTOPLAY_JUNK_TERMS.any { term -> term !in allowedNoise && combined.contains(term) }
+        }
+
+        private fun extractSeedNoiseTerms(seeds: List<DesktopAudioTrack>): Set<String> {
+            val combined = seeds.joinToString(" ") { "${it.title} ${it.artist}" }.lowercase(Locale.ROOT)
+            return AUTOPLAY_JUNK_TERMS.filter { combined.contains(it) }.toSet()
         }
 
         internal fun parseYtmWatchNextTracks(root: JsonObject): List<DesktopAudioTrack> {
@@ -272,19 +359,20 @@ internal class DesktopAutoplayRecommender(
 
         internal fun filterCandidates(
             candidates: List<DesktopAudioTrack>,
-            seedTrack: DesktopAudioTrack?,
+            seedTracks: List<DesktopAudioTrack>,
             excludeKeys: Set<String>,
-            maxResults: Int,
+            allowedNoise: Set<String> = emptySet(),
+            maxResults: Int = DEFAULT_MAX_RESULTS,
         ): List<DesktopAudioTrack> {
             if (candidates.isEmpty() || maxResults <= 0) return emptyList()
-            val seedQueue = listOfNotNull(seedTrack)
-            val mergedExclude = HashSet<String>(excludeKeys.size + 4).apply {
+            val mergedExclude = HashSet<String>(excludeKeys.size + seedTracks.size * 3).apply {
                 addAll(excludeKeys)
-                addAll(DesktopEngineAutoplayCoordinator.buildExcludeKeys(seedQueue))
+                addAll(DesktopEngineAutoplayCoordinator.buildExcludeKeys(seedTracks))
             }
             val result = ArrayList<DesktopAudioTrack>(maxResults)
             for (cand in candidates) {
                 if (result.size >= maxResults) break
+                if (isAutoplayJunk(cand, allowedNoise)) continue
                 val fresh = DesktopEngineAutoplayCoordinator.filterFresh(listOf(cand), emptyList())
                     .firstOrNull() ?: continue
                 val candKeys = DesktopEngineAutoplayCoordinator.buildExcludeKeys(listOf(fresh))

@@ -30,6 +30,7 @@ dependencies {
     api(project(":automix"))
     api(project(":engine"))
     api(project(":pass"))
+    implementation(project(":host-cdp"))
 
     api(libs.coroutines.core)
     api(libs.serialization.json)

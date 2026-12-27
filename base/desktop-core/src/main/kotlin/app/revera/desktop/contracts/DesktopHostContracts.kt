@@ -97,6 +97,15 @@ data class DesktopLibrespotStatus(
         get() = nativeAvailable && connected && premium
 }
 
+data class DesktopSlimChromiumStatus(
+    val enabled: Boolean = false,
+    val running: Boolean = false,
+    val ready: Boolean = false,
+    val starting: Boolean = false,
+    val browserName: String = "",
+    val lastError: String? = null,
+)
+
 interface DesktopAuthSession : Closeable {
     val state: StateFlow<DesktopAuthState>
     val accountMode: StateFlow<DesktopAccountMode>
@@ -106,6 +115,8 @@ interface DesktopAuthSession : Closeable {
     val detectedBrowsers: StateFlow<List<DesktopBrowserInfo>>
     val librespotStatus: StateFlow<DesktopLibrespotStatus>
         get() = MutableStateFlow(DesktopLibrespotStatus())
+    val slimChromiumStatus: StateFlow<DesktopSlimChromiumStatus>
+        get() = MutableStateFlow(DesktopSlimChromiumStatus())
 
     suspend fun discoverBrowsers(): List<DesktopBrowserInfo>
 

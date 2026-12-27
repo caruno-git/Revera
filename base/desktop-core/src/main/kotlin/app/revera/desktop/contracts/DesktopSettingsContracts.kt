@@ -169,6 +169,7 @@ data class DesktopSettings(
     val showCanvasVideos: Boolean = true,
     val snowfallEnabled: Boolean = true,
     val autoplayEnabled: Boolean = true,
+    val slimChromiumSpotifyAudio: Boolean = false,
 )
 
 interface DesktopSettingsStore {

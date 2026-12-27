@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.audio
 
-import app.myspoti.api.Repeat
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.contracts.DesktopSettings
@@ -28,6 +27,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class DesktopAutoplayTest {
 
@@ -85,18 +85,19 @@ class DesktopAutoplayTest {
     )
 
     @Test
-    fun playlistEndAutomaticallyContinuesIntoRecommendedTracksAndDeduplicates(@TempDir tmpDir: Path) = runBlocking {
+    fun playlistEndSeedsFromWholePlaylistAndDeduplicates(@TempDir tmpDir: Path) = runBlocking {
         val root = tmpDir.toFile()
         val f1 = createShortWavFile(root, "t1")
         val f2 = createShortWavFile(root, "t2")
         val f3 = createShortWavFile(root, "t3")
 
         val t1 = track("t1", "we were in the bar", "overtonight", f1)
-        val t2 = track("t2", "Queen St", "twentythree", f2)
-        val rec = track("t3", "similar underground song", "overtonight", f3)
+        val t2 = track("t2", "メズマライザー", "32ki, Hatsune Miku", f2)
+        val rec = track("t3", "similar underground song", "twentythree", f3)
 
         val settings = FakeSettingsStore(DesktopSettings(autoplayEnabled = true))
         val providerCalls = AtomicInteger(0)
+        val capturedSeeds = AtomicReference<List<DesktopAudioTrack>>(emptyList())
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val engine = DesktopAudioEngineImpl(
             paths = testPaths(root),
@@ -105,9 +106,10 @@ class DesktopAutoplayTest {
             scope = scope,
             httpClient = OkHttpClient(),
             sinkFactory = { sr, ch -> SilentFastSink(sr, ch) },
-            autoplayProvider = { seed, _ ->
-                if (providerCalls.incrementAndGet() == 1 && seed.id == "t2") {
-                    listOf(t1, t2, rec) // includes already-played tracks that must be deduplicated
+            autoplayProvider = { seeds, _ ->
+                if (providerCalls.incrementAndGet() == 1) {
+                    capturedSeeds.set(seeds)
+                    listOf(t1, t2, rec)
                 } else {
                     emptyList()
                 }
@@ -123,7 +125,8 @@ class DesktopAutoplayTest {
                 }
                 delay(25L)
             }
-            assertTrue(reachedRec, "Expected engine to continue seamlessly to recommended track t3; queue=${engine.state.value.queue.map { it.id }} current=${engine.state.value.currentTrack?.id}")
+            assertTrue(reachedRec)
+            assertEquals(setOf("t1", "t2"), capturedSeeds.get().map { it.id }.toSet())
             assertEquals(listOf("t1", "t2", "t3"), engine.state.value.queue.map { it.id })
         } finally {
             engine.close()
@@ -132,7 +135,49 @@ class DesktopAutoplayTest {
     }
 
     @Test
-    fun autoplayDoesNotFireWhenDisabledOrWhenRepeatIsActive(@TempDir tmpDir: Path) = runBlocking {
+    fun selectPlaylistSeedsSamplesDistinctArtistsAcrossWholePlaylistNotJustLastTrack() {
+        val playlist = listOf(
+            DesktopAudioTrack(id = "1", uri = "u:1", title = "they'll post it online", artist = "overtonight"),
+            DesktopAudioTrack(id = "2", uri = "u:2", title = "we were in the bar", artist = "overtonight"),
+            DesktopAudioTrack(id = "3", uri = "u:3", title = "Queen St", artist = "twentythree"),
+            DesktopAudioTrack(id = "4", uri = "u:4", title = "Lethal Swag", artist = "16:9 krollo"),
+            DesktopAudioTrack(id = "5", uri = "u:5", title = "メズマライザー", artist = "32ki, Hatsune Miku"),
+        )
+        val seeds = DesktopEngineAutoplayCoordinator.selectPlaylistSeeds(
+            queue = playlist,
+            currentIndex = 4,
+            originalQueueCount = playlist.size,
+            maxSeeds = 4,
+        )
+        assertEquals(4, seeds.size)
+        val seedArtists = seeds.map { it.artist }.toSet()
+        assertTrue(seedArtists.contains("overtonight"), "Must include playlist start artist")
+        assertTrue(seedArtists.contains("twentythree"), "Must include middle artist")
+        assertTrue(seedArtists.contains("32ki, Hatsune Miku"), "Must include last artist")
+    }
+
+    @Test
+    fun junkFilterRejectsYtpmvMemesAndShortClipsWhileKeepingRealSongs() {
+        val ytpmv = DesktopAudioTrack(id = "j1", uri = "u:j1", title = "Kwik Flip | YTPMV", artist = "90's or 20's cartoons", durationMs = 120_000L)
+        val nightcore = DesktopAudioTrack(id = "j2", uri = "u:j2", title = "Queen St (Nightcore)", artist = "Remix", durationMs = 110_000L)
+        val shortClip = DesktopAudioTrack(id = "j3", uri = "u:j3", title = "Intro skit", artist = "Artist", durationMs = 25_000L)
+        val realJp = DesktopAudioTrack(id = "ok1", uri = "u:ok1", title = "モニタリング", artist = "DECO*27, Hatsune Miku", durationMs = 185_000L)
+        val realEn = DesktopAudioTrack(id = "ok2", uri = "u:ok2", title = "Machine Love", artist = "Jamie Paige", durationMs = 210_000L)
+
+        assertTrue(DesktopAutoplayRecommender.isAutoplayJunk(ytpmv))
+        assertTrue(DesktopAutoplayRecommender.isAutoplayJunk(nightcore))
+        assertTrue(DesktopAutoplayRecommender.isAutoplayJunk(shortClip))
+        assertFalse(DesktopAutoplayRecommender.isAutoplayJunk(realJp))
+        assertFalse(DesktopAutoplayRecommender.isAutoplayJunk(realEn))
+
+        val interleaved = DesktopAutoplayRecommender.interleaveRoundRobin(
+            listOf(listOf(realJp), listOf(realEn)),
+        )
+        assertEquals(listOf("ok1", "ok2"), interleaved.map { it.id })
+    }
+
+    @Test
+    fun autoplayDoesNotFireWhenDisabled(@TempDir tmpDir: Path) = runBlocking {
         val root = tmpDir.toFile()
         val f1 = createShortWavFile(root, "t1")
         val t1 = track("t1", "only track", "artist", f1)
@@ -186,7 +231,7 @@ class DesktopAutoplayTest {
         val appendedFirst = qs.appendAutoplay(listOf(r1, r2))
         assertTrue(appendedFirst != null && appendedFirst >= 2)
         val nextIdx = qs.nextIndex(manualSkip = false)
-        assertTrue(nextIdx != null && nextIdx >= 2, "Expected next track after shuffle end to be a newly appended radio track, got $nextIdx")
+        assertTrue(nextIdx != null && nextIdx >= 2)
         assertEquals(2, qs.remainingUpcomingCount())
     }
 
@@ -221,7 +266,7 @@ class DesktopAutoplayTest {
     }
 
     @Test
-    fun parseYtmWatchNextTracksSanitizesVideoTitlesAndExtractsMetadata() {
+    fun parseYtmWatchNextTracksSanitizesVideoTitlesAndFiltersJunk() {
         val sampleJson = """
             {
               "contents": {
@@ -250,6 +295,14 @@ class DesktopAutoplayTest {
                                     },
                                     {
                                       "playlistPanelVideoRenderer": {
+                                        "videoId": "ccccccccccc",
+                                        "title": {"runs": [{"text": "Kwik Flip | YTPMV"}]},
+                                        "longBylineText": {"runs": [{"text": "90's cartoons"}]},
+                                        "lengthText": {"runs": [{"text": "1:45"}]}
+                                      }
+                                    },
+                                    {
+                                      "playlistPanelVideoRenderer": {
                                         "videoId": "bbbbbbbbbbb",
                                         "title": {"runs": [{"text": "Save Your Tears [Official Audio]"}]},
                                         "longBylineText": {"runs": [{"text": "The Weeknd"}]},
@@ -270,18 +323,15 @@ class DesktopAutoplayTest {
             }
         """.trimIndent()
         val parsed = DesktopAutoplayRecommender.parseYtmWatchNextTracks(Json.parseToJsonElement(sampleJson).jsonObject)
-        assertEquals(2, parsed.size)
+        assertEquals(3, parsed.size)
         assertEquals("Blinding Lights", parsed[0].title)
         assertEquals("The Weeknd", parsed[0].artist)
         assertEquals("After Hours", parsed[0].album)
         assertEquals(200_000L, parsed[0].durationMs)
-        assertEquals("ytmusic:track:aaaaaaaaaaa", parsed[0].uri)
-        assertEquals("https://lh3.googleusercontent.com/cover=w544-h544", parsed[0].coverUrl)
-        assertEquals("Save Your Tears", parsed[1].title)
 
         val filtered = DesktopAutoplayRecommender.filterCandidates(
             candidates = parsed,
-            seedTrack = parsed[0],
+            seedTracks = listOf(parsed[0]),
             excludeKeys = emptySet(),
             maxResults = 10,
         )

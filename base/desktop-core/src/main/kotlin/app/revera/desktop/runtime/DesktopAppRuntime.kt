@@ -17,6 +17,7 @@ import app.revera.desktop.downloads.DesktopDownloadManagerImpl
 import app.revera.desktop.extensions.DesktopExtensionCatalogServiceImpl
 import app.revera.desktop.extensions.DesktopExtensionHostImpl
 import app.revera.desktop.host.DesktopAuthSessionManager
+import app.revera.desktop.host.DesktopSlimChromiumAudioHost
 import app.revera.desktop.keys.DesktopAccessKeyConfigLoader
 import app.revera.desktop.keys.DesktopAccessKeyManager
 import app.revera.desktop.local.DesktopLocalMusicScannerImpl
@@ -323,6 +324,13 @@ class DesktopAppRuntime private constructor(
                 httpClient = httpClient,
                 logger = logger,
             )
+            val slimChromiumHost = DesktopSlimChromiumAudioHost(
+                paths = paths,
+                httpClient = httpClient,
+                logger = logger,
+                parentScope = scope,
+                debugMonitor = debugMonitor,
+            )
 
             val auth = DesktopAuthSessionManager(
                 paths = paths,
@@ -333,7 +341,10 @@ class DesktopAppRuntime private constructor(
                 onPassExtension = { _, zipBytes ->
                     runCatching { extensions.installBytes(zipBytes, source = "pass", grantAll = true) }
                 },
+                sessionConnector = app.revera.desktop.host.DefaultDesktopDirectSessionConnector(paths, logger),
+                passHostAddressProvider = { app.myspoti.pass.PassInvite.localAddress() },
                 librespotService = librespotService,
+                slimChromiumHost = slimChromiumHost,
             )
             authRef = auth
 
@@ -374,6 +385,7 @@ class DesktopAppRuntime private constructor(
                 builtinAudioResolver = builtinAudioResolver,
                 httpClient = httpClient,
                 logger = logger,
+                contextUriProvider = { playbackRef?.currentContextUri() },
             )
 
             val audioEngine = DesktopAudioEngineImpl(
@@ -409,8 +421,8 @@ class DesktopAppRuntime private constructor(
                         dataSaver = current.dataSaverEnabled,
                     )
                 },
-                autoplayProvider = { seedTrack, excludeKeys ->
-                    autoplayRecommender.recommend(seedTrack, excludeKeys)
+                autoplayProvider = { seedTracks, excludeKeys ->
+                    autoplayRecommender.recommend(seedTracks, excludeKeys)
                 },
             )
 
@@ -427,6 +439,7 @@ class DesktopAppRuntime private constructor(
                 scope = scope,
                 builtinAudioResolver = builtinAudioResolver,
                 librespotService = librespotService,
+                slimChromiumHost = slimChromiumHost,
             )
             playbackRef = playbackController
 

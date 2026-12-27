@@ -75,6 +75,7 @@ internal fun AudioAndLyricsSettingsSection(
     val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val dsp by services.playback.dsp.collectAsState()
+    val slimChromium by services.auth.slimChromiumStatus.collectAsState()
     val effectiveAppLangNative = remember(settings.language) {
         DesktopAppLanguage.nativeName(DesktopAppLanguage.resolveLocaleTag(settings.language))
     }
@@ -126,6 +127,30 @@ internal fun AudioAndLyricsSettingsSection(
                         },
                     )
                 }
+
+                SettingsRowDivider()
+                val slimStatusDetail = when {
+                    !settings.slimChromiumSpotifyAudio ->
+                        "Uses saved Spotify cookies in a stripped-down hidden Chromium process (images & ads blocked) for native Spotify Free playback."
+                    slimChromium.ready ->
+                        "Active (${slimChromium.browserName.ifBlank { "Chromium" }}) · Direct Spotify Web Player audio via cookies."
+                    slimChromium.starting ->
+                        "Starting slim ${slimChromium.browserName.ifBlank { "Chromium" }} audio worker…"
+                    !slimChromium.lastError.isNullOrBlank() ->
+                        slimChromium.lastError ?: "Slim Chromium unavailable"
+                    else ->
+                        "Enabled — connects automatically when signed in to a Spotify Free account."
+                }
+                SettingsToggleRow(
+                    title = "Slim Chromium Audio (Spotify Free)",
+                    description = slimStatusDetail,
+                    icon = DesktopReveraIcons.Browser,
+                    iconTint = if (slimChromium.ready) palette.accent else Color(0xFF10B981),
+                    checked = settings.slimChromiumSpotifyAudio,
+                    onCheckedChange = { enabled ->
+                        scope.launch { services.settings.update { it.copy(slimChromiumSpotifyAudio = enabled) } }
+                    },
+                )
 
                 SettingsRowDivider()
                 SettingsToggleRow(

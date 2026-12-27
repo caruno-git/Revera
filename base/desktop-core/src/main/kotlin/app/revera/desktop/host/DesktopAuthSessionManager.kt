@@ -15,6 +15,7 @@ import app.revera.desktop.contracts.DesktopListenSyncSnapshot
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.contracts.DesktopSettingsStore
+import app.revera.desktop.contracts.DesktopSlimChromiumStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -25,6 +26,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -50,6 +54,7 @@ class DesktopAuthSessionManager internal constructor(
     private val openBrowserUrl: (String) -> Boolean = { url -> DesktopBrowserSessionHelper.openSystemBrowser(url, logger) },
     private val cookieVault: DesktopSessionCookieVault = DesktopSessionCookieVault(paths, logger),
     private val librespotService: DesktopLibrespotService? = null,
+    private val slimChromiumHost: DesktopSlimChromiumAudioHost? = null,
 ) : DesktopAuthSession {
 
     constructor(
@@ -70,6 +75,7 @@ class DesktopAuthSessionManager internal constructor(
         sessionConnector = DefaultDesktopDirectSessionConnector(paths, logger),
         passHostAddressProvider = { PassInvite.localAddress() },
         librespotService = librespotService,
+        slimChromiumHost = null,
     )
 
     private val sessionJob = SupervisorJob(scope.coroutineContext[Job])
@@ -94,6 +100,9 @@ class DesktopAuthSessionManager internal constructor(
 
     override val librespotStatus: StateFlow<DesktopLibrespotStatus> =
         librespotService?.status ?: MutableStateFlow(DesktopLibrespotStatus())
+
+    override val slimChromiumStatus: StateFlow<DesktopSlimChromiumStatus> =
+        slimChromiumHost?.status ?: MutableStateFlow(DesktopSlimChromiumStatus())
 
     val listenSyncBridge = DesktopListenSyncBridge(sessionScope, logger)
     override val listenSyncStatus: StateFlow<DesktopListenSyncSnapshot> = listenSyncBridge.status
@@ -121,15 +130,58 @@ class DesktopAuthSessionManager internal constructor(
         sessionScope.launch {
             passReceiver.status.collect { passStatus -> handlePassStatusChange(passStatus) }
         }
+        if (slimChromiumHost != null) {
+            observeSlimChromiumLifecycle(slimChromiumHost)
+        }
     }
 
-    override suspend fun discoverBrowsers(): List<DesktopBrowserInfo> = emptyList()
+    override suspend fun discoverBrowsers(): List<DesktopBrowserInfo> = withContext(Dispatchers.IO) {
+        DesktopSlimBrowserDiscovery.discoverAll().also { _detectedBrowsers.value = it }
+    }
+
+    override suspend fun applySpotifyPlaybackRate(speed: Float, preservesPitch: Boolean) {
+        slimChromiumHost?.setPlaybackRate(speed, preservesPitch)
+    }
+
+    private fun observeSlimChromiumLifecycle(host: DesktopSlimChromiumAudioHost) {
+        sessionScope.launch {
+            combine(
+                settingsStore.settings.map {
+                    Triple(it.slimChromiumSpotifyAudio, it.adBlockEnabled, it.browserExecutableOverride)
+                }.distinctUntilChanged(),
+                _state,
+            ) { (slimEnabled, adBlockEnabled, browserOverride), authState ->
+                SlimDesiredState(slimEnabled, adBlockEnabled, browserOverride, authState)
+            }.collect { desired ->
+                val connectedSpotify = desired.authState as? DesktopAuthState.Connected
+                if (desired.slimEnabled && connectedSpotify != null && connectedSpotify.mode == DesktopAccountMode.SPOTIFY) {
+                    val cookies = withContext(Dispatchers.IO) { cookieVault.loadSpotifyCookies() }
+                    host.start(
+                        cookies = cookies,
+                        browserOverride = desired.browserOverride,
+                        adBlockEnabled = desired.adBlockEnabled,
+                        isPremiumAccount = connectedSpotify.isPremium,
+                    )
+                } else {
+                    host.stop(clearProfileCookies = false)
+                }
+            }
+        }
+    }
+
+    private data class SlimDesiredState(
+        val slimEnabled: Boolean,
+        val adBlockEnabled: Boolean,
+        val browserOverride: String?,
+        val authState: DesktopAuthState,
+    )
 
     override suspend fun signInSpotify(interactive: Boolean, freshLogin: Boolean): DesktopAuthState {
         val fresh = interactive && freshLogin
         val savedCookies = if (fresh) {
             withContext(Dispatchers.IO) { cookieVault.clearSpotifyCookies() }
             librespotService?.disconnect(clearSaved = true)
+            slimChromiumHost?.stop(clearProfileCookies = true)
             emptyList()
         } else {
             withContext(Dispatchers.IO) { cookieVault.loadSpotifyCookies() }
@@ -334,6 +386,7 @@ class DesktopAuthSessionManager internal constructor(
             activeYtm?.let { ytm -> runCatching { ytm.signOut() } }
             activeSpotify?.let { sp -> runCatching { sp.clearCookies() } }
             librespotService?.disconnect(clearSaved = true)
+            slimChromiumHost?.stop(clearProfileCookies = true)
             teardownActiveSessionLocked("signed out")
             settingsStore.update { it.copy(accountMode = DesktopAccountMode.NONE) }
             _accountMode.value = DesktopAccountMode.NONE
@@ -348,6 +401,7 @@ class DesktopAuthSessionManager internal constructor(
         browserLoginServer.close()
         cancelSignIn()
         listenSyncBridge.close()
+        runCatching { slimChromiumHost?.close() }
         activeSpotify?.close()
         activeSpotify = null
         activeYtm?.close()

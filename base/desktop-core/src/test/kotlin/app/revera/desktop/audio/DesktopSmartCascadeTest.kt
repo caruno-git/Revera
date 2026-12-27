@@ -311,4 +311,69 @@ class DesktopSmartCascadeTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun `unicode Japanese Vocaloid titles match cleanly and YTM falls back to general search when Songs tab misses`() = runBlocking {
+        val searchCalls = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        server.createContext("/qobuz/search/tracks") { ex ->
+            val body = """{"tracks":{"items":[]}}""".toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/sc/search/tracks") { ex ->
+            val body = """{"collection":[]}""".toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/ytm/search") { ex ->
+            val call = searchCalls.incrementAndGet()
+            val req = ex.requestBody.readBytes().decodeToString()
+            val body = if (req.contains("EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D")) {
+                // Simulate Songs tab miss so relaxed general search fallback runs.
+                "{}"
+            } else {
+                """{"contents":{"sectionListRenderer":{"contents":[{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"mesmerizer1"},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"メズマライザー (feat. 初音ミク&重音テト)"}]}}},{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"32ki · 2:36"}]}}}]}}]}}}"""
+            }.toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/ytm/player") { ex ->
+            val body = """{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"itag":140,"url":"https://ytm.cdn.invalid/mesmerizer.m4a","mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":131000,"audioSampleRate":"44100","approxDurationMs":"156000"}]}}"""
+                .toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            val rootBase = baseUrl(port)
+            val http = createTestHttpClient()
+            val logger = RecordingDesktopLogger()
+            val resolver = DesktopBuiltinAudioResolver(
+                httpClient = http,
+                logger = logger,
+                searchEndpointUrl = "$rootBase/ytm/search",
+                playerEndpointUrl = "$rootBase/ytm/player",
+                losslessResolver = DesktopLosslessAudioResolver(http, logger, apiBaseUrls = listOf(rootBase)),
+                soundCloudFallback = DesktopSoundCloudAudioFallback(http, logger, clientIdOverride = "testClientId1234567890", apiBaseUrl = "$rootBase/sc"),
+            )
+            val jpTrack = TrackInfo(
+                id = "jp1",
+                uri = "spotify:track:jp1",
+                title = "メズマライザー (feat. 初音ミク&重音テト)",
+                artist = "32ki, Hatsune Miku, 重音テト",
+                artists = listOf("32ki", "Hatsune Miku", "重音テト"),
+                album = "",
+                durationMs = 156_000L,
+            )
+            assertEquals("メズマライザー", TrackMatchScoring.normalizeText(jpTrack.title))
+            val stream = resolver.resolve(jpTrack, DesktopAudioQuality.AUTO)
+            assertNotNull(stream)
+            assertEquals("https://ytm.cdn.invalid/mesmerizer.m4a", stream?.url)
+            assertEquals(2, searchCalls.get(), "Expected Songs search followed by general YTM fallback")
+        } finally {
+            server.stop(0)
+        }
+    }
 }

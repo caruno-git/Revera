@@ -151,7 +151,7 @@ class DesktopPassAndSessionTest {
             assertEquals(expected, state)
             assertEquals(DesktopAccountMode.NONE, manager.accountMode.value)
             assertEquals(DesktopAccountMode.NONE, settings.current().accountMode)
-            assertTrue(manager.discoverBrowsers().isEmpty())
+            assertFalse(manager.slimChromiumStatus.value.running)
             assertEquals(expected, manager.reconnect())
         } finally {
             manager.close()

@@ -27,6 +27,7 @@ internal data class InnerTubePlayerClient(
  */
 internal object DesktopYouTubeMusicParser {
     private const val MIN_YTM_MATCH_SCORE = 40
+    private const val MIN_RELAXED_YTM_MATCH_SCORE = 30
     private val VIDEO_ID_REGEX = Regex("""^[A-Za-z0-9_-]{11}$""")
     private val DURATION_REGEX = Regex("""(\d+):(\d{2})(?::(\d{2}))?""")
     private val YTM_VIDEO_PENALTIES = listOf(
@@ -102,9 +103,16 @@ internal object DesktopYouTubeMusicParser {
     fun rankCandidates(
         track: TrackInfo,
         candidates: List<DesktopBuiltinAudioResolver.SearchCandidate>,
+        relaxed: Boolean = false,
     ): List<DesktopBuiltinAudioResolver.SearchCandidate> {
+        val minScore = if (relaxed) MIN_RELAXED_YTM_MATCH_SCORE else MIN_YTM_MATCH_SCORE
         val scored = candidates.mapNotNull { cand ->
-            if (!TrackMatchScoring.isStrictDurationMatch(track.durationMs, cand.durationMs)) {
+            val durationOk = if (relaxed) {
+                TrackMatchScoring.isRelaxedDurationMatch(track.durationMs, cand.durationMs)
+            } else {
+                TrackMatchScoring.isStrictDurationMatch(track.durationMs, cand.durationMs)
+            }
+            if (!durationOk) {
                 return@mapNotNull null
             }
             if (!TrackMatchScoring.hasTitleOverlap(track, cand.title)) {
@@ -117,7 +125,7 @@ internal object DesktopYouTubeMusicParser {
                 candDurationMs = cand.durationMs,
                 extraPenaltyWords = YTM_VIDEO_PENALTIES,
             )
-            if (score < MIN_YTM_MATCH_SCORE) null else (cand to score)
+            if (score < minScore) null else (cand to score)
         }
         return scored.sortedByDescending { it.second }.map { it.first }
     }

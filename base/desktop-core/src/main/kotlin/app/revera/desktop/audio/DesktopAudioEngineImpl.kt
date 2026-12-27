@@ -47,7 +47,7 @@ class DesktopAudioEngineImpl(
     private val debugMonitor: DesktopDebugMonitorImpl? = null,
     private val streamInvalidator: ((DesktopAudioTrack) -> Unit)? = null,
     private val librespotOpener: ((String) -> PcmAudioDecoder)? = null,
-    autoplayProvider: (suspend (DesktopAudioTrack, Set<String>) -> List<DesktopAudioTrack>)? = null,
+    autoplayProvider: (suspend (List<DesktopAudioTrack>, Set<String>) -> List<DesktopAudioTrack>)? = null,
 ) : DesktopAudioEngine {
     private val engineJob = SupervisorJob(scope.coroutineContext[Job])
     private val engineScope = CoroutineScope(scope.coroutineContext + engineJob)
@@ -242,7 +242,7 @@ class DesktopAudioEngineImpl(
             prefetcher.consume(track.id)
             val alreadyQueued = queueState.queue.any { it.id == track.id }
             val idx = queueState.selectOrReplaceWithTrack(track)
-            if (!alreadyQueued) autoplayCoordinator?.onQueueChanged()
+            if (!alreadyQueued) autoplayCoordinator?.onQueueChanged(initialQueueSize = 1)
             startAtIndexLocked(idx, positionMs.coerceAtLeast(0L), autoPlay = true)
         }
     }
@@ -254,7 +254,7 @@ class DesktopAudioEngineImpl(
                 clearStateLocked()
                 return
             }
-            autoplayCoordinator?.onQueueChanged()
+            autoplayCoordinator?.onQueueChanged(initialQueueSize = tracks.size)
             val idx = queueState.setQueue(tracks, startIndex)
             startAtIndexLocked(idx, initialPositionMs = 0L, autoPlay = play)
         }
@@ -505,9 +505,10 @@ class DesktopAudioEngineImpl(
 
     private fun triggerAutoplayPrefillLocked() {
         val coord = autoplayCoordinator ?: return
-        val seed = queueState.currentTrack ?: return
+        val current = queueState.currentTrack ?: return
         coord.maybePrefill(
-            seedTrack = seed,
+            currentTrack = current,
+            currentIndex = queueState.currentIndex,
             remainingUpcoming = queueState.remainingUpcomingCount(),
             repeat = queueState.repeat,
             autoplayEnabled = settingsStore.current().autoplayEnabled,
@@ -531,14 +532,14 @@ class DesktopAudioEngineImpl(
 
     private suspend fun resolveEndOfQueueWithAutoplay(manualSkip: Boolean): QueuedTrackTarget? {
         val coord = autoplayCoordinator ?: return null
-        val (seed, expectedGen, snapshot) = controlMutex.withLock {
+        val (current, curIdx, expectedGen, snapshot) = controlMutex.withLock {
             if (closed.get() || queueState.repeat != Repeat.OFF || !settingsStore.current().autoplayEnabled) {
                 return null
             }
-            val current = queueState.currentTrack?.takeUnless { it.isLive } ?: return null
-            Triple(current, coord.currentGeneration(), queueState.queue)
+            val track = queueState.currentTrack?.takeUnless { it.isLive } ?: return null
+            AutoplaySeedRequest(track, queueState.currentIndex, coord.currentGeneration(), queueState.queue)
         }
-        val fetched = coord.awaitOrFetch(seed, expectedGen, snapshot)
+        val fetched = coord.awaitOrFetch(current, curIdx, expectedGen, snapshot)
         return controlMutex.withLock {
             if (closed.get() || coord.currentGeneration() != expectedGen) return@withLock null
             if (fetched.isNotEmpty()) appendAutoplayTracksLocked(expectedGen, fetched)
@@ -547,6 +548,13 @@ class DesktopAudioEngineImpl(
             queueState.queue.getOrNull(nextIdx)?.let { QueuedTrackTarget(nextIdx, it) }
         }
     }
+
+    private data class AutoplaySeedRequest(
+        val currentTrack: DesktopAudioTrack,
+        val currentIndex: Int,
+        val expectedGen: Long,
+        val snapshot: List<DesktopAudioTrack>,
+    )
 
     private fun startAtIndexLocked(index: Int, initialPositionMs: Long, autoPlay: Boolean) {
         val track = queueState.queue.getOrNull(index) ?: return

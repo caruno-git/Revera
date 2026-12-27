@@ -73,6 +73,7 @@ internal fun AccountSettingsSection(
     val accountMode by services.auth.accountMode.collectAsState()
     val listenSync by services.auth.listenSyncStatus.collectAsState()
     val librespot by services.auth.librespotStatus.collectAsState()
+    val slimChromium by services.auth.slimChromiumStatus.collectAsState()
     var importMode by remember(settings.accountMode, accountMode) {
         mutableStateOf(
             if (accountMode == DesktopAccountMode.YTMUSIC || settings.accountMode == DesktopAccountMode.YTMUSIC) {
@@ -303,6 +304,31 @@ internal fun AccountSettingsSection(
                             )
                         }
                     }
+                }
+                if (!isPremiumAccount || settings.slimChromiumSpotifyAudio) {
+                    SettingsRowDivider(insetStart = 16.dp)
+                    val slimDesc = when {
+                        !settings.slimChromiumSpotifyAudio ->
+                            "Play Spotify Free directly via saved cookies in a stripped-down hidden Chromium (images & ads blocked) instead of external fallback sources."
+                        slimChromium.ready ->
+                            "Active via ${slimChromium.browserName.ifBlank { "Chromium" }} · Native Spotify Free audio & queue via cookies."
+                        slimChromium.starting ->
+                            "Starting slim ${slimChromium.browserName.ifBlank { "Chromium" }} worker…"
+                        !slimChromium.lastError.isNullOrBlank() ->
+                            slimChromium.lastError ?: "Slim Chromium unavailable"
+                        else ->
+                            "Waiting for Spotify session cookies…"
+                    }
+                    SettingsToggleRow(
+                        title = "Slim Chromium Audio (Spotify Free)",
+                        description = slimDesc,
+                        icon = Icons.Rounded.Language,
+                        iconTint = if (slimChromium.ready) palette.accent else palette.textSecondary,
+                        checked = settings.slimChromiumSpotifyAudio,
+                        onCheckedChange = { enabled ->
+                            scope.launch { services.settings.update { it.copy(slimChromiumSpotifyAudio = enabled) } }
+                        },
+                    )
                 }
             }
         }

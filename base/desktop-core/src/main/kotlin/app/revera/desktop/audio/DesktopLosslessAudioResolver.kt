@@ -19,6 +19,7 @@ import kotlinx.serialization.json.longOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.concurrent.TimeUnit
 
 /**
  * Stage 1 of the built-in smart cascade: Lossless FLAC / 320 kbps studio audio via Qobuz Hi-Fi API.
@@ -54,8 +55,18 @@ class DesktopLosslessAudioResolver(
         val formatId: Int,
     )
 
+    private val fastHttpClient: OkHttpClient = httpClient.newBuilder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
+        .build()
+
     private val cacheLock = Any()
     private val cooldownUntilByBase = HashMap<String, Long>()
+    private val missCache = object : LinkedHashMap<String, Long>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>): Boolean =
+            size > MAX_CACHE_ENTRIES
+    }
     private val trackCache = object : LinkedHashMap<String, CachedEntry<QobuzTrackCandidate>>(128, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntry<QobuzTrackCandidate>>): Boolean =
             size > MAX_CACHE_ENTRIES
@@ -113,6 +124,7 @@ class DesktopLosslessAudioResolver(
     private suspend fun findMatchingTrack(baseUrl: String, track: TrackInfo): QobuzTrackCandidate? {
         val tKey = "$baseUrl|${trackCacheKey(track)}"
         peekCachedTrack(tKey)?.let { return it }
+        if (isNegativeCached(tKey)) return null
 
         val isrc = track.isrc?.trim()?.uppercase()?.takeIf { it.length >= 10 }
         if (isrc != null) {
@@ -130,6 +142,8 @@ class DesktopLosslessAudioResolver(
         val picked = selectBestCandidate(track, hits, requireIsrcMatch = false)
         if (picked != null) {
             putCachedTrack(tKey, picked)
+        } else {
+            putNegativeMiss(tKey)
         }
         return picked
     }
@@ -164,7 +178,7 @@ class DesktopLosslessAudioResolver(
             .header("Accept", "application/json")
             .build()
         try {
-            httpClient.newCall(req).execute().use { resp ->
+            fastHttpClient.newCall(req).execute().use { resp ->
                 if (resp.code == 429 || resp.code >= 500) {
                     markCooldown(baseUrl)
                     return@use null
@@ -209,8 +223,24 @@ class DesktopLosslessAudioResolver(
         }
     }
 
+    private fun isNegativeCached(key: String): Boolean {
+        val now = clockMs()
+        return synchronized(cacheLock) {
+            val exp = missCache[key] ?: return@synchronized false
+            if (now < exp) true else {
+                missCache.remove(key)
+                false
+            }
+        }
+    }
+
+    private fun putNegativeMiss(key: String) {
+        synchronized(cacheLock) { missCache[key] = clockMs() + NEGATIVE_MISS_TTL_MS }
+    }
+
     private fun putCachedTrack(key: String, candidate: QobuzTrackCandidate) {
         synchronized(cacheLock) {
+            missCache.remove(key)
             trackCache[key] = CachedEntry(candidate, clockMs() + TRACK_CACHE_TTL_MS)
         }
     }
@@ -246,6 +276,7 @@ class DesktopLosslessAudioResolver(
 
         private const val TAG = "LosslessAudioResolver"
         private const val TRACK_CACHE_TTL_MS = 60 * 60_000L
+        private const val NEGATIVE_MISS_TTL_MS = 5 * 60_000L
         private const val STREAM_CACHE_TTL_MS = 4 * 60_000L
         private const val FAILURE_COOLDOWN_MS = 60_000L
         private const val MAX_CACHE_ENTRIES = 128
