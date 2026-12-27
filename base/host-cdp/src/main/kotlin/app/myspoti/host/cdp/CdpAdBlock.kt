@@ -2,6 +2,9 @@
 package app.myspoti.host.cdp
 
 import app.myspoti.spotify.bridge.AdBlock
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import java.util.Base64
 
 /**
  * uBlock Origin uAssets / EasyList network rules and document-start scriptlets for desktop
@@ -28,6 +31,19 @@ object CdpAdBlock {
      * Player JS/CSS bundle and `encore.scdn.co` / `i.scdn.co` serve fonts & cover art. Path-scoped
      * rules (`/mp3-ad/`, `/cdn/js/retargeting-pixels*`, `/ads/`, `/sponsorships/`) are safe.
      */
+    /**
+     * Ad audio asset URLs fulfilled with a valid 78ms silent MP3 via CDP `Fetch.fulfillRequest`
+     * instead of `BlockedByClient`. Returning a real silent MP3 lets Spotify TV / Harmony fire
+     * its native `ended` event cleanly instead of stalling forever with `MEDIA_ERR_SRC_NOT_SUPPORTED`.
+     */
+    val SPOTIFY_SILENT_AUDIO_AD_URLS: List<String> = listOf(
+        "*://adstudio-assets.scdn.co/*",
+        "*://*.adstudio-assets.scdn.co/*",
+        "*://*.scdn.co/mp3-ad/*",
+        "*://scdn.co/mp3-ad/*",
+        "*://*.spotify.com/audio-ads/*",
+    )
+
     val SPOTIFY_AD_BLOCKED_URLS: List<String> = listOf(
         "*://adstudio-assets.scdn.co/*",
         "*://*.adstudio-assets.scdn.co/*",
@@ -69,6 +85,14 @@ object CdpAdBlock {
         "*://spotifycdn.com/cdn/js/retargeting-pixels*",
     )
 
+    /**
+     * Patterns safe for Chromium's `Network.setBlockedURLs`: excludes [SPOTIFY_SILENT_AUDIO_AD_URLS]
+     * so `Fetch.requestPaused` can fulfill ad MP3s with silent audio rather than triggering a fatal
+     * media element error that locks Spotify TV at 0:00.
+     */
+    val SPOTIFY_NETWORK_BLOCKED_URLS: List<String> =
+        SPOTIFY_AD_BLOCKED_URLS.filterNot { it in SPOTIFY_SILENT_AUDIO_AD_URLS }
+
     val YTM_AD_BLOCKED_URLS: List<String> = listOf(
         "*://*.doubleclick.net/*",
         "*://doubleclick.net/*",
@@ -89,10 +113,58 @@ object CdpAdBlock {
         SPOTIFY_AD_BLOCKED_URLS.map(CdpHost::wildcardPatternToRegex)
     }
 
+    private val silentAudioAdRegexes: List<Regex> by lazy {
+        SPOTIFY_SILENT_AUDIO_AD_URLS.map(CdpHost::wildcardPatternToRegex)
+    }
+
+    /** 3 valid silent MPEG-1 Layer III (44.1 kHz, 128 kbps) frames (~78ms of digital silence). */
+    private const val SILENT_MP3_BYTE_LENGTH: Int = 417 * 3
+    internal val SILENT_MP3_BASE64: String by lazy {
+        val frame = ByteArray(417)
+        frame[0] = 0xFF.toByte()
+        frame[1] = 0xFB.toByte()
+        frame[2] = 0x90.toByte()
+        frame[3] = 0x64.toByte()
+        val combined = ByteArray(frame.size * 3)
+        System.arraycopy(frame, 0, combined, 0, frame.size)
+        System.arraycopy(frame, 0, combined, frame.size, frame.size)
+        System.arraycopy(frame, 0, combined, frame.size * 2, frame.size)
+        Base64.getEncoder().encodeToString(combined)
+    }
+
+    fun isSilentAudioAdUrl(url: String, blocking: Boolean = AdBlock.active.value): Boolean {
+        if (!blocking || url.isBlank()) return false
+        return silentAudioAdRegexes.any { it.matches(url) }
+    }
+
     fun isBlockedSpotifyAdUrl(url: String, blocking: Boolean = AdBlock.active.value): Boolean {
         if (!blocking || url.isBlank()) return false
         if (AdBlock.isBlocked(url)) return true
         return spotifyBlockedRegexes.any { it.matches(url) }
+    }
+
+    internal fun buildFetchReply(
+        cmdId: Int,
+        requestId: String,
+        url: String,
+        method: String,
+        blocking: Boolean = AdBlock.active.value,
+        onAdBlocked: ((String) -> Unit)? = null,
+    ): String {
+        val quotedId = Json.encodeToString(String.serializer(), requestId)
+        if (isSilentAudioAdUrl(url, blocking)) {
+            onAdBlocked?.invoke(url)
+            if (method.equals("OPTIONS", ignoreCase = true)) {
+                return """{"id":$cmdId,"method":"Fetch.fulfillRequest","params":{"requestId":$quotedId,"responseCode":204,"responseHeaders":[{"name":"Access-Control-Allow-Origin","value":"*"},{"name":"Access-Control-Allow-Methods","value":"GET, HEAD, OPTIONS"},{"name":"Access-Control-Allow-Headers","value":"*"}]}}"""
+            }
+            val bodyJson = if (method.equals("HEAD", ignoreCase = true)) "" else ""","body":"$SILENT_MP3_BASE64""""
+            return """{"id":$cmdId,"method":"Fetch.fulfillRequest","params":{"requestId":$quotedId,"responseCode":200,"responseHeaders":[{"name":"Content-Type","value":"audio/mpeg"},{"name":"Content-Length","value":"$SILENT_MP3_BYTE_LENGTH"},{"name":"Access-Control-Allow-Origin","value":"*"},{"name":"Accept-Ranges","value":"bytes"},{"name":"Cache-Control","value":"no-store"}]$bodyJson}}"""
+        }
+        if (isBlockedSpotifyAdUrl(url, blocking)) {
+            onAdBlocked?.invoke(url)
+            return """{"id":$cmdId,"method":"Fetch.failRequest","params":{"requestId":$quotedId,"errorReason":"BlockedByClient"}}"""
+        }
+        return """{"id":$cmdId,"method":"Fetch.continueRequest","params":{"requestId":$quotedId}}"""
     }
 
     const val SPOTIFY_DOCUMENT_START_SCRIPT: String = """
@@ -107,7 +179,11 @@ object CdpAdBlock {
 
   const isAdTrack = track => {
     if (!track || typeof track !== 'object') return false;
-    if (track.content_type === 'AD') return true;
+    const ct = String(track.content_type || '').toUpperCase();
+    if (ct === 'AD') return true;
+    const tType = String(track.type || '').toLowerCase();
+    if (tType === 'ad') return true;
+    if (typeof track.uri === 'string' && track.uri.startsWith('spotify:ad:')) return true;
     const meta = track.metadata;
     if (!meta || typeof meta !== 'object') return false;
     if (meta.is_advertisement === true || String(meta.is_advertisement).toLowerCase() === 'true') return true;
@@ -282,12 +358,86 @@ object CdpAdBlock {
       }
       get response() {
         const meta = reqMeta.get(this);
-        if (window.__reveraAdBlockEnabled && meta && meta.trackPlayback && (this.responseType === '' || this.responseType === 'text')) {
-          return this.responseText;
+        if (window.__reveraAdBlockEnabled && meta && meta.trackPlayback) {
+          if (this.responseType === '' || this.responseType === 'text') {
+            return this.responseText;
+          }
+          if (this.responseType === 'json') {
+            const rawObj = super.response;
+            if (rawObj && typeof rawObj === 'object') {
+              if (meta.cachedJsonIn === rawObj) return meta.cachedJsonOut;
+              let outObj = rawObj;
+              try {
+                const cloned = JSON.parse(JSON.stringify(rawObj));
+                if (rewriteStateMachineObject(cloned)) outObj = cloned;
+              } catch (e) { void e; }
+              meta.cachedJsonIn = rawObj;
+              meta.cachedJsonOut = outObj;
+              return outObj;
+            }
+          }
         }
         return super.response;
       }
     };
+  }
+
+  if (typeof window.WebSocket === 'function' && typeof MessageEvent === 'function') {
+    const rewriteDealerMessage = evt => {
+      if (!window.__reveraAdBlockEnabled || !evt || typeof evt.data !== 'string') return evt;
+      if (evt.data.indexOf('state_machine') < 0) return evt;
+      try {
+        const parsed = JSON.parse(evt.data);
+        let mutated = rewriteStateMachineObject(parsed);
+        if (Array.isArray(parsed && parsed.payloads)) {
+          for (let i = 0; i < parsed.payloads.length; i++) {
+            const p = parsed.payloads[i];
+            if (p && typeof p === 'object') {
+              if (rewriteStateMachineObject(p)) mutated = true;
+              if (p.state_machine && rewriteStateMachineObject(p)) mutated = true;
+            } else if (typeof p === 'string' && p.indexOf('state_machine') >= 0) {
+              try {
+                const inner = JSON.parse(p);
+                if (rewriteStateMachineObject(inner)) {
+                  parsed.payloads[i] = JSON.stringify(inner);
+                  mutated = true;
+                }
+              } catch (e) { void e; }
+            }
+          }
+        }
+        if (mutated) {
+          return new MessageEvent('message', {
+            data: JSON.stringify(parsed),
+            origin: evt.origin,
+            lastEventId: evt.lastEventId,
+          });
+        }
+      } catch (e) { void e; }
+      return evt;
+    };
+    const origAdd = WebSocket.prototype.addEventListener;
+    WebSocket.prototype.addEventListener = function (type, listener, options) {
+      if (type === 'message' && typeof listener === 'function') {
+        const wrapped = function (evt) { return listener.call(this, rewriteDealerMessage(evt)); };
+        return origAdd.call(this, type, wrapped, options);
+      }
+      return origAdd.call(this, type, listener, options);
+    };
+    const desc = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'onmessage');
+    if (desc && desc.set) {
+      Object.defineProperty(WebSocket.prototype, 'onmessage', {
+        configurable: true,
+        get: desc.get,
+        set(fn) {
+          if (typeof fn === 'function') {
+            desc.set.call(this, function (evt) { return fn.call(this, rewriteDealerMessage(evt)); });
+          } else {
+            desc.set.call(this, fn);
+          }
+        },
+      });
+    }
   }
 
   const applyAdMuteToElement = el => {

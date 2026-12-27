@@ -78,7 +78,50 @@ class CdpAdBlockTest {
 
         val script = CdpAdBlock.SPOTIFY_DOCUMENT_START_SCRIPT
         assertTrue(script.contains("state_machine"))
+        assertTrue(script.contains("this.responseType === 'json'"))
+        assertTrue(script.contains("WebSocket.prototype.addEventListener"))
         assertTrue(script.contains("window.__reveraSetAdBlockEnabled"))
         assertTrue(script.contains("window.__reveraSetAdMuted"))
+    }
+
+    @Test
+    fun audioAdUrlsFulfillWithValidSilentMp3AndStayOutOfNetworkBlockedList() {
+        val adAudioUrl = "https://adstudio-assets.scdn.co/mp3/d4b6969e106a48795adddd22c59af4c928c43f52.mp3"
+        assertTrue(CdpAdBlock.isSilentAudioAdUrl(adAudioUrl, blocking = true))
+        assertFalse(CdpAdBlock.isSilentAudioAdUrl(adAudioUrl, blocking = false))
+        assertFalse(CdpAdBlock.SPOTIFY_NETWORK_BLOCKED_URLS.contains("*://adstudio-assets.scdn.co/*"))
+        assertFalse(CdpAdBlock.SPOTIFY_NETWORK_BLOCKED_URLS.contains("*://*.scdn.co/mp3-ad/*"))
+
+        val getReply = CdpAdBlock.buildFetchReply(
+            cmdId = 7,
+            requestId = "req-1",
+            url = adAudioUrl,
+            method = "GET",
+            blocking = true,
+        )
+        assertTrue(getReply.contains("\"method\":\"Fetch.fulfillRequest\""))
+        assertTrue(getReply.contains("\"responseCode\":200"))
+        assertTrue(getReply.contains("audio/mpeg"))
+        assertTrue(getReply.contains(CdpAdBlock.SILENT_MP3_BASE64))
+
+        val optReply = CdpAdBlock.buildFetchReply(
+            cmdId = 8,
+            requestId = "req-2",
+            url = adAudioUrl,
+            method = "OPTIONS",
+            blocking = true,
+        )
+        assertTrue(optReply.contains("\"method\":\"Fetch.fulfillRequest\""))
+        assertTrue(optReply.contains("\"responseCode\":204"))
+
+        val trackerReply = CdpAdBlock.buildFetchReply(
+            cmdId = 9,
+            requestId = "req-3",
+            url = "https://adeventtracker.spotify.com/v1/event",
+            method = "POST",
+            blocking = true,
+        )
+        assertTrue(trackerReply.contains("\"method\":\"Fetch.failRequest\""))
+        assertTrue(trackerReply.contains("BlockedByClient"))
     }
 }

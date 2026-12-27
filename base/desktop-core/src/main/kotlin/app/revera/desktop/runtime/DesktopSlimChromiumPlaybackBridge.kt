@@ -43,6 +43,11 @@ internal class DesktopSlimChromiumPlaybackBridge(
     private val remoteVolumeSync = DesktopRemoteVolumeSync(scope = scope) { level ->
         host?.tvPlayer?.value?.setVolume(level)
     }
+    @Volatile private var lastMusicContextUri: Uri? = null
+    @Volatile private var lastMusicTrackUri: Uri? = null
+    @Volatile private var lastMusicOrder: List<Uri>? = null
+    @Volatile private var lastObservedNextTrackUri: Uri? = null
+    @Volatile private var lastAdRecoveryUri: String? = null
 
     val isUsingRemote: Boolean
         get() = active.get()
@@ -98,6 +103,11 @@ internal class DesktopSlimChromiumPlaybackBridge(
             audioEngine.pause()
             active.set(true)
             remoteClock.clearSeekHold()
+            if (!uri.startsWith("spotify:ad:")) {
+                lastMusicContextUri = uri
+                lastMusicTrackUri = startTrackUri ?: uri.takeIf { it.startsWith("spotify:track:") }
+                lastMusicOrder = order
+            }
             val cur = playbackProvider()
             runCatching { player.setVolume(if (cur.muted) 0.0 else cur.volume.toDouble()) }
             player.play(
@@ -201,7 +211,15 @@ internal class DesktopSlimChromiumPlaybackBridge(
                     return@collectLatest
                 }
                 val isAd = remote.item?.kind == ItemKind.AD || remote.item?.uri?.startsWith("spotify:ad:") == true
-                h.setAdMuted(isAd && settingsStore.current().adBlockEnabled)
+                val adBlockOn = settingsStore.current().adBlockEnabled
+                h.setAdMuted(isAd && adBlockOn)
+                if (!isAd) {
+                    lastAdRecoveryUri = null
+                    remote.item?.uri?.takeIf { it.startsWith("spotify:track:") }?.let { lastMusicTrackUri = it }
+                    remote.contextUri?.takeIf { it.startsWith("spotify:") && !it.startsWith("spotify:ad:") }
+                        ?.let { lastMusicContextUri = it }
+                    remote.next?.uri?.takeIf { it.startsWith("spotify:track:") }?.let { lastObservedNextTrackUri = it }
+                }
                 remoteClock.onRemoteState(remote)
                 val cur = playbackProvider()
                 val curDsp = audioEngine.dspConfig.value
@@ -225,6 +243,36 @@ internal class DesktopSlimChromiumPlaybackBridge(
                 )
                 val eff = if (remoteClock.isHoldingSeek()) mapped.copy(positionMs = cur.positionMs) else mapped
                 onPublishRemoteState(eff, true)
+                if (adBlockOn && isAd && (remote.isBuffering || remote.positionMs == 0L)) {
+                    val adUri = remote.item?.uri.orEmpty()
+                    if (adUri.isNotBlank() && lastAdRecoveryUri != adUri) {
+                        delay(AD_STALL_RECOVERY_DELAY_MS)
+                        val latest = player.state.value
+                        val stillStuckOnSameAd = active.get() &&
+                            latest?.item?.uri == adUri &&
+                            (latest.isBuffering || latest.positionMs < 500L)
+                        if (stillStuckOnSameAd) {
+                            lastAdRecoveryUri = adUri
+                            val nextTrack = latest.next?.uri?.takeIf { it.startsWith("spotify:track:") }
+                                ?: lastObservedNextTrackUri?.takeIf { it != lastMusicTrackUri }
+                                ?: resolveNextFromLastOrder()
+                            val recoveryCtx = lastMusicContextUri?.takeIf { !it.startsWith("spotify:ad:") }
+                            logger.warn(TAG, "Spotify TV ad stalled ($adUri), recovering to ${nextTrack ?: recoveryCtx}")
+                            runCatching {
+                                when {
+                                    recoveryCtx != null && !recoveryCtx.startsWith("spotify:track:") && nextTrack != null ->
+                                        player.play(recoveryCtx, trackUri = nextTrack)
+                                    nextTrack != null ->
+                                        player.play(nextTrack, trackUri = nextTrack, order = lastMusicOrder)
+                                    recoveryCtx != null ->
+                                        player.play(recoveryCtx)
+                                    else -> player.next()
+                                }
+                            }
+                            return@collectLatest
+                        }
+                    }
+                }
                 remoteClock.runForState(
                     remote = remote,
                     stalled = stalled,
@@ -239,8 +287,17 @@ internal class DesktopSlimChromiumPlaybackBridge(
             }
     }
 
+    private fun resolveNextFromLastOrder(): Uri? {
+        val list = lastMusicOrder ?: return null
+        if (list.size <= 1) return null
+        val cur = lastMusicTrackUri ?: return list.firstOrNull()
+        val idx = list.indexOf(cur)
+        return if (idx in 0 until list.lastIndex) list[idx + 1] else list.firstOrNull()
+    }
+
     companion object {
         private const val TAG = "SpotifyTvPlayback"
         private const val READY_WAIT_TIMEOUT_MS = 12_000L
+        private const val AD_STALL_RECOVERY_DELAY_MS = 4_000L
     }
 }

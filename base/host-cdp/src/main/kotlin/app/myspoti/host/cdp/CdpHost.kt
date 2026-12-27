@@ -201,6 +201,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
     /** Enables or disables Spotify Web Player ad blocking (network + in-page state-machine rewrite). */
     suspend fun setAdBlockEnabled(enabled: Boolean) {
         adBlockEnabled = enabled
+        listener.adBlockEnabled = enabled
         applyBlockedUrls()
         try {
             evaluate("window.__reveraSetAdBlockEnabled && window.__reveraSetAdBlockEnabled(${if (enabled) "true" else "false"})")
@@ -225,7 +226,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
     private suspend fun applyBlockedUrls() {
         val blocked = buildList {
             if (lowPowerEnabled) addAll(LOW_POWER_BLOCKED_URLS)
-            if (adBlockEnabled) addAll(CdpAdBlock.SPOTIFY_AD_BLOCKED_URLS)
+            if (adBlockEnabled) addAll(CdpAdBlock.SPOTIFY_NETWORK_BLOCKED_URLS)
         }.distinct()
         try {
             send("Network.enable", EMPTY_OBJECT)
@@ -297,6 +298,8 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
     internal class Listener(
         private val onAdBlocked: ((String) -> Unit)? = null,
     ) : WebSocketListener() {
+        @Volatile
+        var adBlockEnabled: Boolean = AdBlock.active.value
         val messages = MutableSharedFlow<String>(
             extraBufferCapacity = 256,
             onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -336,15 +339,15 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                     val requestId = params["requestId"]!!.jsonPrimitive.content
                     val request = params["request"]!!.jsonObject
                     val url = request["url"]!!.jsonPrimitive.content
-                    val quotedId = json.encodeToString(String.serializer(), requestId)
-                    // The device registration goes through as the Web Player sends it (see
-                    // DeviceRegistration.withDeviceName): the desktop host keeps the browser's own name.
-                    val reply = if (CdpAdBlock.isBlockedSpotifyAdUrl(url)) {
-                        onAdBlocked?.invoke(url)
-                        """{"id":${ids.incrementAndGet()},"method":"Fetch.failRequest","params":{"requestId":$quotedId,"errorReason":"BlockedByClient"}}"""
-                    } else {
-                        """{"id":${ids.incrementAndGet()},"method":"Fetch.continueRequest","params":{"requestId":$quotedId}}"""
-                    }
+                    val method = request["method"]?.jsonPrimitive?.contentOrNull ?: "GET"
+                    val reply = CdpAdBlock.buildFetchReply(
+                        cmdId = ids.incrementAndGet(),
+                        requestId = requestId,
+                        url = url,
+                        method = method,
+                        blocking = adBlockEnabled,
+                        onAdBlocked = onAdBlocked,
+                    )
                     webSocket.send(reply)
                 }
                 "Page.loadEventFired" -> loads.tryEmit(Unit)
