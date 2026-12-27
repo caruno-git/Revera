@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Desktop-only JNI entry points (Symphonia decoder, Librespot bridge, native window chrome).
+//! Desktop-only JNI entry points (Symphonia decoder, Librespot bridge, native window chrome, Windows SMTC).
 
 use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JString};
 use jni::sys::{jboolean, jint, jlong, jlongArray, jstring, JNI_FALSE};
@@ -9,7 +9,7 @@ use crate::jni_helpers::{
     bool_to_jboolean, catch_jni, extract_panic_message, read_required_string, read_string_or_empty,
     to_jlong_array, to_jstring,
 };
-use crate::{desktop_decoder, desktop_librespot, desktop_window};
+use crate::{desktop_decoder, desktop_librespot, desktop_smtc, desktop_window};
 
 fn run_librespot_status(env: &JNIEnv, cache_dir: &str, op: impl FnOnce() -> String) -> jstring {
     let out = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(op)) {
@@ -273,4 +273,56 @@ pub extern "system" fn Java_app_revera_desktop_os_NativeDesktopWindow_bindChildP
         };
         bool_to_jboolean(desktop_window::bind_child_process_to_parent(child_pid))
     })
+}
+
+// ── NativeWindowsSmtc ──
+
+#[no_mangle]
+pub extern "system" fn Java_app_revera_desktop_os_NativeWindowsSmtc_startNative(
+    _env: JNIEnv,
+    _this: JObject,
+) -> jboolean {
+    catch_jni(JNI_FALSE, || bool_to_jboolean(desktop_smtc::start()))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_revera_desktop_os_NativeWindowsSmtc_updateMetadataNative(
+    mut env: JNIEnv,
+    _this: JObject,
+    payload_json: JString,
+) -> jboolean {
+    catch_jni(JNI_FALSE, || {
+        let Some(raw) = read_required_string(&mut env, &payload_json) else {
+            return JNI_FALSE;
+        };
+        bool_to_jboolean(desktop_smtc::update_metadata(&raw))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_revera_desktop_os_NativeWindowsSmtc_pollEventNative(
+    env: JNIEnv,
+    _this: JObject,
+    timeout_ms: jlong,
+) -> jstring {
+    catch_jni(std::ptr::null_mut(), || {
+        let clamped_timeout = u64::try_from(timeout_ms).unwrap_or(0);
+        match desktop_smtc::poll_event(clamped_timeout) {
+            desktop_smtc::PollEvent::Event(json) => to_jstring(&env, json),
+            desktop_smtc::PollEvent::Timeout => std::ptr::null_mut(),
+            desktop_smtc::PollEvent::Closed => {
+                to_jstring(&env, desktop_smtc::CLOSED_EVENT_SENTINEL)
+            }
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_revera_desktop_os_NativeWindowsSmtc_closeNative(
+    _env: JNIEnv,
+    _this: JObject,
+) {
+    catch_jni((), || {
+        desktop_smtc::close();
+    });
 }

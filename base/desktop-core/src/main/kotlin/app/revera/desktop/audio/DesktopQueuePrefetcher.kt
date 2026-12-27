@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -61,14 +62,16 @@ class DesktopQueuePrefetcher(
         }
         val depth = settings.prefetchDepth.coerceIn(MIN_DEPTH, MAX_DEPTH)
         val targets = selectUpcomingTracks(queue, currentIndex, depth, shuffleOrder)
-        val targetIds = targets.mapTo(HashSet(targets.size)) { it.id }
+        val keepIds = HashSet<String>(targets.size + 1)
+        queue.getOrNull(currentIndex)?.id?.let(keepIds::add)
+        for (target in targets) keepIds.add(target.id)
 
-        // Immediately cancel prefetch jobs for tracks that left the lookahead window.
+        // Cancel prefetch jobs for tracks outside current playback and the lookahead window.
         synchronized(jobLock) {
             val iterator = activeJobs.entries.iterator()
             while (iterator.hasNext()) {
                 val entry = iterator.next()
-                if (entry.key !in targetIds) {
+                if (entry.key !in keepIds) {
                     entry.value.cancel()
                     iterator.remove()
                 }
@@ -108,6 +111,18 @@ class DesktopQueuePrefetcher(
                         try {
                             val resolved = streamResolver(track, true)
                             if (!isActive) throw CancellationException("Prefetch superseded")
+                            val hasMedia = !resolved.localPath.isNullOrBlank() ||
+                                !resolved.streamUrl.isNullOrBlank() ||
+                                !resolved.dashManifest.isNullOrBlank()
+                            if (!hasMedia) {
+                                debugMonitor?.finishEvent(
+                                    id = debugEventId,
+                                    status = DesktopDebugEventStatus.ERROR,
+                                    detail = "no playable stream",
+                                    durationMs = (System.nanoTime() - startedNs) / 1_000_000L,
+                                )
+                                return@launch
+                            }
                             val resolvedSource = sourceKeyFor(resolved)
                             debugMonitor?.updateCacheItem(
                                 trackId = track.id,
@@ -229,6 +244,41 @@ class DesktopQueuePrefetcher(
         return if (entry.isExpired(nowMs())) null else entry
     }
 
+    /**
+     * Returns an already-prefetched track immediately, or joins an active in-flight prefetch job
+     * up to [maxWaitMs] instead of discarding nearly finished resolve/download work.
+     */
+    suspend fun awaitAndConsume(trackId: String, maxWaitMs: Long = DEFAULT_AWAIT_CONSUME_MS): PrefetchedTrack? {
+        cache.remove(trackId)?.let { entry ->
+            if (!entry.isExpired(nowMs())) return entry
+        }
+        val activeJob = synchronized(jobLock) { activeJobs[trackId] }
+        if (activeJob != null) {
+            val completedInTime = try {
+                withTimeoutOrNull(maxWaitMs.coerceAtLeast(1L)) {
+                    activeJob.join()
+                    true
+                } == true
+            } catch (e: CancellationException) {
+                cancelIfSameJob(trackId, activeJob)
+                throw e
+            }
+            if (!completedInTime) {
+                cancelIfSameJob(trackId, activeJob)
+            }
+        }
+        val entry = cache.remove(trackId) ?: return null
+        return if (entry.isExpired(nowMs())) null else entry
+    }
+
+    private fun cancelIfSameJob(trackId: String, expected: Job) {
+        synchronized(jobLock) {
+            if (activeJobs.remove(trackId, expected)) {
+                expected.cancel()
+            }
+        }
+    }
+
     fun putResolved(
         track: DesktopAudioTrack,
         expiresInMs: Long? = null,
@@ -339,7 +389,9 @@ class DesktopQueuePrefetcher(
         private const val TAG = "QueuePrefetcher"
         const val HEADER_EXPIRES_IN_MS: String = "X-Revera-Expires-In-Ms"
         const val MIN_DEPTH: Int = 1
+        const val DEFAULT_PREFETCH_DEPTH: Int = 2
         const val MAX_DEPTH: Int = 3
+        const val DEFAULT_AWAIT_CONSUME_MS: Long = 4_000L
         const val DEFAULT_TTL_MS: Long = 20L * 60L * 1000L
         const val DEFAULT_FAILURE_COOLDOWN_MS: Long = 60_000L
     }

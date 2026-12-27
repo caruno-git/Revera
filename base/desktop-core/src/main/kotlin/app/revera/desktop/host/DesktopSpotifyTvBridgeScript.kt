@@ -63,6 +63,50 @@ internal object DesktopSpotifyTvBridgeScript {
       })
     : null;
 
+  const notifyDrmHttpError = status => {
+    const reason = 'license_http_' + status;
+    if (directEngine && typeof directEngine.onDrmHttpError === 'function') {
+      directEngine.onDrmHttpError(status, reason);
+      return;
+    }
+    post({ type: 'tv_drm_error', status, reason, uri: null, positionMs: 0 });
+  };
+  if (!window.__reveraDrmNetHooked) {
+    window.__reveraDrmNetHooked = true;
+    try {
+      const origOpen = XMLHttpRequest.prototype.open;
+      const origSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function(method, url) {
+        this.__reveraReqUrl = typeof url === 'string' ? url : String(url || '');
+        return origOpen.apply(this, arguments);
+      };
+      XMLHttpRequest.prototype.send = function() {
+        if (this.__reveraReqUrl && this.__reveraReqUrl.includes('widevine-license') && !this.__reveraDrmListener) {
+          this.__reveraDrmListener = true;
+          this.addEventListener('loadend', () => {
+            if (this.status === 429 || this.status === 403) notifyDrmHttpError(this.status);
+          });
+        }
+        return origSend.apply(this, arguments);
+      };
+    } catch (e) { void e; }
+    try {
+      if (typeof window.fetch === 'function') {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = function(input, init) {
+          const url = typeof input === 'string' ? input : (input && input.url ? String(input.url) : '');
+          const p = origFetch(input, init);
+          if (url.includes('widevine-license')) {
+            p.then(res => {
+              if (res && (res.status === 429 || res.status === 403)) notifyDrmHttpError(res.status);
+            }).catch(() => {});
+          }
+          return p;
+        };
+      }
+    } catch (e) { void e; }
+  }
+
   try {
     const origMediaPlay = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function() {
@@ -269,20 +313,20 @@ internal object DesktopSpotifyTvBridgeScript {
         getExpiresIn: () => Math.max(60, Math.floor((expiresAtMs - Date.now()) / 1000)),
         isValid: margin => (expiresAtMs - Date.now()) / 1000 > (margin || 60),
       };
-      if (refreshToken && typeof sh.loginAccessAndRefreshToken === 'function') {
-        await sh.loginAccessAndRefreshToken(tokenObj, String(refreshToken));
-        return 'refresh_token';
-      }
       if (typeof sh.setupSessionWithTokenProvider === 'function') {
         let initialUsed = false;
         await sh.setupSessionWithTokenProvider(forceRefresh => {
-          if (!initialUsed && tokenObj.token && tokenObj.getExpiresIn() > 120) {
+          if (!forceRefresh && !initialUsed && tokenObj.token && tokenObj.getExpiresIn() > 120) {
             initialUsed = true;
             return Promise.resolve(tokenObj);
           }
           return requestHostToken(forceRefresh);
         });
         return 'token_provider';
+      }
+      if (refreshToken && typeof sh.loginAccessAndRefreshToken === 'function') {
+        await sh.loginAccessAndRefreshToken(tokenObj, String(refreshToken));
+        return 'refresh_token';
       }
       throw new Error('Spotify TV sessionsHandler missing token login method');
     },

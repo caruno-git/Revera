@@ -11,12 +11,16 @@ import app.myspoti.host.cdp.CdpHost
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.host.DesktopSpotifyTvStateParser.boolField
 import app.revera.desktop.host.DesktopSpotifyTvStateParser.intField
+import app.revera.desktop.host.DesktopSpotifyTvStateParser.longField
 import app.revera.desktop.host.DesktopSpotifyTvStateParser.strField
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
@@ -24,6 +28,13 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+
+data class SpotifyTvDrmError(
+    val status: Int,
+    val reason: String,
+    val uri: String?,
+    val positionMs: Long,
+)
 
 /**
  * [Player] implementation talking directly to Spotify TV's Harmony playback engine inside the
@@ -49,6 +60,9 @@ class DesktopSpotifyTvPlayer internal constructor(
 
     private val _stalled = MutableStateFlow(false)
     val stalled: StateFlow<Boolean> = _stalled.asStateFlow()
+
+    private val _drmErrors = MutableSharedFlow<SpotifyTvDrmError>(extraBufferCapacity = 8)
+    val drmErrors: SharedFlow<SpotifyTvDrmError> = _drmErrors.asSharedFlow()
 
     init {
         scope.launch {
@@ -214,6 +228,14 @@ class DesktopSpotifyTvPlayer internal constructor(
                 val reqId = obj.intField("reqId") ?: return
                 val forceRefresh = obj.boolField("forceRefresh") ?: false
                 scope.launch { fulfillTokenRequest(reqId, forceRefresh) }
+            }
+            "tv_drm_error" -> {
+                val status = obj.intField("status") ?: 0
+                val reason = obj.strField("reason").orEmpty().ifBlank { "drm_error" }
+                val uri = obj.strField("uri")?.takeIf { it.isNotBlank() }
+                val positionMs = (obj.longField("positionMs") ?: 0L).coerceAtLeast(0L)
+                logger.warn(TAG, "Spotify TV DRM error (status=$status, reason=$reason, uri=$uri, pos=${positionMs}ms)")
+                _drmErrors.tryEmit(SpotifyTvDrmError(status = status, reason = reason, uri = uri, positionMs = positionMs))
             }
         }
     }

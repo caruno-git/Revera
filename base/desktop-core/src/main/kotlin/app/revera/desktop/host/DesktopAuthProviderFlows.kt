@@ -2,6 +2,7 @@
 package app.revera.desktop.host
 
 import app.myspoti.pass.PassCookie
+import app.myspoti.spotify.gql.HttpException
 import app.revera.desktop.audio.DesktopLibrespotService
 import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAuthState
@@ -10,9 +11,11 @@ import app.revera.desktop.contracts.DesktopSettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import java.util.Locale
 
 internal data class PreparedSpotifyCredentials(
     val cookies: List<PassCookie>,
@@ -39,6 +42,7 @@ internal class DesktopAuthProviderFlows(
     private val listenSyncBridge: DesktopListenSyncBridge,
     private val librespotService: DesktopLibrespotService?,
     private val slimChromiumHost: DesktopSlimChromiumAudioHost?,
+    private val transientRetryDelayMs: Long = DEFAULT_TRANSIENT_RETRY_DELAY_MS,
 ) {
     suspend fun prepareSpotifyCredentials(fresh: Boolean): PreparedSpotifyCredentials {
         if (fresh) {
@@ -113,22 +117,52 @@ internal class DesktopAuthProviderFlows(
         onExpiredTeardown: (String) -> Unit,
         onState: (DesktopAuthState) -> Unit,
     ): DesktopAuthState {
-        val session = sessionConnector.connectSpotify(
+        val hasSpDc = hasSpDcCookie(cookies)
+        val hasTvRefresh = !withContext(Dispatchers.IO) { spotifyTvAuth.loadRefreshToken() }.isNullOrBlank()
+
+        var attempt = runSpotifyConnectAttempt(
             cookies = cookies,
-            httpClient = httpClient,
-            parentScope = sessionScope,
-            tvAuth = spotifyTvAuth,
+            hasSpDc = hasSpDc,
+            hasTvRefresh = hasTvRefresh,
+            onSessionCreated = onSessionCreated,
+            onExpiredTeardown = onExpiredTeardown,
         )
-        onSessionCreated(session)
-        return if (probeSpotifySignedIn(session)) {
-            onCompleteConnected(session)
-        } else {
-            onExpiredTeardown("Spotify session expired or invalid")
-            awaitExpiredSessionFallback(
-                mode = DesktopAccountMode.SPOTIFY,
-                interactive = interactive,
-                fallbackUrl = DesktopBrowserSessionHelper.SPOTIFY_WEB_URL,
-            ).also(onState)
+        if (attempt is SpotifyConnectAttempt.Connected) {
+            return onCompleteConnected(attempt.session)
+        }
+
+        if (attempt is SpotifyConnectAttempt.TransientFailure) {
+            logger.warn(TAG, "Transient Spotify connect failure (${attempt.reason}); retrying once")
+            onExpiredTeardown("Retrying Spotify connect after transient error")
+            if (transientRetryDelayMs > 0L) delay(transientRetryDelayMs)
+            val retryHasTv = !withContext(Dispatchers.IO) { spotifyTvAuth.loadRefreshToken() }.isNullOrBlank()
+            attempt = runSpotifyConnectAttempt(
+                cookies = cookies,
+                hasSpDc = hasSpDc,
+                hasTvRefresh = retryHasTv,
+                onSessionCreated = onSessionCreated,
+                onExpiredTeardown = onExpiredTeardown,
+            )
+        }
+
+        return when (val finalAttempt = attempt) {
+            is SpotifyConnectAttempt.Connected -> onCompleteConnected(finalAttempt.session)
+            is SpotifyConnectAttempt.TransientFailure -> {
+                onExpiredTeardown("Spotify temporarily unreachable: ${finalAttempt.reason}")
+                DesktopAuthState.Error(
+                    mode = DesktopAccountMode.SPOTIFY,
+                    message = "Unable to reach Spotify right now (${finalAttempt.reason}). Your saved sign-in was preserved.",
+                    recoverable = true,
+                ).also(onState)
+            }
+            is SpotifyConnectAttempt.AuthRejected -> {
+                onExpiredTeardown("Spotify session expired or invalid")
+                awaitExpiredSessionFallback(
+                    mode = DesktopAccountMode.SPOTIFY,
+                    interactive = interactive,
+                    fallbackUrl = DesktopBrowserSessionHelper.SPOTIFY_WEB_URL,
+                ).also(onState)
+            }
         }
     }
 
@@ -238,13 +272,120 @@ internal class DesktopAuthProviderFlows(
         ).also(onState)
     }
 
-    private suspend fun probeSpotifySignedIn(session: DesktopSpotifySession): Boolean = try {
-        session.isSignedIn()
+    private suspend fun runSpotifyConnectAttempt(
+        cookies: List<PassCookie>,
+        hasSpDc: Boolean,
+        hasTvRefresh: Boolean,
+        onSessionCreated: (DesktopSpotifySession) -> Unit,
+        onExpiredTeardown: (String) -> Unit,
+    ): SpotifyConnectAttempt {
+        if (hasSpDc) {
+            val cookieAttempt = attemptSpotifyCookieConnect(cookies, onSessionCreated)
+            if (cookieAttempt is SpotifyConnectAttempt.Connected) return cookieAttempt
+            if (hasTvRefresh) {
+                val reason = when (cookieAttempt) {
+                    is SpotifyConnectAttempt.AuthRejected -> cookieAttempt.reason
+                    is SpotifyConnectAttempt.TransientFailure -> cookieAttempt.reason
+                    is SpotifyConnectAttempt.Connected -> ""
+                }
+                logger.warn(TAG, "Spotify sp_dc connect failed ($reason); falling back to saved Spotify TV credentials")
+                onExpiredTeardown("Spotify sp_dc failed; falling back to saved Spotify TV credentials")
+                val tvAttempt = attemptSpotifyTvConnect(onSessionCreated)
+                if (tvAttempt is SpotifyConnectAttempt.Connected) return tvAttempt
+                if (cookieAttempt is SpotifyConnectAttempt.TransientFailure) return cookieAttempt
+                return tvAttempt
+            }
+            return cookieAttempt
+        }
+        if (hasTvRefresh) {
+            return attemptSpotifyTvConnect(onSessionCreated)
+        }
+        return attemptSpotifyCookieConnect(cookies, onSessionCreated)
+    }
+
+    private suspend fun attemptSpotifyCookieConnect(
+        cookies: List<PassCookie>,
+        onSessionCreated: (DesktopSpotifySession) -> Unit,
+    ): SpotifyConnectAttempt {
+        val session = try {
+            sessionConnector.connectSpotify(
+                cookies = cookies,
+                httpClient = httpClient,
+                parentScope = sessionScope,
+                tvAuth = spotifyTvAuth,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn(TAG, "Spotify cookie connect failed: ${e.message}")
+            return classifySpotifyConnectError(e, "Spotify cookie connect failed")
+        }
+        onSessionCreated(session)
+        return probeSpotifySession(session)
+    }
+
+    private suspend fun attemptSpotifyTvConnect(
+        onSessionCreated: (DesktopSpotifySession) -> Unit,
+    ): SpotifyConnectAttempt {
+        val tvToken = try {
+            spotifyTvAuth.getValidTokenSet(forceRefresh = false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn(TAG, "Spotify TV token lookup failed during connect: ${e.message}")
+            return classifySpotifyConnectError(e, "Spotify TV token refresh failed")
+        } ?: return SpotifyConnectAttempt.AuthRejected("No saved Spotify TV session")
+
+        val session = try {
+            sessionConnector.connectSpotify(
+                cookies = emptyList(),
+                httpClient = httpClient,
+                parentScope = sessionScope,
+                tvAuth = spotifyTvAuth,
+                initialTvToken = tvToken,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn(TAG, "Spotify TV session connect failed: ${e.message}")
+            return classifySpotifyConnectError(e, "Spotify TV session connect failed")
+        }
+        onSessionCreated(session)
+        return probeSpotifySession(session)
+    }
+
+    private suspend fun probeSpotifySession(session: DesktopSpotifySession): SpotifyConnectAttempt = try {
+        if (session.isSignedIn()) {
+            SpotifyConnectAttempt.Connected(session)
+        } else {
+            SpotifyConnectAttempt.AuthRejected("Spotify session expired or invalid")
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         logger.warn(TAG, "Spotify direct sign-in probe failed: ${e.message}")
-        false
+        classifySpotifyConnectError(e, "Spotify sign-in probe failed")
+    }
+
+    private fun classifySpotifyConnectError(
+        error: Exception,
+        fallbackMessage: String,
+    ): SpotifyConnectAttempt {
+        val detail = error.message?.takeIf { it.isNotBlank() } ?: fallbackMessage
+        return if (isDefinitiveSpotifyAuthRejection(error)) {
+            SpotifyConnectAttempt.AuthRejected(detail)
+        } else {
+            SpotifyConnectAttempt.TransientFailure(detail)
+        }
+    }
+
+    private fun hasSpDcCookie(cookies: List<PassCookie>): Boolean =
+        cookies.any { it.name == "sp_dc" && it.value.isNotBlank() }
+
+    private sealed interface SpotifyConnectAttempt {
+        data class Connected(val session: DesktopSpotifySession) : SpotifyConnectAttempt
+        data class AuthRejected(val reason: String) : SpotifyConnectAttempt
+        data class TransientFailure(val reason: String) : SpotifyConnectAttempt
     }
 
     private suspend fun probeYtmSignedIn(session: DesktopYtmSession): Boolean = try {
@@ -273,5 +414,29 @@ internal class DesktopAuthProviderFlows(
 
     companion object {
         private const val TAG = "AuthSessionManager"
+        private const val DEFAULT_TRANSIENT_RETRY_DELAY_MS = 1_000L
+        private val AUTH_HTTP_REJECT_REGEX = Regex("""\bhttp\s+(401|403)\b""")
+
+        internal fun isDefinitiveSpotifyAuthRejection(error: Throwable): Boolean {
+            var cur: Throwable? = error
+            val visited = HashSet<Throwable>()
+            while (cur != null && visited.add(cur)) {
+                if (cur is SpotifyTvAuthException) {
+                    return cur.isInvalidGrant
+                }
+                if (cur is HttpException) {
+                    return cur.code == 401 || cur.code == 403
+                }
+                val msg = cur.message.orEmpty().lowercase(Locale.ROOT)
+                if (msg.contains("invalid_grant") || msg.contains("invalid_token")) {
+                    return true
+                }
+                if (AUTH_HTTP_REJECT_REGEX.containsMatchIn(msg)) {
+                    return true
+                }
+                cur = cur.cause
+            }
+            return false
+        }
     }
 }

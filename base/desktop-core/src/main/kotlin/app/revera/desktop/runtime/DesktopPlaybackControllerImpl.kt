@@ -68,6 +68,8 @@ class DesktopPlaybackControllerImpl internal constructor(
     httpClient: OkHttpClient = OkHttpClient(),
     adStallRecoveryDelayMs: Long = DesktopSlimChromiumPlaybackBridge.DEFAULT_AD_STALL_RECOVERY_DELAY_MS,
     trackStallRecoveryDelayMs: Long = DesktopSlimChromiumPlaybackBridge.DEFAULT_TRACK_STALL_RECOVERY_DELAY_MS,
+    widevineCooldownMs: Long = DesktopSlimChromiumPlaybackBridge.DEFAULT_WIDEVINE_COOLDOWN_MS,
+    clockMs: () -> Long = System::currentTimeMillis,
 ) : DesktopPlaybackController, Closeable {
 
     private val _playback = MutableStateFlow(audioEngine.state.value)
@@ -123,6 +125,8 @@ class DesktopPlaybackControllerImpl internal constructor(
         onStalledTrackFallback = ::fallbackFromStalledSpotifyTv,
         adStallRecoveryDelayMs = adStallRecoveryDelayMs,
         trackStallRecoveryDelayMs = trackStallRecoveryDelayMs,
+        widevineCooldownMs = widevineCooldownMs,
+        clockMs = clockMs,
     )
 
     private val directTransport = DesktopDirectPlaybackTransport(
@@ -460,7 +464,7 @@ class DesktopPlaybackControllerImpl internal constructor(
                 canAutoplay = settingsStore.current().autoplayEnabled && state.currentTrack?.isLive != true,
             )?.let(os::updateMediaState)
         }
-        lyricsController.onTrackChanged(state.currentTrack)
+        lyricsController.onPlaybackStateChanged(state)
         localPlayTracker.onPlaybackObserved(state)?.let(::recordLocalPlayAsync)
         if (sleepTimer.onPlaybackObserved(state)) {
             pause()
@@ -531,9 +535,13 @@ class DesktopPlaybackControllerImpl internal constructor(
         )
     }
 
-    private suspend fun fallbackFromStalledSpotifyTv(track: DesktopAudioTrack) {
-        val cleanTrack = enrichTrackWithDownload(
-            track.copy(
+    private suspend fun fallbackFromStalledSpotifyTv(
+        track: DesktopAudioTrack,
+        resumePositionMs: Long,
+        upcomingQueue: List<DesktopAudioTrack>,
+    ) {
+        fun cleanTrack(item: DesktopAudioTrack): DesktopAudioTrack = enrichTrackWithDownload(
+            item.copy(
                 sourceExtensionId = null,
                 streamUrl = null,
                 streamHeaders = emptyMap(),
@@ -543,7 +551,14 @@ class DesktopPlaybackControllerImpl internal constructor(
                 bitrateKbps = null,
             ),
         )
-        audioEngine.playTrack(cleanTrack, positionMs = 0L)
+        val cleanCurrent = cleanTrack(track)
+        val cleanUpcoming = upcomingQueue
+            .filter { it.uri != cleanCurrent.uri && !it.uri.startsWith("spotify:ad:") }
+            .map(::cleanTrack)
+        val cleanQueue = listOf(cleanCurrent) + cleanUpcoming
+        val clampedPos = resumePositionMs.coerceAtLeast(0L)
+        autoplaySession?.resetForContext(activeContextUri.get(), cleanQueue, 0)
+        audioEngine.setQueue(cleanQueue, startIndex = 0, play = true, initialPositionMs = clampedPos)
     }
 
     private fun notifyListenSync(state: DesktopPlaybackState) {

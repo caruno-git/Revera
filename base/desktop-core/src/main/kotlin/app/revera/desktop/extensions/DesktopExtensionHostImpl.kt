@@ -66,6 +66,8 @@ class DesktopExtensionHostImpl(
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val loadBuiltins: Boolean = true,
     debugMonitor: DesktopDebugMonitorImpl? = null,
+    lazyIdleTimeoutMs: Long = DesktopExtensionRuntimeManager.DEFAULT_IDLE_TIMEOUT_MS,
+    clockMs: () -> Long = System::currentTimeMillis,
 ) : DesktopExtensionHost {
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -100,8 +102,11 @@ class DesktopExtensionHostImpl(
     private val runtimeManager = DesktopExtensionRuntimeManager(
         store = store,
         sandboxHost = sandboxHost,
+        scope = scope,
         dispatcher = dispatcher,
         debugMonitor = debugMonitor,
+        idleTimeoutMs = lazyIdleTimeoutMs,
+        clockMs = clockMs,
     )
 
     override suspend fun initialize() = withContext(dispatcher) {
@@ -125,7 +130,7 @@ class DesktopExtensionHostImpl(
             grantedOf = { it.granted },
             idOf = { it.id },
             dispatcher = dispatcher,
-            startOne = { runtimeManager.startRuntime(it) },
+            startOne = { runtimeManager.activateExtension(it) },
             onAudioReady = { audioReady.complete(Unit) },
             onBuiltinsReady = { builtinsReady.complete(Unit) },
             onAllReady = {
@@ -162,7 +167,7 @@ class DesktopExtensionHostImpl(
             ) {
                 throw ExtensionException("Built-in updates require a higher versionCode")
             }
-            runtimeManager.stopRuntime(id)
+            runtimeManager.unregisterRuntime(id)
             store.savePackage(id, zipBytes, pkg, backupExisting = before != null && before.sha256 != pkg.sha256)
             val entry = runtimeManager.buildInstalledEntry(pkg, before, grantAll, source)
             store.updateRegistry { it.put(entry) }
@@ -171,7 +176,7 @@ class DesktopExtensionHostImpl(
         runtimeManager.hookDispatcher.resetFailures(id)
         store.clearError(id)
         store.recordLog(id, "installed ${installed.version} from $source")
-        if (installed.enabled) runtimeManager.startRuntime(installed)
+        if (installed.enabled) runtimeManager.activateExtension(installed)
         runtimeManager.refreshBatcher.request()
         store.publishRecords()
         store.recordFor(id) ?: installed.toRecord(null, store.logsFor(id).size)
@@ -183,7 +188,7 @@ class DesktopExtensionHostImpl(
             return@withContext
         }
         synchronized(runtimeManager.startLockFor(extensionId)) {
-            runtimeManager.stopRuntime(extensionId)
+            runtimeManager.unregisterRuntime(extensionId)
             store.updateRegistry { it.remove(extensionId) }
             runtimeManager.hookDispatcher.clearOutcome(extensionId)
             store.deleteExtensionFiles(extensionId)
@@ -194,17 +199,19 @@ class DesktopExtensionHostImpl(
 
     override suspend fun setEnabled(extensionId: String, enabled: Boolean) = withContext(dispatcher) {
         val current = store.registry.find(extensionId) ?: return@withContext
-        if (enabled) {
-            val next = current.copy(enabled = true, disabledReason = null)
-            store.updateRegistry { it.put(next) }
-            runtimeManager.hookDispatcher.resetFailures(extensionId)
-            store.clearError(extensionId)
-            runtimeManager.startRuntime(next)
-            store.recordLog(extensionId, "enabled")
-        } else {
-            runtimeManager.stopRuntime(extensionId)
-            store.updateRegistry { it.put(current.copy(enabled = false)) }
-            store.recordLog(extensionId, "disabled")
+        synchronized(runtimeManager.startLockFor(extensionId)) {
+            if (enabled) {
+                val next = current.copy(enabled = true, disabledReason = null)
+                store.updateRegistry { it.put(next) }
+                runtimeManager.hookDispatcher.resetFailures(extensionId)
+                store.clearError(extensionId)
+                runtimeManager.activateExtension(next)
+                store.recordLog(extensionId, "enabled")
+            } else {
+                runtimeManager.unregisterRuntime(extensionId)
+                store.updateRegistry { it.put(current.copy(enabled = false)) }
+                store.recordLog(extensionId, "disabled")
+            }
         }
         runtimeManager.refreshBatcher.request()
         store.publishRecords()
@@ -309,11 +316,14 @@ class DesktopExtensionHostImpl(
         mode: String? = null,
     ): LyricsResult? {
         val resolvedId = runtimeManager.resolveExtensionId(extensionId)
-        if (DesktopBuiltinExtensions.contains(resolvedId) && !builtinsReady.isCompleted && initialized.get()) {
-            withTimeoutOrNull(START_WAIT_MS) { builtinsReady.await() }
+        if (initialized.get()) {
+            if (DesktopBuiltinExtensions.contains(resolvedId)) {
+                if (!builtinsReady.isCompleted) withTimeoutOrNull(START_WAIT_MS) { builtinsReady.await() }
+            } else if (!allReady.isCompleted) {
+                withTimeoutOrNull(START_WAIT_MS) { allReady.await() }
+            }
         }
         val entry = store.registry.find(resolvedId)?.takeIf { it.enabled } ?: return null
-        val runtime = runtimeManager.activeRuntime(entry.id)?.takeIf { it.provides(Hook.LYRICS) } ?: return null
         val input = if (mode.isNullOrBlank()) {
             track.toJson()
         } else {
@@ -321,8 +331,10 @@ class DesktopExtensionHostImpl(
             JsonObject(baseObj + ("mode" to JsonPrimitive(mode))).toString()
         }
         val budget = if (DesktopBuiltinExtensions.contains(entry.id)) BUILTIN_LYRICS_MS else HookBudgets.LYRICS
-        return runtimeManager.hookDispatcher.invoke(entry.id, runtime, Hook.LYRICS, input, budget) { raw ->
-            LyricsResult.parse(raw, runtime.manifest.name)
+        return runtimeManager.withHookRuntime(entry.id, Hook.LYRICS, allowCooldownBypass = true) { runtime ->
+            runtimeManager.hookDispatcher.invoke(entry.id, runtime, Hook.LYRICS, input, budget) { raw ->
+                LyricsResult.parse(raw, runtime.manifest.name)
+            }
         }
     }
 
@@ -332,13 +344,18 @@ class DesktopExtensionHostImpl(
         lines: Map<Int, String>,
     ): Map<Int, String> {
         if (lines.isEmpty()) return emptyMap()
+        if (!allReady.isCompleted && initialized.get()) {
+            withTimeoutOrNull(START_WAIT_MS) { allReady.await() }
+        }
         val found = LinkedHashMap<Int, String>()
-        for ((id, runtime) in runtimeManager.orderedProviders(Hook.LYRICS_ROMANIZE, emptyList())) {
+        for (id in runtimeManager.providedRomanize()) {
             val missing = lines.filterKeys { it !in found }
             if (missing.isEmpty()) break
             val request = Romanize.request(track, language, missing)
-            val result = runtimeManager.hookDispatcher.invoke(id, runtime, Hook.LYRICS_ROMANIZE, request, HookBudgets.ROMANIZE) { raw ->
-                Romanize.parse(raw).filterKeys { it in missing }.ifEmpty { null }
+            val result = runtimeManager.withHookRuntime(id, Hook.LYRICS_ROMANIZE) { runtime ->
+                runtimeManager.hookDispatcher.invoke(id, runtime, Hook.LYRICS_ROMANIZE, request, HookBudgets.ROMANIZE) { raw ->
+                    Romanize.parse(raw).filterKeys { it in missing }.ifEmpty { null }
+                }
             } ?: continue
             found.putAll(result)
         }
@@ -346,6 +363,13 @@ class DesktopExtensionHostImpl(
     }
 
     fun hasRomanizer(): Boolean = runtimeManager.hasRomanizer()
+
+    internal fun activeRuntime(extensionId: String): ExtensionRuntime? =
+        runtimeManager.activeRuntime(runtimeManager.resolveExtensionId(extensionId))
+
+    internal fun activeRuntimeCount(): Int = runtimeManager.activeRuntimeCount()
+
+    internal fun reapIdleRuntimesNow(): Int = runtimeManager.reapIdleRuntimes()
 
     override fun audioSourceIds(): List<String> =
         runtimeManager.applyUserOrder(runtimeManager.providedAudio(), settingsStore.current().audioSourceOrder)

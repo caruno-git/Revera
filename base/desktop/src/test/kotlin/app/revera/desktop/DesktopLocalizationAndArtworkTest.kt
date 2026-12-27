@@ -191,7 +191,7 @@ class DesktopLocalizationAndArtworkTest {
 
     @Test
     fun byteBoundedMemoryLruEvictsEldestWithinBudgetAndDownscalesOversizedCovers() {
-        assertEquals(32L * 1024L * 1024L, DesktopArtworkLoader.DEFAULT_MAX_MEMORY_BYTES)
+        assertEquals(16L * 1024L * 1024L, DesktopArtworkLoader.DEFAULT_MAX_MEMORY_BYTES)
         assertEquals(384, DesktopArtworkLoader.MAX_COVER_DIMENSION_PX)
 
         // Three 100x100 RGBA bitmaps = 3 * 40,000 = 120,000 bytes budget.

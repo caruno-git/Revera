@@ -38,6 +38,12 @@ internal data class LaunchedTvWorker(
     val player: DesktopSpotifyTvPlayer,
 )
 
+internal sealed interface TvAuthAttemptResult {
+    data object Authenticated : TvAuthAttemptResult
+    data object PairingRequired : TvAuthAttemptResult
+    data class TransientFailure(val message: String) : TvAuthAttemptResult
+}
+
 /**
  * Handles process spawning, CDP readiness probing, TV app bootstrap, credential injection, and
  * teardown for [DesktopSlimChromiumAudioHost].
@@ -52,6 +58,7 @@ internal class DesktopSlimChromiumLauncher(
     private val childLifecycleBinder: (Long) -> Boolean,
     private val tvAuth: DesktopSpotifyTvAuth,
     private val directTokenProvider: SpotifyDirectTokenProvider,
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
     suspend fun resolveOrProvisionBrowser(
         browserOverride: String?,
@@ -185,27 +192,51 @@ internal class DesktopSlimChromiumLauncher(
 
     suspend fun tryAuthenticateTvPlayer(
         player: DesktopSpotifyTvPlayer,
-        savedTvRefresh: String?,
         cookies: List<PassCookie>,
-    ): Boolean {
-        if (!savedTvRefresh.isNullOrBlank()) {
-            val refreshed = try {
-                tvAuth.refreshAccessToken(savedTvRefresh)
+    ): TvAuthAttemptResult = tryAuthenticateTvPlayer(
+        cookies = cookies,
+        loginWithTokens = player::loginWithTokens,
+    )
+
+    internal suspend fun tryAuthenticateTvPlayer(
+        cookies: List<PassCookie>,
+        loginWithTokens: suspend (accessToken: String, expiresInSec: Int, refreshToken: String?) -> String,
+    ): TvAuthAttemptResult {
+        var tvTransientError: String? = null
+        val tvTokens = try {
+            tvAuth.getValidTokenSet(forceRefresh = false, minValidityMs = INITIAL_HANDOFF_MIN_VALIDITY_MS)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SpotifyTvAuthException) {
+            if (!e.isInvalidGrant) {
+                tvTransientError = e.message ?: "Spotify TV token refresh temporarily unavailable"
+            }
+            logger.warn(TAG, "Spotify TV token lookup failed during worker auth: ${e.message}")
+            null
+        } catch (e: Exception) {
+            tvTransientError = e.message ?: "Spotify TV token lookup temporarily unavailable"
+            logger.warn(TAG, "Spotify TV token lookup failed during worker auth: ${e.message}")
+            null
+        }
+        if (tvTokens != null) {
+            if (loginTvWithProvider(tvTokens, loginWithTokens)) {
+                return TvAuthAttemptResult.Authenticated
+            }
+            val forced = try {
+                tvAuth.getValidTokenSet(forceRefresh = true)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: SpotifyTvAuthException) {
+                if (!e.isInvalidGrant) {
+                    tvTransientError = e.message ?: "Spotify TV token refresh temporarily unavailable"
+                }
+                null
+            } catch (e: Exception) {
+                tvTransientError = e.message ?: "Spotify TV token refresh temporarily unavailable"
                 null
             }
-            if (refreshed != null) {
-                val ok = try {
-                    player.loginWithTokens(refreshed.accessToken, refreshed.expiresInSec, refreshed.refreshToken)
-                    true
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    false
-                }
-                if (ok) return true
+            if (forced != null && loginTvWithProvider(forced, loginWithTokens)) {
+                return TvAuthAttemptResult.Authenticated
             }
         }
         if (cookies.any { it.name == "sp_dc" && it.value.isNotBlank() }) {
@@ -213,13 +244,14 @@ internal class DesktopSlimChromiumLauncher(
                 directTokenProvider.fetchToken(cookies)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                logger.debug(TAG, "Direct sp_dc token fetch for Spotify TV failed: ${e.message}")
                 null
             }
             if (direct != null && !direct.isAnonymous && direct.accessToken.isNotBlank()) {
-                val expiresIn = ((direct.expiresAtMs - System.currentTimeMillis()) / 1_000L).toInt().coerceAtLeast(300)
+                val expiresIn = ((direct.expiresAtMs - clockMs()) / 1_000L).toInt().coerceAtLeast(300)
                 val ok = try {
-                    player.loginWithTokens(direct.accessToken, expiresIn, null)
+                    loginWithTokens(direct.accessToken, expiresIn, null)
                     true
                 } catch (e: CancellationException) {
                     throw e
@@ -227,28 +259,60 @@ internal class DesktopSlimChromiumLauncher(
                     logger.debug(TAG, "Direct sp_dc token login into Spotify TV rejected: ${err.message}")
                     false
                 }
-                if (ok) return true
+                if (ok) return TvAuthAttemptResult.Authenticated
             }
         }
-        return false
+        val hasSavedRefresh = !withContext(Dispatchers.IO) { tvAuth.loadRefreshToken() }.isNullOrBlank()
+        val transientMsg = tvTransientError
+        if (transientMsg != null && hasSavedRefresh) {
+            return TvAuthAttemptResult.TransientFailure(transientMsg)
+        }
+        return TvAuthAttemptResult.PairingRequired
     }
 
-    suspend fun provideFreshAccessToken(cookies: List<PassCookie>): Pair<String, Long> {
-        val savedRefresh = withContext(Dispatchers.IO) { tvAuth.loadRefreshToken() }
-        if (!savedRefresh.isNullOrBlank()) {
-            val refreshed = try {
-                tvAuth.refreshAccessToken(savedRefresh)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-            if (refreshed != null) {
-                return refreshed.accessToken to (System.currentTimeMillis() + refreshed.expiresInSec * 1_000L)
+    suspend fun provideFreshAccessToken(
+        cookies: List<PassCookie>,
+        forceRefresh: Boolean = false,
+    ): Pair<String, Long> {
+        var tvError: Exception? = null
+        val tvToken = try {
+            tvAuth.getValidAccessToken(
+                forceRefresh = forceRefresh,
+                minValidityMs = PROVIDER_MIN_VALIDITY_MS,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            tvError = e
+            logger.debug(TAG, "Spotify TV host token provider failed (forceRefresh=$forceRefresh): ${e.message}")
+            null
+        }
+        if (tvToken != null) {
+            return tvToken
+        }
+        if (cookies.any { it.name == "sp_dc" && it.value.isNotBlank() }) {
+            val direct = directTokenProvider.fetchToken(cookies)
+            if (!direct.isAnonymous && direct.accessToken.isNotBlank()) {
+                return direct.accessToken to direct.expiresAtMs
             }
         }
-        val direct = directTokenProvider.fetchToken(cookies)
-        return direct.accessToken to direct.expiresAtMs
+        if (tvError != null) throw tvError
+        throw IOException("No valid Spotify credentials available for Spotify TV token request")
+    }
+
+    private suspend fun loginTvWithProvider(
+        tokens: SpotifyTvTokenSet,
+        loginWithTokens: suspend (accessToken: String, expiresInSec: Int, refreshToken: String?) -> String,
+    ): Boolean = try {
+        // Never hand refresh_token into Chromium: Java exclusively owns spotify-tv-session.json
+        // so the TV app refreshes through requestHostToken instead of rotating tokens on its own.
+        loginWithTokens(tokens.accessToken, tokens.expiresInSec, null)
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logger.debug(TAG, "Spotify TV player token login failed: ${e.message}")
+        false
     }
 
     suspend fun teardownResources(
@@ -327,6 +391,8 @@ internal class DesktopSlimChromiumLauncher(
     companion object {
         private const val TAG = "SpotifyTvChromiumAudio"
         private const val SPOTIFY_COOKIE_DOMAIN = ".spotify.com"
+        private const val INITIAL_HANDOFF_MIN_VALIDITY_MS = 180_000L
+        private const val PROVIDER_MIN_VALIDITY_MS = 300_000L
         internal const val CDP_READY_TIMEOUT_MS = 18_000L
         private const val TV_BOOT_TIMEOUT_MS = 18_000L
         internal const val CDP_POLL_INTERVAL_MS = 150L

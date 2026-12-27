@@ -23,7 +23,7 @@ internal class DesktopEngineDeckOpener(
 ) {
     suspend fun openDeck(queueIndex: Int, track: DesktopAudioTrack): OpenPlaybackDeck {
         val openStartNs = System.nanoTime()
-        val prefetched = prefetcher.consume(track.id)
+        val prefetched = prefetcher.awaitAndConsume(track.id)
         if (prefetched != null) {
             debugMonitor?.recordEvent(
                 kind = DesktopDebugEventKind.CACHE,
@@ -31,7 +31,7 @@ internal class DesktopEngineDeckOpener(
                 source = prefetched.track.sourceExtensionId ?: prefetched.track.source.name,
                 summary = "Prefetch hit '${track.title}'",
                 detail = track.artist,
-                durationMs = 0L,
+                durationMs = (System.nanoTime() - openStartNs) / 1_000_000L,
                 bytes = prefetched.cachedFile?.takeIf { it.isFile }?.length(),
             )
         }

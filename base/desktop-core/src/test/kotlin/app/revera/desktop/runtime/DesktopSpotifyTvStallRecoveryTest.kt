@@ -22,18 +22,22 @@ import app.revera.desktop.contracts.DesktopTrackSource
 import app.revera.desktop.host.DesktopSlimChromiumAudioHost
 import app.revera.desktop.host.DesktopSpotifyTvBridgeScript
 import app.revera.desktop.host.RecordingDesktopLogger
+import app.revera.desktop.host.SpotifyTvDrmError
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -42,6 +46,7 @@ import java.io.File
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class DesktopSpotifyTvStallRecoveryTest {
 
@@ -57,6 +62,16 @@ class DesktopSpotifyTvStallRecoveryTest {
         assertTrue(script.contains("@webgate/track-playback/v1/media/"))
         assertTrue(script.contains("tp.deregister()"))
         assertTrue(script.contains("mse.load(loadTrack"))
+        assertTrue(script.contains("widevine-license"))
+        assertTrue(script.contains("tv_drm_error"))
+        assertTrue(script.contains("waitingforkey"))
+        assertTrue(script.contains("seektables.spotifycdn.com/v1/seektable/"))
+        assertTrue(script.contains("@webgate/storage-resolve/v2/files/audio/interactive/10/"))
+        assertTrue(script.contains("bytes=0-262143"))
+        assertTrue(script.contains("maybePreloadNext"))
+        val tokenProviderIdx = script.indexOf("setupSessionWithTokenProvider")
+        val refreshLoginIdx = script.indexOf("loginAccessAndRefreshToken")
+        assertTrue(tokenProviderIdx in 0 until refreshLoginIdx)
     }
 
     @Test
@@ -258,6 +273,220 @@ class DesktopSpotifyTvStallRecoveryTest {
         }
     }
 
+    @Test
+    fun drmRateLimitTriggersImmediateCooldownAndFullQueueFallbackAtPosition(@TempDir tmpDir: Path) = runBlocking {
+        val player = StallingSpotifyTvPlayer().apply { emitStallOnPlay = false }
+        val transport = StallingRemoteTransport(player, initialStalled = false)
+        val settings = DesktopSpotifyTvAutoplayTest.FakeSettingsStore(
+            DesktopSettings(autoplayEnabled = false, slimChromiumSpotifyAudio = true),
+        )
+        val engine = RecordingAudioEngine()
+        val fakeNow = AtomicLong(100_000L)
+        val t1 = sampleTrack("7BtajZvJRI3xAFNFbRb2HJ", "we were in the bar", "overtonight")
+        val t2 = sampleTrack("6xuU641VsO42KonLF0A4mb", "stalk ur socials", "s0rrow")
+        val t3 = sampleTrack("67KKQXSDYDtEPMyIOQocnJ", "reject", "spawncamped")
+        val playlistUri = "spotify:playlist:3ooskW1EpPmmdGuxIz4Ih5"
+        val library = DesktopSpotifyTvAutoplayTest.StubLibraryStore(
+            DesktopContextPage(playlistUri, MediaKind.PLAYLIST, "peaaaak", tracks = listOf(t1, t2, t3)),
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val root = tmpDir.toFile()
+        val paths = DesktopPaths(
+            File(root, "c"), File(root, "d"), File(root, "ca"), File(root, "l"),
+            File(root, "e"), File(root, "dl"), File(root, "bp"), File(root, "ly"), File(root, "st"),
+        )
+        val controller = DesktopPlaybackControllerImpl(
+            settingsStore = settings,
+            auth = DesktopSpotifyTvAutoplayTest.StubAuthSession(),
+            library = library,
+            extensions = DesktopSpotifyTvAutoplayTest.StubExtensionHost(),
+            downloads = DesktopSpotifyTvAutoplayTest.StubDownloadManager(),
+            lyricsResolver = DesktopSpotifyTvAutoplayTest.StubLyricsResolver(),
+            audioEngine = engine,
+            os = DesktopSpotifyTvAutoplayTest.StubOsIntegration(paths),
+            logger = RecordingDesktopLogger(),
+            scope = scope,
+            autoplaySession = DesktopAutoplaySessionState(),
+            remoteTvTransport = transport,
+            widevineCooldownMs = 300_000L,
+            clockMs = { fakeNow.get() },
+        )
+        try {
+            controller.playContext(playlistUri, startTrackUri = t1.uri, order = null)
+            assertEquals(1, player.playCalls.size)
+
+            val np1 = sampleNowPlaying(t1.uri, t1.title, t1.artist)
+            val np2 = sampleNowPlaying(t2.uri, t2.title, t2.artist)
+            val np3 = sampleNowPlaying(t3.uri, t3.title, t3.artist)
+            player.emit(
+                PlayerState(
+                    item = np1,
+                    contextUri = playlistUri,
+                    next = np2,
+                    isPaused = false,
+                    isBuffering = false,
+                    positionMs = 4_250L,
+                    timestampMs = fakeNow.get(),
+                    speed = 1.0,
+                    shuffle = false,
+                    repeat = Repeat.OFF,
+                    restrictions = PlayerRestrictions(),
+                ),
+                Queue(current = np1, queued = emptyList(), nextUp = listOf(np2, np3)),
+            )
+            assertTrue(awaitUntil { controller.playback.value.currentTrack?.uri == t1.uri })
+
+            transport.emitDrmError(
+                SpotifyTvDrmError(status = 429, reason = "license_http_429", uri = t1.uri, positionMs = 4_250L),
+            )
+
+            assertTrue(awaitUntil { engine.setQueueCalls.isNotEmpty() })
+            val fallbackCall = engine.setQueueCalls.last()
+            assertEquals(listOf(t1.uri, t2.uri, t3.uri), fallbackCall.tracks.map { it.uri })
+            assertEquals(0, fallbackCall.startIndex)
+            assertTrue(fallbackCall.play)
+            assertEquals(4_250L, fallbackCall.initialPositionMs)
+            assertTrue(fallbackCall.tracks.all { it.sourceExtensionId == null && it.codec == null && it.bitrateKbps == null })
+            assertTrue(player.pauseCalls.get() >= 1)
+
+            // While Widevine cooldown is active, both play and playContext bypass Spotify TV.
+            val tvCallsBefore = player.playCalls.size
+            controller.play(t2)
+            assertEquals(tvCallsBefore, player.playCalls.size)
+            assertEquals(t2.uri, engine.setQueueCalls.last().tracks.first().uri)
+
+            controller.playContext(playlistUri, startTrackUri = t2.uri, order = null)
+            assertEquals(tvCallsBefore, player.playCalls.size)
+
+            // Once cooldown expires, Spotify TV routing re-enables automatically.
+            fakeNow.addAndGet(300_001L)
+            controller.play(t3)
+            assertEquals(tvCallsBefore + 1, player.playCalls.size)
+            assertEquals(t3.uri, player.playCalls.last())
+        } finally {
+            controller.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun widevineCooldownGatesShouldRouteTrackAndContextUntilExpiry() = runBlocking {
+        val player = StallingSpotifyTvPlayer().apply { emitStallOnPlay = false }
+        val transport = StallingRemoteTransport(player, initialStalled = false)
+        val settings = DesktopSpotifyTvAutoplayTest.FakeSettingsStore(
+            DesktopSettings(autoplayEnabled = false, slimChromiumSpotifyAudio = true),
+        )
+        val fakeNow = AtomicLong(50_000L)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val track = sampleTrack("7BtajZvJRI3xAFNFbRb2HJ", "we were in the bar", "overtonight")
+        val playlistUri = "spotify:playlist:3ooskW1EpPmmdGuxIz4Ih5"
+        val bridge = DesktopSlimChromiumPlaybackBridge(
+            scope = scope,
+            settingsStore = settings,
+            audioEngine = RecordingAudioEngine(),
+            logger = RecordingDesktopLogger(),
+            librespotService = null,
+            host = null,
+            playbackProvider = { DesktopPlaybackState() },
+            isWindowVisible = { true },
+            onPublishRemoteState = { _, _ -> },
+            onApplyRemoteVolumeUi = { _, _ -> },
+            remoteTransport = transport,
+            widevineCooldownMs = 60_000L,
+            clockMs = { fakeNow.get() },
+        )
+        try {
+            bridge.startObserving()
+            assertTrue(awaitUntil { transport.hasDrmSubscriber() })
+            assertTrue(bridge.shouldRouteTrack(track))
+            assertTrue(bridge.shouldRouteContext(playlistUri, track.uri))
+
+            transport.emitDrmError(SpotifyTvDrmError(429, "license_http_429", track.uri, 300L))
+            assertTrue(awaitUntil { bridge.isWidevineRateLimited() })
+            assertFalse(bridge.shouldRouteTrack(track))
+            assertFalse(bridge.shouldRouteContext(playlistUri, track.uri))
+
+            fakeNow.addAndGet(59_999L)
+            assertFalse(bridge.shouldRouteTrack(track))
+            assertFalse(bridge.shouldRouteContext(playlistUri, track.uri))
+
+            fakeNow.addAndGet(1L)
+            assertTrue(bridge.shouldRouteTrack(track))
+            assertTrue(bridge.shouldRouteContext(playlistUri, track.uri))
+        } finally {
+            bridge.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun midTrackFrozenPositionTriggersRecoveryAndNativeFallbackAtFrozenPosition(@TempDir tmpDir: Path) = runBlocking {
+        val player = StallingSpotifyTvPlayer().apply { emitStallOnPlay = false }
+        val transport = StallingRemoteTransport(player, initialStalled = false)
+        val settings = DesktopSpotifyTvAutoplayTest.FakeSettingsStore(
+            DesktopSettings(autoplayEnabled = false, slimChromiumSpotifyAudio = true),
+        )
+        val engine = RecordingAudioEngine()
+        val t1 = sampleTrack("7BtajZvJRI3xAFNFbRb2HJ", "we were in the bar", "overtonight")
+        val t2 = sampleTrack("6xuU641VsO42KonLF0A4mb", "stalk ur socials", "s0rrow")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val root = tmpDir.toFile()
+        val paths = DesktopPaths(
+            File(root, "c"), File(root, "d"), File(root, "ca"), File(root, "l"),
+            File(root, "e"), File(root, "dl"), File(root, "bp"), File(root, "ly"), File(root, "st"),
+        )
+        val controller = DesktopPlaybackControllerImpl(
+            settingsStore = settings,
+            auth = DesktopSpotifyTvAutoplayTest.StubAuthSession(),
+            library = DesktopSpotifyTvAutoplayTest.StubLibraryStore(),
+            extensions = DesktopSpotifyTvAutoplayTest.StubExtensionHost(),
+            downloads = DesktopSpotifyTvAutoplayTest.StubDownloadManager(),
+            lyricsResolver = DesktopSpotifyTvAutoplayTest.StubLyricsResolver(),
+            audioEngine = engine,
+            os = DesktopSpotifyTvAutoplayTest.StubOsIntegration(paths),
+            logger = RecordingDesktopLogger(),
+            scope = scope,
+            autoplaySession = DesktopAutoplaySessionState(),
+            remoteTvTransport = transport,
+            adStallRecoveryDelayMs = 40L,
+            trackStallRecoveryDelayMs = 50L,
+        )
+        try {
+            controller.play(t1, contextTracks = listOf(t1, t2))
+            assertEquals(1, player.playCalls.size)
+
+            val np1 = sampleNowPlaying(t1.uri, t1.title, t1.artist)
+            val np2 = sampleNowPlaying(t2.uri, t2.title, t2.artist)
+            player.emit(
+                PlayerState(
+                    item = np1,
+                    contextUri = t1.uri,
+                    next = np2,
+                    isPaused = false,
+                    isBuffering = false,
+                    positionMs = 10_020L,
+                    timestampMs = System.currentTimeMillis(),
+                    speed = 1.0,
+                    shuffle = false,
+                    repeat = Repeat.OFF,
+                    restrictions = PlayerRestrictions(),
+                ),
+                Queue(current = np1, queued = emptyList(), nextUp = listOf(np2)),
+            )
+
+            assertTrue(awaitUntil { transport.cacheResetCalls.get() == 1 && engine.setQueueCalls.isNotEmpty() })
+            assertTrue(player.playCalls.size >= 2)
+            assertEquals(10_020L, player.playPositions.last())
+            val fallbackCall = engine.setQueueCalls.last()
+            assertEquals(listOf(t1.uri, t2.uri), fallbackCall.tracks.map { it.uri })
+            assertEquals(10_020L, fallbackCall.initialPositionMs)
+            assertEquals(t1.uri, controller.playback.value.currentTrack?.uri)
+        } finally {
+            controller.close()
+            scope.cancel()
+        }
+    }
+
     private suspend fun awaitUntil(timeoutMs: Long = 3_000L, predicate: () -> Boolean): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -295,7 +524,9 @@ class DesktopSpotifyTvStallRecoveryTest {
         override val queue: StateFlow<Queue?> = _queue
         val playCalls = CopyOnWriteArrayList<Uri>()
         val playOrders = CopyOnWriteArrayList<List<Uri>?>()
+        val playPositions = CopyOnWriteArrayList<Long?>()
         val addedQueues = CopyOnWriteArrayList<List<Uri>>()
+        val pauseCalls = AtomicInteger(0)
         @Volatile var emitStallOnPlay = true
 
         fun emit(state: PlayerState?, queue: Queue?) {
@@ -307,6 +538,7 @@ class DesktopSpotifyTvStallRecoveryTest {
             val targetUri = trackUri ?: contextUri
             playCalls += targetUri
             playOrders += order
+            playPositions += positionMs
             if (!emitStallOnPlay) return
             val np = NowPlaying(ItemKind.TRACK, targetUri, null, "Stalled", emptyList(), null, null, 138_064L)
             emit(
@@ -330,7 +562,7 @@ class DesktopSpotifyTvStallRecoveryTest {
             addedQueues += uris
         }
 
-        override suspend fun pause() = Unit
+        override suspend fun pause() { pauseCalls.incrementAndGet() }
         override suspend fun resume() = Unit
         override suspend fun seek(positionMs: Long) = Unit
         override suspend fun next() = Unit
@@ -348,16 +580,27 @@ class DesktopSpotifyTvStallRecoveryTest {
         override suspend fun setSpeed(speed: Double) = Unit
     }
 
-    private class StallingRemoteTransport(player: Player) : RemoteSpotifyTvTransport {
+    private class StallingRemoteTransport(
+        player: Player,
+        initialStalled: Boolean = true,
+    ) : RemoteSpotifyTvTransport {
         override val isReady: Boolean = true
         override val isStartingOrDownloading: Boolean = false
         override val player: StateFlow<Player?> = MutableStateFlow(player)
         private val readyFlow = MutableStateFlow(true)
-        private val stalledFlow = MutableStateFlow(true)
+        private val stalledFlow = MutableStateFlow(initialStalled)
+        private val drmErrorFlow = MutableSharedFlow<SpotifyTvDrmError>(extraBufferCapacity = 8)
         val cacheResetCalls = AtomicInteger(0)
+
+        fun hasDrmSubscriber(): Boolean = drmErrorFlow.subscriptionCount.value > 0
+
+        fun emitDrmError(error: SpotifyTvDrmError) {
+            drmErrorFlow.tryEmit(error)
+        }
 
         override fun isPlayerReady(player: Player): StateFlow<Boolean> = readyFlow
         override fun isPlayerStalled(player: Player): StateFlow<Boolean> = stalledFlow
+        override fun drmErrors(player: Player): SharedFlow<SpotifyTvDrmError> = drmErrorFlow
         override suspend fun awaitReady(timeoutMs: Long): Boolean = true
         override suspend fun refreshState(player: Player) = Unit
         override suspend fun resetContentCache(player: Player): Boolean {
@@ -368,11 +611,19 @@ class DesktopSpotifyTvStallRecoveryTest {
         override suspend fun setPlaybackRate(speed: Float, preservesPitch: Boolean) = Unit
     }
 
+    private data class RecordedQueueCall(
+        val tracks: List<DesktopAudioTrack>,
+        val startIndex: Int,
+        val play: Boolean,
+        val initialPositionMs: Long,
+    )
+
     private class RecordingAudioEngine : DesktopAudioEngine {
         private val _state = MutableStateFlow(DesktopPlaybackState())
         override val state: StateFlow<DesktopPlaybackState> = _state
         override val dspConfig: StateFlow<DesktopDspConfig> = MutableStateFlow(DesktopDspConfig())
         val playedTracks = CopyOnWriteArrayList<DesktopAudioTrack>()
+        val setQueueCalls = CopyOnWriteArrayList<RecordedQueueCall>()
 
         override suspend fun playTrack(track: DesktopAudioTrack, positionMs: Long) {
             playedTracks += track
@@ -386,7 +637,27 @@ class DesktopSpotifyTvStallRecoveryTest {
             )
         }
 
-        override suspend fun setQueue(tracks: List<DesktopAudioTrack>, startIndex: Int, play: Boolean) = Unit
+        override suspend fun setQueue(tracks: List<DesktopAudioTrack>, startIndex: Int, play: Boolean) =
+            setQueue(tracks, startIndex, play, initialPositionMs = 0L)
+
+        override suspend fun setQueue(
+            tracks: List<DesktopAudioTrack>,
+            startIndex: Int,
+            play: Boolean,
+            initialPositionMs: Long,
+        ) {
+            setQueueCalls += RecordedQueueCall(tracks, startIndex, play, initialPositionMs)
+            val current = tracks.getOrNull(startIndex)
+            if (current != null) playedTracks += current
+            _state.value = _state.value.copy(
+                currentTrack = current,
+                isPlaying = play,
+                isBuffering = false,
+                positionMs = initialPositionMs,
+                queue = tracks,
+                queueIndex = if (current != null) startIndex else -1,
+            )
+        }
         override suspend fun enqueue(tracks: List<DesktopAudioTrack>, playNext: Boolean) = Unit
         override suspend fun removeFromQueue(index: Int) = Unit
         override suspend fun moveInQueue(fromIndex: Int, toIndex: Int) = Unit

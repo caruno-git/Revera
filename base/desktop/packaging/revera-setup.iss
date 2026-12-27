@@ -2,6 +2,8 @@
 ; Revera Desktop — Windows Inno Setup Installer Script
 ; Build after running:
 ;   .\gradlew.bat :desktop:createDistributable --no-daemon
+; Optional compact lossless staging (ZIP_STORED JARs):
+;   python prepare-win-installer-dist.py --version 1.1.0 --run-iscc
 ; Compile with Inno Setup 6:
 ;   iscc /DMyAppVersion=1.1.0 /DDistDir=..\build\compose\binaries\main\app\Revera revera-setup.iss
 
@@ -106,6 +108,14 @@ russian.GroupIntegration=Интеграция с системой:
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:GroupShortcuts}"
 Name: "autostart"; Description: "{cm:TaskAutostart}"; GroupDescription: "{cm:GroupIntegration}"; Flags: unchecked
 Name: "assoc_audio"; Description: "{cm:TaskAssocAudio}"; GroupDescription: "{cm:GroupIntegration}"; Flags: unchecked
+
+[InstallDelete]
+; Clean stale versioned binaries and runtime before copying new files on upgrade.
+; User data in %LOCALAPPDATA%\Revera and %APPDATA%\Revera is outside {app} and untouched.
+Type: files; Name: "{app}\app\*.jar"
+Type: files; Name: "{app}\app\skiko-*.dll"
+Type: files; Name: "{app}\app\skiko-*.dll.sha256"
+Type: filesandordirs; Name: "{app}\runtime"
 
 [Files]
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

@@ -7,6 +7,8 @@ pub mod desktop_decoder;
 #[cfg(not(target_os = "android"))]
 pub mod desktop_librespot;
 #[cfg(not(target_os = "android"))]
+pub mod desktop_smtc;
+#[cfg(not(target_os = "android"))]
 pub mod desktop_window;
 pub mod dsp;
 pub mod safe_net;

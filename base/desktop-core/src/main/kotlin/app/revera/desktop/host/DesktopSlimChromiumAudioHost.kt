@@ -179,7 +179,9 @@ class DesktopSlimChromiumAudioHost internal constructor(
                 isPremiumAccount = isPremiumAccount,
                 hostScope = hostScope,
                 hostJob = hostJob,
-                tokenProvider = { _ -> launcher.provideFreshAccessToken(latestCookies) },
+                tokenProvider = { forceRefresh ->
+                    launcher.provideFreshAccessToken(latestCookies, forceRefresh = forceRefresh)
+                },
             )
             activeProfileDir = worker.profileDir
             activeProcess = worker.process
@@ -188,23 +190,54 @@ class DesktopSlimChromiumAudioHost internal constructor(
             activeWorkerJob = worker.workerJob
             _tvPlayer.value = worker.player
 
-            val loggedIn = launcher.tryAuthenticateTvPlayer(worker.player, savedTvRefresh, latestCookies)
-            if (loggedIn) {
-                val readyOk = withTimeoutOrNull(HARMONY_READY_TIMEOUT_MS) {
-                    worker.player.awaitPlayerReady()
-                    true
-                } == true
-                if (readyOk) {
+            when (val authResult = launcher.tryAuthenticateTvPlayer(worker.player, latestCookies)) {
+                TvAuthAttemptResult.Authenticated -> {
+                    val readyOk = withTimeoutOrNull(HARMONY_READY_TIMEOUT_MS) {
+                        worker.player.awaitPlayerReady()
+                        true
+                    } == true
+                    if (readyOk) {
+                        _status.value = DesktopSlimChromiumStatus(
+                            enabled = true,
+                            running = true,
+                            ready = true,
+                            starting = false,
+                            browserName = browser.name,
+                        )
+                        logger.info(TAG, "Spotify TV audio worker ready (${browser.name}, port=${worker.port})")
+                        return@withLock true
+                    }
+                    val hasSavedTv = !withContext(Dispatchers.IO) { tvAuth.loadRefreshToken() }.isNullOrBlank()
+                    if (hasSavedTv) {
+                        stopLocked(clearProfileCookies = false)
+                        _status.value = DesktopSlimChromiumStatus(
+                            enabled = true,
+                            running = false,
+                            ready = false,
+                            starting = false,
+                            browserName = browser.name,
+                            pairingRequired = false,
+                            lastError = "Spotify TV player did not become ready in time. Try again.",
+                        )
+                        logger.warn(TAG, "Spotify TV worker authenticated (${browser.name}) but Harmony did not become ready in time")
+                        return@withLock false
+                    }
+                }
+                is TvAuthAttemptResult.TransientFailure -> {
+                    stopLocked(clearProfileCookies = false)
                     _status.value = DesktopSlimChromiumStatus(
                         enabled = true,
-                        running = true,
-                        ready = true,
+                        running = false,
+                        ready = false,
                         starting = false,
                         browserName = browser.name,
+                        pairingRequired = false,
+                        lastError = authResult.message,
                     )
-                    logger.info(TAG, "Spotify TV audio worker ready (${browser.name}, port=${worker.port})")
-                    return@withLock true
+                    logger.warn(TAG, "Spotify TV auth failed transiently (${browser.name}): ${authResult.message}")
+                    return@withLock false
                 }
+                TvAuthAttemptResult.PairingRequired -> Unit
             }
 
             _status.value = DesktopSlimChromiumStatus(
@@ -269,7 +302,9 @@ class DesktopSlimChromiumAudioHost internal constructor(
                 val tokens = tvAuth.pollDeviceAuthorization(prompt)
                 val targetPlayer = _tvPlayer.value ?: currentPlayer
                 if (targetPlayer != null) {
-                    targetPlayer.loginWithTokens(tokens.accessToken, tokens.expiresInSec, tokens.refreshToken)
+                    // Keep refresh_token exclusively on the Java host so Chromium always refreshes
+                    // through requestHostToken without rotating/invalidating spotify-tv-session.json.
+                    targetPlayer.loginWithTokens(tokens.accessToken, tokens.expiresInSec, null)
                     val readyOk = withTimeoutOrNull(HARMONY_READY_TIMEOUT_MS) {
                         targetPlayer.awaitPlayerReady()
                         true

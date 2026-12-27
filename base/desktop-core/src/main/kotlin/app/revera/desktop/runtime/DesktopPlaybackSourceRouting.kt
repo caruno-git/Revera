@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.runtime
 
+import app.myspoti.api.ItemKind
 import app.myspoti.api.Player
+import app.myspoti.api.PlayerState
+import app.myspoti.api.Queue
 import app.myspoti.api.Uri
 import app.revera.desktop.audio.DesktopBuiltinAudioResolver
 import app.revera.desktop.audio.DesktopLibrespotService
@@ -9,6 +12,7 @@ import app.revera.desktop.audio.DesktopLosslessAudioResolver
 import app.revera.desktop.audio.DesktopSoundCloudAudioFallback
 import app.revera.desktop.contracts.DesktopAudioEngine
 import app.revera.desktop.contracts.DesktopAudioTrack
+import app.revera.desktop.contracts.DesktopDspConfig
 import app.revera.desktop.contracts.DesktopExtensionHost
 import app.revera.desktop.contracts.DesktopLibraryStore
 import app.revera.desktop.contracts.DesktopLogger
@@ -16,11 +20,17 @@ import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.contracts.DesktopSettingsStore
 import app.revera.desktop.host.DesktopSlimChromiumAudioHost
 import app.revera.desktop.host.DesktopSpotifyTvPlayer
+import app.revera.desktop.host.SpotifyTvDrmError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+
+private val EMPTY_DRM_ERRORS: SharedFlow<SpotifyTvDrmError> = MutableSharedFlow<SpotifyTvDrmError>().asSharedFlow()
 
 internal interface RemoteSpotifyTvTransport {
     val isReady: Boolean
@@ -28,6 +38,7 @@ internal interface RemoteSpotifyTvTransport {
     val player: StateFlow<Player?>
     fun isPlayerReady(player: Player): StateFlow<Boolean>
     fun isPlayerStalled(player: Player): StateFlow<Boolean>
+    fun drmErrors(player: Player): SharedFlow<SpotifyTvDrmError> = EMPTY_DRM_ERRORS
     suspend fun awaitReady(timeoutMs: Long): Boolean
     suspend fun refreshState(player: Player)
     suspend fun resetContentCache(player: Player): Boolean = false
@@ -49,6 +60,8 @@ internal class HostRemoteSpotifyTvTransport(
         (player as? DesktopSpotifyTvPlayer)?.ready ?: alwaysReady
     override fun isPlayerStalled(player: Player): StateFlow<Boolean> =
         (player as? DesktopSpotifyTvPlayer)?.stalled ?: neverStalled
+    override fun drmErrors(player: Player): SharedFlow<SpotifyTvDrmError> =
+        (player as? DesktopSpotifyTvPlayer)?.drmErrors ?: EMPTY_DRM_ERRORS
     override suspend fun awaitReady(timeoutMs: Long): Boolean = host.awaitReady(timeoutMs)
     override suspend fun refreshState(player: Player) {
         (player as? DesktopSpotifyTvPlayer)?.refreshState()
@@ -221,6 +234,174 @@ internal suspend fun playWithSpotifyTvSource(
             perTrackSourceOverrides = current.perTrackSourceOverrides + (track.id to DesktopSlimChromiumAudioHost.PROVIDER_ID),
         )
     }
+}
+
+internal fun createSpotifyTvAutoplayDriver(
+    scope: CoroutineScope,
+    settingsStore: DesktopSettingsStore,
+    autoplaySession: DesktopAutoplaySessionState?,
+    autoplayRecommender: DesktopAutoplayRecommender?,
+    recommendOverride: SpotifyTvRecommendFn?,
+    logger: DesktopLogger,
+    activeProvider: () -> Boolean,
+    autoplaySuppressedProvider: () -> Boolean,
+): DesktopSpotifyTvAutoplayDriver? = autoplaySession?.let { session ->
+    val recommendFn: SpotifyTvRecommendFn = recommendOverride
+        ?: autoplayRecommender?.let { recommender ->
+            { seedTrack, ctxUri, state, queueTail, limit ->
+                recommender.recommendBatch(
+                    seedTrack = seedTrack,
+                    contextUri = ctxUri,
+                    sessionState = state,
+                    queueTail = queueTail,
+                    limit = limit,
+                    requireSpotifyUris = true,
+                )
+            }
+        }
+        ?: return@let null
+    DesktopSpotifyTvAutoplayDriver(
+        scope = scope,
+        settingsStore = settingsStore,
+        sessionState = session,
+        logger = logger,
+        activeProvider = activeProvider,
+        recommendTracks = recommendFn,
+        autoplaySuppressedProvider = autoplaySuppressedProvider,
+    )
+}
+
+internal fun computeSpotifyTvEffectiveRate(
+    dsp: DesktopDspConfig,
+    syncMultiplier: Float,
+    epsilon: Float,
+): Pair<Float, Boolean> {
+    val effectiveSpeed = (dsp.speed * syncMultiplier).coerceIn(0.5f, 2.0f)
+    val preservesPitch = if (kotlin.math.abs(syncMultiplier - 1.0f) >= epsilon) true else !dsp.linkPitchToSpeed
+    return effectiveSpeed to preservesPitch
+}
+
+internal fun resolveNextSpotifyTvTrackFromOrder(order: List<Uri>?, currentTrackUri: Uri?): Uri? {
+    val list = order ?: return null
+    if (list.size <= 1) return null
+    val cur = currentTrackUri ?: return list.firstOrNull()
+    val idx = list.indexOf(cur)
+    return if (idx in 0 until list.lastIndex) list[idx + 1] else list.firstOrNull()
+}
+
+internal fun buildSpotifyTvPlaybackState(
+    remote: PlayerState,
+    effectiveQueue: Queue?,
+    cur: DesktopPlaybackState,
+    dsp: DesktopDspConfig,
+): DesktopPlaybackState {
+    val spd = dsp.speed.coerceIn(0.5f, 2.0f)
+    val base = mapRemoteSpotifyPlaybackState(remote, cur.volume, cur.muted)
+    val stampedTrack = base.currentTrack?.copy(
+        sourceExtensionId = DesktopSlimChromiumAudioHost.PROVIDER_ID,
+        codec = "AAC",
+        bitrateKbps = 128,
+    )
+    val queueCurrent = effectiveQueue?.current ?: remote.item
+    val nextItems = effectiveQueue?.nextUp ?: listOfNotNull(remote.next)
+    val mappedQueue = (listOfNotNull(queueCurrent) + nextItems).map {
+        it.toRemoteSpotifyAudioTrack(DesktopSlimChromiumAudioHost.PROVIDER_ID, "AAC", 128)
+    }
+    return base.copy(
+        currentTrack = stampedTrack,
+        queue = mappedQueue,
+        queueIndex = if (queueCurrent != null && mappedQueue.isNotEmpty()) 0 else -1,
+        stats = base.stats.copy(
+            sourceLabel = "Spotify TV (128k AAC)",
+            codec = "AAC",
+            bitrateKbps = 128,
+            decoderBackend = "Built-in Spotify TV",
+            speedFactor = spd,
+            pitchFactor = if (dsp.linkPitchToSpeed) spd else 1.0f,
+        ),
+    )
+}
+
+internal suspend fun playRecoveredSpotifyTvTrack(
+    player: Player,
+    recoveryCtx: Uri?,
+    nextTrack: Uri?,
+    lastMusicOrder: List<Uri>?,
+) {
+    when {
+        recoveryCtx != null && !recoveryCtx.startsWith("spotify:track:") && nextTrack != null ->
+            player.play(recoveryCtx, trackUri = nextTrack)
+        nextTrack != null ->
+            player.play(nextTrack, trackUri = nextTrack, order = lastMusicOrder)
+        recoveryCtx != null ->
+            player.play(recoveryCtx)
+        else -> player.next()
+    }
+}
+
+internal fun resolveSpotifyTvFallbackTrack(
+    cur: DesktopPlaybackState,
+    player: Player,
+    preferredUri: String?,
+    lastMusicTrackUri: Uri?,
+    seedTracks: List<DesktopAudioTrack>,
+): DesktopAudioTrack? {
+    val targetUri = preferredUri?.takeIf { it.isNotBlank() && !it.startsWith("spotify:ad:") }
+        ?: cur.currentTrack?.uri?.takeIf { !it.startsWith("spotify:ad:") }
+        ?: player.state.value?.item?.uri?.takeIf { !it.startsWith("spotify:ad:") }
+        ?: lastMusicTrackUri
+    val fromSeed = targetUri?.let { uri -> seedTracks.firstOrNull { it.uri == uri } }
+    if (fromSeed != null) return fromSeed
+    cur.currentTrack?.takeIf { targetUri == null || it.uri == targetUri }?.let { return it }
+    player.state.value?.item
+        ?.takeIf { it.kind != ItemKind.AD && (targetUri == null || it.uri == targetUri) }
+        ?.let { return it.toRemoteSpotifyAudioTrack(DesktopSlimChromiumAudioHost.PROVIDER_ID, "AAC", 128) }
+    return seedTracks.firstOrNull()
+}
+
+internal fun resolveSpotifyTvFallbackPositionMs(
+    reportedPosMs: Long,
+    cur: DesktopPlaybackState,
+    fallbackTrack: DesktopAudioTrack,
+): Long {
+    val raw = when {
+        reportedPosMs > 0L -> reportedPosMs
+        cur.currentTrack?.uri == fallbackTrack.uri && cur.positionMs > 0L -> cur.positionMs
+        else -> 0L
+    }
+    val dur = fallbackTrack.durationMs.takeIf { it > 0L } ?: cur.durationMs
+    return if (dur > 0L) raw.coerceIn(0L, (dur - 1_000L).coerceAtLeast(0L)) else raw.coerceAtLeast(0L)
+}
+
+internal fun resolveSpotifyTvUpcomingQueue(
+    cur: DesktopPlaybackState,
+    player: Player,
+    fallbackTrack: DesktopAudioTrack,
+    seedTracks: List<DesktopAudioTrack>,
+): List<DesktopAudioTrack> {
+    val seedByUri = seedTracks.associateBy { it.uri }
+    val out = ArrayList<DesktopAudioTrack>()
+    val seen = HashSet<String>()
+    seen.add(fallbackTrack.uri)
+
+    fun addCandidate(track: DesktopAudioTrack) {
+        if (track.uri.startsWith("spotify:ad:")) return
+        if (!seen.add(track.uri)) return
+        out += seedByUri[track.uri] ?: track
+    }
+
+    val remoteAfter = if (cur.queueIndex in cur.queue.indices) cur.queue.drop(cur.queueIndex + 1) else emptyList()
+    for (t in remoteAfter) addCandidate(t)
+    for (np in player.queue.value?.nextUp.orEmpty()) {
+        addCandidate(np.toRemoteSpotifyAudioTrack(DesktopSlimChromiumAudioHost.PROVIDER_ID, "AAC", 128))
+    }
+    val seedIdx = seedTracks.indexOfFirst { it.uri == fallbackTrack.uri }
+    if (seedIdx >= 0) {
+        for (i in (seedIdx + 1) until seedTracks.size) addCandidate(seedTracks[i])
+    } else if (out.isEmpty()) {
+        for (t in seedTracks) addCandidate(t)
+    }
+    return out
 }
 
 internal fun formatDesktopAudioSourceLabel(sourceId: String, extensions: DesktopExtensionHost): String = when (sourceId) {

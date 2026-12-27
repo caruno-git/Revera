@@ -7,6 +7,8 @@ import app.revera.desktop.os.AtomicFileStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -21,6 +23,9 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermission
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 internal data class SpotifyTvDeviceAuthPrompt(
     val deviceCode: String,
@@ -37,9 +42,17 @@ internal data class SpotifyTvTokenSet(
     val expiresInSec: Int,
 )
 
+internal class SpotifyTvAuthException(
+    message: String,
+    val httpCode: Int? = null,
+    val oauthError: String? = null,
+    val isInvalidGrant: Boolean = false,
+    cause: Throwable? = null,
+) : IOException(message, cause)
+
 /**
- * Handles Spotify TV (`vidaa`) OAuth 2.0 Device Code pairing (`spotify.com/pair`) and refresh-token
- * persistence so Spotify TV audio stays signed in across restarts without re-pairing.
+ * Handles Spotify TV (`vidaa`) OAuth 2.0 Device Code pairing (`spotify.com/pair`) and single-owner
+ * token persistence so Spotify TV audio stays signed in across restarts without re-pairing.
  */
 internal class DesktopSpotifyTvAuth(
     private val httpClient: OkHttpClient,
@@ -61,37 +74,73 @@ internal class DesktopSpotifyTvAuth(
         logger = logger,
     )
 
-    private val lock = Any()
+    private val backupFile: File = File(
+        storageFile.absoluteFile.parentFile ?: File("."),
+        "${storageFile.name}.bak",
+    )
+    private val syncState: FileSyncState = syncStateForFile(storageFile)
+    private val refreshMutex: Mutex = syncState.mutex
+    private val lock: Any = syncState.fileLock
 
-    fun loadRefreshToken(): String? = synchronized(lock) {
-        val raw = runCatching { AtomicFileStore.readTextOrNull(storageFile) }.getOrNull() ?: return null
-        if (raw.isBlank()) return null
-        runCatching {
-            json.decodeFromString(StoredTvSession.serializer(), raw).refreshToken.trim().takeIf { it.isNotEmpty() }
-        }.getOrNull()
-    }
+    fun loadRefreshToken(): String? = loadStoredSession()?.refreshToken?.trim()?.takeIf { it.isNotEmpty() }
 
     fun saveRefreshToken(refreshToken: String) {
         val trimmed = refreshToken.trim()
         if (trimmed.isEmpty()) return
-        val encoded = json.encodeToString(
-            StoredTvSession.serializer(),
-            StoredTvSession(refreshToken = trimmed, savedAtMs = clockMs()),
-        )
         synchronized(lock) {
-            try {
-                AtomicFileStore.writeTextAtomically(storageFile, encoded)
-                restrictPosixPermissionsIfSupported(storageFile)
-            } catch (e: IOException) {
-                logger.warn(TAG, "Failed to save Spotify TV refresh token: ${e.message}", e)
-            }
+            val existing = loadStoredSessionLocked()
+            val preserveAccess = existing != null && existing.refreshToken.trim() == trimmed
+            val session = StoredTvSession(
+                version = SCHEMA_VERSION,
+                refreshToken = trimmed,
+                savedAtMs = clockMs(),
+                accessToken = if (preserveAccess) existing.accessToken else "",
+                accessTokenExpiresAtMs = if (preserveAccess) existing.accessTokenExpiresAtMs else 0L,
+            )
+            writeStoredSessionLocked(session)
         }
+    }
+
+    fun saveTokenSet(tokens: SpotifyTvTokenSet) {
+        saveTokenSetLocked(tokens)
     }
 
     fun clearRefreshToken() {
         synchronized(lock) {
             runCatching { Files.deleteIfExists(storageFile.toPath()) }
+            runCatching { Files.deleteIfExists(backupFile.toPath()) }
         }
+    }
+
+    suspend fun getValidTokenSet(
+        forceRefresh: Boolean = false,
+        minValidityMs: Long = DEFAULT_MIN_VALIDITY_MS,
+    ): SpotifyTvTokenSet? {
+        val epochBeforeLock = syncState.refreshEpoch.get()
+        return refreshMutex.withLock {
+            val stored = loadStoredSession() ?: return@withLock null
+            val currentRefresh = stored.refreshToken.trim()
+            if (currentRefresh.isEmpty()) return@withLock null
+
+            val refreshedWhileWaiting = syncState.refreshEpoch.get() != epochBeforeLock
+            val cached = stored.toValidTokenSetOrNull(clockMs(), minValidityMs)
+            if (cached != null && (!forceRefresh || refreshedWhileWaiting)) {
+                return@withLock cached
+            }
+            executeRefreshLocked(currentRefresh)
+        }
+    }
+
+    suspend fun getValidAccessToken(
+        forceRefresh: Boolean = false,
+        minValidityMs: Long = DEFAULT_MIN_VALIDITY_MS,
+    ): Pair<String, Long>? {
+        val tokens = getValidTokenSet(forceRefresh = forceRefresh, minValidityMs = minValidityMs) ?: return null
+        val storedExpiry = loadStoredSession()
+            ?.takeIf { it.accessToken.trim() == tokens.accessToken && it.accessTokenExpiresAtMs > 0L }
+            ?.accessTokenExpiresAtMs
+        val expiresAtMs = storedExpiry ?: (clockMs() + tokens.expiresInSec.coerceAtLeast(1) * 1_000L)
+        return tokens.accessToken to expiresAtMs
     }
 
     suspend fun requestDeviceAuthorization(): SpotifyTvDeviceAuthPrompt = withContext(Dispatchers.IO) {
@@ -139,7 +188,10 @@ internal class DesktopSpotifyTvAuth(
             val outcome = pollOnce(prompt.deviceCode)
             when (outcome) {
                 is PollOutcome.Approved -> {
-                    saveRefreshToken(outcome.tokens.refreshToken)
+                    refreshMutex.withLock {
+                        saveTokenSetLocked(outcome.tokens)
+                        syncState.refreshEpoch.incrementAndGet()
+                    }
                     return outcome.tokens
                 }
                 PollOutcome.Pending -> Unit
@@ -150,7 +202,26 @@ internal class DesktopSpotifyTvAuth(
         throw IOException("Spotify TV pairing code expired before approval")
     }
 
-    suspend fun refreshAccessToken(refreshToken: String): SpotifyTvTokenSet = withContext(Dispatchers.IO) {
+    suspend fun refreshAccessToken(refreshToken: String): SpotifyTvTokenSet {
+        val requested = refreshToken.trim()
+        if (requested.isEmpty()) {
+            throw SpotifyTvAuthException("Spotify TV refresh token is empty")
+        }
+        val epochBeforeLock = syncState.refreshEpoch.get()
+        return refreshMutex.withLock {
+            val stored = loadStoredSession()
+            val persistedRefresh = stored?.refreshToken?.trim().orEmpty()
+            val refreshedWhileWaiting = syncState.refreshEpoch.get() != epochBeforeLock
+            val alreadyRotated = persistedRefresh.isNotEmpty() && persistedRefresh != requested
+            if (stored != null && (refreshedWhileWaiting || alreadyRotated)) {
+                stored.toValidTokenSetOrNull(clockMs(), DEFAULT_MIN_VALIDITY_MS)?.let { return@withLock it }
+            }
+            val effectiveRefresh = if (alreadyRotated) persistedRefresh else requested
+            executeRefreshLocked(effectiveRefresh)
+        }
+    }
+
+    private suspend fun executeRefreshLocked(refreshToken: String): SpotifyTvTokenSet = withContext(Dispatchers.IO) {
         val body = FormBody.Builder()
             .add("grant_type", "refresh_token")
             .add("refresh_token", refreshToken)
@@ -165,21 +236,121 @@ internal class DesktopSpotifyTvAuth(
         httpClient.newCall(req).execute().use { resp ->
             val text = resp.body.string()
             if (!resp.isSuccessful) {
-                if (resp.code == 400 || resp.code == 401) clearRefreshToken()
-                throw IOException("Spotify TV token refresh failed (HTTP ${resp.code})")
+                val errObj = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+                val oauthError = errObj?.str("error")?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                val isRevokedGrant = (resp.code == 400 || resp.code == 401) &&
+                    (oauthError == "invalid_grant" || oauthError == "invalid_token")
+                if (isRevokedGrant) {
+                    clearRefreshTokenIfMatches(refreshToken)
+                }
+                val detail = if (oauthError.isNotEmpty()) "HTTP ${resp.code}, $oauthError" else "HTTP ${resp.code}"
+                throw SpotifyTvAuthException(
+                    message = "Spotify TV token refresh failed ($detail)",
+                    httpCode = resp.code,
+                    oauthError = oauthError.ifEmpty { null },
+                    isInvalidGrant = isRevokedGrant,
+                )
             }
             val obj = json.parseToJsonElement(text) as? JsonObject
-                ?: throw IOException("Malformed Spotify TV refresh response")
-            val accessToken = obj.str("access_token").orEmpty()
-            if (accessToken.isBlank()) throw IOException("Spotify TV refresh returned no access_token")
-            val nextRefresh = obj.str("refresh_token")?.takeIf { it.isNotBlank() } ?: refreshToken
-            if (nextRefresh != refreshToken) saveRefreshToken(nextRefresh)
-            SpotifyTvTokenSet(
+                ?: throw SpotifyTvAuthException("Malformed Spotify TV refresh response", httpCode = resp.code)
+            val accessToken = obj.str("access_token")?.trim().orEmpty()
+            if (accessToken.isBlank()) {
+                throw SpotifyTvAuthException("Spotify TV refresh returned no access_token", httpCode = resp.code)
+            }
+            val nextRefresh = obj.str("refresh_token")?.trim()?.takeIf { it.isNotBlank() } ?: refreshToken
+            val expiresInSec = (obj.int("expires_in") ?: 3_600).coerceAtLeast(1)
+            val tokenSet = SpotifyTvTokenSet(
                 accessToken = accessToken,
                 refreshToken = nextRefresh,
-                expiresInSec = obj.int("expires_in") ?: 3_600,
+                expiresInSec = expiresInSec,
             )
+            saveTokenSetLocked(tokenSet)
+            syncState.refreshEpoch.incrementAndGet()
+            tokenSet
         }
+    }
+
+    private fun loadStoredSession(): StoredTvSession? = synchronized(lock) {
+        loadStoredSessionLocked()
+    }
+
+    private fun loadStoredSessionLocked(): StoredTvSession? {
+        decodeSessionFile(storageFile)?.let { return it }
+        return decodeSessionFile(backupFile)
+    }
+
+    private fun decodeSessionFile(file: File): StoredTvSession? {
+        val raw = runCatching { AtomicFileStore.readTextOrNull(file) }.getOrNull() ?: return null
+        if (raw.isBlank()) return null
+        return runCatching {
+            json.decodeFromString(StoredTvSession.serializer(), raw)
+        }.getOrNull()?.takeIf { it.refreshToken.isNotBlank() }
+    }
+
+    private fun saveTokenSetLocked(tokens: SpotifyTvTokenSet) {
+        val trimmedRefresh = tokens.refreshToken.trim()
+        if (trimmedRefresh.isEmpty()) return
+        val now = clockMs()
+        val trimmedAccess = tokens.accessToken.trim()
+        val expiresAtMs = if (trimmedAccess.isNotEmpty()) {
+            now + tokens.expiresInSec.coerceAtLeast(1) * 1_000L
+        } else {
+            0L
+        }
+        val session = StoredTvSession(
+            version = SCHEMA_VERSION,
+            refreshToken = trimmedRefresh,
+            savedAtMs = now,
+            accessToken = trimmedAccess,
+            accessTokenExpiresAtMs = expiresAtMs,
+        )
+        synchronized(lock) {
+            writeStoredSessionLocked(session)
+        }
+    }
+
+    private fun writeStoredSessionLocked(session: StoredTvSession) {
+        val encoded = json.encodeToString(StoredTvSession.serializer(), session)
+        try {
+            AtomicFileStore.writeTextAtomically(storageFile, encoded)
+            restrictPosixPermissionsIfSupported(storageFile)
+        } catch (e: IOException) {
+            logger.warn(TAG, "Failed to save Spotify TV refresh token: ${e.message}", e)
+            return
+        }
+        try {
+            AtomicFileStore.writeTextAtomically(backupFile, encoded)
+            restrictPosixPermissionsIfSupported(backupFile)
+        } catch (e: IOException) {
+            logger.debug(TAG, "Failed to update Spotify TV session backup: ${e.message}")
+        }
+    }
+
+    private fun clearRefreshTokenIfMatches(expectedRefreshToken: String) {
+        val expected = expectedRefreshToken.trim()
+        if (expected.isEmpty()) return
+        synchronized(lock) {
+            val current = loadStoredSessionLocked()?.refreshToken?.trim().orEmpty()
+            if (current.isNotEmpty() && current == expected) {
+                runCatching { Files.deleteIfExists(storageFile.toPath()) }
+                runCatching { Files.deleteIfExists(backupFile.toPath()) }
+                logger.warn(TAG, "Cleared revoked Spotify TV refresh token after explicit OAuth rejection")
+            }
+        }
+    }
+
+    private fun StoredTvSession.toValidTokenSetOrNull(nowMs: Long, minValidityMs: Long): SpotifyTvTokenSet? {
+        val refresh = refreshToken.trim()
+        val access = accessToken.trim()
+        if (refresh.isEmpty() || access.isEmpty()) return null
+        val remainingMs = accessTokenExpiresAtMs - nowMs
+        if (remainingMs < minValidityMs) return null
+        val remainingSec = (remainingMs / 1_000L).toInt().coerceAtLeast(1)
+        return SpotifyTvTokenSet(
+            accessToken = access,
+            refreshToken = refresh,
+            expiresInSec = remainingSec,
+        )
     }
 
     private suspend fun pollOnce(deviceCode: String): PollOutcome = withContext(Dispatchers.IO) {
@@ -206,7 +377,7 @@ internal class DesktopSpotifyTvAuth(
                             SpotifyTvTokenSet(
                                 accessToken = access,
                                 refreshToken = refresh,
-                                expiresInSec = obj.int("expires_in") ?: 3_600,
+                                expiresInSec = (obj.int("expires_in") ?: 3_600).coerceAtLeast(1),
                             ),
                         )
                     }
@@ -241,6 +412,12 @@ internal class DesktopSpotifyTvAuth(
         }
     }
 
+    private class FileSyncState {
+        val mutex = Mutex()
+        val fileLock = Any()
+        val refreshEpoch = AtomicLong(0L)
+    }
+
     private sealed interface PollOutcome {
         data class Approved(val tokens: SpotifyTvTokenSet) : PollOutcome
         data object Pending : PollOutcome
@@ -250,13 +427,17 @@ internal class DesktopSpotifyTvAuth(
 
     @Serializable
     private data class StoredTvSession(
-        val version: Int = 1,
+        val version: Int = SCHEMA_VERSION,
         val refreshToken: String = "",
         val savedAtMs: Long = 0L,
+        val accessToken: String = "",
+        val accessTokenExpiresAtMs: Long = 0L,
     )
 
     companion object {
         const val TV_SESSION_FILE_NAME = "spotify-tv-session.json"
+        internal const val DEFAULT_MIN_VALIDITY_MS = 120_000L
+        private const val SCHEMA_VERSION = 1
         private const val TAG = "SpotifyTvAuth"
         private const val DEVICE_AUTHORIZE_URL = "https://accounts.spotify.com/oauth2/device/authorize"
         private const val TOKEN_URL = "https://accounts.spotify.com/api/token"
@@ -264,6 +445,13 @@ internal class DesktopSpotifyTvAuth(
         private const val DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
+
+        private val syncByPath = ConcurrentHashMap<String, FileSyncState>()
+
+        private fun syncStateForFile(file: File): FileSyncState {
+            val key = runCatching { file.canonicalFile.path }.getOrElse { file.absoluteFile.normalize().path }
+            return syncByPath.computeIfAbsent(key) { FileSyncState() }
+        }
 
         private val json = Json {
             ignoreUnknownKeys = true

@@ -51,10 +51,12 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.swing.SwingUtilities
 
 private const val TRAY_UNMOUNT_GC_DELAY_MS = 150L
+private const val SKIKO_CAP_VERIFY_DELAY_MS = 500L
 
 @OptIn(ExperimentalComposeUiApi::class)
 fun main() {
     System.setProperty("apple.awt.application.appearance", "NSAppearanceNameDarkAqua")
+    DesktopSkikoMemory.configureProcessDefaults()
     val platform = DesktopPlatformPaths.detectPlatform()
     val paths = DesktopPlatformPaths.resolveForPlatform(platform).also { it.ensureDirectories() }
     val instanceLock = DesktopSingleInstanceLock.acquireOrNotifyExisting(paths.dataDir) ?: return
@@ -101,7 +103,7 @@ fun main() {
         val scope = rememberCoroutineScope()
 
         var windowVisible by remember { mutableStateOf(true) }
-        var wasWindowVisible by remember { mutableStateOf(true) }
+        var wasActivelyVisible by remember { mutableStateOf(true) }
         var showWelcome by remember { mutableStateOf(!initialSettings.onboardingCompleted) }
 
         val restoredX = restoredBounds.x
@@ -121,6 +123,7 @@ fun main() {
                 windowVisible = true
                 windowState.isMinimized = false
                 activeWindowRef.get()?.let { awtWindow ->
+                    DesktopSkikoMemory.applyWindowResourceCaps(awtWindow)
                     awtWindow.toFront()
                     awtWindow.requestFocus()
                 }
@@ -148,12 +151,16 @@ fun main() {
             runtime.setWindowVisible(activelyVisible)
         }
 
-        LaunchedEffect(windowVisible) {
-            if (windowVisible) {
-                wasWindowVisible = true
-            } else if (wasWindowVisible) {
-                wasWindowVisible = false
+        LaunchedEffect(activelyVisible) {
+            if (activelyVisible) {
+                if (!wasActivelyVisible) {
+                    DesktopSkikoMemory.applyWindowResourceCaps(activeWindowRef.get())
+                }
+                wasActivelyVisible = true
+            } else if (wasActivelyVisible) {
+                wasActivelyVisible = false
                 delay(TRAY_UNMOUNT_GC_DELAY_MS)
+                DesktopSkikoMemory.trimForBackground(activeWindowRef.get())
                 withContext(Dispatchers.IO) {
                     DesktopArtworkLoader.trimForBackground()
                     System.gc()
@@ -207,6 +214,9 @@ fun main() {
                         minOf(460, MIN_DESKTOP_WINDOW_HEIGHT),
                     )
                     window.background = AwtColor(0, 0, 0)
+                    DesktopSkikoMemory.applyWindowResourceCaps(window)
+                    delay(SKIKO_CAP_VERIFY_DELAY_MS)
+                    DesktopSkikoMemory.applyWindowResourceCaps(window)
                 }
 
                 DesktopWindowMotionEffect(window, windowState, activelyVisible, windowShakeFeed)

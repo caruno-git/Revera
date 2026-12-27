@@ -39,13 +39,13 @@ import kotlin.math.max
 
 /** Byte-bounded LRU artwork cache + deduplicated Skia decoder + 48x48 downsampled color extractor. */
 object DesktopArtworkLoader {
-    internal const val DEFAULT_MAX_MEMORY_BYTES = 32L * 1024L * 1024L
+    internal const val DEFAULT_MAX_MEMORY_BYTES = 16L * 1024L * 1024L
     internal const val DEFAULT_MAX_DISK_CACHE_BYTES = DesktopArtworkDiskStore.DEFAULT_MAX_DISK_CACHE_BYTES
     internal const val MAX_COVER_DIMENSION_PX = 384
     internal const val MAX_WALLPAPER_DIMENSION_PX = 1920
     internal const val COLOR_EXTRACTION_MAX_DIM = DesktopArtworkColorExtractor.COLOR_EXTRACTION_MAX_DIM
 
-    private const val MAX_PALETTE_ENTRIES = 256
+    private const val MAX_PALETTE_ENTRIES = 128
     private const val MAX_CONCURRENT_DECODES = 2
     private const val FAST_SCROLL_DECODE_DELAY_MS = 28L
 
