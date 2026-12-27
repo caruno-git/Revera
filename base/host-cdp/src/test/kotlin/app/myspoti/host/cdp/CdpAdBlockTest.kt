@@ -80,6 +80,10 @@ class CdpAdBlockTest {
         assertTrue(script.contains("state_machine"))
         assertTrue(script.contains("this.responseType === 'json'"))
         assertTrue(script.contains("WebSocket.prototype.addEventListener"))
+        assertTrue(script.contains("st.transitions.skip_next"))
+        assertTrue(script.contains("ms_played_until_update"))
+        assertTrue(script.contains("__reveraAdFastForward"))
+        assertTrue(script.contains("window.__reveraOnTvAdState"))
         assertTrue(script.contains("window.__reveraSetAdBlockEnabled"))
         assertTrue(script.contains("window.__reveraSetAdMuted"))
     }
@@ -102,6 +106,8 @@ class CdpAdBlockTest {
         assertTrue(getReply.contains("\"method\":\"Fetch.fulfillRequest\""))
         assertTrue(getReply.contains("\"responseCode\":200"))
         assertTrue(getReply.contains("audio/mpeg"))
+        assertTrue(getReply.contains("\"value\":\"${CdpAdBlock.SILENT_MP3_BYTE_LENGTH}\""))
+        assertTrue(CdpAdBlock.SILENT_MP3_BYTE_LENGTH >= 30_000)
         assertTrue(getReply.contains(CdpAdBlock.SILENT_MP3_BASE64))
 
         val optReply = CdpAdBlock.buildFetchReply(

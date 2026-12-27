@@ -20,6 +20,7 @@ object CdpEmeAudioSync {
   if (typeof window.__reveraPlaybackRate !== 'number') window.__reveraPlaybackRate = 1.0;
   if (typeof window.__reveraPreservesPitch !== 'boolean') window.__reveraPreservesPitch = true;
   const applyRate = el => {
+    if (!el || el.__reveraAdFastForward) return;
     const rate = Math.max(0.5, Math.min(2.0, Number(window.__reveraPlaybackRate) || 1.0));
     const preserves = Boolean(window.__reveraPreservesPitch);
     try {

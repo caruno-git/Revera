@@ -243,14 +243,15 @@ internal class DesktopSlimChromiumPlaybackBridge(
                 )
                 val eff = if (remoteClock.isHoldingSeek()) mapped.copy(positionMs = cur.positionMs) else mapped
                 onPublishRemoteState(eff, true)
-                if (adBlockOn && isAd && (remote.isBuffering || remote.positionMs == 0L)) {
+                if (adBlockOn && isAd && remote.isBuffering && remote.positionMs == 0L) {
                     val adUri = remote.item?.uri.orEmpty()
                     if (adUri.isNotBlank() && lastAdRecoveryUri != adUri) {
                         delay(AD_STALL_RECOVERY_DELAY_MS)
                         val latest = player.state.value
                         val stillStuckOnSameAd = active.get() &&
                             latest?.item?.uri == adUri &&
-                            (latest.isBuffering || latest.positionMs < 500L)
+                            latest.isBuffering &&
+                            latest.positionMs == 0L
                         if (stillStuckOnSameAd) {
                             lastAdRecoveryUri = adUri
                             val nextTrack = latest.next?.uri?.takeIf { it.startsWith("spotify:track:") }

@@ -39,7 +39,7 @@ internal object DesktopSpotifyTvBridgeScript {
     if (!Number.isFinite(clamped)) return;
     desiredVolume = clamped;
     const applyOne = el => {
-      if (!el || window.__reveraAdMuted) return;
+      if (!el || window.__reveraAdMuted || el.__reveraAdFastForward) return;
       try {
         el.muted = clamped <= 0.0005;
         el.volume = clamped;
@@ -56,7 +56,7 @@ internal object DesktopSpotifyTvBridgeScript {
   try {
     const origMediaPlay = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function() {
-      if (!window.__reveraAdMuted) {
+      if (!window.__reveraAdMuted && !this.__reveraAdFastForward) {
         try {
           this.muted = desiredVolume <= 0.0005;
           this.volume = desiredVolume;
@@ -141,7 +141,16 @@ internal object DesktopSpotifyTvBridgeScript {
   };
 
   const emitState = st => {
-    post({ type: 'tv_state', state: normalizeState(st) });
+    const norm = normalizeState(st);
+    try {
+      const isAd = Boolean(norm && norm.item && norm.item.kind === 'AD');
+      const hasNext = Boolean(norm && (norm.next || (Array.isArray(norm.nextTracks) && norm.nextTracks.length > 0)));
+      const adUri = (norm && norm.item && norm.item.uri) || '';
+      if (typeof window.__reveraOnTvAdState === 'function') {
+        window.__reveraOnTvAdState(isAd, hasNext, adUri);
+      }
+    } catch (e) { void e; }
+    post({ type: 'tv_state', state: norm });
   };
 
   const attachPlayer = player => {

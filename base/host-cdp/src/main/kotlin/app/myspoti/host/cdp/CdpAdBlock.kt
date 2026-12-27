@@ -32,9 +32,10 @@ object CdpAdBlock {
      * rules (`/mp3-ad/`, `/cdn/js/retargeting-pixels*`, `/ads/`, `/sponsorships/`) are safe.
      */
     /**
-     * Ad audio asset URLs fulfilled with a valid 78ms silent MP3 via CDP `Fetch.fulfillRequest`
-     * instead of `BlockedByClient`. Returning a real silent MP3 lets Spotify TV / Harmony fire
-     * its native `ended` event cleanly instead of stalling forever with `MEDIA_ERR_SRC_NOT_SUPPORTED`.
+     * Ad audio asset URLs fulfilled with a valid 32s silent MP3 via CDP `Fetch.fulfillRequest`
+     * instead of `BlockedByClient`. Played silently at 16x (with `playbackRate` spoofed to `1.0`
+     * for Harmony's tracker) so Harmony fires `STARTED_PLAYING`, `PLAYED_THRESHOLD_REACHED`, and
+     * `PROGRESS` within ~2s and advances natively instead of freezing for 60s.
      */
     val SPOTIFY_SILENT_AUDIO_AD_URLS: List<String> = listOf(
         "*://adstudio-assets.scdn.co/*",
@@ -117,18 +118,24 @@ object CdpAdBlock {
         SPOTIFY_SILENT_AUDIO_AD_URLS.map(CdpHost::wildcardPatternToRegex)
     }
 
-    /** 3 valid silent MPEG-1 Layer III (44.1 kHz, 128 kbps) frames (~78ms of digital silence). */
-    private const val SILENT_MP3_BYTE_LENGTH: Int = 417 * 3
+    /**
+     * 445 valid silent MPEG-2.5 Layer III frames (8 kHz, 8 kbps, mono, 72 bytes / 72 ms each =
+     * 32.04s of digital silence in 32,040 bytes). Covers 15s-30s Spotify ads and completes in ~2s
+     * at Chromium's 16x playbackRate so Harmony reports full `msPlayed` to Spotify's backend.
+     */
+    private const val SILENT_MP3_FRAME_BYTES: Int = 72
+    private const val SILENT_MP3_FRAME_COUNT: Int = 445
+    internal const val SILENT_MP3_BYTE_LENGTH: Int = SILENT_MP3_FRAME_BYTES * SILENT_MP3_FRAME_COUNT
     internal val SILENT_MP3_BASE64: String by lazy {
-        val frame = ByteArray(417)
+        val frame = ByteArray(SILENT_MP3_FRAME_BYTES)
         frame[0] = 0xFF.toByte()
-        frame[1] = 0xFB.toByte()
-        frame[2] = 0x90.toByte()
-        frame[3] = 0x64.toByte()
-        val combined = ByteArray(frame.size * 3)
-        System.arraycopy(frame, 0, combined, 0, frame.size)
-        System.arraycopy(frame, 0, combined, frame.size, frame.size)
-        System.arraycopy(frame, 0, combined, frame.size * 2, frame.size)
+        frame[1] = 0xE3.toByte()
+        frame[2] = 0x18.toByte()
+        frame[3] = 0xC4.toByte()
+        val combined = ByteArray(SILENT_MP3_BYTE_LENGTH)
+        for (i in 0 until SILENT_MP3_FRAME_COUNT) {
+            System.arraycopy(frame, 0, combined, i * SILENT_MP3_FRAME_BYTES, SILENT_MP3_FRAME_BYTES)
+        }
         Base64.getEncoder().encodeToString(combined)
     }
 
@@ -182,12 +189,12 @@ object CdpAdBlock {
     const ct = String(track.content_type || '').toUpperCase();
     if (ct === 'AD') return true;
     const tType = String(track.type || '').toLowerCase();
-    if (tType === 'ad') return true;
-    if (typeof track.uri === 'string' && track.uri.startsWith('spotify:ad:')) return true;
+    if (tType === 'ad' || tType === 'interruption') return true;
+    if (typeof track.uri === 'string' && (track.uri.startsWith('spotify:ad:') || track.uri.startsWith('spotify:interruption:'))) return true;
     const meta = track.metadata;
     if (!meta || typeof meta !== 'object') return false;
     if (meta.is_advertisement === true || String(meta.is_advertisement).toLowerCase() === 'true') return true;
-    if (typeof meta.uri === 'string' && meta.uri.startsWith('spotify:ad:')) return true;
+    if (typeof meta.uri === 'string' && (meta.uri.startsWith('spotify:ad:') || meta.uri.startsWith('spotify:interruption:'))) return true;
     if (typeof meta.ad_id === 'string' && meta.ad_id.trim().length > 0) return true;
     return false;
   };
@@ -215,7 +222,24 @@ object CdpAdBlock {
       const tIdx = Number(st.track);
       return Number.isInteger(tIdx) ? tracks[tIdx] : null;
     };
-    const isAdState = idx => Number.isInteger(idx) && isAdTrack(trackOf(idx));
+    const isAdState = idx => {
+      if (!Number.isInteger(idx)) return false;
+      const st = states[idx];
+      if (!st || typeof st !== 'object') return false;
+      return Boolean(st.ad_break_context) || isAdTrack(trackOf(idx));
+    };
+    for (let t = 0; t < tracks.length; t++) {
+      const tr = tracks[t];
+      if (!isAdTrack(tr)) continue;
+      if (typeof tr.ms_played_until_update !== 'number' || tr.ms_played_until_update > 12000) {
+        tr.ms_played_until_update = 12000;
+        changed = true;
+      }
+      if (typeof tr.ms_playing_update_interval !== 'number' || tr.ms_playing_update_interval > 1000) {
+        tr.ms_playing_update_interval = 1000;
+        changed = true;
+      }
+    }
     const nextIdx = (idx, key) => {
       const st = states[idx];
       const tr = st && st.transitions && st.transitions[key];
@@ -269,6 +293,28 @@ object CdpAdBlock {
           st.transitions.show_next = replacement;
           changed = true;
         }
+      }
+      const skipIdx = nextIdx(i, 'skip_next');
+      if (skipIdx !== null && isAdState(skipIdx)) {
+        const replacement = findPostAdTransition(i);
+        if (replacement) {
+          st.transitions.skip_next = replacement;
+          changed = true;
+        }
+      }
+    }
+    const refObj = (root.state_ref && typeof root.state_ref === 'object') ? root.state_ref : root.updated_state_ref;
+    if (refObj && Number.isInteger(Number(refObj.state_index)) && isAdState(Number(refObj.state_index))) {
+      let cur = Number(refObj.state_index), hops = 0;
+      while (cur !== null && isAdState(cur) && hops < 8) {
+        const after = nextIdx(cur, 'advance');
+        if (after === null || after === cur) break;
+        cur = after;
+        hops++;
+      }
+      if (cur !== null && !isAdState(cur)) {
+        refObj.state_index = cur;
+        changed = true;
       }
     }
     if (changed) stats.rewrittenStates++;
@@ -440,50 +486,90 @@ object CdpAdBlock {
     }
   }
 
-  const applyAdMuteToElement = el => {
+  const AD_AUDIO_SRC_RE = /adstudio-assets\.scdn\.co|\/mp3-ad\/|\/audio-ads\//i;
+  const isAdAudioSrc = src => typeof src === 'string' && AD_AUDIO_SRC_RE.test(src);
+  const rateDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'playbackRate');
+  const defRateDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'defaultPlaybackRate');
+  const setNativeRate = (el, r) => {
+    try {
+      if (defRateDesc && defRateDesc.set) defRateDesc.set.call(el, r);
+      if (rateDesc && rateDesc.set) rateDesc.set.call(el, r);
+    } catch (e) { void e; }
+  };
+  [['playbackRate', rateDesc], ['defaultPlaybackRate', defRateDesc]].forEach(([prop, d]) => {
+    if (d && d.get && d.set) {
+      Object.defineProperty(HTMLMediaElement.prototype, prop, {
+        configurable: true,
+        get() { return this.__reveraAdFastForward ? 1.0 : d.get.call(this); },
+        set(v) { if (!this.__reveraAdFastForward) d.set.call(this, v); },
+      });
+    }
+  });
+  window.__reveraAdHasNext = false;
+  let lastAdEndKickUri = '';
+
+  const syncAdElement = el => {
     if (!el) return;
     if (!el.__reveraAdMuteGuard) {
-      el.__reveraAdMuteGuard = () => {
-        if (window.__reveraAdMuted) {
-          if (!el.muted) el.muted = true;
-          if (el.volume > SILENT) el.volume = SILENT;
-        }
-      };
-      el.addEventListener('volumechange', el.__reveraAdMuteGuard);
-      el.addEventListener('playing', el.__reveraAdMuteGuard);
+      el.__reveraAdMuteGuard = () => syncAdElement(el);
+      el.addEventListener('ratechange', e => { if (el.__reveraAdFastForward) e.stopImmediatePropagation(); }, true);
+      ['volumechange', 'playing', 'loadstart', 'loadedmetadata', 'timeupdate'].forEach(ev => el.addEventListener(ev, el.__reveraAdMuteGuard));
     }
+    const src = String(el.currentSrc || el.src || '');
+    const adActive = Boolean(window.__reveraAdBlockEnabled) &&
+      (isAdAudioSrc(src) || (Boolean(window.__reveraAdMuted) && (!src.startsWith('blob:') || !el.paused)));
     try {
-      if (window.__reveraAdMuted) {
-        if (typeof el.__reveraPreAdVolume !== 'number') {
-          el.__reveraPreAdVolume = el.volume;
-          el.__reveraPreAdMuted = el.muted;
+      if (adActive) {
+        if (typeof el.__reveraPreAdVolume !== 'number') { el.__reveraPreAdVolume = el.volume; el.__reveraPreAdMuted = el.muted; }
+        el.__reveraAdFastForward = true;
+        if (!el.muted) el.muted = true;
+        if (el.volume > SILENT) el.volume = SILENT;
+        const targetRate = (el.currentTime >= 26 && !window.__reveraAdHasNext) ? 4.0 : 16.0;
+        if (rateDesc && rateDesc.get && Math.abs(rateDesc.get.call(el) - targetRate) > 0.1) setNativeRate(el, targetRate);
+      } else {
+        if (el.__reveraAdFastForward) {
+          el.__reveraAdFastForward = false;
+          setNativeRate(el, Math.max(0.5, Math.min(2.0, Number(window.__reveraPlaybackRate) || 1.0)));
         }
-        el.muted = true;
-        el.volume = SILENT;
-      } else if (typeof el.__reveraPreAdVolume === 'number') {
-        el.muted = Boolean(el.__reveraPreAdMuted);
-        el.volume = el.__reveraPreAdVolume;
-        delete el.__reveraPreAdVolume;
-        delete el.__reveraPreAdMuted;
+        if (typeof el.__reveraPreAdVolume === 'number') {
+          el.muted = Boolean(el.__reveraPreAdMuted); el.volume = el.__reveraPreAdVolume;
+          delete el.__reveraPreAdVolume; delete el.__reveraPreAdMuted;
+        }
       }
     } catch (e) { void e; }
   };
 
-  window.__reveraSetAdBlockEnabled = on => {
-    window.__reveraAdBlockEnabled = Boolean(on);
+  const origAdPlay = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () {
+    media.add(this);
+    syncAdElement(this);
+    return origAdPlay.apply(this, arguments);
   };
 
+  const syncAllMedia = () => {
+    media.forEach(syncAdElement);
+    try { document.querySelectorAll('audio,video').forEach(el => { media.add(el); syncAdElement(el); }); } catch (e) { void e; }
+  };
+
+  window.__reveraSetAdBlockEnabled = on => { window.__reveraAdBlockEnabled = Boolean(on); syncAllMedia(); };
   window.__reveraSetAdMuted = on => {
     const next = Boolean(on);
     if (next && !window.__reveraAdMuted) stats.mutedAds++;
     window.__reveraAdMuted = next;
-    media.forEach(applyAdMuteToElement);
-    try {
-      document.querySelectorAll('audio,video').forEach(el => {
-        media.add(el);
-        applyAdMuteToElement(el);
-      });
-    } catch (e) { void e; }
+    if (!next) { window.__reveraAdHasNext = false; lastAdEndKickUri = ''; }
+    syncAllMedia();
+  };
+  window.__reveraOnTvAdState = (isAd, hasNext, adUri) => {
+    const adOn = Boolean(isAd) && Boolean(window.__reveraAdBlockEnabled);
+    window.__reveraAdHasNext = Boolean(hasNext);
+    window.__reveraSetAdMuted(adOn);
+    if (adOn && hasNext && adUri && lastAdEndKickUri !== adUri) {
+      try {
+        document.querySelectorAll('audio,video').forEach(el => {
+          if (el.ended) { lastAdEndKickUri = String(adUri); el.dispatchEvent(new Event('ended')); }
+        });
+      } catch (e) { void e; }
+    }
   };
 })();
 """
