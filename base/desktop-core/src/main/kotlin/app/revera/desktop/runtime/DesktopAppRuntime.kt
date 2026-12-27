@@ -14,6 +14,7 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.downloads.DesktopDownloadManagerImpl
+import app.revera.desktop.extensions.DesktopExtensionCatalogServiceImpl
 import app.revera.desktop.extensions.DesktopExtensionHostImpl
 import app.revera.desktop.host.DesktopAuthSessionManager
 import app.revera.desktop.keys.DesktopAccessKeyConfigLoader
@@ -220,6 +221,7 @@ class DesktopAppRuntime private constructor(
         runCatching { audioEngine.close() }
         runCatching { librespotService.close() }
         runCatching { services.downloads.close() }
+        runCatching { services.extensionCatalog.close() }
         runCatching { services.extensions.close() }
         runCatching { services.auth.close() }
         runCatching { services.os.close() }
@@ -441,6 +443,13 @@ class DesktopAppRuntime private constructor(
                 scope = scope,
             )
 
+            val extensionCatalog = DesktopExtensionCatalogServiceImpl(
+                paths = paths,
+                settingsStore = settingsStore,
+                extensions = extensions,
+                logger = logger,
+            )
+
             val services = DesktopAppServices(
                 settings = settingsStore,
                 auth = auth,
@@ -457,6 +466,7 @@ class DesktopAppRuntime private constructor(
                 debug = debugMonitor,
                 accessKey = accessKeyManager,
                 canvas = canvasService,
+                extensionCatalog = extensionCatalog,
             )
             val runtime = DesktopAppRuntime(services, scope, audioEngine, playbackController, librespotService)
             runtime.registerShutdownHook()

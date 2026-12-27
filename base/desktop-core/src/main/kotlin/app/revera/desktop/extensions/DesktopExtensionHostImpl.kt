@@ -18,6 +18,7 @@ import app.myspoti.extensions.Romanize
 import app.myspoti.extensions.SafeNet
 import app.myspoti.extensions.TrackInfo
 import app.myspoti.spotify.SpotifyApi
+import app.revera.desktop.audio.DesktopLibrespotService
 import app.revera.desktop.contracts.DesktopDownloadQuality
 import app.revera.desktop.contracts.DesktopExtensionHost
 import app.revera.desktop.contracts.DesktopExtensionLogEntry
@@ -278,9 +279,10 @@ class DesktopExtensionHostImpl(
             withTimeoutOrNull(START_AUDIO_WAIT_MS) { audioReady.await() }
         }
         val settings = settingsStore.current()
-        val overrideId = preferredExtensionId?.takeIf { it.isNotBlank() }
+        val rawOverride = preferredExtensionId?.takeIf { it.isNotBlank() }
             ?: settings.perTrackSourceOverrides[track.id]
             ?: settings.perTrackSourceOverrides[track.uri]
+        val overrideId = rawOverride?.takeUnless { it == DesktopLibrespotService.PROVIDER_ID }
         val candidates = if (overrideId != null) {
             listOfNotNull(activeRuntimePair(overrideId, Hook.AUDIO_SOURCE))
         } else {

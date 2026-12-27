@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material3.Icon
@@ -59,6 +60,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class ExtensionsTab(val label: String) {
+    CATALOG("Catalog"),
     INSTALLED("Installed"),
     SOURCE_ORDER("Source Order"),
     LOGS("Logs"),
@@ -75,17 +77,23 @@ fun DesktopExtensionsPage(
     val scope = rememberCoroutineScope()
 
     val extensions by services.extensions.extensions.collectAsState()
+    val catalogSnapshot by services.extensionCatalog.snapshot.collectAsState()
     val logs by services.extensions.logs.collectAsState()
     val debugEvents by services.debug.events.collectAsState()
     val ready by services.extensions.ready.collectAsState()
     val settings by services.settings.settings.collectAsState()
 
-    var activeTab by remember { mutableStateOf(ExtensionsTab.INSTALLED) }
+    var activeTab by remember { mutableStateOf(ExtensionsTab.CATALOG) }
     var selectedLogExtId by remember { mutableStateOf<String?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
+    var showAddRepoDialog by remember { mutableStateOf(false) }
+    var showInstallUrlDialog by remember { mutableStateOf(false) }
 
     val enabledCount = remember(extensions) { extensions.count { it.enabled } }
     val nameById = remember(extensions) { extensions.associate { it.id to it.name } }
+    val visibleCatalogCount = remember(catalogSnapshot.entries) {
+        catalogSnapshot.entries.count { it.hiddenReason == null }
+    }
 
     val installZipAction: () -> Unit = {
         scope.launch {
@@ -135,11 +143,18 @@ fun DesktopExtensionsPage(
                     fontSize = 13.sp,
                 )
             }
-            DesktopPrimaryButton(
-                label = "Install .zip...",
-                icon = Icons.Rounded.Add,
-                onClick = installZipAction,
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DesktopSecondaryButton(
+                    label = "Install URL...",
+                    icon = Icons.Rounded.Download,
+                    onClick = { showInstallUrlDialog = true },
+                )
+                DesktopPrimaryButton(
+                    label = "Install .zip...",
+                    icon = Icons.Rounded.Add,
+                    onClick = installZipAction,
+                )
+            }
         }
 
         if (!actionError.isNullOrBlank()) {
@@ -184,6 +199,7 @@ fun DesktopExtensionsPage(
         ) {
             ExtensionsTab.entries.forEach { tab ->
                 val count = when (tab) {
+                    ExtensionsTab.CATALOG -> visibleCatalogCount.takeIf { it > 0 }
                     ExtensionsTab.INSTALLED -> extensions.size
                     ExtensionsTab.SOURCE_ORDER -> null
                     ExtensionsTab.LOGS -> logs.size
@@ -202,6 +218,55 @@ fun DesktopExtensionsPage(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (activeTab) {
+                ExtensionsTab.CATALOG -> ExtensionCatalogView(
+                    services = services,
+                    installed = extensions,
+                    onInstallEntry = { entry ->
+                        scope.launch {
+                            actionError = null
+                            try {
+                                val installed = services.extensionCatalog.installEntry(entry)
+                                navigator.showStatus("Installed ${installed.name} v${installed.version}")
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                actionError = e.message ?: "Could not install ${entry.name}."
+                            }
+                        }
+                    },
+                    onUpdateAll = {
+                        scope.launch {
+                            actionError = null
+                            try {
+                                val updated = services.extensionCatalog.updateAll()
+                                navigator.showStatus(
+                                    if (updated > 0) "Updated $updated extension(s)"
+                                    else "All catalog extensions are up to date",
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                actionError = e.message ?: "Could not update extensions."
+                            }
+                        }
+                    },
+                    onRefresh = {
+                        scope.launch {
+                            actionError = null
+                            services.extensionCatalog.refresh(force = true)
+                        }
+                    },
+                    onAddRepo = { showAddRepoDialog = true },
+                    onRemoveRepo = { repoUrl ->
+                        scope.launch {
+                            actionError = null
+                            services.extensionCatalog.removeRepository(repoUrl)
+                            navigator.showStatus("Removed extension repository")
+                        }
+                    },
+                    onInstallFromUrl = { showInstallUrlDialog = true },
+                )
+
                 ExtensionsTab.INSTALLED -> InstalledExtensionsView(
                     extensions = extensions,
                     ready = ready,
@@ -276,6 +341,55 @@ fun DesktopExtensionsPage(
                 )
             }
         }
+    }
+
+    if (showAddRepoDialog) {
+        CatalogUrlInputDialog(
+            title = "Add Extension Repository",
+            description = "Enter an HTTPS URL to a Revera/Myspoti repository index.json file. Third-party repositories are added at your own risk.",
+            placeholder = "https://example.com/extensions/index.json",
+            confirmLabel = "Add Repository",
+            onDismiss = { showAddRepoDialog = false },
+            onConfirm = { url ->
+                showAddRepoDialog = false
+                scope.launch {
+                    actionError = null
+                    try {
+                        services.extensionCatalog.addRepository(url)
+                        activeTab = ExtensionsTab.CATALOG
+                        navigator.showStatus("Added extension repository")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        actionError = e.message ?: "Could not add repository."
+                    }
+                }
+            },
+        )
+    }
+
+    if (showInstallUrlDialog) {
+        CatalogUrlInputDialog(
+            title = "Install Extension from URL or Repository",
+            description = "Paste an HTTPS .zip URL or a GitHub / GitLab / Codeberg repository (e.g. owner/repo or https://github.com/owner/repo).",
+            placeholder = "https://github.com/owner/extension-repo",
+            confirmLabel = "Install",
+            onDismiss = { showInstallUrlDialog = false },
+            onConfirm = { input ->
+                showInstallUrlDialog = false
+                scope.launch {
+                    actionError = null
+                    try {
+                        val installed = services.extensionCatalog.installFromUrl(input)
+                        navigator.showStatus("Installed ${installed.name} v${installed.version}")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        actionError = e.message ?: "Could not install extension from URL."
+                    }
+                }
+            },
+        )
     }
 }
 

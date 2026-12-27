@@ -8,9 +8,10 @@ import app.myspoti.api.sync.ListenSyncHost
 import app.myspoti.api.sync.LocalNow
 import app.myspoti.api.sync.SyncTrack
 import app.myspoti.extensions.TrackInfo
-import app.revera.desktop.audio.DesktopAudioEngineImpl
 import app.revera.desktop.audio.DesktopBuiltinAudioResolver
 import app.revera.desktop.audio.DesktopLibrespotService
+import app.revera.desktop.audio.DesktopSoundCloudAudioFallback
+import app.revera.desktop.contracts.DesktopAudioEngine
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopDownloadManager
 import app.revera.desktop.contracts.DesktopDspConfig
@@ -107,7 +108,7 @@ internal object DesktopPlaybackAdapters {
 
     fun createListenSyncHost(
         scope: CoroutineScope,
-        audioEngine: DesktopAudioEngineImpl,
+        audioEngine: DesktopAudioEngine,
         settingsStore: DesktopSettingsStore,
         logger: DesktopLogger,
         tag: String,
@@ -182,7 +183,11 @@ internal object DesktopPlaybackAdapters {
         builtinAudioResolver: DesktopBuiltinAudioResolver? = null,
         librespotService: DesktopLibrespotService? = null,
     ): DesktopAudioTrack {
-        val downloaded = enrichTrackWithDownload(track, downloads)
+        val downloaded = if (track.sourceExtensionId.isNullOrBlank()) {
+            enrichTrackWithDownload(track, downloads)
+        } else {
+            track
+        }
         if (!downloaded.localPath.isNullOrBlank() ||
             !downloaded.streamUrl.isNullOrBlank() ||
             !downloaded.dashManifest.isNullOrBlank()
@@ -190,11 +195,13 @@ internal object DesktopPlaybackAdapters {
             return downloaded
         }
         val settings = settingsStore.current()
-        val preferredExt = track.sourceExtensionId
-            ?: settings.perTrackSourceOverrides[track.id]
+        val preferredExt = track.sourceExtensionId?.takeIf { it.isNotBlank() }
+            ?: settings.perTrackSourceOverrides[track.id]?.takeIf { it.isNotBlank() }
+        val forceBuiltin = preferredExt == DesktopBuiltinAudioResolver.PROVIDER_ID ||
+            preferredExt == DesktopSoundCloudAudioFallback.PROVIDER_ID
         val allowLibrespot = track.uri.startsWith("spotify:track:") &&
             librespotService?.isPremiumReady == true &&
-            (preferredExt.isNullOrBlank() || preferredExt == DesktopLibrespotService.PROVIDER_ID)
+            (preferredExt == null || preferredExt == DesktopLibrespotService.PROVIDER_ID)
         if (allowLibrespot) {
             val kbps = DesktopLibrespotService.resolveTargetBitrateKbps(
                 quality = settings.audioQuality,
@@ -224,10 +231,11 @@ internal object DesktopPlaybackAdapters {
         )
         routingToExtension.set(true)
         return try {
-            val fromExtension = if (preferredExt == DesktopBuiltinAudioResolver.PROVIDER_ID) {
+            val extensionPref = if (preferredExt == DesktopLibrespotService.PROVIDER_ID) null else preferredExt
+            val fromExtension = if (forceBuiltin) {
                 null
             } else {
-                extensions.resolveAudio(trackInfo, ahead = ahead, preferredExtensionId = preferredExt)
+                extensions.resolveAudio(trackInfo, ahead = ahead, preferredExtensionId = extensionPref)
             }
             val stream = fromExtension ?: builtinAudioResolver?.resolve(
                 track = trackInfo,

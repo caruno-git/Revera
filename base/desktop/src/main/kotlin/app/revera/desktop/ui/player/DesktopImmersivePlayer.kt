@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -60,6 +61,7 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.runtime.buildDesktopShareUrl
 import app.revera.desktop.ui.DesktopArtworkLoader
 import app.revera.desktop.ui.DesktopNavigator
+import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
@@ -329,6 +331,32 @@ fun DesktopImmersivePlayer(
                                                     modifier = albumMod,
                                                 )
                                             }
+                                        }
+                                    }
+                                    if (track != null) {
+                                        Spacer(Modifier.height(4.dp))
+                                        if (track.isLive) {
+                                            DesktopQualityBadge(
+                                                label = track.qualityBadge(),
+                                                active = false,
+                                                isLive = true,
+                                                onClick = {
+                                                    navigator.setImmersiveFullscreen(false)
+                                                    navigator.openRightPanel(DesktopRightPanel.STATS)
+                                                },
+                                            )
+                                        } else {
+                                            DesktopTrackSourceSelector(
+                                                track = track,
+                                                services = services,
+                                                navigator = navigator,
+                                                pillStyle = true,
+                                                onDarkSurface = true,
+                                                onOpenStats = {
+                                                    navigator.setImmersiveFullscreen(false)
+                                                    navigator.openRightPanel(DesktopRightPanel.STATS)
+                                                },
+                                            )
                                         }
                                     }
                                 }

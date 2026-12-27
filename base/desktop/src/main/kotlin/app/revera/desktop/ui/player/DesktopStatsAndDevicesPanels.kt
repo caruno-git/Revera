@@ -198,6 +198,8 @@ fun DesktopDevicesPanel(
     val jam by services.playback.jam.collectAsState()
     val extensions by services.extensions.extensions.collectAsState()
     val settings by services.settings.settings.collectAsState()
+    val authState by services.auth.state.collectAsState()
+    val librespotStatus by services.auth.librespotStatus.collectAsState()
     val scrollState = rememberScrollState()
 
     var refreshing by remember { mutableStateOf(false) }
@@ -240,9 +242,36 @@ fun DesktopDevicesPanel(
 
     val currentTrack = playback.currentTrack
     val audioSourceIds = remember(extensions) { services.extensions.audioSourceIds() }
-    val extensionNames = remember(extensions) { extensions.associate { it.id to it.name } }
-    val activeSourceOverride = currentTrack?.sourceExtensionId
-        ?: currentTrack?.let { settings.perTrackSourceOverrides[it.id] }
+    val activeSourceOverride = currentTrack?.let { normalizeTrackSourceId(settings.perTrackSourceOverrides[it.id]) }
+    val activeSourceName = remember(currentTrack, extensions) {
+        currentTrack?.let { resolveActiveSourceShortName(it, extensions) }
+    }
+    val sourceOptions = remember(
+        currentTrack?.uri,
+        currentTrack?.id,
+        currentTrack?.localPath,
+        currentTrack?.isLive,
+        authState,
+        librespotStatus,
+        extensions,
+        audioSourceIds,
+        activeSourceOverride,
+        activeSourceName,
+    ) {
+        if (currentTrack != null && canSwitchTrackSource(currentTrack)) {
+            buildTrackSourceOptions(
+                track = currentTrack,
+                authState = authState,
+                librespotStatus = librespotStatus,
+                extensions = extensions,
+                audioSourceIds = audioSourceIds,
+                currentOverrideId = activeSourceOverride,
+                activeSourceName = activeSourceName,
+            )
+        } else {
+            emptyList()
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize().background(Color.Transparent)) {
         DesktopDrawerHeader(
@@ -352,6 +381,13 @@ fun DesktopDevicesPanel(
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
                         )
+                    } else if (sourceOptions.isEmpty()) {
+                        Text(
+                            text = "Source switching is unavailable for local files, offline downloads, and live radio.",
+                            color = palette.textMuted,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                        )
                     } else {
                         Text(
                             text = "Now playing: ${currentTrack.title}",
@@ -362,56 +398,24 @@ fun DesktopDevicesPanel(
                         )
                         Spacer(Modifier.height(2.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            AudioSourceOptionRow(
-                                title = "Automatic",
-                                subtitle = "Use configured source priority order",
-                                selected = activeSourceOverride.isNullOrBlank(),
-                                loading = switchingSourceId == AUTO_SOURCE_SENTINEL,
-                                onClick = {
-                                    scope.launch {
-                                        switchingSourceId = AUTO_SOURCE_SENTINEL
-                                        try {
-                                            services.playback.playWithSource(currentTrack, null)
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: Exception) {
-                                            navigator.showStatus("Failed to switch source: ${e.message ?: "unknown error"}")
-                                        } finally {
-                                            switchingSourceId = null
-                                        }
-                                    }
-                                },
-                            )
-                            audioSourceIds.forEach { sourceId ->
-                                val displayName = extensionNames[sourceId] ?: sourceId
+                            sourceOptions.forEach { option ->
+                                val key = option.sourceId ?: AUTO_SOURCE_SENTINEL
+                                val isSelected = normalizeTrackSourceId(option.sourceId) == activeSourceOverride
                                 AudioSourceOptionRow(
-                                    title = displayName,
-                                    subtitle = sourceId,
-                                    selected = activeSourceOverride == sourceId,
-                                    loading = switchingSourceId == sourceId,
+                                    title = option.title,
+                                    subtitle = option.subtitle.orEmpty(),
+                                    selected = isSelected,
+                                    loading = switchingSourceId == key || option.isAuthorizing,
                                     onClick = {
                                         scope.launch {
-                                            switchingSourceId = sourceId
+                                            switchingSourceId = key
                                             try {
-                                                services.playback.playWithSource(currentTrack, sourceId)
-                                            } catch (e: CancellationException) {
-                                                throw e
-                                            } catch (e: Exception) {
-                                                navigator.showStatus("Failed to play with $displayName: ${e.message ?: "unknown error"}")
+                                                executeTrackSourceSelection(currentTrack, option, services, navigator)
                                             } finally {
                                                 switchingSourceId = null
                                             }
                                         }
                                     },
-                                )
-                            }
-                            if (audioSourceIds.isEmpty()) {
-                                Text(
-                                    text = "No audio source extensions enabled. Enable extensions in the Extensions page to override sources.",
-                                    color = palette.textMuted,
-                                    fontSize = 11.sp,
-                                    lineHeight = 16.sp,
-                                    modifier = Modifier.padding(top = 4.dp),
                                 )
                             }
                         }

@@ -39,9 +39,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -313,40 +310,22 @@ fun DesktopPlayerBar(
                                 modifier = artistModifier,
                             )
                             if (track != null && !isCompact) {
-                                val qualityLabel = track.qualityBadge()
                                 val statsActive = activePanel == DesktopRightPanel.STATS
                                 if (track.isLive) {
                                     DesktopQualityBadge(
-                                        label = qualityLabel,
+                                        label = track.qualityBadge(),
                                         active = statsActive,
                                         isLive = true,
                                         onClick = { navigator.toggleRightPanel(DesktopRightPanel.STATS) },
                                     )
-                                } else if (qualityLabel.isNotBlank()) {
-                                    val qualityHoverSource = remember { MutableInteractionSource() }
-                                    val qualityHovered by qualityHoverSource.collectIsHoveredAsState()
-                                    val qualityColor = when {
-                                        statsActive -> palette.accent
-                                        qualityHovered -> palette.textSecondary
-                                        else -> palette.textMuted
-                                    }
-                                    Text(
-                                        text = " · $qualityLabel",
-                                        color = qualityColor,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (statsActive) FontWeight.Medium else FontWeight.Normal,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier
-                                            .hoverable(qualityHoverSource)
-                                            .reveraPressable(pressedScale = 0.96f, liteGpuMode = palette.liteGpuMode) {
-                                                navigator.toggleRightPanel(DesktopRightPanel.STATS)
-                                            }
-                                            .pointerHoverIcon(PointerIcon.Hand)
-                                            .semantics {
-                                                contentDescription = "${s.t("player.stats")}: $qualityLabel"
-                                                selected = statsActive
-                                            },
+                                } else {
+                                    DesktopTrackSourceSelector(
+                                        track = track,
+                                        services = services,
+                                        navigator = navigator,
+                                        statsActive = statsActive,
+                                        compactLabel = !isWide,
+                                        prefixDot = true,
                                     )
                                 }
                             }

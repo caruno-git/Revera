@@ -304,6 +304,8 @@ fun DesktopNowPlayingPanel(
                         onAddToPlaylist = { navigator.openAddToPlaylist(track) },
                         onShare = onShareAction,
                         onDarkCanvas = true,
+                        services = services,
+                        navigator = navigator,
                     )
                 }
             } else {
@@ -327,6 +329,8 @@ fun DesktopNowPlayingPanel(
                         onToggleLike = onToggleLikeAction,
                         onAddToPlaylist = { navigator.openAddToPlaylist(track) },
                         onShare = onShareAction,
+                        services = services,
+                        navigator = navigator,
                     )
                 }
             }

@@ -4,10 +4,10 @@ package app.revera.desktop.runtime
 import app.myspoti.api.Device
 import app.myspoti.api.Repeat
 import app.myspoti.api.Uri
-import app.revera.desktop.audio.DesktopAudioEngineImpl
 import app.revera.desktop.audio.DesktopBuiltinAudioResolver
 import app.revera.desktop.audio.DesktopLibrespotService
 import app.revera.desktop.contracts.DesktopAbLoopState
+import app.revera.desktop.contracts.DesktopAudioEngine
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopAuthSession
 import app.revera.desktop.contracts.DesktopDownloadManager
@@ -37,7 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Coordinates desktop playback exclusively through Revera Desktop's native Rust Symphonia +
- * 32-bit DSP [DesktopAudioEngineImpl], with zero browser/Widevine player dependency.
+ * 32-bit DSP [DesktopAudioEngine], with zero browser/Widevine player dependency.
  */
 class DesktopPlaybackControllerImpl(
     private val settingsStore: DesktopSettingsStore,
@@ -46,7 +46,7 @@ class DesktopPlaybackControllerImpl(
     private val extensions: DesktopExtensionHost,
     private val downloads: DesktopDownloadManager,
     private val lyricsResolver: DesktopLyricsResolver,
-    private val audioEngine: DesktopAudioEngineImpl,
+    private val audioEngine: DesktopAudioEngine,
     private val os: DesktopOsIntegration,
     private val logger: DesktopLogger,
     private val scope: CoroutineScope,
@@ -127,15 +127,31 @@ class DesktopPlaybackControllerImpl(
     }
 
     override suspend fun playWithSource(track: DesktopAudioTrack, sourceExtensionId: String?) {
+        val resumePos = if (_playback.value.currentTrack?.id == track.id) {
+            _playback.value.positionMs.coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        val normalizedSourceId = sourceExtensionId?.takeIf { it.isNotBlank() }
         settingsStore.update { current ->
-            val updated = if (sourceExtensionId.isNullOrBlank()) current.perTrackSourceOverrides - track.id
-            else current.perTrackSourceOverrides + (track.id to sourceExtensionId)
+            val updated = if (normalizedSourceId == null) current.perTrackSourceOverrides - track.id
+            else current.perTrackSourceOverrides + (track.id to normalizedSourceId)
             current.copy(perTrackSourceOverrides = updated)
         }
-        val overridden = track.copy(sourceExtensionId = sourceExtensionId, streamUrl = null, dashManifest = null)
+        val overridden = track.copy(
+            sourceExtensionId = normalizedSourceId,
+            streamUrl = null,
+            streamHeaders = emptyMap(),
+            dashManifest = null,
+            mimeType = null,
+            codec = null,
+            sampleRateHz = null,
+            bitDepth = null,
+            bitrateKbps = null,
+        )
         localPlayTracker.onExplicitPlayStarting(overridden)?.let(::recordLocalPlayAsync)
         if (_playback.value.currentTrack?.uri != overridden.uri) abLoopController.clear()
-        audioEngine.playTrack(overridden, positionMs = 0L)
+        audioEngine.playTrack(overridden, positionMs = resumePos)
     }
 
     override suspend fun playRadioStation(station: DesktopRadioStation) {

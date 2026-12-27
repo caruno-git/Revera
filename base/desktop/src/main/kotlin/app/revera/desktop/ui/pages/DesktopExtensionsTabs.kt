@@ -80,7 +80,7 @@ internal fun SourceOrderView(
                 subtitle = "Order used when resolving streams through audio extensions.",
                 items = mergedAudio,
                 nameById = nameById,
-                emptyMessage = "No enabled audio source extensions installed. Install a .zip audio extension to configure playback fallback priority.",
+                emptyMessage = "No enabled audio source extensions installed. Install one from the Catalog tab or a .zip package to configure playback priority.",
                 onReorder = onUpdateAudioOrder,
                 onReset = if (settings.audioSourceOrder.isNotEmpty()) {
                     { onUpdateAudioOrder(emptyList()) }
@@ -94,7 +94,7 @@ internal fun SourceOrderView(
                 subtitle = "Order tried when downloading tracks for offline playback.",
                 items = mergedDownload,
                 nameById = nameById,
-                emptyMessage = "No enabled download source extensions installed. Install a .zip download extension to configure source order.",
+                emptyMessage = "No enabled download source extensions installed. Install one from the Catalog tab or a .zip package to configure download priority.",
                 onReorder = onUpdateDownloadOrder,
                 onReset = if (settings.downloadSourceOrder.isNotEmpty()) {
                     { onUpdateDownloadOrder(emptyList()) }

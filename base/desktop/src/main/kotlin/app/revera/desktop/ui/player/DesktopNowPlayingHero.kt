@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -54,7 +55,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopAudioTrack
+import app.revera.desktop.ui.DesktopNavigator
+import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
@@ -240,6 +244,8 @@ internal fun NowPlayingTrackMetaRow(
     onAddToPlaylist: () -> Unit,
     onShare: () -> Unit,
     onDarkCanvas: Boolean = false,
+    services: DesktopAppServices? = null,
+    navigator: DesktopNavigator? = null,
 ) {
     val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
@@ -276,6 +282,25 @@ internal fun NowPlayingTrackMetaRow(
                     accessibilityLabel = if (onOpenArtist != null) s.tf("player.open_artist", artistLabel) else null,
                     onClick = onOpenArtist,
                 )
+            }
+            if (services != null && navigator != null) {
+                Spacer(Modifier.height(3.dp))
+                if (track.isLive) {
+                    DesktopQualityBadge(
+                        label = track.qualityBadge(),
+                        active = false,
+                        isLive = true,
+                        onClick = { navigator.toggleRightPanel(DesktopRightPanel.STATS) },
+                    )
+                } else {
+                    DesktopTrackSourceSelector(
+                        track = track,
+                        services = services,
+                        navigator = navigator,
+                        pillStyle = true,
+                        onDarkSurface = onDarkCanvas,
+                    )
+                }
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {

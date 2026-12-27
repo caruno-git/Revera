@@ -118,6 +118,7 @@ data class DesktopSettings(
     val audioSourceOrder: List<String> = emptyList(),
     val downloadSourceOrder: List<String> = emptyList(),
     val perTrackSourceOverrides: Map<String, String> = emptyMap(),
+    val extensionRepositories: List<String> = emptyList(),
     val wordSyncedLyrics: Boolean = true,
     val showLyricsTranslation: Boolean = true,
     val lyricsTranslateLanguage: String = "system",

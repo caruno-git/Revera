@@ -266,6 +266,7 @@ class DesktopAudioEngineImpl(
     override suspend fun playTrack(track: DesktopAudioTrack, positionMs: Long) {
         if (closed.get()) return
         controlMutex.withLock {
+            prefetcher.consume(track.id)
             val idx = queueState.selectOrReplaceWithTrack(track)
             startAtIndexLocked(idx, positionMs.coerceAtLeast(0L), autoPlay = true)
         }

@@ -272,4 +272,5 @@ data class DesktopAppServices(
     val debug: DesktopDebugMonitor = NoopDesktopDebugMonitor,
     val accessKey: DesktopAccessKeyService = DisabledDesktopAccessKeyService,
     val canvas: DesktopCanvasService = NoopDesktopCanvasService,
+    val extensionCatalog: DesktopExtensionCatalogService = NoopDesktopExtensionCatalogService,
 )

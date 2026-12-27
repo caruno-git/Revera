@@ -76,6 +76,11 @@ import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraNowPlayingBars
+import app.revera.desktop.ui.player.DesktopTrackSourceOption
+import app.revera.desktop.ui.player.DesktopTrackSourceSubmenuItems
+import app.revera.desktop.ui.player.buildTrackSourceOptionsSnapshot
+import app.revera.desktop.ui.player.canSwitchTrackSource
+import app.revera.desktop.ui.player.executeTrackSourceSelection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -230,9 +235,9 @@ fun DesktopTrackRow(
                 add(ContextMenuItem(strings.t("row.start_radio"), startRadioAction))
                 add(ContextMenuItem(strings.t("row.view_credits")) { navigator.openTrackCredits(track.uri, track.title) })
                 add(ContextMenuItem(strings.t("row.download"), downloadTrack))
-                for ((extId, extName) in audioSources) {
-                    add(ContextMenuItem("${strings.t("hero.play")} ($extName)") {
-                        scope.launch { runTrackAction(navigator, "Failed to start playback with $extName") { services.playback.playWithSource(track, extId) } }
+                for (option in buildTrackSourceOptionsSnapshot(track, services, audioSources.map { it.first }).filter { it.sourceId != null }) {
+                    add(ContextMenuItem("${strings.t("hero.play")} (${option.title})") {
+                        scope.launch { executeTrackSourceSelection(track, option, services, navigator) }
                     })
                 }
                 if (canOpenAlbum) add(ContextMenuItem(strings.t("row.open_album"), openAlbumAction))
@@ -361,6 +366,7 @@ fun DesktopTrackRow(
                             onDismiss = { menuExpanded = false; showSourcePicker = false },
                             onToggleSourcePicker = { showSourcePicker = !showSourcePicker },
                             track = track,
+                            services = services,
                             audioSources = audioSources,
                             revealPath = revealPath,
                             hasRemoveFromPlaylist = hasRemoveAction,
@@ -370,14 +376,9 @@ fun DesktopTrackRow(
                             onRemoveFromPlaylist = { menuExpanded = false; latestOnRemove?.invoke() },
                             onStartRadio = { menuExpanded = false; startRadioAction() },
                             onViewCredits = { menuExpanded = false; navigator.openTrackCredits(track.uri, track.title) },
-                            onPlayWithSource = { sourceId ->
-                                menuExpanded = false
-                                showSourcePicker = false
-                                scope.launch {
-                                    runTrackAction(navigator, "Failed to switch audio source") {
-                                        services.playback.playWithSource(track, sourceId)
-                                    }
-                                }
+                            onSelectSource = { option ->
+                                menuExpanded = false; showSourcePicker = false
+                                scope.launch { executeTrackSourceSelection(track, option, services, navigator) }
                             },
                             onDownload = { menuExpanded = false; downloadTrack() },
                             onOpenAlbum = { menuExpanded = false; openAlbumAction() },
@@ -520,6 +521,7 @@ private fun TrackOverflowMenu(
     onDismiss: () -> Unit,
     onToggleSourcePicker: () -> Unit,
     track: DesktopAudioTrack,
+    services: DesktopAppServices,
     audioSources: List<Pair<String, String>>,
     revealPath: String?,
     hasRemoveFromPlaylist: Boolean,
@@ -529,7 +531,7 @@ private fun TrackOverflowMenu(
     onRemoveFromPlaylist: () -> Unit,
     onStartRadio: () -> Unit,
     onViewCredits: () -> Unit,
-    onPlayWithSource: (String?) -> Unit,
+    onSelectSource: (DesktopTrackSourceOption) -> Unit,
     onDownload: () -> Unit,
     onOpenAlbum: () -> Unit,
     onOpenArtist: () -> Unit,
@@ -539,6 +541,7 @@ private fun TrackOverflowMenu(
     val palette = LocalReveraPalette.current
     val strings = LocalReveraStrings.current
     val itemColors = MenuDefaults.itemColors(textColor = palette.textPrimary, leadingIconColor = palette.textSecondary)
+    val canPickSource = canSwitchTrackSource(track)
 
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = palette.surfaceRaised, shape = TrackOverflowMenuShape) {
         DropdownMenuItem(text = { Text(strings.t("row.play_next"), fontSize = 13.sp) }, leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onPlayNext)
@@ -549,11 +552,10 @@ private fun TrackOverflowMenu(
         }
         DropdownMenuItem(text = { Text(strings.t("row.start_radio"), fontSize = 13.sp) }, leadingIcon = { Icon(DesktopReveraIcons.Radio, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onStartRadio)
         DropdownMenuItem(text = { Text(strings.t("row.view_credits"), fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Rounded.Info, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onViewCredits)
-        DropdownMenuItem(text = { Text(if (showSourcePicker) strings.t("row.hide_audio_source") else strings.t("row.audio_source"), fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Rounded.Tune, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onToggleSourcePicker)
-        if (showSourcePicker) {
-            DropdownMenuItem(text = { Text("  ${strings.t("row.default_source")}", fontSize = 12.sp, color = palette.textSecondary) }, colors = itemColors, onClick = { onPlayWithSource(null) })
-            for ((extId, extName) in audioSources) {
-                DropdownMenuItem(text = { Text("  $extName", fontSize = 12.sp, color = palette.textSecondary) }, colors = itemColors, onClick = { onPlayWithSource(extId) })
+        if (canPickSource) {
+            DropdownMenuItem(text = { Text(if (showSourcePicker) strings.t("row.hide_audio_source") else strings.t("row.audio_source"), fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Rounded.Tune, null, Modifier.size(17.dp)) }, colors = itemColors, onClick = onToggleSourcePicker)
+            if (showSourcePicker) {
+                DesktopTrackSourceSubmenuItems(track, services, audioSources.map { it.first }, onSelectSource)
             }
         }
         HorizontalDivider(color = palette.separator)
