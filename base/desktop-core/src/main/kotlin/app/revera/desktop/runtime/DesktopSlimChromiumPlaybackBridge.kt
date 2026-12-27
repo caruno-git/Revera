@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.runtime
 
+import app.myspoti.api.ItemKind
 import app.myspoti.api.Player
 import app.myspoti.api.Uri
-import app.myspoti.spotify.SpotifyApi
 import app.revera.desktop.audio.DesktopLibrespotService
 import app.revera.desktop.contracts.DesktopAudioEngine
 import app.revera.desktop.contracts.DesktopAudioTrack
@@ -12,6 +12,7 @@ import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.contracts.DesktopSettingsStore
 import app.revera.desktop.host.DesktopSlimChromiumAudioHost
+import app.revera.desktop.host.DesktopSpotifyTvPlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -21,8 +22,9 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Coordinates opt-in Slim Chromium Spotify Web Player routing, live progress clock, volume sync,
- * playback speed forwarding, and emergency ad muting on behalf of [DesktopPlaybackControllerImpl].
+ * Coordinates opt-in Slim Chromium Spotify TV (`vidaa`) playback routing, live progress clock,
+ * volume sync, playback speed forwarding, and emergency ad muting on behalf of
+ * [DesktopPlaybackControllerImpl].
  */
 internal class DesktopSlimChromiumPlaybackBridge(
     private val scope: CoroutineScope,
@@ -39,7 +41,7 @@ internal class DesktopSlimChromiumPlaybackBridge(
     private val active = AtomicBoolean(false)
     private val remoteClock = DesktopRemotePlaybackClock()
     private val remoteVolumeSync = DesktopRemoteVolumeSync(scope = scope) { level ->
-        host?.playerSpotifyApi?.value?.player?.setVolume(level)
+        host?.tvPlayer?.value?.setVolume(level)
     }
 
     val isUsingRemote: Boolean
@@ -48,14 +50,14 @@ internal class DesktopSlimChromiumPlaybackBridge(
     fun startObserving() {
         val h = host ?: return
         scope.launch {
-            h.playerSpotifyApi.collectLatest { api ->
-                if (api == null) {
+            h.tvPlayer.collectLatest { player ->
+                if (player == null) {
                     active.set(false)
                     remoteVolumeSync.resetInboundSession()
                     return@collectLatest
                 }
-                launch { observeInboundVolume(h, api) }
-                launch { observeRemotePlayerState(h, api) }
+                launch { observeInboundVolume(h, player) }
+                launch { observeRemotePlayerState(h, player) }
             }
         }
     }
@@ -79,17 +81,17 @@ internal class DesktopSlimChromiumPlaybackBridge(
     }
 
     suspend fun tryPlay(uri: Uri, startTrackUri: Uri?, order: List<Uri>?): Boolean {
-        val api: SpotifyApi = host?.playerSpotifyApi?.value?.takeIf { it.ready.value } ?: return false
+        val player: DesktopSpotifyTvPlayer = host?.tvPlayer?.value?.takeIf { it.ready.value } ?: return false
         return try {
             audioEngine.pause()
             active.set(true)
             remoteClock.clearSeekHold()
-            api.player.play(uri, trackUri = startTrackUri, order = order)
+            player.play(uri, trackUri = startTrackUri, order = order)
             true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            logger.warn(TAG, "Slim Chromium Spotify play failed, falling back to native engine: ${e.message}")
+            logger.warn(TAG, "Spotify TV play failed, falling back to native engine: ${e.message}")
             active.set(false)
             false
         }
@@ -97,12 +99,12 @@ internal class DesktopSlimChromiumPlaybackBridge(
 
     suspend fun deactivateAndPause() {
         if (!active.getAndSet(false)) return
-        val p = host?.playerSpotifyApi?.value?.takeIf { it.ready.value }?.player ?: return
+        val p = host?.tvPlayer?.value?.takeIf { it.ready.value } ?: return
         runCatching { if (p.state.value?.isPaused == false) p.pause() }
     }
 
     fun readyRemotePlayer(): Player? =
-        if (active.get()) host?.playerSpotifyApi?.value?.takeIf { it.ready.value }?.player else null
+        if (active.get()) host?.tvPlayer?.value?.takeIf { it.ready.value } else null
 
     fun markLocalSeek(clampedMs: Long) {
         remoteClock.onLocalSeek(clampedMs)
@@ -136,8 +138,8 @@ internal class DesktopSlimChromiumPlaybackBridge(
         remoteVolumeSync.close()
     }
 
-    private suspend fun observeInboundVolume(h: DesktopSlimChromiumAudioHost, api: SpotifyApi) {
-        api.ready.collectLatest { isReady ->
+    private suspend fun observeInboundVolume(h: DesktopSlimChromiumAudioHost, player: DesktopSpotifyTvPlayer) {
+        player.ready.collectLatest { isReady ->
             if (!isReady) {
                 remoteVolumeSync.resetInboundSession()
                 return@collectLatest
@@ -146,17 +148,17 @@ internal class DesktopSlimChromiumPlaybackBridge(
             h.setPlaybackRate(dsp.speed.coerceIn(0.5f, 2.0f), !dsp.linkPitchToSpeed)
             while (true) {
                 val cur = playbackProvider()
-                if (active.get() && remoteVolumeSync.shouldPollInbound(api.player.state.value)) {
-                    remoteVolumeSync.pollInbound(api.player, cur.volume, cur.muted)
+                if (active.get() && remoteVolumeSync.shouldPollInbound(player.state.value)) {
+                    remoteVolumeSync.pollInbound(player, cur.volume, cur.muted)
                         ?.let { (v, m) -> onApplyRemoteVolumeUi(v, m) }
                 }
-                delay(remoteVolumeSync.nextPollIntervalMs(api.player.state.value))
+                delay(remoteVolumeSync.nextPollIntervalMs(player.state.value))
             }
         }
     }
 
-    private suspend fun observeRemotePlayerState(h: DesktopSlimChromiumAudioHost, api: SpotifyApi) {
-        combine(api.player.state, api.player.stalled) { remote, stalled -> remote to stalled }
+    private suspend fun observeRemotePlayerState(h: DesktopSlimChromiumAudioHost, player: DesktopSpotifyTvPlayer) {
+        combine(player.state, player.stalled) { remote, stalled -> remote to stalled }
             .collectLatest { (remote, stalled) ->
                 if (!active.get()) return@collectLatest
                 if (remote == null) {
@@ -166,7 +168,7 @@ internal class DesktopSlimChromiumPlaybackBridge(
                     }
                     return@collectLatest
                 }
-                val isAd = remote.item?.uri?.startsWith("spotify:ad:") == true
+                val isAd = remote.item?.kind == ItemKind.AD || remote.item?.uri?.startsWith("spotify:ad:") == true
                 h.setAdMuted(isAd && settingsStore.current().adBlockEnabled)
                 remoteClock.onRemoteState(remote)
                 val cur = playbackProvider()
@@ -175,7 +177,9 @@ internal class DesktopSlimChromiumPlaybackBridge(
                 val base = mapRemoteSpotifyPlaybackState(remote, cur.volume, cur.muted)
                 val mapped = base.copy(
                     stats = base.stats.copy(
-                        sourceLabel = "Spotify (Slim Chromium)",
+                        sourceLabel = "Spotify TV (128k AAC)",
+                        codec = "AAC",
+                        bitrateKbps = 128,
                         speedFactor = spd,
                         pitchFactor = if (curDsp.linkPitchToSpeed) spd else 1.0f,
                     ),
@@ -189,7 +193,7 @@ internal class DesktopSlimChromiumPlaybackBridge(
                     onTick = { pos, syncOs ->
                         onPublishRemoteState(playbackProvider().copy(positionMs = pos), syncOs)
                     },
-                    onRefreshState = { runCatching { api.player.refreshState() } },
+                    onRefreshState = { runCatching { player.refreshState() } },
                     isWindowVisible = isWindowVisible,
                     speedProvider = { audioEngine.dspConfig.value.speed.coerceIn(0.5f, 2.0f) },
                 )
@@ -197,6 +201,6 @@ internal class DesktopSlimChromiumPlaybackBridge(
     }
 
     companion object {
-        private const val TAG = "SlimChromiumPlayback"
+        private const val TAG = "SpotifyTvPlayback"
     }
 }

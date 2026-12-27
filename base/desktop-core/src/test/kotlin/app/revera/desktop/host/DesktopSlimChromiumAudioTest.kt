@@ -1,24 +1,37 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.host
 
+import app.myspoti.api.ItemKind
+import app.myspoti.api.Repeat
+import app.myspoti.host.cdp.CdpHost
 import app.myspoti.pass.PassCookie
 import app.revera.desktop.contracts.DesktopBrowserInfo
 import app.revera.desktop.contracts.DesktopBrowserKind
 import app.revera.desktop.contracts.DesktopPaths
+import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicInteger
 
 class DesktopSlimChromiumAudioTest {
 
@@ -33,6 +46,15 @@ class DesktopSlimChromiumAudioTest {
         lyricsCacheDir = File(root, "ly").apply { mkdirs() },
         streamCacheDir = File(root, "st").apply { mkdirs() },
     )
+
+    private fun loopbackUrl(port: Int, path: String): String {
+        val builder = HttpUrl.Builder()
+            .scheme("http")
+            .host(InetAddress.getLoopbackAddress().hostAddress)
+            .port(port)
+        path.trimStart('/').split('/').filter { it.isNotEmpty() }.forEach { builder.addPathSegment(it) }
+        return builder.build().toString()
+    }
 
     @Test
     fun discoveryFindsInstalledChromiumOnWindowsLinuxAndHonorsOverride() {
@@ -82,6 +104,123 @@ class DesktopSlimChromiumAudioTest {
     }
 
     @Test
+    fun cdpTargetSelectionPrefersSpotifyTvAppUrl() {
+        assertEquals("https://api-partner.spotify.com/tvapp?platform=vidaa", DesktopSpotifyTvBridgeScript.SPOTIFY_TV_URL)
+        val targets = listOf(
+            buildJsonObject { put("type", "page"); put("url", "about:blank"); put("id", "blank") },
+            buildJsonObject { put("type", "page"); put("url", "https://open.spotify.com/"); put("id", "web") },
+            buildJsonObject {
+                put("type", "page")
+                put("url", DesktopSpotifyTvBridgeScript.SPOTIFY_TV_URL)
+                put("id", "tv")
+            },
+        )
+        val selected = CdpHost.selectTargetPage(targets)
+        assertNotNull(selected)
+        assertEquals("tv", selected?.get("id")?.toString()?.trim('"'))
+    }
+
+    @Test
+    fun spotifyTvAuthDeviceCodeFlowPollsPersistsAndRefreshesToken(@TempDir tmpDir: Path) = runBlocking {
+        val tokenCalls = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        server.createContext("/oauth2/device/authorize") { ex ->
+            val body = """{"device_code":"dev_123","user_code":"ABC123","verification_uri":"https://spotify.com/pair","verification_uri_complete":"https://spotify.com/pair?code=ABC123","expires_in":120,"interval":2}"""
+                .toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/api/token") { ex ->
+            val req = ex.requestBody.readBytes().decodeToString()
+            val (code, body) = when {
+                req.contains("grant_type=refresh_token") ->
+                    200 to """{"access_token":"tv_access_2","refresh_token":"tv_refresh_2","expires_in":3600}"""
+                tokenCalls.incrementAndGet() == 1 ->
+                    400 to """{"error":"authorization_pending"}"""
+                else ->
+                    200 to """{"access_token":"tv_access_1","refresh_token":"tv_refresh_1","expires_in":3600}"""
+            }
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(code, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            val storage = File(tmpDir.toFile(), "tv-session.json")
+            val auth = DesktopSpotifyTvAuth(
+                httpClient = createTestHttpClient(),
+                storageFile = storage,
+                logger = RecordingDesktopLogger(),
+                deviceAuthorizeUrl = loopbackUrl(port, "/oauth2/device/authorize"),
+                tokenUrl = loopbackUrl(port, "/api/token"),
+            )
+            val prompt = auth.requestDeviceAuthorization()
+            assertEquals("ABC123", prompt.userCode)
+            assertEquals("https://spotify.com/pair?code=ABC123", prompt.verificationUrlComplete)
+
+            val tokens = auth.pollDeviceAuthorization(prompt.copy(pollIntervalSec = 1))
+            assertEquals("tv_access_1", tokens.accessToken)
+            assertEquals("tv_refresh_1", tokens.refreshToken)
+            assertEquals("tv_refresh_1", auth.loadRefreshToken())
+
+            val refreshed = auth.refreshAccessToken("tv_refresh_1")
+            assertEquals("tv_access_2", refreshed.accessToken)
+            assertEquals("tv_refresh_2", refreshed.refreshToken)
+            assertEquals("tv_refresh_2", auth.loadRefreshToken())
+
+            auth.clearRefreshToken()
+            assertNull(auth.loadRefreshToken())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun harmonyStateParserMapsTracksAdsRepeatAndRestrictions() {
+        val raw = """
+            {
+              "item": {
+                "kind": "TRACK",
+                "uri": "spotify:track:abc123",
+                "uid": "u1",
+                "name": "we were in the bar",
+                "artists": [{"uri": "spotify:artist:ov1", "name": "overtonight"}],
+                "album": {"uri": "spotify:album:al1", "name": "we were in the bar", "images": [{"url": "https://i.scdn.co/image/test", "width": 640, "height": 640}]},
+                "imageUrl": "https://i.scdn.co/image/test",
+                "durationMs": 138000,
+                "explicit": true,
+                "mediaType": "audio"
+              },
+              "contextUri": "spotify:playlist:peak123",
+              "contextName": "peak",
+              "next": {"kind": "TRACK", "uri": "spotify:track:next1", "name": "Queen St", "artists": [{"uri": "spotify:artist:t1", "name": "twentythree"}], "durationMs": 128000},
+              "isPaused": false,
+              "isBuffering": false,
+              "positionMs": 42000,
+              "timestampMs": 1700000000000,
+              "speed": 1.0,
+              "shuffle": true,
+              "repeat": "CONTEXT",
+              "restrictions": {"canPause": true, "canResume": true, "canSeek": true, "canSkipNext": true, "canSkipPrevious": false}
+            }
+        """.trimIndent()
+        val parsed = DesktopSpotifyTvPlayer.parseHarmonyPlayerState(Json.parseToJsonElement(raw) as JsonObject)
+        assertNotNull(parsed)
+        assertEquals("spotify:track:abc123", parsed?.item?.uri)
+        assertEquals(ItemKind.TRACK, parsed?.item?.kind)
+        assertEquals("overtonight", parsed?.item?.artists?.firstOrNull()?.name)
+        assertEquals(Repeat.CONTEXT, parsed?.repeat)
+        assertTrue(parsed?.shuffle == true)
+        assertFalse(parsed?.restrictions?.canSkipPrevious == true)
+        assertEquals("spotify:track:next1", parsed?.next?.uri)
+
+        val adRaw = """{"item":{"kind":"AD","uri":"spotify:ad:ad99","name":"Sponsor","durationMs":30000},"isPaused":false,"isBuffering":false,"positionMs":1000,"timestampMs":1700000000000,"speed":1.0,"shuffle":false,"repeat":"OFF"}"""
+        val adParsed = DesktopSpotifyTvPlayer.parseHarmonyPlayerState(Json.parseToJsonElement(adRaw) as JsonObject)
+        assertEquals(ItemKind.AD, adParsed?.item?.kind)
+    }
+
+    @Test
     fun hostReportsClearErrorWhenCookiesOrBrowserAreMissingWithoutSpawningProcess(@TempDir tmpDir: Path) = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val host = DesktopSlimChromiumAudioHost(
@@ -93,7 +232,7 @@ class DesktopSlimChromiumAudioTest {
         )
         try {
             assertFalse(host.start(emptyList(), null, adBlockEnabled = true))
-            assertTrue(host.status.value.lastError.orEmpty().contains("cookie", ignoreCase = true))
+            assertTrue(host.status.value.lastError.orEmpty().contains("Spotify", ignoreCase = true))
             assertFalse(host.status.value.running)
 
             assertFalse(host.start(listOf(PassCookie("sp_dc", "test-cookie")), null, adBlockEnabled = true))

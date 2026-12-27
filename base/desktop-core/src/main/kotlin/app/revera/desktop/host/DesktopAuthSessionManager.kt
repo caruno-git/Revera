@@ -26,6 +26,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -152,7 +153,7 @@ class DesktopAuthSessionManager internal constructor(
                 _state,
             ) { (slimEnabled, adBlockEnabled, browserOverride), authState ->
                 SlimDesiredState(slimEnabled, adBlockEnabled, browserOverride, authState)
-            }.collect { desired ->
+            }.collectLatest { desired ->
                 val connectedSpotify = desired.authState as? DesktopAuthState.Connected
                 if (desired.slimEnabled && connectedSpotify != null && connectedSpotify.mode == DesktopAccountMode.SPOTIFY) {
                     val cookies = withContext(Dispatchers.IO) { cookieVault.loadSpotifyCookies() }
@@ -366,6 +367,15 @@ class DesktopAuthSessionManager internal constructor(
 
     override suspend fun disconnectLibrespot(clearSaved: Boolean) {
         librespotService?.disconnect(clearSaved = clearSaved)
+    }
+
+    override suspend fun startSpotifyTvPairing(): DesktopSlimChromiumStatus {
+        val host = slimChromiumHost ?: return slimChromiumStatus.value
+        return host.startPairing(openBrowserUrl)
+    }
+
+    override suspend fun cancelSpotifyTvPairing() {
+        slimChromiumHost?.cancelPairing()
     }
 
     override suspend fun reconnect(): DesktopAuthState = when (settingsStore.current().accountMode) {

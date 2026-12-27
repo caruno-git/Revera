@@ -105,6 +105,7 @@ fun DesktopWelcomeScreen(
     var cookieInput by remember { mutableStateOf("") }
     var cookieImporting by remember { mutableStateOf(false) }
     var cookieError by remember { mutableStateOf<String?>(null) }
+    var useSpotifyTv by remember { mutableStateOf(services.settings.current().slimChromiumSpotifyAudio) }
 
     val parts = remember(palette.liteGpuMode) { List(3) { Animatable(if (palette.liteGpuMode) 1f else 0f) } }
     LaunchedEffect(palette.liteGpuMode) {
@@ -178,7 +179,11 @@ fun DesktopWelcomeScreen(
     val startSpotifySignIn: () -> Unit = {
         pasteMode = DesktopAccountMode.SPOTIFY
         cookieError = null
-        launchSignIn("Spotify") { services.auth.signInSpotify(interactive = true, freshLogin = true) }
+        val chosenTv = useSpotifyTv
+        launchSignIn("Spotify") {
+            services.settings.update { it.copy(slimChromiumSpotifyAudio = chosenTv) }
+            services.auth.signInSpotify(interactive = true, freshLogin = true)
+        }
     }
     val startYouTubeSignIn: () -> Unit = {
         pasteMode = DesktopAccountMode.YTMUSIC
@@ -195,6 +200,7 @@ fun DesktopWelcomeScreen(
                 val res = if (targetMode == DesktopAccountMode.YTMUSIC) {
                     services.auth.importYouTubeMusicSessionCookies(cookieInput)
                 } else {
+                    services.settings.update { it.copy(slimChromiumSpotifyAudio = useSpotifyTv) }
                     services.auth.importSpotifySessionCookies(cookieInput)
                 }
                 if (res is DesktopAuthState.Error) cookieError = res.message
@@ -328,8 +334,13 @@ fun DesktopWelcomeScreen(
                     ) {
                         WelcomeStatusLine(authState = authState, waitingForWindow = waitingForWindow, onRetry = startSpotifySignIn)
 
+                        WelcomeSpotifyPlanSelector(
+                            useSpotifyTv = useSpotifyTv,
+                            onSelectTv = { useSpotifyTv = it },
+                        )
+
                         WelcomeBigButton(
-                            label = strings.t("welcome.spotify_btn"),
+                            label = if (useSpotifyTv) "${strings.t("welcome.spotify_btn")} (TV)" else strings.t("welcome.spotify_btn"),
                             icon = DesktopReveraIcons.Play,
                             primary = true,
                             busy = waitingForWindow && authState.isSpotifyFlow(),

@@ -103,6 +103,9 @@ data class DesktopSlimChromiumStatus(
     val ready: Boolean = false,
     val starting: Boolean = false,
     val browserName: String = "",
+    val pairingRequired: Boolean = false,
+    val pairingCode: String? = null,
+    val pairingUrl: String? = null,
     val lastError: String? = null,
 )
 
@@ -151,6 +154,10 @@ interface DesktopAuthSession : Closeable {
     suspend fun cancelLibrespotAuth() {}
 
     suspend fun disconnectLibrespot(clearSaved: Boolean = true) {}
+
+    suspend fun startSpotifyTvPairing(): DesktopSlimChromiumStatus = slimChromiumStatus.value
+
+    suspend fun cancelSpotifyTvPairing() {}
 
     suspend fun reconnect(): DesktopAuthState
 

@@ -1,0 +1,354 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+package app.revera.desktop.host
+
+/**
+ * Document-start JavaScript bridge for Spotify TV (`https://api-partner.spotify.com/tvapp?platform=vidaa`).
+ *
+ * Uses Spotify TV's built-in `window.__debug.init(store, platform)` hook to bind directly to
+ * `platform.sessionsHandler` and `platform.player` (`HarmonyPlayer`) without fragile webpack
+ * scraping, delivering 128 kbps AAC Free playback with full transport, volume, queue, and state sync.
+ */
+internal object DesktopSpotifyTvBridgeScript {
+    const val SPOTIFY_TV_URL = "https://api-partner.spotify.com/tvapp?platform=vidaa"
+    const val SPOTIFY_TV_CLIENT_ID = "9482191078c54913873b2fffb3a44ed5"
+    const val SPOTIFY_TV_SCOPE = "umbrella-tv streaming"
+
+    const val DOCUMENT_START_SCRIPT: String = """
+(() => {
+  if (window.__reveraTvBridgeInstalled) return;
+  window.__reveraTvBridgeInstalled = true;
+
+  const post = payload => {
+    try {
+      if (typeof window.__mspHostPost === 'function') {
+        window.__mspHostPost(JSON.stringify(payload));
+      }
+    } catch (e) { void e; }
+  };
+
+  let tvStore = null;
+  let tvPlatform = null;
+  let activePlayer = null;
+  let stateSub = null;
+  let desiredVolume = 1.0;
+  let tokenReqSeq = 0;
+  const pendingTokenReqs = new Map();
+
+  const applyElementVolume = level => {
+    const clamped = Math.max(0, Math.min(1, Number(level)));
+    if (!Number.isFinite(clamped)) return;
+    desiredVolume = clamped;
+    const applyOne = el => {
+      if (!el || window.__reveraAdMuted) return;
+      try {
+        el.muted = clamped <= 0.0005;
+        el.volume = clamped;
+      } catch (e) { void e; }
+    };
+    if (window.__mspMedia && typeof window.__mspMedia.forEach === 'function') {
+      window.__mspMedia.forEach(applyOne);
+    }
+    try {
+      document.querySelectorAll('audio,video').forEach(applyOne);
+    } catch (e) { void e; }
+  };
+
+  const mapTrack = raw => {
+    if (!raw || typeof raw !== 'object' || !raw.uri) return null;
+    const meta = (raw.metadata && typeof raw.metadata === 'object') ? raw.metadata : {};
+    const uri = String(raw.uri);
+    const contentType = String(raw.content_type || '').toLowerCase();
+    const type = String(raw.type || '').toLowerCase();
+    const isAd = contentType === 'ad' || type === 'ad' || uri.startsWith('spotify:ad:') ||
+      meta.is_advertisement === true || String(meta.is_advertisement).toLowerCase() === 'true';
+    const isEpisode = type === 'episode' || uri.startsWith('spotify:episode:');
+    const artists = Array.isArray(raw.artists)
+      ? raw.artists.map(a => ({ uri: String((a && a.uri) || ''), name: String((a && a.name) || '') })).filter(a => a.name)
+      : [];
+    const rawAlbum = raw.album && typeof raw.album === 'object' ? raw.album : null;
+    const images = rawAlbum && Array.isArray(rawAlbum.images)
+      ? rawAlbum.images.map(img => ({
+          url: String((img && img.url) || ''),
+          width: typeof (img && img.width) === 'number' ? img.width : null,
+          height: typeof (img && img.height) === 'number' ? img.height : null,
+        })).filter(img => img.url)
+      : [];
+    const cover = images.length > 0 ? images[0].url : (typeof meta.image_url === 'string' ? meta.image_url : null);
+    return {
+      kind: isAd ? 'AD' : (isEpisode ? 'EPISODE' : 'TRACK'),
+      uri,
+      uid: raw.uid ? String(raw.uid) : null,
+      name: String(raw.name || meta.title || ''),
+      artists,
+      album: rawAlbum ? { uri: String(rawAlbum.uri || ''), name: String(rawAlbum.name || ''), images } : null,
+      imageUrl: cover,
+      durationMs: Number(raw.duration_ms || raw.duration || 0) || 0,
+      explicit: Boolean(raw.is_explicit || meta.is_explicit === 'true' || meta.is_explicit === true),
+      provider: typeof meta.provider === 'string' ? meta.provider : null,
+      mediaType: typeof raw.media_type === 'string' ? raw.media_type : 'audio',
+    };
+  };
+
+  const normalizeState = st => {
+    if (!st || typeof st !== 'object') return null;
+    const tw = (st.track_window && typeof st.track_window === 'object') ? st.track_window : {};
+    const dis = (st.disallows && typeof st.disallows === 'object') ? st.disallows : {};
+    const speedObj = st.playback_features && st.playback_features.playback_speed;
+    const speed = typeof (speedObj && speedObj.current) === 'number'
+      ? speedObj.current
+      : (typeof st.playback_speed === 'number' ? st.playback_speed : 1.0);
+    const repeatMode = Number(st.repeat_mode || 0);
+    const repeat = repeatMode === 2 ? 'TRACK' : (repeatMode === 1 ? 'CONTEXT' : 'OFF');
+    const nextList = Array.isArray(tw.next_tracks) ? tw.next_tracks.map(mapTrack).filter(Boolean) : [];
+    const prevList = Array.isArray(tw.previous_tracks) ? tw.previous_tracks.map(mapTrack).filter(Boolean) : [];
+    return {
+      item: mapTrack(tw.current_track),
+      contextUri: (st.context && st.context.uri) ? String(st.context.uri) : null,
+      contextName: (st.context && st.context.metadata && st.context.metadata.context_description)
+        ? String(st.context.metadata.context_description)
+        : null,
+      previous: prevList.length > 0 ? prevList[prevList.length - 1] : null,
+      next: nextList.length > 0 ? nextList[0] : null,
+      nextTracks: nextList,
+      isPaused: Boolean(st.paused),
+      isBuffering: Boolean(st.loading),
+      positionMs: Math.max(0, Math.round(Number(st.position || 0))),
+      timestampMs: Math.round(Number(st.timestamp || Date.now())),
+      speed: Number.isFinite(speed) ? speed : 1.0,
+      shuffle: Boolean(st.shuffle),
+      repeat,
+      restrictions: {
+        canPause: !dis.pausing,
+        canResume: !dis.resuming,
+        canSeek: !dis.seeking,
+        canSkipNext: !dis.skipping_next,
+        canSkipPrevious: !dis.skipping_prev,
+      },
+    };
+  };
+
+  const emitState = st => {
+    post({ type: 'tv_state', state: normalizeState(st) });
+  };
+
+  const attachPlayer = player => {
+    if (stateSub && typeof stateSub.release === 'function') {
+      try { stateSub.release(); } catch (e) { void e; }
+    }
+    stateSub = null;
+    activePlayer = player || null;
+    if (!activePlayer) {
+      post({ type: 'tv_player_lost' });
+      return;
+    }
+    try {
+      if (activePlayer.state && typeof activePlayer.state.subscribe === 'function') {
+        stateSub = activePlayer.state.subscribe(st => emitState(st));
+        emitState(activePlayer.state.getState ? activePlayer.state.getState() : null);
+      }
+    } catch (e) { void e; }
+    applyElementVolume(desiredVolume);
+    post({ type: 'tv_player_ready' });
+  };
+
+  const requestHostToken = forceRefresh => new Promise((resolve, reject) => {
+    const reqId = ++tokenReqSeq;
+    const timer = setTimeout(() => {
+      pendingTokenReqs.delete(reqId);
+      reject(new Error('Timed out waiting for host Spotify token'));
+    }, 15000);
+    pendingTokenReqs.set(reqId, {
+      resolve: payload => {
+        clearTimeout(timer);
+        const token = String((payload && payload.token) || '');
+        const expiresAtMs = Number((payload && payload.expiresAtMs) || (Date.now() + 3300000));
+        if (!token) {
+          reject(new Error('Host returned empty Spotify token'));
+          return;
+        }
+        resolve({
+          token,
+          expiresAt: expiresAtMs,
+          getExpiresIn: () => Math.max(60, Math.floor((expiresAtMs - Date.now()) / 1000)),
+          isValid: margin => (expiresAtMs - Date.now()) / 1000 > (margin || 60),
+        });
+      },
+      reject: err => {
+        clearTimeout(timer);
+        reject(new Error(String(err || 'Token refresh failed')));
+      },
+    });
+    post({ type: 'tv_token_request', reqId, forceRefresh: Boolean(forceRefresh) });
+  });
+
+  window.__reveraTvResolveToken = (reqId, token, expiresAtMs, error) => {
+    const entry = pendingTokenReqs.get(reqId);
+    if (!entry) return;
+    pendingTokenReqs.delete(reqId);
+    if (error) entry.reject(error);
+    else entry.resolve({ token, expiresAtMs });
+  };
+
+  const ensureHarmony = async () => {
+    if (activePlayer && activePlayer.harmony) return activePlayer.harmony;
+    if (tvPlatform && tvPlatform.player && typeof tvPlatform.player.getState === 'function') {
+      const current = tvPlatform.player.getState();
+      if (current && current.harmony) {
+        attachPlayer(current);
+        return current.harmony;
+      }
+    }
+    throw new Error('Spotify TV Harmony player is not ready yet');
+  };
+
+  window.__reveraTv = {
+    isBooted: () => Boolean(tvPlatform && tvPlatform.sessionsHandler),
+    isPlayerReady: () => Boolean(activePlayer && activePlayer.harmony),
+    loginWithTokens: async (accessToken, expiresInSec, refreshToken) => {
+      if (!tvPlatform || !tvPlatform.sessionsHandler) throw new Error('Spotify TV platform not booted');
+      const sh = tvPlatform.sessionsHandler;
+      const expiresAtMs = Date.now() + Math.max(60, Number(expiresInSec || 3600)) * 1000;
+      const tokenObj = {
+        token: String(accessToken || ''),
+        expiresAt: expiresAtMs,
+        getExpiresIn: () => Math.max(60, Math.floor((expiresAtMs - Date.now()) / 1000)),
+        isValid: margin => (expiresAtMs - Date.now()) / 1000 > (margin || 60),
+      };
+      if (refreshToken && typeof sh.loginAccessAndRefreshToken === 'function') {
+        await sh.loginAccessAndRefreshToken(tokenObj, String(refreshToken));
+        return 'refresh_token';
+      }
+      if (typeof sh.setupSessionWithTokenProvider === 'function') {
+        let initialUsed = false;
+        await sh.setupSessionWithTokenProvider(forceRefresh => {
+          if (!initialUsed && tokenObj.token && tokenObj.getExpiresIn() > 120) {
+            initialUsed = true;
+            return Promise.resolve(tokenObj);
+          }
+          return requestHostToken(forceRefresh);
+        });
+        return 'token_provider';
+      }
+      throw new Error('Spotify TV sessionsHandler missing token login method');
+    },
+    logout: async () => {
+      if (tvPlatform && tvPlatform.sessionsHandler && typeof tvPlatform.sessionsHandler.logout === 'function') {
+        await tvPlatform.sessionsHandler.logout();
+      }
+    },
+    getState: () => {
+      if (!activePlayer || !activePlayer.state || typeof activePlayer.state.getState !== 'function') return null;
+      return normalizeState(activePlayer.state.getState());
+    },
+    refreshState: async () => {
+      const h = await ensureHarmony();
+      const st = await h.getCurrentState();
+      const norm = normalizeState(st);
+      post({ type: 'tv_state', state: norm });
+      return norm;
+    },
+    play: async (uri, trackUri, order) => {
+      const h = await ensureHarmony();
+      const list = Array.isArray(order) ? order.filter(u => typeof u === 'string' && u.startsWith('spotify:')) : [];
+      const opts = {};
+      if (trackUri && typeof trackUri === 'string') opts.trackURI = trackUri;
+      const isTrackUri = typeof uri === 'string' && (uri.startsWith('spotify:track:') || uri.startsWith('spotify:episode:'));
+      if (list.length > 1 && isTrackUri) {
+        await h.playTracks(list, '@local', { trackURI: trackUri || uri });
+      } else if (isTrackUri) {
+        await h.playTracks([uri], '@local', {});
+      } else {
+        await h.playURI(uri, '@local', opts);
+      }
+      applyElementVolume(desiredVolume);
+      return true;
+    },
+    pause: async () => {
+      const h = await ensureHarmony();
+      await h.pause();
+      return true;
+    },
+    resume: async () => {
+      const h = await ensureHarmony();
+      await h.resume();
+      applyElementVolume(desiredVolume);
+      return true;
+    },
+    seek: async ms => {
+      const h = await ensureHarmony();
+      await h.seek(Math.max(0, Math.round(Number(ms || 0))));
+      return true;
+    },
+    next: async () => {
+      const h = await ensureHarmony();
+      await h.nextTrack();
+      return true;
+    },
+    previous: async () => {
+      const h = await ensureHarmony();
+      if (typeof h.smartPreviousTrack === 'function') await h.smartPreviousTrack();
+      else await h.previousTrack();
+      return true;
+    },
+    setShuffle: async on => {
+      const h = await ensureHarmony();
+      await h.setShuffle(Boolean(on));
+      return true;
+    },
+    setRepeat: async mode => {
+      const h = await ensureHarmony();
+      const num = mode === 'TRACK' ? 2 : (mode === 'CONTEXT' ? 1 : 0);
+      await h.setRepeatMode(num);
+      return true;
+    },
+    addToQueue: async uris => {
+      const h = await ensureHarmony();
+      const clean = Array.isArray(uris) ? uris.filter(Boolean) : [];
+      if (clean.length > 0) await h.addToQueue(clean);
+      return true;
+    },
+    getVolume: () => desiredVolume,
+    setVolume: async level => {
+      const clamped = Math.max(0, Math.min(1, Number(level)));
+      applyElementVolume(clamped);
+      try {
+        const h = await ensureHarmony();
+        if (typeof h.setVolume === 'function') await h.setVolume(clamped);
+      } catch (e) { void e; }
+      return clamped;
+    },
+    setSpeed: async speed => {
+      const clamped = Math.max(0.5, Math.min(2.0, Number(speed || 1.0)));
+      if (window.__reveraSetPlaybackRate) window.__reveraSetPlaybackRate(clamped, true);
+      try {
+        const h = await ensureHarmony();
+        if (typeof h.setPlaybackSpeed === 'function') await h.setPlaybackSpeed(clamped);
+      } catch (e) { void e; }
+      return clamped;
+    },
+  };
+
+  window.__debug = {
+    init: (store, platform) => {
+      tvStore = store;
+      tvPlatform = platform;
+      try {
+        const capsObs = platform && platform.getDeviceCapabilities && platform.getDeviceCapabilities();
+        const caps = capsObs && capsObs.getState && capsObs.getState();
+        if (caps && typeof caps === 'object') {
+          caps.supportsVolumeControl = true;
+        }
+      } catch (e) { void e; }
+      try {
+        if (platform && platform.player && typeof platform.player.subscribe === 'function') {
+          platform.player.subscribe(p => attachPlayer(p));
+          const initial = platform.player.getState ? platform.player.getState() : null;
+          if (initial) attachPlayer(initial);
+        }
+      } catch (e) { void e; }
+      post({ type: 'tv_booted' });
+    },
+  };
+})();
+"""
+}

@@ -76,6 +76,14 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                 put("returnByValue", true)
             },
         )
+        val exceptionDetails = response["exceptionDetails"] as? JsonObject
+        if (exceptionDetails != null) {
+            val exObj = exceptionDetails["exception"] as? JsonObject
+            val msg = (exObj?.get("description") as? JsonPrimitive)?.contentOrNull
+                ?: (exceptionDetails["text"] as? JsonPrimitive)?.contentOrNull
+                ?: "JavaScript evaluation failed"
+            throw IllegalStateException(msg)
+        }
         val remoteObject = response["result"] as? JsonObject ?: return null
         val value = remoteObject["value"] ?: return null
         return (value as? JsonPrimitive)?.contentOrNull ?: value.toString()
@@ -473,6 +481,9 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             val pages = targets.filter { it["type"]?.jsonPrimitive?.contentOrNull == "page" }
             return pages.firstOrNull { target ->
                 val url = target["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                url.startsWith("https://api-partner.spotify.com/tvapp")
+            } ?: pages.firstOrNull { target ->
+                val url = target["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 url.startsWith("https://open.spotify.com")
             } ?: pages.firstOrNull { target ->
                 val url = target["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -483,18 +494,20 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             }
         }
 
-        /** Attaches to the Web Player tab of the Chrome listening on [cdpUrl]. */
+        /** Attaches to the Spotify tab of the Chrome listening on [cdpUrl]. */
         suspend fun connect(
             cdpUrl: String = "http://localhost:9222",
             http: OkHttpClient = defaultHttp,
             onAdBlocked: ((String) -> Unit)? = null,
+            initialUrl: String = "https://open.spotify.com/",
+            additionalDocumentStartScript: String? = null,
         ): CdpHost {
             val targets = withContext(Dispatchers.IO) {
                 http.newCall(Request.Builder().url("$cdpUrl/json/list").build()).execute().use { it.body.string() }
             }
             val parsedTargets = json.parseToJsonElement(targets).jsonArray.map { it.jsonObject }
             val page = selectTargetPage(parsedTargets) ?: withContext(Dispatchers.IO) {
-                val created = http.newCall(Request.Builder().url("$cdpUrl/json/new?https://open.spotify.com/").put(okhttp3.RequestBody.EMPTY).build())
+                val created = http.newCall(Request.Builder().url("$cdpUrl/json/new?$initialUrl").put(okhttp3.RequestBody.EMPTY).build())
                     .execute().use { it.body.string() }
                 json.parseToJsonElement(created).jsonObject
             }
@@ -510,6 +523,10 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                 append(CdpEmeAudioSync.LOW_POWER_SCRIPT)
                 append('\n')
                 append(CdpAdBlock.SPOTIFY_DOCUMENT_START_SCRIPT)
+                if (!additionalDocumentStartScript.isNullOrBlank()) {
+                    append('\n')
+                    append(additionalDocumentStartScript)
+                }
             }
             coroutineScope {
                 listOf(
@@ -548,43 +565,11 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             }
             host.setAdBlockEnabled(AdBlock.active.value)
             if (currentUrl.isBlank() || currentUrl == "about:blank" || currentUrl.startsWith("chrome://newtab")) {
-                host.navigate("https://open.spotify.com/")
+                host.navigate(initialUrl)
             }
             return host
         }
 
         private val defaultHttp = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
-    }
-}
-
-/**
- * The browser as a whole (not one tab): what is asked of it whichever tab or window the user is in,
- * as a sign-in that went through another page or a popup.
- */
-object CdpBrowser {
-    private val json = Json { ignoreUnknownKeys = true }
-    private val http = OkHttpClient.Builder().readTimeout(10, TimeUnit.SECONDS).build()
-
-    /** The names of the browser's cookies on [domain] (and its subdomains): names only, never their values. */
-    suspend fun cookieNames(cdpUrl: String, domain: String): Set<String> {
-        val version = withContext(Dispatchers.IO) {
-            http.newCall(Request.Builder().url("$cdpUrl/json/version").build()).execute().use { it.body.string() }
-        }
-        val ws = json.parseToJsonElement(version).jsonObject["webSocketDebuggerUrl"]!!.jsonPrimitive.content
-        val answer = kotlinx.coroutines.CompletableDeferred<String>()
-        val socket = http.newWebSocket(Request.Builder().url(ws).build(), object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) { webSocket.send("""{"id":1,"method":"Storage.getCookies"}""") }
-            override fun onMessage(webSocket: WebSocket, text: String) { if (text.startsWith("{\"id\":1")) answer.complete(text) }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { answer.completeExceptionally(t) }
-        })
-        try {
-            val text = kotlinx.coroutines.withTimeout(10_000) { answer.await() }
-            val cookies = json.parseToJsonElement(text).jsonObject["result"]?.jsonObject?.get("cookies")?.jsonArray.orEmpty()
-            return cookies.mapNotNull { c ->
-                val o = c.jsonObject
-                val d = o["domain"]?.jsonPrimitive?.content?.trimStart('.') ?: return@mapNotNull null
-                if (d == domain || d.endsWith(".$domain")) o["name"]?.jsonPrimitive?.content else null
-            }.toSet()
-        } finally { socket.close(1000, null) }
     }
 }

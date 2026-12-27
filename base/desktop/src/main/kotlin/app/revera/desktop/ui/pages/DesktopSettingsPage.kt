@@ -127,9 +127,9 @@ private fun matchSettingsQuery(rawQuery: String): SettingsSearchMatches {
             "canvas", "video", "videos", "loop", "visuals",
         ),
         feed = has("feed", "home", "podcast", "audiobook", "dj", "hide", "discovery"),
-        account = has("account", "sign", "login", "spotify", "youtube", "ytm", "qr", "phone", "reconnect", "sync", "logout"),
+        account = has("account", "sign", "login", "spotify", "tv", "vidaa", "pair", "youtube", "ytm", "qr", "phone", "reconnect", "sync", "logout"),
         accountAdvanced = has("cookie", "sp_dc", "sapisid", "https", "session", "token", "import", "browser"),
-        audio = has("audio", "playback", "quality", "lossless", "automix", "crossfade", "autoplay", "radio", "similar", "recommendations", "infinite", "chromium", "chrome", "browser", "slim", "free", "cookie", "widevine", "sync", "dsp", "equalizer", "eq", "autoeq", "reverb"),
+        audio = has("audio", "playback", "quality", "lossless", "automix", "crossfade", "autoplay", "radio", "similar", "recommendations", "infinite", "chromium", "chrome", "browser", "slim", "tv", "vidaa", "128k", "aac", "free", "cookie", "widevine", "sync", "dsp", "equalizer", "eq", "autoeq", "reverb"),
         lyrics = has(
             "lyric", "karaoke", "word", "translation", "translator", "romanization",
             "netease", "genius", "provider", "cache", "ai", "llm", "ollama",

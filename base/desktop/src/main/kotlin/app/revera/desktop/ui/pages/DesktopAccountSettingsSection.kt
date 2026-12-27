@@ -87,9 +87,14 @@ internal fun AccountSettingsSection(
     var importing by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        val accountFooter = if (slimChromium.running) {
+            "Active mode: ${accountModeLabel(accountMode)} · Spotify TV worker (${slimChromium.browserName.ifBlank { "Chromium" }})"
+        } else {
+            "Active mode: ${accountModeLabel(accountMode)} · Direct HTTPS (0 MB browser RAM)"
+        }
         SettingsGroup(
             title = "Connected Account",
-            footer = "Active mode: ${accountModeLabel(accountMode)} · Direct HTTPS (0 MB browser RAM)",
+            footer = accountFooter,
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -309,18 +314,20 @@ internal fun AccountSettingsSection(
                     SettingsRowDivider(insetStart = 16.dp)
                     val slimDesc = when {
                         !settings.slimChromiumSpotifyAudio ->
-                            "Play Spotify Free directly via saved cookies in a stripped-down hidden Chromium (images & ads blocked) instead of external fallback sources."
+                            "Play Spotify Free via lightweight Spotify TV (vidaa · 128 kbps AAC) in a stripped hidden Chromium worker instead of external fallback sources."
                         slimChromium.ready ->
-                            "Active via ${slimChromium.browserName.ifBlank { "Chromium" }} · Native Spotify Free audio & queue via cookies."
+                            "Active via ${slimChromium.browserName.ifBlank { "Chromium" }} · Spotify TV (vidaa) 128 kbps AAC."
+                        !slimChromium.pairingCode.isNullOrBlank() ->
+                            "Approve code ${slimChromium.pairingCode} at spotify.com/pair in your browser to link Spotify TV."
                         slimChromium.starting ->
-                            "Starting slim ${slimChromium.browserName.ifBlank { "Chromium" }} worker…"
+                            "Starting slim ${slimChromium.browserName.ifBlank { "Chromium" }} Spotify TV worker…"
                         !slimChromium.lastError.isNullOrBlank() ->
-                            slimChromium.lastError ?: "Slim Chromium unavailable"
+                            slimChromium.lastError ?: "Spotify TV worker unavailable"
                         else ->
-                            "Waiting for Spotify session cookies…"
+                            "Waiting for Spotify session or TV pairing…"
                     }
                     SettingsToggleRow(
-                        title = "Slim Chromium Audio (Spotify Free)",
+                        title = "Spotify TV Audio (Free · 128k AAC)",
                         description = slimDesc,
                         icon = Icons.Rounded.Language,
                         iconTint = if (slimChromium.ready) palette.accent else palette.textSecondary,
@@ -329,6 +336,33 @@ internal fun AccountSettingsSection(
                             scope.launch { services.settings.update { it.copy(slimChromiumSpotifyAudio = enabled) } }
                         },
                     )
+                    if (settings.slimChromiumSpotifyAudio && !slimChromium.ready && !slimChromium.starting) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (!slimChromium.pairingCode.isNullOrBlank()) {
+                                DesktopStatusTag(label = "Code: ${slimChromium.pairingCode}", color = palette.accent)
+                                DesktopSecondaryButton(
+                                    label = "Cancel",
+                                    icon = Icons.Rounded.Close,
+                                    onClick = { scope.launch { services.auth.cancelSpotifyTvPairing() } },
+                                )
+                            } else {
+                                DesktopPrimaryButton(
+                                    label = "Pair Spotify TV",
+                                    icon = Icons.Rounded.Language,
+                                    onClick = {
+                                        scope.launch {
+                                            val st = services.auth.startSpotifyTvPairing()
+                                            st.pairingCode?.let { navigator.showStatus("Approve Spotify TV code $it in browser") }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

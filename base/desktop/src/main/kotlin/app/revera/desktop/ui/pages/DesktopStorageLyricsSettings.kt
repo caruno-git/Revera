@@ -131,18 +131,20 @@ internal fun AudioAndLyricsSettingsSection(
                 SettingsRowDivider()
                 val slimStatusDetail = when {
                     !settings.slimChromiumSpotifyAudio ->
-                        "Uses saved Spotify cookies in a stripped-down hidden Chromium process (images & ads blocked) for native Spotify Free playback."
+                        "Runs Spotify TV (vidaa · 128 kbps AAC) in a stripped hidden Chromium worker (images & ads blocked) for native Spotify Free playback."
                     slimChromium.ready ->
-                        "Active (${slimChromium.browserName.ifBlank { "Chromium" }}) · Direct Spotify Web Player audio via cookies."
+                        "Active (${slimChromium.browserName.ifBlank { "Chromium" }}) · Spotify TV (vidaa) 128 kbps AAC audio."
+                    !slimChromium.pairingCode.isNullOrBlank() ->
+                        "Approve code ${slimChromium.pairingCode} at spotify.com/pair in your browser to link Spotify TV."
                     slimChromium.starting ->
-                        "Starting slim ${slimChromium.browserName.ifBlank { "Chromium" }} audio worker…"
+                        "Starting slim ${slimChromium.browserName.ifBlank { "Chromium" }} Spotify TV worker…"
                     !slimChromium.lastError.isNullOrBlank() ->
-                        slimChromium.lastError ?: "Slim Chromium unavailable"
+                        slimChromium.lastError ?: "Spotify TV worker unavailable"
                     else ->
                         "Enabled — connects automatically when signed in to a Spotify Free account."
                 }
                 SettingsToggleRow(
-                    title = "Slim Chromium Audio (Spotify Free)",
+                    title = "Spotify TV Audio (Free · 128k AAC)",
                     description = slimStatusDetail,
                     icon = DesktopReveraIcons.Browser,
                     iconTint = if (slimChromium.ready) palette.accent else Color(0xFF10B981),
@@ -151,6 +153,32 @@ internal fun AudioAndLyricsSettingsSection(
                         scope.launch { services.settings.update { it.copy(slimChromiumSpotifyAudio = enabled) } }
                     },
                 )
+                if (settings.slimChromiumSpotifyAudio && !slimChromium.ready && !slimChromium.starting) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (!slimChromium.pairingCode.isNullOrBlank()) {
+                            DesktopSecondaryButton(
+                                label = "Cancel Pairing",
+                                icon = Icons.Rounded.Close,
+                                onClick = { scope.launch { services.auth.cancelSpotifyTvPairing() } },
+                            )
+                        } else {
+                            DesktopSecondaryButton(
+                                label = "Pair Spotify TV",
+                                icon = DesktopReveraIcons.Browser,
+                                onClick = {
+                                    scope.launch {
+                                        val st = services.auth.startSpotifyTvPairing()
+                                        st.pairingCode?.let { navigator.showStatus("Approve Spotify TV code $it in browser") }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
 
                 SettingsRowDivider()
                 SettingsToggleRow(

@@ -272,6 +272,11 @@ class DesktopPlaybackControllerImpl(
     )
 
     override suspend fun enqueue(track: DesktopAudioTrack, playNext: Boolean) {
+        val remote = slimBridge.readyRemotePlayer()
+        if (remote != null && track.uri.startsWith("spotify:")) {
+            runCatching { remote.addToQueue(listOf(track.uri)) }
+            return
+        }
         audioEngine.enqueue(listOf(enrichTrackWithDownload(track)), playNext = playNext)
     }
 
