@@ -216,10 +216,11 @@ internal class NativeAudioRecovery(
                 diagnostics.log("autoplay: ContextEnded for $seed (cur=${e.now.value?.uri}, playing=${e.now.value?.playing})")
                 if (!stillOnEndedSong()) return@launch
                 val ctxUri = ev.contextUri ?: e.now.value?.contextUri ?: lastPlay?.contextUri
-                val (radio, firstUri) = resolveNativeRadioContinuation(seed, ctxUri)
+                val seedSong = SongPlayer.queueManager.engineQueue.value.current
+                val plan = resolveNativeRadioContinuation(seed, ctxUri, seedSong)
                 if (!stillOnEndedSong()) return@launch
-                diagnostics.log("autoplay: continuing in song radio")
-                e.play(radio, firstUri)
+                diagnostics.log("autoplay: continuing in ${plan.contextUri} -> ${plan.firstUri} (order=${plan.order?.size ?: 0})")
+                e.play(plan.contextUri, plan.firstUri, order = plan.order, shuffle = if (plan.order != null) false else null)
             } catch (ce: CancellationException) {
                 if (ce is TimeoutCancellationException) {
                     handleAutoplayFailure(e, seed, ce)

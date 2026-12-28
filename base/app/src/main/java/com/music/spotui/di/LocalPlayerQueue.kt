@@ -133,7 +133,11 @@ internal class LocalPlayerQueue(
         }
         listName = context ?: Graph.app.getString(R.string.local_files_title)
         listUri = contextUri
-        return LocalPreparedQueue(order = order, startIndex = if (whole) 0 else start, shuffledWhole = whole)
+        val preparedStart = if (whole) 0 else start
+        if (continues && !MixedPlaylistQueue.active && !isStation) {
+            MobileAutoplay.onContextStarted(contextUri, order.map { SongPlayer.localSong(it) }, preparedStart)
+        }
+        return LocalPreparedQueue(order = order, startIndex = preparedStart, shuffledWhole = whole)
     }
 
     fun clearAll() {
@@ -203,6 +207,11 @@ internal class LocalPlayerQueue(
     fun skipTo(index: Int) {
         val p = mainPlayer() ?: return
         if (index !in tracks.indices) return
+        if (continues && index > p.currentMediaItemIndex) {
+            current()?.let { cur ->
+                MobileAutoplay.onManualSkip(SongPlayer.localSong(cur, p.duration.takeIf { it > 0L } ?: cur.durationMs), p.currentPosition, p.duration)
+            }
+        }
         onEndFade()
         if (index != p.currentMediaItemIndex) onCancelOnce("another song picked in the queue")
         val (order, at) = LocalQueueOrder.skip(tracks.toList(), p.currentMediaItemIndex, index, isQueued)
@@ -348,6 +357,7 @@ internal class LocalPlayerQueue(
         tracks.addAll(at, added)
         unshuffled = unshuffled?.plus(more)
         if (radioSongs.isEmpty()) forgetRadio()
+        MobileAutoplay.mergeContextAnchors(uri, more.map { SongPlayer.localSong(it) })
         log("the list finished loading: ${more.size} more songs in the queue")
         onPrefetchNext(p)
         onPublish()
@@ -363,22 +373,39 @@ internal class LocalPlayerQueue(
         moveOnWhenReady = false
     }
 
-    /** Fetches song radio in the background once the last song of an extension queue starts. */
+    /** Proactively prefills Fusion song-radio batches once <= [RADIO_PREFILL_REMAINING] tracks remain. */
     fun continueIfLast(p: ExoPlayer) {
         YtmDownloadRadio.refresh()
-        if (p.mediaItemCount == 0 || p.currentMediaItemIndex != p.mediaItemCount - 1) return
-        val id = spotifyId(current())
+        if (p.mediaItemCount == 0) return
+        val curIdx = p.currentMediaItemIndex
+        if (curIdx < 0) return
+        val remaining = (p.mediaItemCount - 1) - curIdx
+        if (remaining > RADIO_PREFILL_REMAINING) return
+        val curTrack = current()
+        val tailTrack = tracks.lastOrNull() ?: curTrack
+        val id = spotifyId(curTrack).ifBlank { spotifyId(tailTrack) }
         if (!radioAllowed(id)) {
             forgetRadio()
             return
         }
-        if (id == radioOf) return
+        val anchorKey = "$id|${p.mediaItemCount}"
+        if (anchorKey == radioOf) return
         forgetRadio()
-        radioOf = id
+        radioOf = anchorKey
+        val seedSong = (curTrack ?: tailTrack)?.let { SongPlayer.localSong(it) }
+        val existingIds = tracks.mapNotNull { spotifyId(it).takeIf(String::isNotBlank) }
+        val tailSongs = tracks.takeLast(4).map { SongPlayer.localSong(it) }
+        val activeCtx = listUri.ifBlank { null }
         radio = ioScope.launch {
             val songs = withTimeoutOrNull(RADIO_TIMEOUT_MS) {
                 try {
-                    Graph.api.getRecommendations(listOf(id))
+                    MobileAutoplay.nextBatch(
+                        seedTrack = seedSong,
+                        contextUri = activeCtx,
+                        extraExcludeIds = existingIds,
+                        queueTail = tailSongs,
+                        limit = RADIO_BATCH_SIZE,
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -386,7 +413,7 @@ internal class LocalPlayerQueue(
                     null
                 }
             }.orEmpty()
-            withContext(Dispatchers.Main) { radioCame(p, id, songs) }
+            withContext(Dispatchers.Main) { radioCame(p, anchorKey, id, songs) }
         }
     }
 
@@ -397,9 +424,9 @@ internal class LocalPlayerQueue(
         autoplay = AutoplayPref.on,
     )
 
-    private fun radioCame(p: ExoPlayer, id: String, songs: List<SongsModel>) {
-        if (!isActive() || radioOf != id) return
-        if (p !== mainPlayer() || !radioAllowed(id) || spotifyId(current()) != id || p.hasNextMediaItem()) {
+    private fun radioCame(p: ExoPlayer, anchorKey: String, seedId: String, songs: List<SongsModel>) {
+        if (!isActive() || radioOf != anchorKey) return
+        if (p !== mainPlayer() || !radioAllowed(seedId)) {
             forgetRadio()
             return
         }
@@ -409,16 +436,18 @@ internal class LocalPlayerQueue(
             if (moveOnWhenReady) spotifyContinues()
             return
         }
-        val added = more.map(ExtensionAudio::localTrack).let { if (shuffled) it.shuffled() else it }
+        val added = more.map(ExtensionAudio::localTrack)
         val from = tracks.size
         radioName = Graph.app.getString(
             R.string.song_radio_name,
-            tracks.lastOrNull { spotifyId(it) == id }?.title ?: current()?.title.orEmpty(),
+            tracks.lastOrNull { spotifyId(it) == seedId }?.title ?: current()?.title.orEmpty(),
         )
         radioSongs += added
         tracks.addAll(added)
         p.addMediaItems(added.map(buildMediaItem))
-        log("queue ended, continuing with ${added.size} songs (song radio)")
+        radioOf = null
+        radioEmpty = false
+        log("continuing with ${added.size} songs (Fusion song radio)")
         if (moveOnWhenReady) {
             moveOnWhenReady = false
             skipTo(from)
@@ -434,7 +463,8 @@ internal class LocalPlayerQueue(
         if (MixedPlaylistQueue.onLocalEnded()) return true
         if (YtmDownloadRadio.atEnd()) return true
         continueIfLast(p)
-        if (radioOf == null || radioOf != spotifyId(current())) return false
+        val id = spotifyId(current())
+        if (radioOf == null || radioOf?.startsWith("$id|") != true) return false
         if (radioEmpty) spotifyContinues() else moveOnWhenReady = true
         return true
     }
@@ -450,5 +480,7 @@ internal class LocalPlayerQueue(
     private companion object {
         const val FEW_MOVES = 16
         const val RADIO_TIMEOUT_MS = 10_000L
+        const val RADIO_PREFILL_REMAINING = 3
+        const val RADIO_BATCH_SIZE = 12
     }
 }

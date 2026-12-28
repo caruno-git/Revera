@@ -7,8 +7,10 @@ import android.os.SystemClock
 import app.myspoti.api.NowPlaying
 import app.myspoti.api.Queue
 import app.myspoti.engine.NativeEngine
+import app.myspoti.engine.R
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.data.DataSaver
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.AutoplayPref
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -22,11 +24,35 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
-/** Resolves a Spotify song-radio playlist URI and its first track distinct from [seed]. */
+internal data class NativeRadioPlan(
+    val contextUri: String,
+    val firstUri: String,
+    val order: List<String>? = null,
+)
+
+/** Resolves a Fusion song-radio batch (falling back to Spotify's radio playlist) distinct from [seed]. */
 internal suspend fun resolveNativeRadioContinuation(
     seed: String,
     fallbackContextUri: String?,
-): Pair<String, String> {
+    seedSong: SongsModel? = null,
+): NativeRadioPlan {
+    val tail = SongPlayer.queueManager.upcomingTailSongs(seedSong)
+    val fused = withTimeout(RADIO_TIMEOUT_MS) {
+        MobileAutoplay.resolveRadioBatch(seed, seedSong, fallbackContextUri, queueTail = tail)
+    }
+    if (fused != null) {
+        val (stationUri, batch) = fused
+        val uris = batch.mapNotNull { t ->
+            t.spotifyTrackId.takeIf(String::isNotBlank)?.let { "spotify:track:$it" }
+        }
+        if (uris.isNotEmpty()) {
+            SongPlayer.registerContextName(
+                stationUri,
+                Graph.app.getString(R.string.song_radio_name, seedSong?.title?.ifBlank { null } ?: batch.first().title),
+            )
+            return NativeRadioPlan(stationUri, uris.first(), order = uris)
+        }
+    }
     val spotify = MyspotiRuntime.spotify
     val radio = withTimeout(RADIO_TIMEOUT_MS) {
         spotify.extras.radio(seed)
@@ -38,7 +64,7 @@ internal suspend fun resolveNativeRadioContinuation(
         spotify.playlists.tracks(radio, 0, 30).items
     }.filter { item -> item.uri != seed && item.uri.startsWith("spotify:track:") }
     val first = tracks.firstOrNull() ?: error("radio returned no next song")
-    return radio to first.uri
+    return NativeRadioPlan(radio, first.uri, order = null)
 }
 
 private const val RADIO_TIMEOUT_MS = 10_000L
@@ -117,7 +143,7 @@ internal class NativeAudioStepQueue(
                         val active = NativeAudio.currentEngine()
                         val from = active?.now?.value?.uri
                         val fallbackCtx = active?.now?.value?.contextUri ?: NativeAudio.lastPlayContextUri()
-                        if ((!SongPlayer.hasSongAfter() || active?.hasNoPlayingNext() == true) &&
+                        if ((!SongPlayer.hasNonAutoplaySongAfter() || active?.hasNoNonAutoplayNext() == true) &&
                             startNativeSongRadio(from, fallbackCtx)
                         ) {
                             continue
@@ -209,21 +235,23 @@ internal class NativeAudioStepQueue(
     private fun startNativeSongRadio(seedUri: String?, fallbackContextUri: String? = null): Boolean {
         val seed = seedUri?.takeIf { it.startsWith("spotify:track:") } ?: return false
         if (!AutoplayPref.on || DataSaver.active || SongPlayer.repeatMode.value != LocalRepeat.OFF) return false
+        if (MyspotiRuntime.isStarted && MyspotiRuntime.spotify.jam.session.value != null) return false
         val now = System.currentTimeMillis()
         if (seed == lastNativeRadioSeed && now - lastNativeRadioAt < RADIO_DEBOUNCE_MS) return true
         lastNativeRadioSeed = seed
         lastNativeRadioAt = now
         val e = NativeAudio.currentEngine() ?: return false
+        val seedSong = SongPlayer.queueManager.engineQueue.value.current
         scope.launch {
             fun stillValid() =
                 NativeAudio.currentEngine() === e && NativeAudio.on && AutoplayPref.on && NativeAudio.lastPauseAtMs() <= now
             try {
                 if (!stillValid()) return@launch
-                diagnostics.log("autoplay (native): starting song radio for $seed")
-                val (radio, firstUri) = resolveNativeRadioContinuation(seed, fallbackContextUri)
+                diagnostics.log("autoplay (native): starting Fusion song radio for $seed")
+                val plan = resolveNativeRadioContinuation(seed, fallbackContextUri, seedSong)
                 if (!stillValid()) return@launch
-                diagnostics.log("autoplay (native): continuing in song radio -> $firstUri")
-                e.play(radio, firstUri)
+                diagnostics.log("autoplay (native): continuing in ${plan.contextUri} -> ${plan.firstUri} (order=${plan.order?.size ?: 0})")
+                e.play(plan.contextUri, plan.firstUri, order = plan.order, shuffle = if (plan.order != null) false else null)
             } catch (ce: CancellationException) {
                 if (ce is TimeoutCancellationException) {
                     diagnostics.log("autoplay (native) failed: ${ce.javaClass.simpleName}: ${ce.message}")
@@ -239,7 +267,7 @@ internal class NativeAudioStepQueue(
 
     private fun watchSkip(from: String?, at: Long) {
         if (from == null) return
-        if (!SongPlayer.hasSongAfter()) {
+        if (!SongPlayer.hasNonAutoplaySongAfter()) {
             startNativeSongRadio(from, NativeAudio.currentEngine()?.now?.value?.contextUri ?: NativeAudio.lastPlayContextUri())
             return
         }

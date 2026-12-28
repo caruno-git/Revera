@@ -188,7 +188,7 @@ fun AddSongsScreen(page: ContextPageModel, onClose: (added: Boolean) -> Unit) {
                     }
                     else -> items(list, key = { (if (searching) "r-" else "s-") + it.spotifyTrackId }) { song ->
                         val there = song.spotifyTrackId in inList || added[song.spotifyTrackId] == true
-                        AddSongRow(song, there, onPlay = { SongPlayer.playSong(song.url, context, songs = listOf(song)) }) {
+                        AddSongRow(song, there, onPlay = { SongPlayer.playSong(song.url, context, songs = listOf(song), alone = true) }) {
                             if (there) return@AddSongRow
                             added[song.spotifyTrackId] = true
                             com.music.spotui.di.Haptics.confirm()

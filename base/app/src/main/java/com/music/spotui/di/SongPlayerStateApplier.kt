@@ -3,12 +3,14 @@ package com.music.spotui.di
 
 import android.os.SystemClock
 import app.myspoti.api.PlayerState
+import app.myspoti.api.Repeat
 import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.power.EnergySettings
 import com.music.spotui.data.DataSaver
 import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.ListenHistory
+import com.music.spotui.data.preferences.AutoplayPref
 import com.music.spotui.data.preferences.LastSession
 import com.music.spotui.data.preferences.Look
 import com.music.spotui.data.preferences.LookPref
@@ -236,6 +238,18 @@ internal class SongPlayerStateApplier(private val core: SongPlayerState) {
             queue = SongPlayer.queueManager.spotifyQueueOf(id),
         )
         SongPlayer.playbackModes.trackListen(uri, song, ListenHistory.Source.SPOTIFY, core.playing)
+        if (!core.adState.value && uri.startsWith(SongPlayerConst.SPOTIFY_TRACK_PREFIX)) {
+            MobileAutoplay.onPlaybackObserved(song, core.playing, core.bufferingState.value, reported, core.durationMs)
+            if (!LocalPlayer.active.value && !YtmWebPlayback.active && !MixedPlaylistQueue.active &&
+                SongPlayer.connectController.activeDevice.value == null &&
+                core.api.jam.session.value == null &&
+                AutoplayPref.on && !DataSaver.active &&
+                s.repeat == Repeat.OFF && SongPlayer.playbackModes.repeatMode.value == LocalRepeat.OFF &&
+                core.playing && SongPlayer.queueManager.nonAutoplayUpcomingCount() in 0..1
+            ) {
+                MobileAutoplay.prewarmForTail(song, s.contextUri, SongPlayer.queueManager.upcomingTailSongs(song))
+            }
+        }
         if (!trackChanged && SongPlayer.libraryStore.library[uri] == null) {
             SongPlayer.libraryStore.refreshCurrentLiked(fromState = true)
         }

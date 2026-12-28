@@ -41,6 +41,7 @@ internal class Playback(
     val reasonStart: String,
     val loadWallMs: Long,
     val resolveLatencyMs: Long,
+    val trackProvider: String? = null,
 ) {
     // Precomputed once per track so player-event Now snapshots avoid repeated list/string allocations.
     val artists: String = track.metadata.authors.mapNotNull { it.name }.joinToString(", ")

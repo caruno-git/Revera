@@ -268,7 +268,7 @@ private fun SpotifyStatsBlock(navController: NavController) {
                             subtitle = t.artists.joinToString(", ") { it.name },
                             imageUrl = spotifyImageUrl(t.album?.images?.best(160)?.url),
                             round = false,
-                            onClick = { SongPlayer.playSong(t.uri) },
+                            onClick = { SongPlayer.playSong(t.uri, alone = true) },
                         )
                     }
                 }

@@ -207,6 +207,7 @@ object SongPlayer {
         sessionStore.clearSession()
         connectController.clearSession()
         timers.clearSession()
+        MobileAutoplay.clearSession()
         core.boundState?.let { state ->
             state.updateQueue(emptyList())
             state.updateSongState("", "", "", false, 0, 0, "")
@@ -303,6 +304,9 @@ object SongPlayer {
     fun next(by: String = "user") {
         Log.d(SongPlayerConst.TAG, "next tapped")
         AppLog.d("next asked by $by")
+        queueManager.engineQueue.value.current?.let { cur ->
+            MobileAutoplay.onManualSkip(cur, getCurrentPosition(), getDuration())
+        }
         userActed()
         Haptics.click()
         if (MixedPlaylistQueue.active) {
@@ -411,6 +415,7 @@ object SongPlayer {
 
     internal fun playColdResumeFromNative() = nativeDrmBackend.playColdResumeFromNative()
     internal fun hasSongAfter(): Boolean = queueManager.hasSongAfter()
+    internal fun hasNonAutoplaySongAfter(): Boolean = queueManager.hasNonAutoplaySongAfter()
     internal fun playColdStepFromNative(forward: Boolean) = nativeDrmBackend.playColdStepFromNative(forward)
     fun playUnavailableOnSpotify(t: LocalTrack, positionMs: Long): Boolean = sourceSwitcher.playUnavailableOnSpotify(t, positionMs)
     fun switchSource(id: String, trackOnly: Boolean = false, done: (SourceSwitch) -> Unit) =

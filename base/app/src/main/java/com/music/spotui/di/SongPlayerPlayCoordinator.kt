@@ -3,6 +3,7 @@ package com.music.spotui.di
 
 import android.content.Context
 import android.widget.Toast
+import app.myspoti.api.canonicalUri
 import app.myspoti.engine.R
 import app.myspoti.host.android.AppLog
 import com.music.spotui.data.DataSaver
@@ -131,6 +132,31 @@ internal class SongPlayerPlayCoordinator(private val core: SongPlayerState) {
         )
         val spoken = song.startsWith("episode:") || song.startsWith("chapter:")
         val routedId = if (spoken) null else core.spotifyTrackIdForPlayback(song)
+        val isRadioStation = contextUri?.startsWith("spotify:station:") == true
+        if (!spoken && !isRadioStation && !MixedPlaylistQueue.dispatching) {
+            val anchorCtx = if (alone) null else fallbackCtx
+            val keepExistingSession = !askExtensions && songs.isNullOrEmpty() &&
+                MobileAutoplay.session.activeContextUri() == anchorCtx?.let(::canonicalUri)
+            if (!keepExistingSession) {
+                val seedList = songs?.takeIf { it.isNotEmpty() } ?: routedId?.let { id ->
+                    listOf(
+                        SongsModel(
+                            id = MobileAutoplaySpotifySources.stableTrackId(id),
+                            title = core.boundState?.title?.value.orEmpty().ifBlank { id },
+                            album = "",
+                            singer = core.boundState?.singer?.value.orEmpty(),
+                            coverUri = "",
+                            url = SongPlayerConst.SPOTIFY_TRACK_PREFIX + id,
+                            spotifyTrackId = id,
+                        ),
+                    )
+                }.orEmpty()
+                if (seedList.isNotEmpty()) {
+                    val startIdx = routedId?.let { id -> seedList.indexOfFirst { it.spotifyTrackId == id }.coerceAtLeast(0) } ?: 0
+                    MobileAutoplay.onContextStarted(anchorCtx, seedList, startIdx)
+                }
+            }
+        }
         if (SongPlayer.connectController.activeDevice.value == null &&
             askExtensions &&
             routedId != null &&

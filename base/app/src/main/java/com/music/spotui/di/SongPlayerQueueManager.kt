@@ -118,9 +118,11 @@ internal class SongPlayerQueueManager(private val core: SongPlayerState) {
             .map { SongPlayer.QueueItem(core.songOf(it), it.uri, it.uid.orEmpty(), "") }
         val queuedItems = items(q.queued)
         val nextUpItems = items(q.nextUp)
+        val hasRealUpcoming = q.queued.any { core.isPlayableUri(it.uri) } ||
+            q.nextUp.any { core.isPlayableUri(it.uri) && it.provider != "autoplay" }
         SongPlayer.skipController.updatePlayableTailFromQueue(
             currentQueueUri = q.current?.uri.orEmpty(),
-            hasUpcoming = queuedItems.isNotEmpty() || nextUpItems.isNotEmpty(),
+            hasUpcoming = hasRealUpcoming,
         )
         _queue.value = SongPlayer.EngineQueue(
             current = q.current?.let(core::songOf),
@@ -144,6 +146,35 @@ internal class SongPlayerQueueManager(private val core: SongPlayerState) {
         }
         val q = _queue.value
         return q.queued.isNotEmpty() || q.nextUp.isNotEmpty()
+    }
+
+    fun hasNonAutoplayUpcomingPlayable(): Boolean {
+        val raw = apiQueue ?: return _queue.value.let { it.queued.isNotEmpty() || it.nextUp.isNotEmpty() }
+        return raw.queued.any { core.isPlayableUri(it.uri) } ||
+            raw.nextUp.any { core.isPlayableUri(it.uri) && it.provider != "autoplay" }
+    }
+
+    fun nonAutoplayUpcomingCount(): Int {
+        val raw = apiQueue ?: return -1
+        return raw.queued.count { core.isPlayableUri(it.uri) } +
+            raw.nextUp.count { core.isPlayableUri(it.uri) && it.provider != "autoplay" }
+    }
+
+    fun hasNonAutoplaySongAfter(): Boolean {
+        if (apiQueue != null) return hasNonAutoplayUpcomingPlayable()
+        if (core.api.player.state.value?.next?.provider == "autoplay") return _queue.value.queued.isNotEmpty()
+        return hasSongAfter()
+    }
+
+    fun upcomingTailSongs(current: SongsModel?): List<SongsModel> {
+        val raw = apiQueue
+        val tail = if (raw != null) {
+            (raw.queued + raw.nextUp.filter { it.provider != "autoplay" })
+                .filter { core.isPlayableUri(it.uri) }.takeLast(4).map(core::songOf)
+        } else {
+            (_queue.value.queued + _queue.value.nextUp).takeLast(4).map { it.song }
+        }
+        return if (tail.isEmpty() && current != null) listOf(current) else tail
     }
 
     /** A song comes after the one playing (the next one, or something queued): a skip has somewhere to go. */
@@ -326,10 +357,12 @@ internal class SongPlayerQueueManager(private val core: SongPlayerState) {
 
     fun skipTo(item: SongPlayer.QueueItem) {
         if (item.provider == SongPlayerConst.CONTEXT_FALLBACK_PROVIDER) {
+            val ctx = item.uid.ifBlank { null }
             SongPlayer.playSong(
                 item.song.url,
-                contextUri = item.uid.ifBlank { null },
+                contextUri = ctx,
                 songs = SongPlayer.serviceBridge.carFallbackList(),
+                alone = ctx == null,
             )
             return
         }

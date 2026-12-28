@@ -169,10 +169,12 @@ internal class SongPlayerSpotifyWebBackend(
             ?: target.spotifyTrackId.takeIf { it.isNotBlank() }?.let { SongPlayerConst.SPOTIFY_TRACK_PREFIX + it }
             ?: return
         SongPlayer.skipController.cancelBurst()
+        val ctx = np.contextUri.ifBlank { null }
         SongPlayer.playSong(
             uri,
-            contextUri = np.contextUri.ifBlank { null },
+            contextUri = ctx,
             songs = SongPlayer.queueManager.upcomingSongs(target),
+            alone = ctx == null,
         )
     }
 

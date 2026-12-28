@@ -65,6 +65,7 @@ class NativeEngine(
         val speed: Double = 1.0,
         val bitrate: Int = 0,
         val codec: String = "",
+        val provider: String? = null,
     )
 
     data class QueueEntry(val uri: String, val uid: String?)
@@ -209,6 +210,9 @@ class NativeEngine(
 
     /** True when the state machine has no playing track after the current one (end of context). */
     suspend fun hasNoPlayingNext(): Boolean = lock.withLock { stateMachine.hasNoPlayingNextLocked() }
+
+    /** True when the state machine has no real (non-autoplay) playing track after the current one. */
+    suspend fun hasNoNonAutoplayNext(): Boolean = lock.withLock { stateMachine.hasNoNonAutoplayNextLocked() }
 
     suspend fun skipTo(uri: String, uid: String? = null) {
         transport.sendCommand("skip_next", targetTrackFields(uri, uid))

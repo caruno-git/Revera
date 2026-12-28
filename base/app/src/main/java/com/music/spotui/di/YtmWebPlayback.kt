@@ -401,7 +401,14 @@ object YtmWebPlayback {
         if (queue.sourceMode) {
             // Re-evaluate the ordinary source order on every new recording, including after Settings changes.
             queue.index = at
-            SongPlayer.playSong("spotify:track:${song.spotifyTrackId}", contextUri = queue.context.ifBlank { null }, songs = queue.list, spotifyFirst = false)
+            val ctx = queue.context.ifBlank { null }
+            SongPlayer.playSong(
+                "spotify:track:${song.spotifyTrackId}",
+                contextUri = ctx,
+                songs = queue.list,
+                alone = ctx == null,
+                spotifyFirst = false,
+            )
         } else {
             start(song.url, queue.list, queue.context, queue.name, queueIndex = at)
         }

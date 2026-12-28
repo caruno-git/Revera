@@ -259,4 +259,14 @@ class EngineStateTest {
         assertFalse(host.calls.any { it == "player.play" || it == "player.resume" }, host.calls.toString())
         assertEquals("spotify:track:N", player.state.value?.item?.uri)
     }
+
+    @Test fun `native engine track provider propagates through EngineStates immediately`() = time.test {
+        engine.now.value = now("AUTO", playing = true, positionMs = 0).copy(provider = "autoplay")
+        waitFor("autoplay provider") { player.state.value?.item?.uri == "spotify:track:AUTO" }
+        assertEquals("autoplay", player.state.value?.item?.provider)
+        host.post("""{"type":"ready"}""")
+        host.post(pageState(track("AUTO"), paused = false, positionMs = 0))
+        waitFor("page caught up") { player.pageState.value?.item?.uri == "spotify:track:AUTO" }
+        assertEquals("autoplay", player.state.value?.item?.provider)
+    }
 }

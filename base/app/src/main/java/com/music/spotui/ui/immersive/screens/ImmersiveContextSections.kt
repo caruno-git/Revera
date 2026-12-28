@@ -253,7 +253,7 @@ internal fun LazyListScope.immersiveRecommended(
             song = song,
             playing = false,
             current = song.id == currentSongId,
-            onClick = { SongPlayer.playSong(song.url, context, songs = listOf(song)) },
+            onClick = { SongPlayer.playSong(song.url, context, songs = listOf(song), alone = true) },
             onMore = null,
             modifier = immersiveItemPlacement(),
             trailing = {

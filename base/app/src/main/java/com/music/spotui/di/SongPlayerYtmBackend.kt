@@ -51,13 +51,15 @@ internal class SongPlayerYtmBackend(
             (webSpotifyFallback || Extensions.sourceLine(Action.AUDIO_SOURCE).firstOrNull() == ACCOUNT_SOURCE)
         ) {
             val np = core.nowPlayingState.value
+            val ctx = np.contextUri.ifBlank { null }
             val at = SongPlayer.getCurrentPosition()
             YtmWebPlayback.stop()
             SongPlayer.playSong(
                 np.uri,
-                contextUri = np.contextUri.ifBlank { null },
+                contextUri = ctx,
                 positionMs = at,
                 askExtensions = false,
+                alone = ctx == null,
             )
         } else {
             YtmWebPlayback.resume()
@@ -109,12 +111,14 @@ internal class SongPlayerYtmBackend(
         if (nativeSourceDue != core.nowPlayingState.value.uri) return false
         nativeSourceDue = null
         val np = core.nowPlayingState.value
+        val ctx = np.contextUri.ifBlank { null }
         val q = SongPlayer.queueManager.engineQueue.value
         SongPlayer.playSong(
             np.uri,
             songs = listOfNotNull(q.current) + (q.queued + q.nextUp).map { it.song },
-            contextUri = np.contextUri.ifBlank { null },
+            contextUri = ctx,
             positionMs = SongPlayer.getCurrentPosition(),
+            alone = ctx == null,
             spotifyFirst = false,
         )
         return true
@@ -277,11 +281,13 @@ internal class SongPlayerYtmBackend(
             webSpotifyFallback = true
         } else {
             YtmWebPlayback.stop()
+            val ctx = context.ifBlank { null }
             SongPlayer.playSong(
                 SongPlayerConst.SPOTIFY_TRACK_PREFIX + song.spotifyTrackId,
-                contextUri = context.ifBlank { null },
+                contextUri = ctx,
                 positionMs = position,
                 askExtensions = false,
+                alone = ctx == null,
             )
             SongPlayer.extensionRouter.recordSpotifyFallback(
                 trackId = song.spotifyTrackId,

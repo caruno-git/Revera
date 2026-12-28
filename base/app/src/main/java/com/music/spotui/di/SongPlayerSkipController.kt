@@ -6,9 +6,11 @@ import android.util.Log
 import app.myspoti.api.NowPlaying as ApiNowPlaying
 import app.myspoti.api.PlayerState
 import app.myspoti.api.Repeat
+import app.myspoti.engine.R
 import app.myspoti.host.android.AppLog
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.data.DataSaver
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.AutoplayPref
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -50,6 +52,8 @@ internal class SongPlayerSkipController(private val core: SongPlayerState) {
 
     /** The autoplay item already paused on, so it is paused once, not on every state. */
     private var autoplayHandledUri = ""
+    /** The server autoplay track already intercepted and replaced with Revera Fusion. */
+    private var autoplayInterceptedUri = ""
     private var webAutoplayJob: Job? = null
     private var webAutoplaySeq = 0L
     private var webAutoplaySeed = ""
@@ -135,12 +139,18 @@ internal class SongPlayerSkipController(private val core: SongPlayerState) {
         val curUri = core.nowPlayingState.value.uri
         if (!LocalPlayer.active.value && !YtmWebPlayback.active && !MixedPlaylistQueue.active &&
             SongPlayer.connectController.activeDevice.value == null &&
+            core.api.jam.session.value == null &&
             AutoplayPref.on &&
             !DataSaver.active &&
             SongPlayer.playbackModes.repeatMode.value == LocalRepeat.OFF &&
             curUri.startsWith(SongPlayerConst.SPOTIFY_TRACK_PREFIX) &&
-            !SongPlayer.queueManager.hasUpcomingPlayable() &&
-            startWebAutoplayRadio(curUri, core.nowPlayingState.value.contextUri, fromNext = true)
+            !SongPlayer.queueManager.hasNonAutoplayUpcomingPlayable() &&
+            startWebAutoplayRadio(
+                curUri,
+                core.nowPlayingState.value.contextUri,
+                fromNext = true,
+                seedSong = SongPlayer.queueManager.engineQueue.value.current,
+            )
         ) {
             return
         }
@@ -273,8 +283,29 @@ internal class SongPlayerSkipController(private val core: SongPlayerState) {
         } else if (item?.provider != "autoplay") {
             autoplayHandledUri = ""
         }
+        // Autoplay on: intercept Spotify's server-side autoplay (which dumps into Liked Songs) and run Revera Fusion.
+        if (item != null && item.provider == "autoplay" && uri.startsWith(SongPlayerConst.SPOTIFY_TRACK_PREFIX) &&
+            AutoplayPref.on && !DataSaver.active &&
+            s.repeat == Repeat.OFF && SongPlayer.playbackModes.repeatMode.value == LocalRepeat.OFF &&
+            !LocalPlayer.active.value && !YtmWebPlayback.active && !MixedPlaylistQueue.active &&
+            SongPlayer.connectController.activeDevice.value == null &&
+            core.api.jam.session.value == null &&
+            !s.isPaused && uri != autoplayInterceptedUri
+        ) {
+            autoplayInterceptedUri = uri
+            val seedUri = prevNow.uri.takeIf { it.startsWith(SongPlayerConst.SPOTIFY_TRACK_PREFIX) } ?: uri
+            val seedCtx = prevNow.contextUri.ifBlank { s.contextUri.orEmpty() }
+            val seedSong = SongPlayer.queueManager.engineQueue.value.current
+                ?.takeIf { SongPlayerConst.SPOTIFY_TRACK_PREFIX + it.spotifyTrackId == seedUri }
+                ?: core.songOf(item)
+            AppLog.d("autoplay intercept: server autoplay $uri replaced by Revera Fusion (seed=$seedUri)")
+            startWebAutoplayRadio(seedUri, seedCtx, fromNext = false, seedSong = seedSong, forceReplace = true)
+            return
+        } else if (item?.provider != "autoplay") {
+            autoplayInterceptedUri = ""
+        }
         val nowMs = SystemClock.elapsedRealtime()
-        val noUpcoming = !SongPlayer.queueManager.hasUpcomingPlayable()
+        val noUpcoming = !SongPlayer.queueManager.hasNonAutoplayUpcomingPlayable()
         if (!s.isPaused && wasPlaying && noUpcoming && prevNow.uri.startsWith(SongPlayerConst.SPOTIFY_TRACK_PREFIX)) {
             lastPlayableTailUri = prevNow.uri
             lastPlayableTailCtx = prevNow.contextUri
@@ -290,6 +321,7 @@ internal class SongPlayerSkipController(private val core: SongPlayerState) {
             s.repeat == Repeat.OFF && SongPlayer.playbackModes.repeatMode.value == LocalRepeat.OFF &&
             !LocalPlayer.active.value && !YtmWebPlayback.active && !MixedPlaylistQueue.active && !NativeAudio.on &&
             SongPlayer.connectController.activeDevice.value == null &&
+            core.api.jam.session.value == null &&
             AutoplayPref.on &&
             !DataSaver.active &&
             tailSeed.startsWith(SongPlayerConst.SPOTIFY_TRACK_PREFIX) &&
@@ -299,21 +331,69 @@ internal class SongPlayerSkipController(private val core: SongPlayerState) {
                 )
         if (endedToStart) {
             lastPlayableTailUri = ""
-            startWebAutoplayRadio(tailSeed, tailCtx, fromNext = false)
+            startWebAutoplayRadio(
+                tailSeed,
+                tailCtx,
+                fromNext = false,
+                seedSong = SongPlayer.queueManager.engineQueue.value.current,
+            )
         }
     }
 
-    fun startWebAutoplayRadio(seedUri: String, fallbackContextUri: String, fromNext: Boolean): Boolean {
+    fun startWebAutoplayRadio(
+        seedUri: String,
+        fallbackContextUri: String,
+        fromNext: Boolean,
+        seedSong: SongsModel? = null,
+        forceReplace: Boolean = false,
+    ): Boolean {
         val now = SystemClock.elapsedRealtime()
-        if (!fromNext && seedUri == webAutoplaySeed && now - webAutoplayAt < 15_000L) return false
+        if (!fromNext && !forceReplace && seedUri == webAutoplaySeed && now - webAutoplayAt < 15_000L) return false
         webAutoplaySeed = seedUri
         webAutoplayAt = now
         val seq = ++webAutoplaySeq
         webAutoplayJob?.cancel()
         core.bufferingState.value = true
-        AppLog.d("web autoplay: starting song radio for $seedUri (fromNext=$fromNext)")
+        AppLog.d("autoplay: starting Fusion radio for $seedUri (fromNext=$fromNext, intercept=$forceReplace)")
         webAutoplayJob = core.scope.launch {
             try {
+                val tail = SongPlayer.queueManager.upcomingTailSongs(seedSong)
+                val fused = withTimeout(10_000L) {
+                    MobileAutoplay.resolveRadioBatch(seedUri, seedSong, fallbackContextUri, queueTail = tail)
+                }
+                if (fused != null) {
+                    val (stationUri, batch) = fused
+                    val uris = batch.mapNotNull { t ->
+                        t.spotifyTrackId.takeIf(String::isNotBlank)?.let { SongPlayerConst.SPOTIFY_TRACK_PREFIX + it }
+                    }
+                    if (uris.isNotEmpty()) {
+                        val radioTitle = Graph.app.getString(
+                            R.string.song_radio_name,
+                            seedSong?.title?.ifBlank { null } ?: batch.first().title,
+                        )
+                        core.main.post {
+                            if (webAutoplaySeq != seq) return@post
+                            if (!AutoplayPref.on ||
+                                LocalPlayer.active.value || YtmWebPlayback.active ||
+                                SongPlayer.connectController.activeDevice.value != null
+                            ) {
+                                core.bufferingState.value = false
+                                return@post
+                            }
+                            if (!fromNext && !forceReplace && core.playing) return@post
+                            SongPlayer.registerContextName(stationUri, radioTitle)
+                            AppLog.d("autoplay: playing ${uris.first()} in $stationUri (${uris.size} tracks)")
+                            SongPlayer.playSong(
+                                uris.first(),
+                                contextUri = stationUri,
+                                order = uris,
+                                songs = batch,
+                                askExtensions = false,
+                            )
+                        }
+                        return@launch
+                    }
+                }
                 val radio = withTimeout(10_000L) {
                     MyspotiRuntime.spotify.extras.radio(seedUri)
                         ?: fallbackContextUri.takeIf { it.startsWith("spotify:playlist:") }
@@ -332,8 +412,8 @@ internal class SongPlayerSkipController(private val core: SongPlayerState) {
                         core.bufferingState.value = false
                         return@post
                     }
-                    if (!fromNext && core.playing) return@post
-                    AppLog.d("web autoplay: playing ${first.uri} in $radio")
+                    if (!fromNext && !forceReplace && core.playing) return@post
+                    AppLog.d("autoplay fallback radio: playing ${first.uri} in $radio")
                     SongPlayer.playSong(first.uri, contextUri = radio, askExtensions = false)
                 }
             } catch (e: CancellationException) {
@@ -343,6 +423,7 @@ internal class SongPlayerSkipController(private val core: SongPlayerState) {
                 core.main.post {
                     if (webAutoplaySeq != seq) return@post
                     core.bufferingState.value = false
+                    if (forceReplace) return@post
                     val tailPos = (core.durationMs - SongPlayerConst.END_LEAD_MS).coerceAtLeast(0L)
                     AppLog.d("web autoplay fallback: playing $seedUri alone at ${tailPos}ms")
                     SongPlayer.playSong(
@@ -350,6 +431,7 @@ internal class SongPlayerSkipController(private val core: SongPlayerState) {
                         contextUri = seedUri,
                         positionMs = tailPos.takeIf { it > 0L },
                         askExtensions = false,
+                        alone = true,
                     )
                 }
             }
@@ -361,5 +443,6 @@ internal class SongPlayerSkipController(private val core: SongPlayerState) {
         pendingSkip = 0
         pendingSkips = 0
         skipShownSeq++
+        autoplayInterceptedUri = ""
     }
 }

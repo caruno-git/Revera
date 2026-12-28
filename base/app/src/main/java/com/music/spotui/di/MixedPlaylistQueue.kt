@@ -3,6 +3,7 @@ package com.music.spotui.di
 import android.widget.Toast
 import app.myspoti.engine.R
 import app.myspoti.host.android.MyspotiRuntime
+import com.music.spotui.data.DataSaver
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.local.LocalFileMatch
 import com.music.spotui.data.local.LocalFileMatch.isDeviceFile
@@ -12,6 +13,8 @@ import com.music.spotui.data.local.LocalTrack
 import com.music.spotui.data.local.MediaLibrary
 import com.music.spotui.data.offline.OfflineSongKey
 import com.music.spotui.data.offline.OfflineStore
+import com.music.spotui.data.preferences.AutoplayPref
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -248,6 +251,7 @@ object MixedPlaylistQueue {
                 val nextPlan = MixedQueuePlan(contextUri, contextName, ordered, startIndex, ::saved)
                 plan = nextPlan
                 lastAdvancedKey = ""
+                MobileAutoplay.onContextStarted(contextUri, ordered, startIndex)
                 playCurrent(nextPlan, startMs)
             }
         }
@@ -299,8 +303,7 @@ object MixedPlaylistQueue {
         val next = if (forward) p.stepForward(repeatMode, ::canPlay) else p.stepBackward(repeatMode, ::canPlay)
         if (next == null) {
             if (!forward) { SongPlayer.seekTo(0L); return false }
-            clear()
-            return false
+            return continueWithAutoplay(p)
         }
         lastAdvancedKey = ""
         playCurrent(p)
@@ -322,7 +325,7 @@ object MixedPlaylistQueue {
         val cur = p.current() ?: return false
         if (!p.isLocal(cur) && LocalPlayer.current()?.id != OfflineStore.localIdOf(OfflineSongKey.of(cur))) return false
         val next = p.stepForward(SongPlayer.repeatMode.value, ::canPlay)
-        if (next == null) { clear(); return false }
+        if (next == null) return continueWithAutoplay(p)
         lastAdvancedKey = ""
         playCurrent(p)
         return true
@@ -392,8 +395,52 @@ object MixedPlaylistQueue {
         if (lastAdvancedKey == key) return
         lastAdvancedKey = key
         val next = p.stepForward(SongPlayer.repeatMode.value, ::canPlay)
-        if (next == null) { clear(); return }
+        if (next == null) {
+            continueWithAutoplay(p)
+            return
+        }
         playCurrent(p)
+    }
+
+    private fun continueWithAutoplay(p: MixedQueuePlan): Boolean {
+        val last = p.current()
+        val ctx = p.contextUri
+        val tail = p.entries.takeLast(4)
+        clear()
+        if (last == null || last.spotifyTrackId.isBlank() ||
+            !AutoplayPref.on || DataSaver.active ||
+            SongPlayer.repeatMode.value != LocalRepeat.OFF ||
+            !OfflineStore.isOnline(Graph.app)
+        ) {
+            return false
+        }
+        val seedUri = SongPlayerConst.SPOTIFY_TRACK_PREFIX + last.spotifyTrackId
+        val mine = version
+        MyspotiRuntime.scope.launch {
+            val resolved = runCatching {
+                MobileAutoplay.resolveRadioBatch(seedUri, last, ctx, queueTail = tail)
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull() ?: return@launch
+            val (stationUri, batch) = resolved
+            val uris = batch.mapNotNull { t ->
+                t.spotifyTrackId.takeIf(String::isNotBlank)?.let { SongPlayerConst.SPOTIFY_TRACK_PREFIX + it }
+            }
+            if (uris.isEmpty()) return@launch
+            withContext(Dispatchers.Main) {
+                if (mine != version || plan != null || !AutoplayPref.on) return@withContext
+                SongPlayer.registerContextName(
+                    stationUri,
+                    Graph.app.getString(R.string.song_radio_name, last.title.ifBlank { batch.first().title }),
+                )
+                SongPlayer.playSong(
+                    uris.first(),
+                    contextUri = stationUri,
+                    order = uris,
+                    songs = batch,
+                    askExtensions = true,
+                )
+            }
+        }
+        return true
     }
 
     /** The web YTM run contains one recording; its end advances the same mixed queue. */

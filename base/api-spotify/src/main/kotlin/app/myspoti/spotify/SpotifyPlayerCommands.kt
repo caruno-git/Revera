@@ -34,7 +34,11 @@ internal class SpotifyPlayerCommands(private val player: SpotifyPlayer) {
         player.outside()?.takeUnless { trackUri?.startsWith("spotify:chapter:") == true || contextUri.startsWith("spotify:audiobook:") }?.let { a ->
             player.pausedByUser = false
             player.userMoveAt = clock()
-            val shuffle = shuffleChosen ?: player._state.value?.shuffle
+            val shuffle = if (contextUri.startsWith("spotify:station:") && !order.isNullOrEmpty()) {
+                false
+            } else {
+                shuffleChosen ?: player._state.value?.shuffle
+            }
             val played = runCatching { a.play(contextUri, trackUri, index, positionMs, order, shuffle) }
                 .onFailure { bridge.logger?.invoke("play outside the page failed (${it.message}): the page plays") }
             if (played.isSuccess) return
@@ -341,7 +345,11 @@ internal class SpotifyPlayerCommands(private val player: SpotifyPlayer) {
         player.outside()?.let { a ->
             val ctx = player._shown.value?.contextUri ?: player._state.value?.contextUri
             val order = ctx?.let { c -> player.lastOrder?.takeIf { it.first == c }?.second }
-            val shuffle = shuffleChosen ?: player._state.value?.shuffle
+            val shuffle = if (ctx?.startsWith("spotify:station:") == true && !order.isNullOrEmpty()) {
+                false
+            } else {
+                shuffleChosen ?: player._state.value?.shuffle
+            }
             val skipped = runCatching { a.skipTo(item, ctx, order, shuffle) }
                 .onFailure { bridge.logger?.invoke("skipTo outside the page failed (${it.message}): the page skips") }
             if (skipped.isSuccess) return

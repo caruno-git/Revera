@@ -84,11 +84,13 @@ internal class SongPlayerSourceSwitcher(private val core: SongPlayerState) {
             SongPlayer.localBackend.localSong(u).copy(spotifyTrackId = LocalPlayer.spotifyIdOf(u))
         }
         SongPlayer.extensionRouter.recordSpotifyFallback(id, rest, LocalPlayer.contextName)
+        val ctx = LocalPlayer.contextUri.ifBlank { null }
         SongPlayer.playSong(
             core.buildSpotifyPlayQuery(id, t.title, t.artist),
-            contextUri = LocalPlayer.contextUri.ifBlank { null },
+            contextUri = ctx,
             positionMs = positionMs.takeIf { it > 0 },
             askExtensions = false,
+            alone = ctx == null,
         )
         watchFallback(id, t.title)
         return true
@@ -147,6 +149,7 @@ internal class SongPlayerSourceSwitcher(private val core: SongPlayerState) {
                     core.buildSpotifyPlayQuery(next.spotifyTrackId, next.title, next.singer),
                     positionMs = null,
                     askExtensions = false,
+                    alone = true,
                 )
                 watchFallback(next.spotifyTrackId, next.title)
             },
@@ -218,11 +221,13 @@ internal class SongPlayerSourceSwitcher(private val core: SongPlayerState) {
                 SongPlayer.ytmBackend.nativeSourceDue = original
             } else {
                 val np = core.nowPlayingState.value
+                val ctx = np.contextUri.ifBlank { null }
                 SongPlayer.playSong(
                     original,
                     songs = songs,
-                    contextUri = np.contextUri.ifBlank { null },
+                    contextUri = ctx,
                     positionMs = SongPlayer.getCurrentPosition(),
+                    alone = ctx == null,
                     spotifyFirst = false,
                 )
             }
@@ -283,9 +288,10 @@ internal class SongPlayerSourceSwitcher(private val core: SongPlayerState) {
                 done(SongPlayer.SourceSwitch.PLAYING)
             } else {
                 val np = core.nowPlayingState.value
+                val ctx = np.contextUri.ifBlank { null }
                 val at = SongPlayer.getCurrentPosition()
                 YtmWebPlayback.stop()
-                SongPlayer.playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, positionMs = at, askExtensions = false)
+                SongPlayer.playSong(np.uri, contextUri = ctx, positionMs = at, askExtensions = false, alone = ctx == null)
                 done(SongPlayer.SourceSwitch.PLAYING)
             }
             return
@@ -382,11 +388,13 @@ internal class SongPlayerSourceSwitcher(private val core: SongPlayerState) {
                     putPausedOnExtension(trackId, songs ?: listOf(song), done)
                     return@post
                 }
+                val ctx = np.contextUri.ifBlank { null }
                 SongPlayer.playSong(
                     np.uri,
-                    contextUri = np.contextUri.ifBlank { null },
+                    contextUri = ctx,
                     positionMs = SongPlayer.getCurrentPosition(),
                     songs = songs,
+                    alone = ctx == null,
                     spotifyFirst = false,
                 )
                 done(SongPlayer.SourceSwitch.PLAYING)
@@ -405,7 +413,7 @@ internal class SongPlayerSourceSwitcher(private val core: SongPlayerState) {
         }
         val np = core.nowPlayingState.value
         val picked = songs.first { it.spotifyTrackId == trackId }
-        val ctx = np.contextUri.ifBlank { SongPlayer.contextRegistry.contextFor(np.uri).orEmpty() }
+        val ctx = np.contextUri
         val at = SongPlayer.getCurrentPosition()
         AppLog.d("audio: ${picked.title} paused, put on the extension at $at ms, still paused")
         val web = ExtensionAudio.streamOf(trackId)?.webVideoId
@@ -453,6 +461,7 @@ internal class SongPlayerSourceSwitcher(private val core: SongPlayerState) {
             contextUri = SongPlayerConst.SPOTIFY_TRACK_PREFIX + trackId,
             positionMs = end.takeIf { it > 0 },
             askExtensions = false,
+            alone = true,
         )
     }
 

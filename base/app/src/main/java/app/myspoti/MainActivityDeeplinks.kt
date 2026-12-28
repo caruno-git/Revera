@@ -73,7 +73,7 @@ internal object MainActivityDeeplinks {
         }
         // A track with an audio-source extension active goes through SongPlayer first, like any play.
         if (uri.startsWith("spotify:track:") && Extensions.hasAudioSource()) {
-            SongPlayer.playSong(uri)
+            SongPlayer.playSong(uri, alone = true)
             return
         }
         scope.launch {

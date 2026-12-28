@@ -55,7 +55,7 @@ internal class NativeEngineNowState(
             m.uri, m.name.orEmpty(), p.artists, m.groupName.orEmpty(),
             p.imageUrl, m.duration, playing, positionMs, env.nowMs(), m.contextUri, buffering,
             p.authors, m.groupUri, effectiveSpeed(m.uri, p.track.contentType),
-            p.media.bitrate, p.media.codec,
+            p.media.bitrate, p.media.codec, p.trackProvider,
         )
     }
 
@@ -66,6 +66,7 @@ internal class NativeEngineNowState(
         buffering: Boolean = false,
         bitrate: Int = 0,
         codec: String = "",
+        provider: String? = null,
     ) {
         val m = track?.metadata
         _now.value = if (m == null) null else NativeEngine.Now(
@@ -73,7 +74,7 @@ internal class NativeEngineNowState(
             bestImageUrl(m.images),
             m.duration, playing, positionMs, env.nowMs(), m.contextUri, buffering,
             m.authors.mapNotNull { a -> a.name?.let { (a.uri ?: "") to it } }, m.groupUri,
-            effectiveSpeed(m.uri, track.contentType), bitrate, codec,
+            effectiveSpeed(m.uri, track.contentType), bitrate, codec, provider,
         )
     }
 

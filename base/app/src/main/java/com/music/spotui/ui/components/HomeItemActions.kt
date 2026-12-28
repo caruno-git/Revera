@@ -43,7 +43,7 @@ internal fun prefetchHomeShortcuts(shortcuts: List<HomeItem>?) {
 
 internal fun onHomeItemClick(navController: NavController, item: HomeItem) {
     when (item) {
-        is HomeItem.Song -> SongPlayer.playSong(item.song.url)
+        is HomeItem.Song -> SongPlayer.playSong(item.song.url, songs = listOf(item.song), alone = true)
         is HomeItem.Album -> navController.navigate(albumRoute(item.name, item.artists.ifBlank { item.subtitle }, item.id))
         is HomeItem.Artist -> navController.navigate(artistRoute(item.name, item.id))
         is HomeItem.Show ->

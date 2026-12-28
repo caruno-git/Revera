@@ -113,12 +113,14 @@ internal class SongPlayerNativeDrmBackend(
             val q = SongPlayer.queueManager.engineQueue.value
             val songs = (listOfNotNull(q.current) + (q.queued + q.nextUp).map { it.song }).takeIf { it.isNotEmpty() }
             val key = if (core.isEpisodeUri(np.uri)) np.uri.removePrefix("spotify:") else np.uri
+            val ctx = np.contextUri.ifBlank { null }
             SongPlayer.playSong(
                 key,
-                contextUri = np.contextUri.ifBlank { null },
+                contextUri = ctx,
                 positionMs = SongPlayer.getCurrentPosition().takeIf { it > 0L },
                 songs = songs,
                 askExtensions = false,
+                alone = ctx == null,
             )
         }
     }
@@ -148,16 +150,19 @@ internal class SongPlayerNativeDrmBackend(
                     key.startsWith("spotify:") -> key
                     else -> "spotify:$key"
                 }
+                val ctx = np.contextUri.ifBlank { null }
                 SongPlayer.playSong(
                     key,
-                    contextUri = np.contextUri.ifBlank { null },
+                    contextUri = ctx,
                     songs = SongPlayer.queueManager.upcomingSongs(target),
                     askExtensions = false,
+                    alone = ctx == null,
                 )
                 if (forward) restoreQueuedAfterColdStep(targetUri, queuedUris)
             } else if (np.uri.isNotBlank()) {
                 val key = if (core.isEpisodeUri(np.uri)) np.uri.removePrefix("spotify:") else np.uri
-                SongPlayer.playSong(key, contextUri = np.contextUri.ifBlank { null }, askExtensions = false)
+                val ctx = np.contextUri.ifBlank { null }
+                SongPlayer.playSong(key, contextUri = ctx, askExtensions = false, alone = ctx == null)
                 if (forward) restoreQueuedAfterColdStep(np.uri, queuedUris)
             }
         }

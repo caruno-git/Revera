@@ -159,7 +159,7 @@ internal fun SpotifyStatsTab(navController: NavController) {
                     itemsIndexed(top.tracks, key = { _, t -> t.uri }) { i, t ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().clickable { SongPlayer.playSong(t.uri) }.padding(16.dp, 6.dp),
+                            modifier = Modifier.fillMaxWidth().clickable { SongPlayer.playSong(t.uri, alone = true) }.padding(16.dp, 6.dp),
                         ) {
                             Text("${i + 1}", color = StatsSubtle, fontSize = 16.sp, modifier = Modifier.width(32.dp))
                             GlideImage(model = spotifyImageUrl(t.album?.images?.best(160)?.url), contentDescription = null,

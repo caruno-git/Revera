@@ -11,6 +11,7 @@ import com.music.spotui.data.entity.HomeSection
 import com.music.spotui.data.entity.HomeSubChips
 import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.data.entity.SongsModel
+import com.music.spotui.di.MobileAutoplay
 import com.music.spotui.extensions.ProviderExtensions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -108,10 +109,13 @@ internal class ApiHome(
         ProviderExtensions.active()?.let { ProviderExtensions.homeFlow(it, continuation = token) }
             ?: YtmScreens.home(continuation = token)
 
-    /** The song radio after [seedTrackIds]' last track: Spotify's own radio playlist. */
+    /** Multi-source Fusion recommendations after [seedTrackIds], falling back to Spotify's radio playlist. */
     suspend fun getRecommendations(seedTrackIds: List<String>): List<SongsModel> {
-        val seed = seedTrackIds.lastOrNull { it.isNotBlank() } ?: return emptyList()
+        val clean = seedTrackIds.filter { it.isNotBlank() }
+        val seed = clean.lastOrNull() ?: return emptyList()
         if (!common.ready()) return emptyList()
+        val fused = apiCatching { MobileAutoplay.recommendForSeeds(clean) }.getOrNull().orEmpty()
+        if (fused.isNotEmpty()) return fused
         val radio = apiCatching { common.api.extras.radio("spotify:track:$seed") }.getOrNull() ?: return emptyList()
         return apiCatching {
             common.api.playlists.tracks(radio, 0, 50).items.map(common::songOf).filter { it.spotifyTrackId != seed }

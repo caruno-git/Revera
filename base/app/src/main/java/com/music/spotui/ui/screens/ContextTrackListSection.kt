@@ -133,7 +133,7 @@ internal fun LazyListScope.recommendedItems(vm: ContextViewModel, p: ContextPage
         RecommendedRow(
             song,
             isCurrent = song.id == currentSongId,
-            onPlay = { SongPlayer.playSong(song.url, context, songs = listOf(song)) },
+            onPlay = { SongPlayer.playSong(song.url, context, songs = listOf(song), alone = true) },
             onAdd = {
                 vm.takeRec(p, song)
                 SpotifySync.addTrackToPlaylist(context, p.uri.substringAfterLast(':'), song.spotifyTrackId) { ok ->

@@ -83,6 +83,15 @@ internal class NativeEngineStateMachine(
         return resolved == null || resolved.first.paused
     }
 
+    fun hasNoNonAutoplayNextLocked(): Boolean {
+        val p = current ?: return false
+        val sm = machine ?: return false
+        val state = sm.stateFor(stateIndex, p.stateId) ?: return false
+        if (state.options?.repeatingTrack == true) return false
+        val resolved = sm.nextAfter(state, p.track)
+        return resolved == null || resolved.first.paused || resolved.second.trackProvider == "autoplay"
+    }
+
     fun selectJumpTargetLocked(steps: Int, queue: () -> NativeEngine.ForwardQueue?): JsonObject? {
         val snapshot = queue() ?: return null
         val playback = current ?: return null
@@ -281,14 +290,17 @@ internal class NativeEngineStateMachine(
         emit(EngineEvent.TrackLoading(track.metadata.uri, state.id))
         val file = Resolver.chooseFile(track, transport.formatFilter, lowestQuality)
             ?: throw EngineException.Protocol("no playable file for ${track.metadata.uri}")
-        nowState.publishTrack(track, position, false, buffering = !paused)
+        nowState.publishTrack(track, position, false, buffering = !paused, provider = state.trackProvider)
         val t0 = env.nowMs()
         val pending = lookahead.take(file.fileId)
         val p = try {
             val media = resolver.cached(file.fileId)
                 ?: pending?.await()?.takeIf(resolver::isFresh)?.also(resolver::remember)
                 ?: resolver.resolve(track, file)
-            val playback = Playback(state.id, track, file, media, position, paused, reasonStart, t0, env.nowMs() - t0)
+            val playback = Playback(
+                state.id, track, file, media, position, paused, reasonStart, t0, env.nowMs() - t0,
+                trackProvider = state.trackProvider,
+            )
             current = playback
             nowState.publishPlayback(playback, position, false, buffering = !paused)
             nowState.applySpeedFor(track.metadata.uri, track.contentType)

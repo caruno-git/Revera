@@ -231,6 +231,9 @@ internal class SongPlayerLocalBackend(
             AccountSync.onLocal(t, isPlaying, pos, dur)
             val source = if (t.uri.scheme == "file") ListenHistory.Source.DOWNLOAD else ListenHistory.Source.LOCAL
             SongPlayer.playbackModes.trackListen("local:${t.id}", song, source, isPlaying)
+            if (LocalPlayer.active.value) {
+                MobileAutoplay.onPlaybackObserved(song, isPlaying, LocalPlayer.isBuffering(), pos, dur)
+            }
             if (likeUri != null) {
                 val rest = LocalPlayer.upcoming()
                     .map { localSong(it.second) }

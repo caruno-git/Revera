@@ -230,7 +230,7 @@ internal class SongPlayerExtensionRouter(private val core: SongPlayerState) {
             }
             val key = target.url.takeIf { it.startsWith("spotify:") || it.startsWith("episode:") || it.startsWith("chapter:") }
                 ?: (SongPlayerConst.SPOTIFY_TRACK_PREFIX + target.spotifyTrackId)
-            SongPlayer.playSong(key, contextUri = ctx, songs = nextSongs)
+            SongPlayer.playSong(key, contextUri = ctx, songs = nextSongs, alone = ctx == null)
             return true
         }
         if (wasRouting && forward && curId.isNotBlank()) {
@@ -374,11 +374,13 @@ internal class SongPlayerExtensionRouter(private val core: SongPlayerState) {
         val songs = (listOfNotNull(q.current) + (q.queued + q.nextUp).map { it.song })
             .takeIf { l -> l.any { it.spotifyTrackId == id } }
         AppLog.d("audio: resume of $id asked to the extensions")
+        val ctx = np.contextUri.ifBlank { null }
         SongPlayer.playSong(
             np.uri,
-            contextUri = np.contextUri.ifBlank { null },
+            contextUri = ctx,
             positionMs = SongPlayer.getCurrentPosition(),
             songs = songs,
+            alone = ctx == null,
         )
         return true
     }
@@ -410,11 +412,13 @@ internal class SongPlayerExtensionRouter(private val core: SongPlayerState) {
         }
         val after = SongPlayer.queueManager.apiQueue?.let { it.queued + it.nextUp }.orEmpty()
             .filter { it.uri.startsWith(SongPlayerConst.SPOTIFY_TRACK_PREFIX) && it.uri != item.uri }
+        val ctx = contextUri?.ifBlank { null }
         SongPlayer.playSong(
             item.uri,
-            contextUri = contextUri?.ifBlank { null },
+            contextUri = ctx,
             positionMs = positionMs.takeIf { it > 0 },
             songs = listOf(core.songOf(item)) + after.map(core::songOf),
+            alone = ctx == null,
             spotifyFirst = false,
         )
     }
