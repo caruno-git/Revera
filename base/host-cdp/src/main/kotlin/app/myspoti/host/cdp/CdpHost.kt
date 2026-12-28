@@ -17,7 +17,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -267,6 +269,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
 
     internal class Listener(
         private val onAdBlocked: ((String) -> Unit)? = null,
+        private val onNetworkResponse: ((url: String, status: Int) -> Unit)? = null,
     ) : WebSocketListener() {
         @Volatile
         var adBlockEnabled: Boolean = AdBlock.active.value
@@ -275,6 +278,9 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             onBufferOverflow = BufferOverflow.DROP_OLDEST,
         )
         private val rpc = CdpRpcPendingMap()
+        private val trackedLicenseRequests = object : LinkedHashMap<String, String>(32, 0.75f, false) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 64
+        }
         val opened = CompletableDeferred<Unit>()
         private val loads = MutableSharedFlow<Unit>(
             extraBufferCapacity = 4,
@@ -315,6 +321,42 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                     webSocket.send(reply)
                 }
                 "Page.loadEventFired" -> loads.tryEmit(Unit)
+                "Network.requestWillBeSent" -> {
+                    if (onNetworkResponse != null) {
+                        val requestId = params["requestId"]?.jsonPrimitive?.contentOrNull
+                        val url = (params["request"] as? JsonObject)?.get("url")?.jsonPrimitive?.contentOrNull
+                        if (requestId != null && url != null && isTrackedLicenseUrl(url)) {
+                            synchronized(trackedLicenseRequests) { trackedLicenseRequests[requestId] = url }
+                        }
+                    }
+                }
+                "Network.responseReceived" -> {
+                    val cb = onNetworkResponse
+                    if (cb != null) {
+                        val requestId = params["requestId"]?.jsonPrimitive?.contentOrNull
+                        if (requestId != null) {
+                            synchronized(trackedLicenseRequests) { trackedLicenseRequests.remove(requestId) }
+                        }
+                        val resp = params["response"] as? JsonObject
+                        val url = resp?.get("url")?.jsonPrimitive?.contentOrNull
+                        val status = resp?.get("status")?.jsonPrimitive?.intOrNull
+                        if (url != null && status != null && isTrackedLicenseUrl(url)) {
+                            cb(url, status)
+                        }
+                    }
+                }
+                "Network.loadingFailed" -> {
+                    val cb = onNetworkResponse
+                    if (cb != null) {
+                        val requestId = params["requestId"]?.jsonPrimitive?.contentOrNull ?: return
+                        val url = synchronized(trackedLicenseRequests) { trackedLicenseRequests.remove(requestId) }
+                            ?: return
+                        val canceled = params["canceled"]?.jsonPrimitive?.booleanOrNull == true
+                        if (!canceled) {
+                            cb(url, 0)
+                        }
+                    }
+                }
                 "Inspector.targetCrashed" -> {
                     webSocket.send("""{"id":${rpc.nextId()},"method":"Page.reload","params":{}}""")
                 }
@@ -354,6 +396,10 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         fun selectTargetPage(targets: List<JsonObject>): JsonObject? =
             CdpHostSupport.selectTargetPage(targets)
 
+        fun isTrackedLicenseUrl(url: String): Boolean =
+            url.contains("widevine-license", ignoreCase = true) ||
+                url.contains("/v1/audio/license", ignoreCase = true)
+
         /** Attaches to the Spotify tab of the Chrome listening on [cdpUrl]. */
         suspend fun connect(
             cdpUrl: String = "http://localhost:9222",
@@ -361,6 +407,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             onAdBlocked: ((String) -> Unit)? = null,
             initialUrl: String = "https://open.spotify.com/",
             additionalDocumentStartScript: String? = null,
+            onNetworkResponse: ((url: String, status: Int) -> Unit)? = null,
         ): CdpHost {
             val parsedTargets = CdpTargetHttp.fetchTargets(http, cdpUrl)
             val page = selectTargetPage(parsedTargets)
@@ -368,7 +415,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             val currentUrl = page["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val wsUrl = page["webSocketDebuggerUrl"]?.jsonPrimitive?.contentOrNull
                 ?: throw IOException("CDP page target missing webSocketDebuggerUrl")
-            val listener = Listener(onAdBlocked = onAdBlocked)
+            val listener = Listener(onAdBlocked = onAdBlocked, onNetworkResponse = onNetworkResponse)
             val socket = http.newWebSocket(Request.Builder().url(wsUrl).build(), listener)
             listener.opened.await()
             val host = CdpHost(socket, listener)
@@ -378,6 +425,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                     async { host.send("Inspector.enable", EMPTY_CDP_OBJECT) },
                     async { host.send("Runtime.enable", EMPTY_CDP_OBJECT) },
                     async { host.send("Page.enable", EMPTY_CDP_OBJECT) },
+                    async { host.send("Network.enable", EMPTY_CDP_OBJECT) },
                     async { host.send("Runtime.addBinding", buildJsonObject { put("name", BINDING) }) },
                     async {
                         host.send(

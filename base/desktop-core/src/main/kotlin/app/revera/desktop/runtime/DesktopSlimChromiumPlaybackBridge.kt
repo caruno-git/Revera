@@ -12,6 +12,8 @@ import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.contracts.DesktopSettingsStore
 import app.revera.desktop.host.DesktopSlimChromiumAudioHost
+import app.revera.desktop.host.DesktopSpotifyTvPlayer
+import app.revera.desktop.host.SpotifyTvDrmError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -45,6 +47,8 @@ internal class DesktopSlimChromiumPlaybackBridge(
     recommendOverride: SpotifyTvRecommendFn? = null,
     autoplaySuppressedProvider: () -> Boolean = { false },
     private val onStalledTrackFallback: (suspend (DesktopAudioTrack, Long, List<DesktopAudioTrack>) -> Unit)? = null,
+    private val onDrmError: ((SpotifyTvDrmError) -> Unit)? = null,
+    private val onBeforeRemotePlay: (() -> Unit)? = null,
     private val adStallRecoveryDelayMs: Long = DEFAULT_AD_STALL_RECOVERY_DELAY_MS,
     private val trackStallRecoveryDelayMs: Long = DEFAULT_TRACK_STALL_RECOVERY_DELAY_MS,
     private val widevineCooldownMs: Long = DEFAULT_WIDEVINE_COOLDOWN_MS,
@@ -80,6 +84,7 @@ internal class DesktopSlimChromiumPlaybackBridge(
     @Volatile private var midTrackAnchorPosMs: Long = -1L
     @Volatile private var midTrackAnchorSinceMs: Long = 0L
     @Volatile private var widevineRateLimitedUntilMs: Long = 0L
+    @Volatile private var widevineErrorStreak: Int = 0
     @Volatile private var midTrackWatchdogJob: Job? = null
     private var observeJob: Job? = null
 
@@ -145,9 +150,16 @@ internal class DesktopSlimChromiumPlaybackBridge(
         }
         val player = activeTransport.player.value?.takeIf { activeTransport.isPlayerReady(it).value } ?: return false
         return try {
+            onBeforeRemotePlay?.invoke()
             audioEngine.pause()
             active.set(true)
             remoteClock.clearSeekHold()
+            if (player is DesktopSpotifyTvPlayer && (player.localMute || player.mirroring)) {
+                runRemoteSafely("clear mirror mode") {
+                    player.setLocalMute(false)
+                    player.setMirroring(false)
+                }
+            }
             if (!uri.startsWith("spotify:ad:")) {
                 stalledTrackUri = null
                 stalledTrackAttempts = 0
@@ -189,21 +201,14 @@ internal class DesktopSlimChromiumPlaybackBridge(
         }
     }
 
-    private fun canUseHostNowOrWait(): Boolean {
-        val activeTransport = transport ?: return false
-        return activeTransport.isReady || activeTransport.isStartingOrDownloading
-    }
+    private fun canUseHostNowOrWait(): Boolean =
+        transport?.let { it.isReady || it.isStartingOrDownloading } == true
 
-    private fun isEligibleOverride(overrideId: String?): Boolean {
-        if (overrideId.isNullOrBlank()) return true
-        if (overrideId == DesktopSlimChromiumAudioHost.PROVIDER_ID) return true
-        if (overrideId == DesktopLibrespotService.PROVIDER_ID && librespotService?.isPremiumReady != true) return true
-        return false
-    }
+    private fun isEligibleOverride(overrideId: String?): Boolean =
+        overrideId.isNullOrBlank() || overrideId == DesktopSlimChromiumAudioHost.PROVIDER_ID ||
+            (overrideId == DesktopLibrespotService.PROVIDER_ID && librespotService?.isPremiumReady != true)
 
-    suspend fun deactivateAndPause() {
-        deactivateAndPauseInternal()
-    }
+    suspend fun deactivateAndPause() { deactivateAndPauseInternal() }
 
     private suspend fun deactivateAndPauseInternal(): Boolean {
         val wasActive = active.getAndSet(false)
@@ -222,9 +227,7 @@ internal class DesktopSlimChromiumPlaybackBridge(
         if (!wasActive) return false
         val activeTransport = transport ?: return true
         val p = activeTransport.player.value?.takeIf { activeTransport.isPlayerReady(it).value } ?: return true
-        runRemoteSafely("pause remote player") {
-            if (p.state.value?.isPaused == false) p.pause()
-        }
+        runRemoteSafely("pause remote player") { p.pause() }
         return true
     }
 
@@ -264,48 +267,47 @@ internal class DesktopSlimChromiumPlaybackBridge(
 
     fun onLocalVolumeChanged(clamped: Float) {
         remoteVolumeSync.markLocalWrite()
-        if (active.get()) {
-            val cur = playbackProvider()
-            onApplyRemoteVolumeUi(clamped, if (clamped > 0f) false else cur.muted)
-            remoteVolumeSync.enqueueOutbound(clamped.toDouble())
-        }
+        if (!active.get()) return
+        onApplyRemoteVolumeUi(clamped, if (clamped > 0f) false else playbackProvider().muted)
+        remoteVolumeSync.enqueueOutbound(clamped.toDouble())
     }
 
     fun onLocalMutedChanged(muted: Boolean) {
         remoteVolumeSync.markLocalWrite()
-        if (active.get()) {
-            val cur = playbackProvider()
-            onApplyRemoteVolumeUi(cur.volume, muted)
-            remoteVolumeSync.enqueueOutbound(if (muted) 0.0 else cur.volume.toDouble())
-        }
+        if (!active.get()) return
+        val cur = playbackProvider()
+        onApplyRemoteVolumeUi(cur.volume, muted)
+        remoteVolumeSync.enqueueOutbound(if (muted) 0.0 else cur.volume.toDouble())
     }
 
     suspend fun onDspChanged(config: DesktopDspConfig) {
-        if (active.get()) {
-            val (effectiveSpeed, preservesPitch) = computeSpotifyTvEffectiveRate(config, syncRateMultiplier, SYNC_RATE_EPSILON)
-            transport?.setPlaybackRate(effectiveSpeed, preservesPitch)
-        }
+        if (!active.get()) return
+        val (speed, preservesPitch) = computeSpotifyTvEffectiveRate(config, syncRateMultiplier, SYNC_RATE_EPSILON)
+        transport?.setPlaybackRate(speed, preservesPitch)
     }
 
     fun close() {
-        midTrackWatchdogJob?.cancel()
-        midTrackWatchdogJob = null
-        observeJob?.cancel()
-        observeJob = null
+        midTrackWatchdogJob?.cancel(); midTrackWatchdogJob = null
+        observeJob?.cancel(); observeJob = null
         autoplayDriver?.onDeactivated()
         remoteVolumeSync.close()
     }
 
     private suspend fun observeDrmErrors(transport: RemoteSpotifyTvTransport, player: Player) {
         transport.drmErrors(player).collect { err ->
+            onDrmError?.invoke(err)
             if (err.status == 429) {
-                widevineRateLimitedUntilMs = clockMs() + widevineCooldownMs
+                widevineRateLimitedUntilMs = clockMs() + computeNextWidevineCooldownMs(
+                    baseCooldownMs = widevineCooldownMs,
+                    streak = ++widevineErrorStreak,
+                    maxCooldownMs = MAX_WIDEVINE_COOLDOWN_MS,
+                )
             }
             if (!active.get()) return@collect
             val cur = playbackProvider()
             val fallbackTrack = resolveSpotifyTvFallbackTrack(cur, player, err.uri, lastMusicTrackUri, lastSeedTracks)
                 ?: return@collect
-            val resumePosMs = resolveSpotifyTvFallbackPositionMs(err.positionMs, cur, fallbackTrack)
+            val resumePosMs = resolveDrmFallbackResumePosMs(err, cur, fallbackTrack)
             val upcoming = resolveSpotifyTvUpcomingQueue(cur, player, fallbackTrack, lastSeedTracks)
             logger.warn(
                 TAG,
@@ -353,6 +355,9 @@ internal class DesktopSlimChromiumPlaybackBridge(
                 transport.setAdMuted(isAd && adBlockOn)
                 if (!isAd) {
                     lastAdRecoveryUri = null
+                    if (!remote.isPaused && remote.positionMs >= HEALTHY_WIDEVINE_RESET_POS_MS) {
+                        widevineErrorStreak = 0
+                    }
                     remote.item?.uri?.takeIf { it.startsWith("spotify:track:") }?.let { lastMusicTrackUri = it }
                     remote.contextUri?.takeIf { it.startsWith("spotify:") && !it.startsWith("spotify:ad:") }
                         ?.let { lastMusicContextUri = it }
@@ -584,6 +589,8 @@ internal class DesktopSlimChromiumPlaybackBridge(
         internal const val DEFAULT_AD_STALL_RECOVERY_DELAY_MS = 4_000L
         internal const val DEFAULT_TRACK_STALL_RECOVERY_DELAY_MS = 5_500L
         internal const val DEFAULT_WIDEVINE_COOLDOWN_MS = 5L * 60_000L
+        private const val MAX_WIDEVINE_COOLDOWN_MS = 30L * 60_000L
+        private const val HEALTHY_WIDEVINE_RESET_POS_MS = 15_000L
         private const val MID_TRACK_END_MARGIN_MS = 2_000L
         private const val MID_TRACK_PROGRESS_EPSILON_MS = 250L
         private const val MIN_SYNC_MULTIPLIER = 0.95f

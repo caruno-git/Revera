@@ -12,6 +12,7 @@ import app.myspoti.spotify.SpotifyApi
 import app.myspoti.spotify.sync.SpotifyApiPage
 import app.myspoti.spotify.sync.SpotifyListenSync
 import app.myspoti.spotify.sync.SpotifySyncRules
+import app.myspoti.spotify.sync.SyncPage
 import app.myspoti.ytmusic.Ytm
 import app.myspoti.ytmusic.YtmAccount
 import app.revera.desktop.contracts.DesktopListenSyncSnapshot
@@ -26,8 +27,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -36,13 +40,32 @@ import java.io.Closeable
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-class DesktopListenSyncBridge(
+class DesktopListenSyncBridge private constructor(
     scope: CoroutineScope,
     private val logger: DesktopLogger,
-    val licenceGuard: DesktopLicenceStormGuard = DesktopLicenceStormGuard(),
-    private val clock: () -> Long = System::currentTimeMillis,
-    syncDispatcher: CoroutineDispatcher? = null,
+    val licenceGuard: DesktopLicenceStormGuard,
+    private val clock: () -> Long,
+    syncDispatcher: CoroutineDispatcher?,
+    private val spotifyTvMirrorFlow: StateFlow<SpotifyTvMirrorTransport?>?,
 ) : Closeable {
+    constructor(
+        scope: CoroutineScope,
+        logger: DesktopLogger,
+        licenceGuard: DesktopLicenceStormGuard = DesktopLicenceStormGuard(),
+        clock: () -> Long = System::currentTimeMillis,
+        syncDispatcher: CoroutineDispatcher? = null,
+        slimChromiumHost: DesktopSlimChromiumAudioHost? = null,
+    ) : this(
+        scope = scope,
+        logger = logger,
+        licenceGuard = licenceGuard,
+        clock = clock,
+        syncDispatcher = syncDispatcher,
+        spotifyTvMirrorFlow = slimChromiumHost?.tvPlayer?.let { tvFlow ->
+            tvFlow.map { player -> player?.let(::DesktopSpotifyTvPlayerMirrorTransport) }
+                .stateIn(scope, SharingStarted.Eagerly, tvFlow.value?.let(::DesktopSpotifyTvPlayerMirrorTransport))
+        },
+    )
     private sealed interface BoundProvider {
         data object None : BoundProvider
         data class Spotify(val api: SpotifyApi) : BoundProvider
@@ -276,11 +299,22 @@ class DesktopListenSyncBridge(
 
         if (host == null) return
         val adapter = BridgeHostAdapter(host)
-        val page = SpotifyApiPage(
-            api = { api },
-            licenceLimited = { licenceGuard.isLicenceLimited(clock()) },
-            licenceRefused = { windowMs -> licenceGuard.licenceRefusedWithin(windowMs, clock()) },
-        )
+        val useTvMirror = spotifyTvMirrorFlow != null
+        val page: SyncPage = if (useTvMirror) {
+            DesktopSpotifyTvSyncPage(
+                transportFlow = spotifyTvMirrorFlow,
+                scope = childScope,
+                licenceLimited = { licenceGuard.isLicenceLimited(clock()) },
+                licenceRefused = { windowMs -> licenceGuard.licenceRefusedWithin(windowMs, clock()) },
+                onDrmError = { err -> recordLicenceFailure(err.status, err.reason) },
+            )
+        } else {
+            SpotifyApiPage(
+                api = { api },
+                licenceLimited = { licenceGuard.isLicenceLimited(clock()) },
+                licenceRefused = { windowMs -> licenceGuard.licenceRefusedWithin(windowMs, clock()) },
+            )
+        }
         val sync = SpotifyListenSync(
             page = page,
             host = adapter,
@@ -294,11 +328,12 @@ class DesktopListenSyncBridge(
             publishSnapshot()
         }
 
+        val stateSource = if (useTvMirror) page.state else api.player.pageState
         childScope.launch {
             var lastPlaying = false
             var lastUri: String? = null
             try {
-                api.player.pageState.collect { playerState ->
+                stateSource.collect { playerState ->
                     if (playerState != null && !playerState.isBuffering) {
                         val playing = !playerState.isPaused
                         val uri = playerState.item?.uri
@@ -309,7 +344,7 @@ class DesktopListenSyncBridge(
                             if (sync.running) {
                                 sync.onProviderState(playerState)
                             }
-                        } else if (moved || sync.waitsBack) {
+                        } else if (!useTvMirror && (moved || sync.waitsBack)) {
                             sync.onProviderPlayback(playerState, moved, adapter.engineIntended)
                         }
                     }
@@ -468,5 +503,21 @@ class DesktopListenSyncBridge(
     companion object {
         private const val TAG = "ListenSyncBridge"
         private const val HOLD_TICK_MS = 1_000L
+
+        internal fun withMirrorTransport(
+            scope: CoroutineScope,
+            logger: DesktopLogger,
+            mirrorFlow: StateFlow<SpotifyTvMirrorTransport?>,
+            licenceGuard: DesktopLicenceStormGuard = DesktopLicenceStormGuard(),
+            clock: () -> Long = System::currentTimeMillis,
+            syncDispatcher: CoroutineDispatcher? = null,
+        ): DesktopListenSyncBridge = DesktopListenSyncBridge(
+            scope = scope,
+            logger = logger,
+            licenceGuard = licenceGuard,
+            clock = clock,
+            syncDispatcher = syncDispatcher,
+            spotifyTvMirrorFlow = mirrorFlow,
+        )
     }
 }

@@ -129,6 +129,21 @@ fun DesktopContextDetailPage(
         }
     }
 
+    LaunchedEffect(route.uri, likedTracks) {
+        val current = page ?: return@LaunchedEffect
+        val isLikedRoute = route.uri == LIKED_SONGS_URI ||
+            current.uri == LIKED_SONGS_URI ||
+            (route.uri.startsWith("spotify:user:") && route.uri.endsWith(":collection"))
+        if (isLikedRoute && current.error == null && likedTracks.isNotEmpty() && likedTracks.size != current.tracks.size) {
+            page = current.copy(
+                subtitle = "${likedTracks.size} liked tracks",
+                imageUrl = current.imageUrl ?: likedTracks.firstOrNull()?.coverUrl,
+                tracks = likedTracks,
+                trackUids = List(likedTracks.size) { null },
+            )
+        }
+    }
+
     val currentPage = page
     val isPinned = remember(route.uri, settings.pinnedPlaylistUris, playlists) {
         route.uri in settings.pinnedPlaylistUris || playlists.any { it.uri == route.uri && it.pinned }

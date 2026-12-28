@@ -39,11 +39,17 @@ internal object DesktopSpotifyTvBridgeScript {
     const clamped = Math.max(0, Math.min(1, Number(level)));
     if (!Number.isFinite(clamped)) return;
     desiredVolume = clamped;
+    const mirrorMuted = Boolean(window.__reveraMirrorMuted);
     const applyOne = el => {
       if (!el || window.__reveraAdMuted || el.__reveraAdFastForward) return;
       try {
-        el.muted = clamped <= 0.0005;
-        el.volume = clamped;
+        if (mirrorMuted) {
+          el.muted = true;
+          el.volume = 0;
+        } else {
+          el.muted = clamped <= 0.0005;
+          el.volume = clamped;
+        }
       } catch (e) { void e; }
     };
     if (window.__mspMedia && typeof window.__mspMedia.forEach === 'function') {
@@ -63,8 +69,10 @@ internal object DesktopSpotifyTvBridgeScript {
       })
     : null;
 
-  const notifyDrmHttpError = status => {
-    const reason = 'license_http_' + status;
+  const isLicenseUrl = url => typeof url === 'string' &&
+    (url.includes('widevine-license') || url.includes('/v1/audio/license'));
+  const notifyDrmHttpError = (status, customReason) => {
+    const reason = customReason || ('license_http_' + status);
     if (directEngine && typeof directEngine.onDrmHttpError === 'function') {
       directEngine.onDrmHttpError(status, reason);
       return;
@@ -81,10 +89,11 @@ internal object DesktopSpotifyTvBridgeScript {
         return origOpen.apply(this, arguments);
       };
       XMLHttpRequest.prototype.send = function() {
-        if (this.__reveraReqUrl && this.__reveraReqUrl.includes('widevine-license') && !this.__reveraDrmListener) {
+        if (isLicenseUrl(this.__reveraReqUrl) && !this.__reveraDrmListener) {
           this.__reveraDrmListener = true;
           this.addEventListener('loadend', () => {
             if (this.status === 429 || this.status === 403) notifyDrmHttpError(this.status);
+            else if (this.status === 0) notifyDrmHttpError(429, 'license_net_error');
           });
         }
         return origSend.apply(this, arguments);
@@ -96,10 +105,11 @@ internal object DesktopSpotifyTvBridgeScript {
         window.fetch = function(input, init) {
           const url = typeof input === 'string' ? input : (input && input.url ? String(input.url) : '');
           const p = origFetch(input, init);
-          if (url.includes('widevine-license')) {
-            p.then(res => {
-              if (res && (res.status === 429 || res.status === 403)) notifyDrmHttpError(res.status);
-            }).catch(() => {});
+          if (isLicenseUrl(url)) {
+            p.then(
+              res => { if (res && (res.status === 429 || res.status === 403)) notifyDrmHttpError(res.status); },
+              () => { notifyDrmHttpError(429, 'license_net_error'); }
+            );
           }
           return p;
         };
@@ -110,7 +120,9 @@ internal object DesktopSpotifyTvBridgeScript {
   try {
     const origMediaPlay = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function() {
-      if (!window.__reveraAdMuted && !this.__reveraAdFastForward) {
+      if (window.__reveraMirrorMuted) {
+        try { this.muted = true; this.volume = 0; } catch (e) { void e; }
+      } else if (!window.__reveraAdMuted && !this.__reveraAdFastForward) {
         try {
           this.muted = desiredVolume <= 0.0005;
           this.volume = desiredVolume;
@@ -303,6 +315,65 @@ internal object DesktopSpotifyTvBridgeScript {
       }
       return false;
     },
+    abortOnDrmError: () => {
+      if (directEngine && typeof directEngine.abortOnDrmError === 'function') {
+        directEngine.abortOnDrmError();
+      }
+      try {
+        document.querySelectorAll('audio,video').forEach(el => { try { el.pause(); } catch (e) { void e; } });
+      } catch (e) { void e; }
+      if (activePlayer && activePlayer.harmony && typeof activePlayer.harmony.pause === 'function') {
+        try { Promise.resolve(activePlayer.harmony.pause()).catch(() => {}); } catch (e) { void e; }
+      }
+      return true;
+    },
+    setLocalMute: async on => {
+      window.__reveraMirrorMuted = Boolean(on);
+      applyElementVolume(desiredVolume);
+      return window.__reveraMirrorMuted;
+    },
+    setMirroring: async on => {
+      window.__reveraMirrorActive = Boolean(on);
+      return window.__reveraMirrorActive;
+    },
+    playMirror: async (uri, trackUri, positionMs) => {
+      window.__reveraMirrorMuted = true;
+      window.__reveraMirrorActive = true;
+      applyElementVolume(desiredVolume);
+      const h = await ensureHarmony();
+      const target = (typeof trackUri === 'string' && trackUri.startsWith('spotify:track:'))
+        ? trackUri
+        : (typeof uri === 'string' && uri.startsWith('spotify:track:') ? uri : null);
+      if (!target) return false;
+      const pos = Math.max(0, Math.round(Number(positionMs || 0)));
+      if (directEngine && directEngine.isTpDisconnected && directEngine.isTpDisconnected()) {
+        return directEngine.playMirror(uri || target, target, pos);
+      }
+      if (directEngine) directEngine.deactivate();
+      const ctx = (typeof uri === 'string' && uri.startsWith('spotify:') && uri !== target) ? uri : null;
+      const runMirrorPlay = async () => {
+        if (ctx) await h.playURI(ctx, '@local', { trackURI: target });
+        else await h.playTracks([target], '@local', {});
+      };
+      try {
+        await runMirrorPlay();
+      } catch (err) {
+        try {
+          if (typeof h.transfer === 'function') await h.transfer('@local', { paused: false });
+          await runMirrorPlay();
+        } catch (fallbackErr) {
+          if (directEngine && typeof directEngine.playMirror === 'function') {
+            return directEngine.playMirror(uri || target, target, pos);
+          }
+          throw fallbackErr;
+        }
+      }
+      applyElementVolume(desiredVolume);
+      if (pos > 1500) {
+        try { await h.seek(pos); } catch (e) { void e; }
+      }
+      return true;
+    },
     loginWithTokens: async (accessToken, expiresInSec, refreshToken) => {
       if (!tvPlatform || !tvPlatform.sessionsHandler) throw new Error('Spotify TV platform not booted');
       const sh = tvPlatform.sessionsHandler;
@@ -350,6 +421,8 @@ internal object DesktopSpotifyTvBridgeScript {
       return norm;
     },
     play: async (uri, trackUri, order) => {
+      window.__reveraMirrorMuted = false;
+      window.__reveraMirrorActive = false;
       await ensureHarmony();
       if (directEngine && directEngine.canHandlePlay(uri, trackUri, order)) {
         const handled = await directEngine.play(uri, trackUri, order);
@@ -453,11 +526,13 @@ internal object DesktopSpotifyTvBridgeScript {
     setVolume: async level => {
       const clamped = Math.max(0, Math.min(1, Number(level)));
       applyElementVolume(clamped);
-      ensureHarmony().then(h => {
-        if (h && typeof h.setVolume === 'function') {
-          Promise.resolve(h.setVolume(clamped)).catch(() => {});
-        }
-      }).catch(() => {});
+      if (!window.__reveraMirrorMuted) {
+        ensureHarmony().then(h => {
+          if (h && typeof h.setVolume === 'function') {
+            Promise.resolve(h.setVolume(clamped)).catch(() => {});
+          }
+        }).catch(() => {});
+      }
       return clamped;
     },
     setSpeed: async speed => {
@@ -497,5 +572,7 @@ internal object DesktopSpotifyTvBridgeScript {
 """
 
     val DOCUMENT_START_SCRIPT: String =
-        DesktopSpotifyTvDirectScript.DIRECT_ENGINE_SCRIPT + "\n" + BRIDGE_BODY_SCRIPT
+        DesktopSpotifyTvHarmonyCacheScript.CACHE_GUARD_SCRIPT + "\n" +
+            DesktopSpotifyTvDirectScript.DIRECT_ENGINE_SCRIPT + "\n" +
+            BRIDGE_BODY_SCRIPT
 }

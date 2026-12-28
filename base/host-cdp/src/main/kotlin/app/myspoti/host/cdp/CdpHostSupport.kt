@@ -38,7 +38,6 @@ internal object CdpHostSupport {
         "*://pixel.spotify.com/*",
         "*://pixel-static.spotify.com/*",
         "*://adeventtracker.spotify.com/*",
-        "*://*/gabo-receiver-service/*",
         "*://encore.scdn.co/fonts/*",
         "*://*.woff2*",
         "*://*.woff*",

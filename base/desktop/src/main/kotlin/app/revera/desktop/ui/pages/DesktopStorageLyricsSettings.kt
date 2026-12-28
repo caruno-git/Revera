@@ -131,8 +131,8 @@ internal fun AudioAndLyricsSettingsSection(
 
                 SettingsRowDivider()
                 SettingsToggleRow(
-                    title = "Listen Sync",
-                    description = "Keep playback state and history synced with your account.",
+                    title = "Listen Sync (Spotify Wrapped & Algorithm)",
+                    description = "Play Spotify muted in the background alongside Hi-Res Lossless and extensions so plays update your algorithm and Wrapped.",
                     icon = Icons.Rounded.Sync,
                     iconTint = Color(0xFF14B8A6),
                     checked = settings.listenSyncEnabled,

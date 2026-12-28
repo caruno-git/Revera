@@ -21,6 +21,7 @@ import app.revera.desktop.contracts.DesktopMediaMetadata
 import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.contracts.DesktopSettingsStore
 import app.revera.desktop.contracts.DesktopTrackSource
+import app.revera.desktop.host.DesktopSlimChromiumAudioHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
@@ -34,9 +35,16 @@ internal object DesktopPlaybackAdapters {
         isrc = track.isrc, cover = track.coverUrl,
     )
 
-    fun toLocalNow(state: DesktopPlaybackState, speed: Float): LocalNow? {
+    fun toLocalNow(state: DesktopPlaybackState, speed: Float, contextUri: String = ""): LocalNow? {
         val current = state.currentTrack ?: return null
-        if (current.source != DesktopTrackSource.EXTENSION) return null
+        val eligibleSource = when (current.source) {
+            DesktopTrackSource.EXTENSION -> true
+            DesktopTrackSource.YTMUSIC -> current.uri.startsWith("spotify:track:")
+            DesktopTrackSource.LOCAL_FILE, DesktopTrackSource.DOWNLOAD, DesktopTrackSource.LIVE_RADIO, DesktopTrackSource.SPOTIFY_WEB -> false
+        }
+        if (!eligibleSource) return null
+        val nextTrack = state.queue.getOrNull(state.queueIndex + 1)?.let(::toSyncTrack)
+        val prevTrack = state.queue.getOrNull(state.queueIndex - 1)?.let(::toSyncTrack)
         return LocalNow(
             track = toSyncTrack(current),
             live = true,
@@ -46,6 +54,9 @@ internal object DesktopPlaybackAdapters {
             buffering = state.isBuffering,
             audible = state.isPlaying && !state.muted,
             rate = speed,
+            contextUri = contextUri,
+            next = nextTrack,
+            previous = prevTrack,
             repeatsCurrent = state.repeat == Repeat.TRACK,
         )
     }
@@ -124,11 +135,16 @@ internal object DesktopPlaybackAdapters {
         logger: DesktopLogger,
         tag: String,
         playbackProvider: () -> DesktopPlaybackState,
+        contextUriProvider: () -> String? = { null },
         usingRemoteSpotify: () -> Boolean,
         routingToExtension: () -> Boolean,
         onPlayRemotePick: suspend (DesktopAudioTrack, Long) -> Unit,
     ): ListenSyncHost = object : ListenSyncHost {
-        override fun local(): LocalNow? = toLocalNow(playbackProvider(), audioEngine.dspConfig.value.speed)
+        override fun local(): LocalNow? = toLocalNow(
+            playbackProvider(),
+            audioEngine.dspConfig.value.speed,
+            contextUriProvider().orEmpty(),
+        )
 
         override fun queued(): List<SyncTrack> {
             val state = playbackProvider()
@@ -207,12 +223,13 @@ internal object DesktopPlaybackAdapters {
         }
         val settings = settingsStore.current()
         val skipLibrespot = track.sourceExtensionId == CASCADE_FALLBACK_PROVIDER_ID
-        val preferredExt = if (skipLibrespot) {
+        val rawPreferredExt = if (skipLibrespot) {
             null
         } else {
             track.sourceExtensionId?.takeIf { it.isNotBlank() }
                 ?: settings.perTrackSourceOverrides[track.id]?.takeIf { it.isNotBlank() }
         }
+        val preferredExt = rawPreferredExt?.takeIf { it != DesktopSlimChromiumAudioHost.PROVIDER_ID }
         val forceBuiltin = DesktopBuiltinAudioResolver.isBuiltinProviderId(preferredExt)
         val allowLibrespot = !skipLibrespot &&
             track.uri.startsWith("spotify:track:") &&

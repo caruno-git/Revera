@@ -3,6 +3,8 @@ package app.revera.desktop.runtime
 
 import app.myspoti.api.LibraryFilter
 import app.myspoti.api.MediaKind
+import app.myspoti.api.Page
+import app.myspoti.api.SavedTrack
 import app.myspoti.api.Uri
 import app.myspoti.api.best
 import app.myspoti.api.canonicalUri
@@ -110,6 +112,14 @@ class DesktopLibraryStoreImpl(
     )
 
     private val _likedTracks = MutableStateFlow<List<DesktopAudioTrack>>(emptyList())
+    private val likedTracksController = DesktopLikedTracksController(
+        scope = cacheScope,
+        likedTracksFlow = _likedTracks,
+        likedCache = likedCache,
+        contextCache = contextCache,
+        readySpotify = ::readySpotify,
+        logger = logger,
+    )
     private val _savedAlbums = MutableStateFlow<List<DesktopMediaItem>>(emptyList())
     private val _savedArtists = MutableStateFlow<List<DesktopMediaItem>>(emptyList())
     private val _savedPodcasts = MutableStateFlow<List<DesktopMediaItem>>(emptyList())
@@ -252,6 +262,11 @@ class DesktopLibraryStoreImpl(
                     spotify != null && key.startsWith("spotify:") ->
                         DesktopLibraryRemoteLoaders.loadSpotifyContext(spotify, key) {
                             checkSpotifySavedCached(spotify, it)
+                        }.also { loaded ->
+                            if (key == LIKED_SONGS_URI && loaded.error == null && readySpotify() === spotify) {
+                                likedTracksController.cancelBackfill()
+                                likedTracksController.publishMerged(loaded.tracks)
+                            }
                         }
                     ytm != null && key.startsWith("ytmusic:") ->
                         DesktopLibraryRemoteLoaders.loadYtmContext(ytm, key)
@@ -372,18 +387,25 @@ class DesktopLibraryStoreImpl(
         }
 
     override fun close() {
+        likedTracksController.cancelBackfill()
         contextCache.clear()
         likedCache.clear()
         cacheScope.cancel()
     }
 
     private suspend fun refreshSpotifyLibrary(spotify: SpotifyApi, force: Boolean, pinned: Set<String>) = coroutineScope {
+        likedTracksController.resetMutationsAndCancel()
         val gate = Semaphore(2)
         val mineD = async { gate.withPermit { guarded("Load Spotify playlists", emptyList()) { spotify.playlists.mine(force) } } }
         val coversD = async {
             gate.withPermit {
                 guarded("Load playlist covers", emptyMap()) {
-                    spotify.library.items(filter = LibraryFilter.PLAYLISTS, limit = 80).items.mapNotNull { item ->
+                    DesktopLibraryRemoteLoaders.fetchAllIndexedPages(
+                        pageSize = 80,
+                        maxItems = DesktopLibraryRemoteLoaders.MAX_PAGINATED_LIBRARY_ITEMS,
+                    ) { offset, limit ->
+                        spotify.library.items(filter = LibraryFilter.PLAYLISTS, offset = offset, limit = limit)
+                    }.first.mapNotNull { item ->
                         item.images.best(640)?.url
                             ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
                             ?.let { canonicalUri(item.uri) to it }
@@ -391,7 +413,13 @@ class DesktopLibraryStoreImpl(
                 }
             }
         }
-        val likedD = async { gate.withPermit { guarded("Load liked tracks", emptyList()) { spotify.library.likedTracks(0, 100).items } } }
+        val likedFirstPageD = async {
+            gate.withPermit {
+                guarded<Page<SavedTrack>?>("Load liked tracks", null) {
+                    spotify.library.likedTracks(0, DesktopLibraryRemoteLoaders.SPOTIFY_TRACK_PAGE_SIZE)
+                }
+            }
+        }
         val albumsD = async { gate.withPermit { loadSpotifyItems(spotify, LibraryFilter.ALBUMS, MediaKind.ALBUM) } }
         val artistsD = async { gate.withPermit { loadSpotifyItems(spotify, LibraryFilter.ARTISTS, MediaKind.ARTIST) } }
         val podcastsD = async { gate.withPermit { loadSpotifyItems(spotify, LibraryFilter.PODCASTS, MediaKind.SHOW) } }
@@ -405,12 +433,16 @@ class DesktopLibraryStoreImpl(
                 if (!cov.isNullOrBlank() && !hasHttp) summary.copy(imageUrl = cov) else summary
             },
         )
-        val tracks = likedD.await().map { it.track.toAudioTrack(DesktopTrackSource.SPOTIFY_WEB).copy(addedAt = it.addedAt) }
-        _likedTracks.value = tracks
-        tracks.forEach { likedCache.put(canonicalUri(it.uri), true) }
+        val firstLikedPage = likedFirstPageD.await()
+        val initialTracks = firstLikedPage?.items.orEmpty()
+            .map { it.track.toAudioTrack(DesktopTrackSource.SPOTIFY_WEB).copy(addedAt = it.addedAt) }
+        likedTracksController.publishMerged(initialTracks)
         _savedAlbums.value = albumsD.await()
         _savedArtists.value = artistsD.await()
         _savedPodcasts.value = podcastsD.await()
+        if (firstLikedPage != null) {
+            likedTracksController.startSpotifyBackfill(spotify, firstLikedPage)
+        }
     }
 
     private suspend fun loadSpotifyItems(
@@ -418,7 +450,12 @@ class DesktopLibraryStoreImpl(
         filter: LibraryFilter,
         kind: MediaKind,
     ): List<DesktopMediaItem> = guarded("Load library $filter", emptyList()) {
-        spotify.library.items(filter = filter, limit = 60).items.map { item ->
+        DesktopLibraryRemoteLoaders.fetchAllIndexedPages(
+            pageSize = 60,
+            maxItems = DesktopLibraryRemoteLoaders.MAX_PAGINATED_LIBRARY_ITEMS,
+        ) { offset, limit ->
+            spotify.library.items(filter = filter, offset = offset, limit = limit)
+        }.first.map { item ->
             DesktopMediaItem(
                 uri = item.uri,
                 kind = kind,
@@ -431,8 +468,15 @@ class DesktopLibraryStoreImpl(
     }
 
     private suspend fun refreshYtmLibrary(ytm: YtmAccount, pinned: Set<String>) = coroutineScope {
+        likedTracksController.cancelBackfill()
         val playlistsD = async { guarded("Load YTM playlists", emptyList()) { ytm.library.playlists() } }
-        val likedD = async { guarded("Load YTM liked tracks", emptyList()) { ytm.library.likedTracks(0, 100).items } }
+        val likedD = async {
+            guarded("Load YTM liked tracks", emptyList()) {
+                DesktopLibraryRemoteLoaders.fetchAllSequentialPages { offset, limit ->
+                    ytm.library.likedTracks(offset, limit)
+                }.first
+            }
+        }
         playlistController.setPlaylists(playlistsD.await().map { it.toSummary(it.uri in pinned) })
         val tracks = likedD.await().map { it.toAudioTrack(DesktopTrackSource.YTMUSIC) }
         _likedTracks.value = tracks
@@ -465,14 +509,8 @@ class DesktopLibraryStoreImpl(
         }
     }
 
-    private fun updateLikedTracksSnapshot(track: DesktopAudioTrack, key: Uri, likedNow: Boolean) {
-        val cur = _likedTracks.value
-        _likedTracks.value = if (likedNow) {
-            if (cur.any { canonicalUri(it.uri) == key }) cur else listOf(track) + cur
-        } else {
-            cur.filterNot { canonicalUri(it.uri) == key }
-        }
-    }
+    private fun updateLikedTracksSnapshot(track: DesktopAudioTrack, key: Uri, likedNow: Boolean) =
+        likedTracksController.recordLocalMutation(track, key, likedNow)
 
     private fun normalizeContextUri(uri: Uri): Uri {
         val resolved = canonicalUri(uri)
@@ -487,6 +525,7 @@ class DesktopLibraryStoreImpl(
             val prev = lastSessionToken
             if (prev != current) {
                 lastSessionToken = current
+                likedTracksController.resetMutationsAndCancel()
                 contextCache.clear()
                 likedCache.clear()
                 if (prev?.spotify != null && prev.spotify !== current.spotify) {
@@ -523,7 +562,7 @@ class DesktopLibraryStoreImpl(
     companion object {
         internal const val CACHE_TTL_MS = 90_000L
         private const val MAX_CACHED_CONTEXTS = 64
-        private const val MAX_CACHED_LIKES = 512
+        private const val MAX_CACHED_LIKES = 25_000
         private const val TAG = "DesktopLibraryStore"
         private const val CATALOG_UA = "Revera-Desktop/1.1"
     }

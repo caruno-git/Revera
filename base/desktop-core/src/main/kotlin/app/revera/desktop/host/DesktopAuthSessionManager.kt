@@ -101,7 +101,11 @@ class DesktopAuthSessionManager internal constructor(
     override val slimChromiumStatus: StateFlow<DesktopSlimChromiumStatus> =
         slimChromiumHost?.status ?: MutableStateFlow(DesktopSlimChromiumStatus())
 
-    val listenSyncBridge = DesktopListenSyncBridge(sessionScope, logger)
+    val listenSyncBridge = DesktopListenSyncBridge(
+        scope = sessionScope,
+        logger = logger,
+        slimChromiumHost = slimChromiumHost,
+    )
     override val listenSyncStatus: StateFlow<DesktopListenSyncSnapshot> = listenSyncBridge.status
 
     @Volatile private var activeSpotify: DesktopSpotifySession? = null

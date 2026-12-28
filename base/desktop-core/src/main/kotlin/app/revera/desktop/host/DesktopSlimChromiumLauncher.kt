@@ -113,6 +113,7 @@ internal class DesktopSlimChromiumLauncher(
             val blockAds = adBlockEnabled && !isPremiumAccount
             AdBlock.setActive(blockAds)
 
+            var playerRef: DesktopSpotifyTvPlayer? = null
             val connectedHost = CdpHost.connect(
                 cdpUrl = cdpUrl,
                 http = httpClient,
@@ -127,6 +128,9 @@ internal class DesktopSlimChromiumLauncher(
                 },
                 initialUrl = DesktopSpotifyTvBridgeScript.SPOTIFY_TV_URL,
                 additionalDocumentStartScript = DesktopSpotifyTvBridgeScript.DOCUMENT_START_SCRIPT,
+                onNetworkResponse = { url, status ->
+                    playerRef?.onNetworkResponse(url, status)
+                },
             )
             cdpHost = connectedHost
             connectedHost.setLowPowerMode(true)
@@ -150,6 +154,7 @@ internal class DesktopSlimChromiumLauncher(
                 logger = logger,
                 tokenProvider = tokenProvider,
             )
+            playerRef = player
             val booted = withTimeoutOrNull(TV_BOOT_TIMEOUT_MS) {
                 player.awaitBooted()
                 true

@@ -4,6 +4,8 @@ package app.revera.desktop.runtime
 import app.myspoti.api.Album
 import app.myspoti.api.ArtistPage
 import app.myspoti.api.MediaKind
+import app.myspoti.api.Page
+import app.myspoti.api.SavedTrack
 import app.myspoti.api.Track
 import app.myspoti.api.Uri
 import app.myspoti.api.best
@@ -22,7 +24,10 @@ import app.revera.desktop.runtime.DesktopLibraryMappers.toMediaItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
@@ -32,6 +37,12 @@ import kotlinx.coroutines.withContext
 internal object DesktopLibraryRemoteLoaders {
     private const val ARTIST_AVATAR_CACHE_MAX = 256
     private const val ARTIST_AVATAR_TTL_MS = 10L * 60_000L
+    internal const val SPOTIFY_TRACK_PAGE_SIZE = 100
+    internal const val MAX_PAGINATED_TRACKS = 20_000
+    internal const val MAX_PAGINATED_LIBRARY_ITEMS = 1_000
+    private const val MAX_PAGINATED_EPISODES = 500
+    private const val PAGINATION_CONCURRENCY = 3
+    private const val BACKFILL_BATCH_PAGES = 5
 
     private val artistAvatarCache = TimedLruFlightCache<String>(
         maxEntries = ARTIST_AVATAR_CACHE_MAX,
@@ -40,6 +51,101 @@ internal object DesktopLibraryRemoteLoaders {
     private val stationSources = DesktopAutoplaySpotifySources()
 
     fun clearArtistAvatarCache() = artistAvatarCache.clear()
+
+    /**
+     * Fetches remaining pages of an offset-indexed [Page] endpoint in bounded parallel batches,
+     * preserving strict offset order. Stops safely at [maxItems] or when pages stop advancing.
+     */
+    internal suspend fun <T> fetchAllIndexedPages(
+        pageSize: Int = SPOTIFY_TRACK_PAGE_SIZE,
+        maxItems: Int = MAX_PAGINATED_TRACKS,
+        firstPage: Page<T>? = null,
+        onBatch: (suspend (accumulated: List<T>, total: Int) -> Unit)? = null,
+        fetch: suspend (offset: Int, limit: Int) -> Page<T>,
+    ): Pair<List<T>, Int> = coroutineScope {
+        val initial = firstPage ?: fetch(0, pageSize)
+        val total = maxOf(initial.total, initial.items.size)
+        val cappedTotal = minOf(total, maxItems)
+        val all = ArrayList<T>(cappedTotal.coerceAtLeast(initial.items.size))
+        all.addAll(initial.items)
+        val firstNext = initial.nextOffset
+        if (firstNext == null || firstNext <= initial.offset || all.size >= maxItems) {
+            return@coroutineScope all to total
+        }
+        val step = (firstNext - initial.offset).coerceAtLeast(1)
+        val offsets = ArrayList<Int>()
+        var off = firstNext
+        while (off < cappedTotal) {
+            offsets += off
+            off += step
+        }
+        if (offsets.isEmpty()) return@coroutineScope all to total
+
+        val gate = Semaphore(PAGINATION_CONCURRENCY)
+        for (chunk in offsets.chunked(BACKFILL_BATCH_PAGES)) {
+            val pages = chunk.map { pageOffset ->
+                async {
+                    gate.withPermit {
+                        try {
+                            fetch(pageOffset, pageSize)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                }
+            }.awaitAll()
+            var appended = false
+            for (page in pages) {
+                if (page != null && page.items.isNotEmpty()) {
+                    val remaining = maxItems - all.size
+                    if (remaining <= 0) break
+                    all.addAll(if (page.items.size <= remaining) page.items else page.items.take(remaining))
+                    appended = true
+                }
+            }
+            if (appended && onBatch != null) {
+                onBatch(all.toList(), total)
+            }
+            if (!appended || all.size >= maxItems) break
+        }
+        all to maxOf(total, all.size)
+    }
+
+    internal suspend fun <T> fetchAllSequentialPages(
+        pageSize: Int = SPOTIFY_TRACK_PAGE_SIZE,
+        maxItems: Int = MAX_PAGINATED_TRACKS,
+        fetch: suspend (offset: Int, limit: Int) -> Page<T>,
+    ): Pair<List<T>, Int> {
+        val all = ArrayList<T>()
+        var offset = 0
+        var total = 0
+        var pagesRead = 0
+        val maxPages = (maxItems / pageSize.coerceAtLeast(1)) + 2
+        while (all.size < maxItems && pagesRead++ < maxPages) {
+            val page = fetch(offset, pageSize)
+            if (page.total > total) total = page.total
+            if (page.items.isEmpty()) break
+            val remaining = maxItems - all.size
+            all.addAll(if (page.items.size <= remaining) page.items else page.items.take(remaining))
+            val next = page.nextOffset
+            if (next == null || next <= offset) break
+            offset = next
+        }
+        return all to maxOf(total, all.size)
+    }
+
+    internal suspend fun fetchRemainingSpotifyLikedTracks(
+        spotify: SpotifyApi,
+        firstPage: Page<SavedTrack>,
+        onBatch: (suspend (accumulated: List<SavedTrack>, total: Int) -> Unit)? = null,
+    ): Pair<List<SavedTrack>, Int> = fetchAllIndexedPages(
+        pageSize = SPOTIFY_TRACK_PAGE_SIZE,
+        maxItems = MAX_PAGINATED_TRACKS,
+        firstPage = firstPage,
+        onBatch = onBatch,
+    ) { offset, limit -> spotify.library.likedTracks(offset, limit) }
 
     suspend fun resolveSpotifyArtistAvatar(spotify: SpotifyApi, artistUri: Uri): String? {
         val key = canonicalUri(artistUri)
@@ -122,24 +228,31 @@ internal object DesktopLibraryRemoteLoaders {
         if (resolvedUri == LIKED_SONGS_URI ||
             (resolvedUri.startsWith("spotify:user:") && resolvedUri.endsWith(":collection"))
         ) {
-            val liked = spotify.library.likedTracks(0, 100)
-            val tracks = liked.items.map { it.track.toAudioTrack(DesktopTrackSource.SPOTIFY_WEB).copy(addedAt = it.addedAt) }
+            val (likedItems, totalLiked) = fetchAllIndexedPages(
+                pageSize = SPOTIFY_TRACK_PAGE_SIZE,
+                maxItems = MAX_PAGINATED_TRACKS,
+            ) { offset, limit -> spotify.library.likedTracks(offset, limit) }
+            val tracks = likedItems.map { it.track.toAudioTrack(DesktopTrackSource.SPOTIFY_WEB).copy(addedAt = it.addedAt) }
             return DesktopContextPage(
                 uri = LIKED_SONGS_URI,
                 kind = MediaKind.COLLECTION,
                 title = "Liked Songs",
-                subtitle = "${liked.total} liked tracks",
+                subtitle = "$totalLiked liked tracks",
                 description = "Tracks saved to your Spotify library",
                 imageUrl = tracks.firstOrNull()?.coverUrl,
                 tracks = tracks,
-                trackUids = liked.items.map { it.track.uid },
+                trackUids = likedItems.map { it.track.uid },
                 saved = true,
             )
         }
         return when (MediaKind.of(resolvedUri)) {
             MediaKind.ALBUM -> coroutineScope {
                 val albumD = async { spotify.catalog.album(resolvedUri) }
-                val tracksD = async { spotify.catalog.albumTracks(resolvedUri, 0, 100).items }
+                val tracksD = async {
+                    fetchAllIndexedPages(pageSize = SPOTIFY_TRACK_PAGE_SIZE, maxItems = MAX_PAGINATED_TRACKS) { offset, limit ->
+                        spotify.catalog.albumTracks(resolvedUri, offset, limit)
+                    }.first
+                }
                 val savedD = async { checkSaved(resolvedUri) }
                 val album = albumD.await()
                 val primaryArtistUri = album.artists.firstOrNull()?.uri?.takeIf { it.startsWith("spotify:artist:") }
@@ -222,7 +335,7 @@ internal object DesktopLibraryRemoteLoaders {
         uri.startsWith("ytmusic:album:") -> albumContextPage(
             uri,
             ytm.metadata.album(uri),
-            ytm.metadata.albumTracks(uri, 0, 100).items,
+            fetchAllSequentialPages { offset, limit -> ytm.metadata.albumTracks(uri, offset, limit) }.first,
             DesktopTrackSource.YTMUSIC,
         )
         uri.startsWith("ytmusic:artist:") -> artistContextPage(
@@ -231,7 +344,7 @@ internal object DesktopLibraryRemoteLoaders {
             DesktopTrackSource.YTMUSIC,
         )
         uri.startsWith("ytmusic:playlist:") -> {
-            val tracks = ytm.library.playlistTracks(uri, 0, 100).items
+            val tracks = fetchAllSequentialPages { offset, limit -> ytm.library.playlistTracks(uri, offset, limit) }.first
             DesktopContextPage(
                 uri = uri,
                 kind = MediaKind.PLAYLIST,
@@ -330,7 +443,11 @@ internal object DesktopLibraryRemoteLoaders {
         savedChecker: suspend (Uri) -> Boolean,
     ): DesktopContextPage = coroutineScope {
         val plD = async { spotify.playlists.playlist(uri) }
-        val tracksD = async { spotify.playlists.tracks(uri, 0, 100).items }
+        val tracksD = async {
+            fetchAllIndexedPages(pageSize = SPOTIFY_TRACK_PAGE_SIZE, maxItems = MAX_PAGINATED_TRACKS) { offset, limit ->
+                spotify.playlists.tracks(uri, offset, limit)
+            }.first
+        }
         val savedD = async { savedChecker(uri) }
         val pl = plD.await()
         val tracks = tracksD.await()
@@ -362,7 +479,11 @@ internal object DesktopLibraryRemoteLoaders {
         savedChecker: suspend (Uri) -> Boolean,
     ): DesktopContextPage = coroutineScope {
         val showD = async { spotify.podcasts.show(uri) }
-        val episodesD = async { spotify.podcasts.episodes(uri, 0, 50).items }
+        val episodesD = async {
+            fetchAllIndexedPages(pageSize = 50, maxItems = MAX_PAGINATED_EPISODES) { offset, limit ->
+                spotify.podcasts.episodes(uri, offset, limit)
+            }.first
+        }
         val savedD = async { savedChecker(uri) }
         val show = showD.await()
         val episodes = episodesD.await()
@@ -387,7 +508,11 @@ internal object DesktopLibraryRemoteLoaders {
         savedChecker: suspend (Uri) -> Boolean,
     ): DesktopContextPage = coroutineScope {
         val bookD = async { spotify.podcasts.audiobook(uri) }
-        val chaptersD = async { spotify.podcasts.chapters(uri, 0, 50).items }
+        val chaptersD = async {
+            fetchAllIndexedPages(pageSize = 50, maxItems = MAX_PAGINATED_EPISODES) { offset, limit ->
+                spotify.podcasts.chapters(uri, offset, limit)
+            }.first
+        }
         val savedD = async { savedChecker(uri) }
         val book = bookD.await()
         val chapters = chaptersD.await()

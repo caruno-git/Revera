@@ -404,6 +404,26 @@ internal fun resolveSpotifyTvUpcomingQueue(
     return out
 }
 
+internal fun computeNextWidevineCooldownMs(baseCooldownMs: Long, streak: Int, maxCooldownMs: Long): Long {
+    val multiplier = when (streak.coerceAtMost(3)) {
+        1 -> 1L
+        2 -> 3L
+        else -> 6L
+    }
+    return (baseCooldownMs * multiplier).coerceAtMost(maxCooldownMs)
+}
+
+internal fun resolveDrmFallbackResumePosMs(
+    err: SpotifyTvDrmError,
+    cur: DesktopPlaybackState,
+    fallbackTrack: DesktopAudioTrack,
+    earlyResetThresholdMs: Long = 2_500L,
+): Long {
+    val raw = resolveSpotifyTvFallbackPositionMs(err.positionMs, cur, fallbackTrack)
+    val earlyLicense = err.reason.contains("license_") || err.reason == "eme_key_timeout"
+    return if (earlyLicense && raw < earlyResetThresholdMs) 0L else raw
+}
+
 internal fun formatDesktopAudioSourceLabel(sourceId: String, extensions: DesktopExtensionHost): String = when (sourceId) {
     DesktopLibrespotService.PROVIDER_ID -> "Spotify Direct"
     DesktopSlimChromiumAudioHost.PROVIDER_ID -> "Spotify TV"

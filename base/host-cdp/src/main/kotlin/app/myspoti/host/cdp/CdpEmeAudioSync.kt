@@ -53,6 +53,11 @@ object CdpEmeAudioSync {
   const silence = window.__mspSilence || (el => {
     if (el.__mspGuard) return;
     el.__mspGuard = () => {
+      if (window.__reveraMirrorMuted) {
+        if (!el.muted) el.muted = true;
+        if (el.volume > 0) el.volume = 0;
+        return;
+      }
       if (window.__mspQuiet && !el.muted && el.volume > SILENT) el.volume = SILENT;
     };
     el.addEventListener('volumechange', el.__mspGuard);
@@ -82,11 +87,14 @@ object CdpEmeAudioSync {
     });
   };
 
-  const markKeyDone = session => {
+  const markKeyDone = (session, timedOut) => {
     if (pendingKeys.delete(session)) {
       if (session.__mspTimer) {
         clearTimeout(session.__mspTimer);
         session.__mspTimer = 0;
+      }
+      if (timedOut && typeof window.__reveraOnKeyTimeout === 'function') {
+        try { window.__reveraOnKeyTimeout(); } catch (e) { void e; }
       }
       releaseKeys();
     }
@@ -106,7 +114,7 @@ object CdpEmeAudioSync {
     MediaKeySession.prototype.generateRequest = function () {
       pendingKeys.add(this);
       if (this.__mspTimer) clearTimeout(this.__mspTimer);
-      this.__mspTimer = setTimeout(() => markKeyDone(this), 4000);
+      this.__mspTimer = setTimeout(() => markKeyDone(this, true), 4000);
       media.forEach(el => {
         if (!el.paused && el.mediaKeys && el.currentTime < 1.5 && !el.__mspUserPaused) {
           el.__mspKeyHold = true;
@@ -114,19 +122,19 @@ object CdpEmeAudioSync {
         }
       });
       const p = origGen.apply(this, arguments);
-      if (p && typeof p.catch === 'function') p.catch(() => markKeyDone(this));
+      if (p && typeof p.catch === 'function') p.catch(() => markKeyDone(this, false));
       return p;
     };
 
     MediaKeySession.prototype.update = function () {
       const p = origUpd.apply(this, arguments);
-      if (p && typeof p.finally === 'function') p.finally(() => markKeyDone(this));
-      else markKeyDone(this);
+      if (p && typeof p.finally === 'function') p.finally(() => markKeyDone(this, false));
+      else markKeyDone(this, false);
       return p;
     };
 
     MediaKeySession.prototype.close = function () {
-      markKeyDone(this);
+      markKeyDone(this, false);
       return origCls.apply(this, arguments);
     };
   }
@@ -146,7 +154,10 @@ object CdpEmeAudioSync {
         }
       });
     }
-    if (window.__mspQuiet) {
+    if (window.__reveraMirrorMuted) {
+      this.muted = true;
+      this.volume = 0;
+    } else if (window.__mspQuiet) {
       this.muted = false;
       this.volume = SILENT;
     }

@@ -305,6 +305,13 @@ internal suspend fun pruneSpotifySourceOverrides(
     }
 }
 
+private data class SlimChromiumObserverConfig(
+    val slimAudioEnabled: Boolean,
+    val listenSyncEnabled: Boolean,
+    val adBlockEnabled: Boolean,
+    val browserOverride: String?,
+)
+
 internal fun launchSlimChromiumLifecycleObserver(
     scope: CoroutineScope,
     settingsStore: DesktopSettingsStore,
@@ -315,19 +322,25 @@ internal fun launchSlimChromiumLifecycleObserver(
     scope.launch {
         combine(
             settingsStore.settings.map {
-                Triple(it.slimChromiumSpotifyAudio, it.adBlockEnabled, it.browserExecutableOverride)
+                SlimChromiumObserverConfig(
+                    slimAudioEnabled = it.slimChromiumSpotifyAudio,
+                    listenSyncEnabled = it.listenSyncEnabled,
+                    adBlockEnabled = it.adBlockEnabled,
+                    browserOverride = it.browserExecutableOverride,
+                )
             }.distinctUntilChanged(),
             authStateFlow,
-        ) { (slimEnabled, adBlockEnabled, browserOverride), authState ->
-            Pair(Triple(slimEnabled, adBlockEnabled, browserOverride), authState)
+        ) { cfg, authState ->
+            Pair(cfg, authState)
         }.collectLatest { (cfg, authState) ->
             val connectedSpotify = authState as? DesktopAuthState.Connected
-            if (cfg.first && connectedSpotify != null && connectedSpotify.mode == DesktopAccountMode.SPOTIFY) {
+            val needsWorker = cfg.slimAudioEnabled || cfg.listenSyncEnabled
+            if (needsWorker && connectedSpotify != null && connectedSpotify.mode == DesktopAccountMode.SPOTIFY) {
                 val cookies = withContext(Dispatchers.IO) { cookieVault.loadSpotifyCookies() }
                 host.start(
                     cookies = cookies,
-                    browserOverride = cfg.third,
-                    adBlockEnabled = cfg.second,
+                    browserOverride = cfg.browserOverride,
+                    adBlockEnabled = cfg.adBlockEnabled,
                     isPremiumAccount = connectedSpotify.isPremium,
                 )
             } else {

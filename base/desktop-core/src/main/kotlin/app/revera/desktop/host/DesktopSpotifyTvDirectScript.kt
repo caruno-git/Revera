@@ -16,90 +16,9 @@ internal object DesktopSpotifyTvDirectScript {
   if (window.__reveraTvDirectHelpersInstalled) return;
   window.__reveraTvDirectHelpersInstalled = true;
 
-  const resolveHarmonyMsePlayer = async player => {
-    const s = player && player.harmony && player.harmony._streamer;
-    if (!s) return null;
-    const pending = s._playerPromise || (s._listPlayer && s._listPlayer._trackPlayerPromise);
-    if (pending && typeof pending.then === 'function') {
-      try { return await pending; } catch (e) { void e; return null; }
-    }
-    return (s._listPlayer && (s._listPlayer._player || s._listPlayer._mediaPlayer)) || null;
-  };
-
-  const hasPopulatedInitBuffer = content => Boolean(
-    content && content._initSegment && content._initSegment.bufferSet &&
-    content._initSegment.bufferSet.audio && content._initSegment.bufferSet.audio.buffer &&
-    content._initSegment.bufferSet.audio.buffer.byteLength > 0
+  const resolveHarmonyMsePlayer = player => (
+    typeof window.__reveraTvResolveMse === 'function' ? window.__reveraTvResolveMse(player) : Promise.resolve(null)
   );
-
-  const guardContentInitPromise = content => {
-    if (!content || typeof content !== 'object') return content;
-    if (content._initBufferPromise && !hasPopulatedInitBuffer(content)) content._initBufferPromise = null;
-    const proto = Object.getPrototypeOf(content);
-    if (proto && typeof proto.getInitBufferSet === 'function' && !proto.__reveraInitPromisePatched) {
-      proto.__reveraInitPromisePatched = true;
-      const origGetInitBufferSet = proto.getInitBufferSet;
-      proto.getInitBufferSet = function() {
-        const self = this;
-        const p = origGetInitBufferSet.apply(this, arguments);
-        if (p && typeof p.then === 'function' && !p.__reveraClearOnReject) {
-          p.__reveraClearOnReject = true;
-          p.then(
-            buf => {
-              if (!(buf && buf.audio && buf.audio.buffer && buf.audio.buffer.byteLength > 0) && self._initBufferPromise === p) {
-                self._initBufferPromise = null;
-              }
-            },
-            () => { if (self._initBufferPromise === p) self._initBufferPromise = null; }
-          );
-        }
-        return p;
-      };
-    }
-    return content;
-  };
-
-  window.__reveraTvResolveMse = resolveHarmonyMsePlayer;
-
-  window.__reveraTvInstallHarmonyCacheGuard = player => {
-    resolveHarmonyMsePlayer(player).then(mse => {
-      if (!mse || typeof mse !== 'object') return;
-      if (mse._cache && typeof mse._cache.values === 'function') {
-        try { for (const cached of mse._cache.values()) guardContentInitPromise(cached); } catch (e) { void e; }
-      }
-      if (mse._currentContent) guardContentInitPromise(mse._currentContent);
-      if (typeof mse._getContentPromise === 'function' && !mse.__reveraContentGuardInstalled) {
-        mse.__reveraContentGuardInstalled = true;
-        const origGetContent = mse._getContentPromise;
-        mse._getContentPromise = function() {
-          return Promise.resolve(origGetContent.apply(this, arguments)).then(guardContentInitPromise);
-        };
-      }
-      if (typeof mse._createContent === 'function' && !mse.__reveraCreateGuardInstalled) {
-        mse.__reveraCreateGuardInstalled = true;
-        const origCreateContent = mse._createContent;
-        mse._createContent = function() {
-          return Promise.resolve(origCreateContent.apply(this, arguments)).then(guardContentInitPromise);
-        };
-      }
-    }).catch(() => {});
-  };
-
-  window.__reveraTvResetHarmonyCache = async player => {
-    const mse = await resolveHarmonyMsePlayer(player);
-    if (!mse || typeof mse !== 'object') return false;
-    window.__reveraTvInstallHarmonyCacheGuard(player);
-    try { if (mse._cache && typeof mse._cache.clear === 'function') mse._cache.clear(); } catch (e) { void e; }
-    try {
-      if (mse._currentContent && !hasPopulatedInitBuffer(mse._currentContent)) mse._currentContent._initBufferPromise = null;
-    } catch (e) { void e; }
-    try {
-      if (mse._preloadingTracks && typeof mse._preloadingTracks === 'object') {
-        for (const key of Object.keys(mse._preloadingTracks)) delete mse._preloadingTracks[key];
-      }
-    } catch (e) { void e; }
-    return true;
-  };
 
   window.__reveraTvCreateDirectEngine = ({ post, getPlayer, getVolume, applyElementVolume }) => {
     const metaCache = new Map();
@@ -111,6 +30,30 @@ internal object DesktopSpotifyTvDirectScript {
     let preloadedUri = null, preloadingUri = null, drmErrorOnTrack = false, lastDrmSeq = -1, lastDrmAt = 0;
     let freezeSeq = -1, freezeBaseTime = -1, freezeSinceMs = 0, freezeTimer = null;
 
+    const pauseMediaElements = () => {
+      try {
+        if (boundMse && boundMse._player) boundMse._player.pause();
+      } catch (e) { void e; }
+      try {
+        document.querySelectorAll('audio,video').forEach(el => { try { el.pause(); } catch (e) { void e; } });
+      } catch (e) { void e; }
+    };
+
+    const abortPlaybackOnDrm = () => {
+      drmErrorOnTrack = true;
+      pausedState = true;
+      bufferingState = false;
+      playSeq++;
+      preloadedUri = null;
+      preloadingUri = null;
+      freezeBaseTime = -1;
+      freezeSinceMs = 0;
+      if (boundMse && typeof boundMse.pause === 'function') {
+        try { Promise.resolve(boundMse.pause()).catch(() => {}); } catch (e) { void e; }
+      }
+      pauseMediaElements();
+    };
+
     const isPlayableUri = u => typeof u === 'string' && (u.startsWith('spotify:track:') || u.startsWith('spotify:episode:'));
     const currentPosMs = () => {
       const el = boundMse && boundMse._player;
@@ -120,11 +63,12 @@ internal object DesktopSpotifyTvDirectScript {
     const reportDrmError = (status, reason, overridePosMs) => {
       if (active) {
         if (lastDrmSeq === playSeq) return;
-        lastDrmSeq = playSeq;
-        drmErrorOnTrack = true;
         const posMs = typeof overridePosMs === 'number' && Number.isFinite(overridePosMs)
           ? Math.max(0, Math.round(overridePosMs)) : currentPosMs();
-        post({ type: 'tv_drm_error', status, reason, uri: currentUri, positionMs: posMs });
+        const uri = currentUri;
+        abortPlaybackOnDrm();
+        lastDrmSeq = playSeq;
+        post({ type: 'tv_drm_error', status, reason, uri, positionMs: posMs });
         return;
       }
       const now = Date.now();
@@ -136,6 +80,12 @@ internal object DesktopSpotifyTvDirectScript {
       const posMs = typeof overridePosMs === 'number' && Number.isFinite(overridePosMs)
         ? Math.max(0, Math.round(overridePosMs)) : Math.max(0, Math.round(Number((st && st.position) || 0)));
       post({ type: 'tv_drm_error', status, reason, uri, positionMs: posMs });
+    };
+
+    window.__reveraOnKeyTimeout = () => {
+      if (active && !pausedState && !drmErrorOnTrack) {
+        reportDrmError(429, 'eme_key_timeout');
+      }
     };
 
     const isBufferedAhead = (el, aheadSec) => {
@@ -162,7 +112,7 @@ internal object DesktopSpotifyTvDirectScript {
             if (!active || seq !== playSeq || pausedState || el.paused || el.ended) return;
             const t1 = Number.isFinite(el.currentTime) ? el.currentTime : 0;
             if (Math.abs(t1 - t0) < 0.15) reportDrmError(429, 'waitingforkey_stall', Math.round(t1 * 1000));
-          }, 1500);
+          }, 450);
         });
       } catch (e) { void e; }
     };
@@ -178,15 +128,16 @@ internal object DesktopSpotifyTvDirectScript {
           freezeBaseTime = -1; freezeSinceMs = 0; return;
         }
         const t = el.currentTime;
-        if (t < 6.0 || !isBufferedAhead(el, 1.0)) { freezeBaseTime = -1; freezeSinceMs = 0; return; }
+        if (t < 6.0 || !isBufferedAhead(el, 0.75)) { freezeBaseTime = -1; freezeSinceMs = 0; return; }
         if (freezeSeq !== playSeq || freezeBaseTime < 0 || Math.abs(t - freezeBaseTime) >= 0.15) {
           freezeSeq = playSeq; freezeBaseTime = t; freezeSinceMs = Date.now(); return;
         }
-        if (Date.now() - freezeSinceMs >= 2500) {
+        const stallThresholdMs = (t >= 8.5 && t <= 12.0) ? 900 : 2000;
+        if (Date.now() - freezeSinceMs >= stallThresholdMs) {
           freezeBaseTime = -1; freezeSinceMs = 0;
           reportDrmError(429, 'waitingforkey_stall', Math.round(t * 1000));
         }
-      }, 500);
+      }, 300);
     };
 
     const mapMetaToItem = (uri, meta, isQueued) => {
@@ -266,7 +217,7 @@ internal object DesktopSpotifyTvDirectScript {
       return item;
     };
 
-    const buildLoadTrack = async (tp, uri, rawItem, startPosMs, seqTag) => {
+    const buildLoadTrack = async (tp, uri, rawItem, startPosMs, seqTag, allowLogging = false) => {
       const cloned = JSON.parse(JSON.stringify(rawItem));
       if (cloned.manifest && window.__reveraAdBlockEnabled !== false) {
         if (Array.isArray(cloned.manifest.file_ids_mp4)) {
@@ -291,7 +242,7 @@ internal object DesktopSpotifyTvDirectScript {
           useDefaultPlaybackSpeed: false, playbackSpeed: speedState, mediaPlaybackMode: 'audio',
         },
         logData: {
-          noLog: true, noTSV: true, deviceId: 'local', playbackId: 'revera-direct-' + seqTag,
+          noLog: !allowLogging, noTSV: !allowLogging, deviceId: 'local', playbackId: 'revera-direct-' + seqTag,
           reason: 'clickrow', displayTrack: uri, playContext: contextUri || uri,
           uriType: resolved.uriType || 'track',
           displayTitle: (cloned.metadata && cloned.metadata.name) || '',
@@ -447,7 +398,7 @@ internal object DesktopSpotifyTvDirectScript {
       }).catch(() => { if (preloadingUri === nextU) preloadingUri = null; });
     };
 
-    const loadAndPlay = async (uri, isQueued, startPosMs = 0, errDepth = 0) => {
+    const loadAndPlay = async (uri, isQueued, startPosMs = 0, errDepth = 0, allowLogging = false) => {
       const seq = ++playSeq;
       active = true; currentUri = uri; currentIsQueued = Boolean(isQueued);
       pausedState = false; bufferingState = true; drmErrorOnTrack = false;
@@ -459,16 +410,16 @@ internal object DesktopSpotifyTvDirectScript {
         const { mse, tp } = await ensureMseAndTp();
         const rawItem = await fetchMediaEntry(mse, uri);
         if (seq !== playSeq) return;
-        const loadTrack = await buildLoadTrack(tp, uri, rawItem, startPosMs, seq);
+        const loadTrack = await buildLoadTrack(tp, uri, rawItem, startPosMs, seq, allowLogging);
         if (seq !== playSeq) return;
-        await mse.load(loadTrack, { position: startPosMs, autoplay: true, muted: false });
+        await mse.load(loadTrack, { position: startPosMs, autoplay: true, muted: Boolean(window.__reveraMirrorMuted) });
         if (seq !== playSeq) return;
         if (mse._player) bindPlayerElement(mse._player);
         applyElementVolume(getVolume());
         pausedState = Boolean(mse._player && mse._player.paused);
         bufferingState = Boolean(mse._rebuffering);
         emitState();
-        warmUpcoming(mse);
+        if (!window.__reveraMirrorMuted) warmUpcoming(mse);
       } catch (err) {
         if (seq !== playSeq) return;
         const canAdvance = userQueue.length > 0 || (contextIndex >= 0 && contextIndex + 1 < contextOrder.length);
@@ -509,7 +460,9 @@ internal object DesktopSpotifyTvDirectScript {
 
     return {
       isActive: () => active,
+      isTpDisconnected: () => tpDisconnected,
       onDrmHttpError: (status, reason) => reportDrmError(status, reason),
+      abortOnDrmError: () => abortPlaybackOnDrm(),
       deactivate: () => {
         active = false; playSeq++; preloadedUri = null; preloadingUri = null;
         freezeBaseTime = -1; freezeSinceMs = 0;
@@ -533,10 +486,29 @@ internal object DesktopSpotifyTvDirectScript {
         if (idx < 0) { baseOrder.unshift(target); contextOrder.unshift(target); idx = 0; }
         if (shuffleOn && contextOrder.length > 1) { contextOrder = shuffleRemaining(baseOrder, target); idx = 0; }
         contextIndex = idx; userQueue = [];
-        await loadAndPlay(target, false, 0);
+        await loadAndPlay(target, false, 0, 0, false);
         return true;
       },
-      pause: async () => { const { mse } = await ensureMseAndTp(); pausedState = true; await mse.pause(); emitState(); return true; },
+      playMirror: async (uri, trackUri, posMs) => {
+        const target = isPlayableUri(trackUri) ? trackUri : (isPlayableUri(uri) ? uri : null);
+        if (!target) return false;
+        contextUri = typeof uri === 'string' && uri ? uri : target;
+        baseOrder = [target]; contextOrder = [target]; contextIndex = 0; userQueue = [];
+        await loadAndPlay(target, false, Math.max(0, Math.round(Number(posMs || 0))), 0, true);
+        return true;
+      },
+      pause: async () => {
+        playSeq++;
+        pausedState = true;
+        bufferingState = false;
+        try {
+          const { mse } = await ensureMseAndTp();
+          await mse.pause();
+        } catch (e) { void e; }
+        pauseMediaElements();
+        emitState();
+        return true;
+      },
       resume: async () => {
         const { mse } = await ensureMseAndTp(); pausedState = false; await mse.resume();
         applyElementVolume(getVolume()); emitState(); return true;

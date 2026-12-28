@@ -63,6 +63,12 @@ class DesktopSpotifyTvStallRecoveryTest {
         assertTrue(script.contains("tp.deregister()"))
         assertTrue(script.contains("mse.load(loadTrack"))
         assertTrue(script.contains("widevine-license"))
+        assertTrue(script.contains("/v1/audio/license"))
+        assertTrue(script.contains("license_net_error"))
+        assertTrue(script.contains("abortOnDrmError"))
+        assertTrue(script.contains("__reveraOnKeyTimeout"))
+        assertTrue(script.contains("playMirror"))
+        assertTrue(script.contains("__reveraMirrorMuted"))
         assertTrue(script.contains("tv_drm_error"))
         assertTrue(script.contains("waitingforkey"))
         assertTrue(script.contains("seektables.spotifycdn.com/v1/seektable/"))
@@ -481,6 +487,59 @@ class DesktopSpotifyTvStallRecoveryTest {
             assertEquals(listOf(t1.uri, t2.uri), fallbackCall.tracks.map { it.uri })
             assertEquals(10_020L, fallbackCall.initialPositionMs)
             assertEquals(t1.uri, controller.playback.value.currentTrack?.uri)
+        } finally {
+            controller.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun earlyCdpLicense429PausesImmediatelyAndStartsNativeFallbackAtZero(@TempDir tmpDir: Path) = runBlocking {
+        val player = StallingSpotifyTvPlayer().apply { emitStallOnPlay = false }
+        val transport = StallingRemoteTransport(player, initialStalled = false)
+        val settings = DesktopSpotifyTvAutoplayTest.FakeSettingsStore(
+            DesktopSettings(autoplayEnabled = false, slimChromiumSpotifyAudio = true),
+        )
+        val engine = RecordingAudioEngine()
+        val fakeNow = AtomicLong(200_000L)
+        val t1 = sampleTrack("7BtajZvJRI3xAFNFbRb2HJ", "we were in the bar", "overtonight")
+        val t2 = sampleTrack("6xuU641VsO42KonLF0A4mb", "stalk ur socials", "s0rrow")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val root = tmpDir.toFile()
+        val paths = DesktopPaths(
+            File(root, "c"), File(root, "d"), File(root, "ca"), File(root, "l"),
+            File(root, "e"), File(root, "dl"), File(root, "bp"), File(root, "ly"), File(root, "st"),
+        )
+        val controller = DesktopPlaybackControllerImpl(
+            settingsStore = settings,
+            auth = DesktopSpotifyTvAutoplayTest.StubAuthSession(),
+            library = DesktopSpotifyTvAutoplayTest.StubLibraryStore(),
+            extensions = DesktopSpotifyTvAutoplayTest.StubExtensionHost(),
+            downloads = DesktopSpotifyTvAutoplayTest.StubDownloadManager(),
+            lyricsResolver = DesktopSpotifyTvAutoplayTest.StubLyricsResolver(),
+            audioEngine = engine,
+            os = DesktopSpotifyTvAutoplayTest.StubOsIntegration(paths),
+            logger = RecordingDesktopLogger(),
+            scope = scope,
+            autoplaySession = DesktopAutoplaySessionState(),
+            remoteTvTransport = transport,
+            widevineCooldownMs = 60_000L,
+            clockMs = { fakeNow.get() },
+        )
+        try {
+            // Do NOT emit a PlayerState yet: simulates t=0.25s CDP Network.responseReceived 429 before
+            // Harmony even sends its first playing event, ensuring pause() still runs and native starts at 0ms.
+            controller.play(t1, contextTracks = listOf(t1, t2))
+            assertEquals(1, player.playCalls.size)
+
+            transport.emitDrmError(
+                SpotifyTvDrmError(status = 429, reason = "cdp_license_http_429", uri = t1.uri, positionMs = 320L),
+            )
+            assertTrue(awaitUntil { engine.setQueueCalls.isNotEmpty() })
+            val fallbackCall = engine.setQueueCalls.last()
+            assertEquals(listOf(t1.uri, t2.uri), fallbackCall.tracks.map { it.uri })
+            assertEquals(0L, fallbackCall.initialPositionMs)
+            assertTrue(player.pauseCalls.get() >= 1, "Pause must be sent even when player.state is null at t=0.3s")
         } finally {
             controller.close()
             scope.cancel()

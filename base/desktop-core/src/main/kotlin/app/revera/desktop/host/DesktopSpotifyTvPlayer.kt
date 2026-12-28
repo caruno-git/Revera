@@ -64,6 +64,15 @@ class DesktopSpotifyTvPlayer internal constructor(
     private val _drmErrors = MutableSharedFlow<SpotifyTvDrmError>(extraBufferCapacity = 8)
     val drmErrors: SharedFlow<SpotifyTvDrmError> = _drmErrors.asSharedFlow()
 
+    @Volatile private var _localMute: Boolean = false
+    override val localMute: Boolean get() = _localMute
+
+    @Volatile private var _mirroring: Boolean = false
+    val mirroring: Boolean get() = _mirroring
+
+    @Volatile private var lastDrmEventKey: String? = null
+    @Volatile private var lastDrmEventAtMs: Long = 0L
+
     init {
         scope.launch {
             cdpHost.messages.collect { raw -> handleHostMessage(raw) }
@@ -108,6 +117,47 @@ class DesktopSpotifyTvPlayer internal constructor(
         throw e
     } catch (_: Exception) {
         false
+    }
+
+    suspend fun abortOnDrmError() {
+        try {
+            cdpHost.evaluate("window.__reveraTv && window.__reveraTv.abortOnDrmError()")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Worker may already be closing or navigating.
+        }
+    }
+
+    override suspend fun setLocalMute(on: Boolean) {
+        _localMute = on
+        cdpHost.evaluateAsyncValue("window.__reveraTv.setLocalMute($on)")
+    }
+
+    suspend fun setMirroring(on: Boolean) {
+        _mirroring = on
+        cdpHost.evaluateAsyncValue("window.__reveraTv.setMirroring($on)")
+    }
+
+    suspend fun playMirror(contextUri: Uri, trackUri: Uri?, positionMs: Long) {
+        _localMute = true
+        _mirroring = true
+        val uriLit = json.encodeToString(String.serializer(), contextUri)
+        val trackLit = if (trackUri.isNullOrBlank()) "null" else json.encodeToString(String.serializer(), trackUri)
+        val pos = positionMs.coerceAtLeast(0L)
+        cdpHost.evaluateAsyncValue("window.__reveraTv.playMirror($uriLit, $trackLit, $pos)")
+    }
+
+    internal fun onNetworkResponse(url: String, status: Int) {
+        if (!CdpHost.isTrackedLicenseUrl(url)) return
+        if (status != 429 && status != 403 && status != 0) return
+        val effectiveStatus = if (status == 0) 429 else status
+        val reason = if (status == 0) "cdp_license_net_error" else "cdp_license_http_$status"
+        val st = _state.value
+        val uri = st?.item?.uri
+        val posMs = (st?.positionMs ?: 0L).coerceAtLeast(0L)
+        emitDrmErrorDeduplicated(effectiveStatus, reason, uri, posMs)
+        scope.launch { abortOnDrmError() }
     }
 
     override suspend fun play(
@@ -234,10 +284,19 @@ class DesktopSpotifyTvPlayer internal constructor(
                 val reason = obj.strField("reason").orEmpty().ifBlank { "drm_error" }
                 val uri = obj.strField("uri")?.takeIf { it.isNotBlank() }
                 val positionMs = (obj.longField("positionMs") ?: 0L).coerceAtLeast(0L)
-                logger.warn(TAG, "Spotify TV DRM error (status=$status, reason=$reason, uri=$uri, pos=${positionMs}ms)")
-                _drmErrors.tryEmit(SpotifyTvDrmError(status = status, reason = reason, uri = uri, positionMs = positionMs))
+                emitDrmErrorDeduplicated(status, reason, uri, positionMs)
             }
         }
+    }
+
+    private fun emitDrmErrorDeduplicated(status: Int, reason: String, uri: String?, positionMs: Long) {
+        val now = System.currentTimeMillis()
+        val key = "${uri.orEmpty()}|$status"
+        if (lastDrmEventKey == key && now - lastDrmEventAtMs < DRM_ERROR_DEDUP_MS) return
+        lastDrmEventKey = key
+        lastDrmEventAtMs = now
+        logger.warn(TAG, "Spotify TV DRM error (status=$status, reason=$reason, uri=$uri, pos=${positionMs}ms)")
+        _drmErrors.tryEmit(SpotifyTvDrmError(status = status, reason = reason, uri = uri, positionMs = positionMs))
     }
 
     private suspend fun fulfillTokenRequest(reqId: Int, forceRefresh: Boolean) {
@@ -272,6 +331,7 @@ class DesktopSpotifyTvPlayer internal constructor(
 
     companion object {
         private const val TAG = "SpotifyTvPlayer"
+        private const val DRM_ERROR_DEDUP_MS = 2_500L
         private val json = Json { ignoreUnknownKeys = true }
 
         internal fun parseHarmonyPlayerState(obj: JsonObject): PlayerState? =

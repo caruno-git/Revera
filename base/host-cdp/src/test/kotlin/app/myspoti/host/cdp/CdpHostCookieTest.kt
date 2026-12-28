@@ -101,6 +101,11 @@ class CdpHostCookieTest {
         assertTrue(script.contains("HTMLMediaElement.prototype.play"))
         assertTrue(script.contains("waitingforkey"))
         assertTrue(script.contains("el.currentTime = 0"))
+        assertTrue(script.contains("__reveraOnKeyTimeout"))
+        assertTrue(script.contains("__reveraMirrorMuted"))
+        assertTrue(CdpHost.isTrackedLicenseUrl("https://gew4-spclient.spotify.com/widevine-license/v1/audio/license"))
+        assertTrue(CdpHost.isTrackedLicenseUrl("https://spclient.wg.spotify.com/v1/audio/license"))
+        assertFalse(CdpHost.isTrackedLicenseUrl("https://api-partner.spotify.com/pathfinder/v1/query"))
     }
 
     @Test
@@ -129,7 +134,6 @@ class CdpHostCookieTest {
             "https://pixel.spotify.com/v1/track",
             "https://pixel-static.spotify.com/sync.html",
             "https://adeventtracker.spotify.com/tracker/event",
-            "https://gue1-spclient.spotify.com/gabo-receiver-service/v3/events",
             "https://encore.scdn.co/fonts/CircularSp-Book.woff2",
             "https://open.spotifycdn.com/cdn/fonts/SpotifyMixUI-Regular.ttf?v=2",
             "https://open.spotifycdn.com/cdn/fonts/SpotifyMixUI-Bold.otf",
@@ -149,6 +153,7 @@ class CdpHostCookieTest {
             "https://api.spotify.com/v1/me/player/devices",
             "https://gue1-spclient.spotify.com/connect-state/v1/devices/hobs_device123",
             "https://gue1-spclient.spotify.com/track-playback/v1/devices",
+            "https://gue1-spclient.spotify.com/gabo-receiver-service/v3/events",
             "wss://gew1-dealer.spotify.com/?access_token=BQToken123",
             "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F",
             "https://login5.spotify.com/v3/login",

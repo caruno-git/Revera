@@ -123,6 +123,15 @@ class DesktopPlaybackControllerImpl internal constructor(
         recommendOverride = spotifyTvRecommendOverride,
         autoplaySuppressedProvider = { listenSyncSuppressed || jamControllerHolder.get()?.isGuestSyncActive() == true },
         onStalledTrackFallback = ::fallbackFromStalledSpotifyTv,
+        onDrmError = { err ->
+            (auth as? DesktopAuthSessionManager)?.listenSyncBridge?.recordLicenceFailure(err.status, err.reason)
+        },
+        onBeforeRemotePlay = {
+            (auth as? DesktopAuthSessionManager)?.listenSyncBridge?.stopSync(
+                reason = "switching to Spotify TV",
+                pauseRemote = false,
+            )
+        },
         adStallRecoveryDelayMs = adStallRecoveryDelayMs,
         trackStallRecoveryDelayMs = trackStallRecoveryDelayMs,
         widevineCooldownMs = widevineCooldownMs,
@@ -528,6 +537,7 @@ class DesktopPlaybackControllerImpl internal constructor(
                 logger = logger,
                 tag = TAG,
                 playbackProvider = { _playback.value },
+                contextUriProvider = { activeContextUri.get() },
                 usingRemoteSpotify = { slimBridge.isUsingRemote },
                 routingToExtension = { routingToExtension.get() },
                 onPlayRemotePick = { track, posMs -> play(track); if (posMs > 0L) seekTo(posMs) },
@@ -563,7 +573,20 @@ class DesktopPlaybackControllerImpl internal constructor(
 
     private fun notifyListenSync(state: DesktopPlaybackState) {
         if (listenSyncSuppressed) return
-        val localNow = DesktopPlaybackAdapters.toLocalNow(state, audioEngine.dspConfig.value.speed) ?: return
+        val localNow = DesktopPlaybackAdapters.toLocalNow(
+            state,
+            audioEngine.dspConfig.value.speed,
+            activeContextUri.get().orEmpty(),
+        )
+        if (localNow == null) {
+            if (listenSyncObserver == null && state.currentTrack != null) {
+                (auth as? DesktopAuthSessionManager)?.listenSyncBridge?.stopSync(
+                    reason = "non-mirrored track (${state.currentTrack.source})",
+                    pauseRemote = true,
+                )
+            }
+            return
+        }
         listenSyncObserver?.invoke(localNow)
             ?: (auth as? DesktopAuthSessionManager)?.listenSyncBridge?.onLocal(localNow)
     }
