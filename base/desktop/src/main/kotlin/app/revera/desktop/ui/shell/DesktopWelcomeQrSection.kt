@@ -4,6 +4,7 @@ package app.revera.desktop.ui.shell
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -26,10 +27,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -46,8 +50,11 @@ import app.revera.desktop.ui.DesktopQrCode
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
+import app.revera.desktop.ui.look.reveraPressable
 
-private val QrFrameShape = RoundedCornerShape(6.dp)
+private val QrFrameShape = RoundedCornerShape(12.dp)
+private val QrChipShape = RoundedCornerShape(10.dp)
 
 @Composable
 internal fun PhoneQrSection(
@@ -67,23 +74,50 @@ internal fun PhoneQrSection(
     val headerInteraction = remember { MutableInteractionSource() }
     val headerHovered by headerInteraction.collectIsHoveredAsState()
     val headerFocused by headerInteraction.collectIsFocusedAsState()
+    val showHeaderFocus = isKeyboardFocusVisible(headerFocused)
+    var showConnectionDetails by remember { mutableStateOf(false) }
 
     val passQrState = authState as? DesktopAuthState.AwaitingPassQr
     val activeUri = passQrState?.inviteUri?.takeIf { it.isNotBlank() } ?: inviteUri
+    val startingLabel = if (strings.isRussian) {
+        "\u041F\u043E\u0434\u0433\u043E\u0442\u043E\u0432\u043A\u0430 \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u044F..."
+    } else {
+        "Preparing phone pairing..."
+    }
+    val scanTitle = if (strings.isRussian) {
+        "\u041E\u0442\u0441\u043A\u0430\u043D\u0438\u0440\u0443\u0439\u0442\u0435 \u0432 Revera \u043D\u0430 \u0442\u0435\u043B\u0435\u0444\u043E\u043D\u0435"
+    } else {
+        "Scan in Revera on your phone"
+    }
+    val wifiNote = if (strings.isRussian) {
+        "\u041E\u0431\u0430 \u0443\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u0430 \u0434\u043E\u043B\u0436\u043D\u044B \u0431\u044B\u0442\u044C \u0432 \u043E\u0434\u043D\u043E\u0439 \u0441\u0435\u0442\u0438 Wi-Fi."
+    } else {
+        "Keep both devices on the same Wi-Fi network while pairing."
+    }
+    val detailsToggleLabel = if (strings.isRussian) {
+        "\u0414\u0435\u0442\u0430\u043B\u0438 \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u044F"
+    } else {
+        "Connection details"
+    }
+    val copyLinkLabel = if (copied) {
+        if (strings.isRussian) "\u0421\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u043D\u043E" else "Copied"
+    } else {
+        strings.t("hero.copy_link")
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(WelcomeCardShape)
-            .background(palette.surface)
-            .border(1.dp, palette.border, WelcomeCardShape),
+            .clip(WelcomePanelShape)
+            .background(palette.surface),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(WelcomePanelShape)
                 .background(if (headerHovered) palette.surfaceRaised else Color.Transparent)
                 .then(
-                    if (headerFocused) Modifier.border(1.5.dp, palette.accent, WelcomeCardShape)
+                    if (showHeaderFocus) Modifier.border(2.dp, palette.accent, WelcomePanelShape)
                     else Modifier,
                 )
                 .semantics {
@@ -96,7 +130,7 @@ internal fun PhoneQrSection(
                     role = Role.Button,
                     onClick = onToggleExpand,
                 )
-                .padding(horizontal = 16.dp, vertical = 13.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -146,7 +180,7 @@ internal fun PhoneQrSection(
                                 color = palette.accent,
                             )
                             Text(
-                                text = "Starting local pairing receiver...",
+                                text = startingLabel,
                                 color = palette.textSecondary,
                                 fontSize = 12.sp,
                             )
@@ -174,7 +208,7 @@ internal fun PhoneQrSection(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(164.dp)
+                                    .size(156.dp)
                                     .clip(QrFrameShape)
                                     .background(Color.White)
                                     .padding(10.dp),
@@ -186,20 +220,76 @@ internal fun PhoneQrSection(
                             }
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Text(
-                                    text = "Scan in Revera on your phone",
+                                    text = scanTitle,
                                     color = palette.textPrimary,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = "Keep both devices on the same Wi-Fi or LAN while pairing.",
+                                    text = wifiNote,
                                     color = palette.textSecondary,
                                     fontSize = 12.sp,
                                     lineHeight = 16.sp,
                                 )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    CompactActionChip(
+                                        label = copyLinkLabel,
+                                        icon = Icons.Rounded.ContentCopy,
+                                        onClick = { onCopyUri(activeUri) },
+                                    )
+                                    CompactActionChip(
+                                        label = strings.t("common.cancel"),
+                                        onClick = onCancel,
+                                    )
+                                }
+                            }
+                        }
+
+                        val detailsInteraction = remember { MutableInteractionSource() }
+                        val detailsHovered by detailsInteraction.collectIsHoveredAsState()
+                        var detailsFocused by remember { mutableStateOf(false) }
+                        val showDetailsFocus = isKeyboardFocusVisible(detailsFocused)
+                        Row(
+                            modifier = Modifier
+                                .clip(QrChipShape)
+                                .background(if (detailsHovered) palette.surfaceRaised else Color.Transparent)
+                                .then(if (showDetailsFocus) Modifier.border(2.dp, palette.accent, QrChipShape) else Modifier)
+                                .hoverable(detailsInteraction)
+                                .onFocusChanged { detailsFocused = it.isFocused }
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .reveraPressable(pressedScale = 0.97f, liteGpuMode = palette.liteGpuMode) {
+                                    showConnectionDetails = !showConnectionDetails
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = detailsToggleLabel,
+                                color = palette.textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Icon(
+                                imageVector = if (showConnectionDetails) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+
+                        if (showConnectionDetails) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(WelcomeCardShape)
+                                    .background(palette.page)
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 if (passQrState != null && passQrState.hostAddress.isNotBlank()) {
                                     Text(
                                         text = "${passQrState.deviceName} (${passQrState.hostAddress})",
@@ -216,23 +306,6 @@ internal fun PhoneQrSection(
                                         fontSize = 11.sp,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(WelcomeButtonShape)
-                                            .background(palette.surfaceRaised)
-                                            .border(1.dp, palette.border, WelcomeButtonShape)
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    CompactActionChip(
-                                        label = if (copied) "Copied" else "Copy URI",
-                                        icon = Icons.Rounded.ContentCopy,
-                                        onClick = { onCopyUri(activeUri) },
-                                    )
-                                    CompactActionChip(
-                                        label = strings.t("common.cancel"),
-                                        onClick = onCancel,
                                     )
                                 }
                             }
@@ -253,27 +326,21 @@ internal fun CompactActionChip(
     val palette = LocalReveraPalette.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
-    val focused by interactionSource.collectIsFocusedAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
 
     Row(
         modifier = Modifier
-            .clip(WelcomeButtonShape)
+            .clip(QrChipShape)
             .background(if (hovered) palette.surfaceHover else palette.surfaceRaised)
-            .border(
-                width = if (focused) 1.5.dp else 1.dp,
-                color = if (focused) palette.accent else palette.border,
-                shape = WelcomeButtonShape,
-            )
+            .then(if (showFocus) Modifier.border(2.dp, palette.accent, QrChipShape) else Modifier)
+            .hoverable(interactionSource)
+            .onFocusChanged { focused = it.isFocused }
             .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .reveraPressable(pressedScale = 0.96f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (icon != null) {
             Icon(

@@ -2,7 +2,9 @@
 package app.revera.desktop.ui.pages
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -44,6 +46,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
@@ -65,14 +68,16 @@ import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.ReveraStrings
 import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.ReveraEaseOut
 import app.revera.desktop.ui.look.ReveraNowPlayingBars
 import app.revera.desktop.ui.look.reveraPressable
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlinx.coroutines.launch
 import java.time.LocalTime
 
 private val JoinedChipStart = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 4.dp, bottomEnd = 4.dp)
 private val JoinedChipEnd = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 8.dp, bottomEnd = 8.dp)
-private val HomeTooltipShape = RoundedCornerShape(4.dp)
+private val HomeTooltipShape = RoundedCornerShape(8.dp)
 
 @Composable
 internal fun HomeFilterChipsRow(
@@ -82,6 +87,7 @@ internal fun HomeFilterChipsRow(
     onSelectFacet: (String) -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scrollState = rememberScrollState()
     val activeParent = remember(chips, activeFacet) {
         if (activeFacet.isBlank()) null
@@ -94,30 +100,52 @@ internal fun HomeFilterChipsRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (isYtm || activeParent == null || activeParent.subChips.isEmpty()) {
-            DesktopFilterPill("All", selected = activeFacet.isBlank(), onClick = { onSelectFacet("") })
+            DesktopFilterPill(strings.t("sidebar.all_items", "All"), selected = activeFacet.isBlank(), onClick = { onSelectFacet("") })
             chips.forEach { chip ->
-                DesktopFilterPill(chip.label, selected = activeFacet == chip.id, onClick = { onSelectFacet(if (activeFacet == chip.id) "" else chip.id) })
+                DesktopFilterPill(
+                    label = localizeHomeChipLabel(chip.label, strings),
+                    selected = activeFacet == chip.id,
+                    onClick = { onSelectFacet(if (activeFacet == chip.id) "" else chip.id) },
+                )
             }
         } else {
-            val resetMod = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.10f))
+            val resetMod = Modifier.clip(CircleShape).background(palette.surfaceRaised)
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(36.dp)
                     .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode) { onSelectFacet("") }
                     .then(resetMod)
                     .pointerHoverIcon(PointerIcon.Hand),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(DesktopReveraIcons.Close, "Reset filter", tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                Icon(
+                    imageVector = DesktopReveraIcons.Close,
+                    contentDescription = if (strings.isRussian) "\u0421\u0431\u0440\u043E\u0441\u0438\u0442\u044C \u0444\u0438\u043B\u044C\u0442\u0440" else "Reset filter",
+                    tint = palette.textPrimary,
+                    modifier = Modifier.size(16.dp),
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                DesktopFilterPill(activeParent.label, selected = activeFacet == activeParent.id, shape = JoinedChipStart, onClick = { onSelectFacet(activeParent.id) })
+                DesktopFilterPill(
+                    label = localizeHomeChipLabel(activeParent.label, strings),
+                    selected = activeFacet == activeParent.id,
+                    shape = JoinedChipStart,
+                    onClick = { onSelectFacet(activeParent.id) },
+                )
                 activeParent.subChips.forEachIndexed { idx, sub ->
                     val isLast = idx == activeParent.subChips.lastIndex
                     val shown = remember(sub.id) { MutableTransitionState(false).apply { targetState = true } }
-                    AnimatedVisibility(visibleState = shown, enter = expandHorizontally(expandFrom = Alignment.Start) + fadeIn()) {
+                    val chipEnter = if (palette.liteGpuMode) {
+                        EnterTransition.None
+                    } else {
+                        expandHorizontally(
+                            animationSpec = tween(180, easing = ReveraEaseOut),
+                            expandFrom = Alignment.Start,
+                        ) + fadeIn(tween(150, easing = ReveraEaseOut))
+                    }
+                    AnimatedVisibility(visibleState = shown, enter = chipEnter) {
                         DesktopFilterPill(
-                            label = sub.label,
+                            label = localizeHomeChipLabel(sub.label, strings),
                             selected = activeFacet == sub.id,
                             shape = if (isLast) JoinedChipEnd else RoundedCornerShape(4.dp),
                             onClick = { onSelectFacet(if (activeFacet == sub.id) activeParent.id else sub.id) },
@@ -127,6 +155,15 @@ internal fun HomeFilterChipsRow(
             }
         }
     }
+}
+
+private fun localizeHomeChipLabel(rawLabel: String, strings: ReveraStrings): String = when (rawLabel.trim().lowercase()) {
+    "all" -> strings.t("sidebar.all_items", "All")
+    "music" -> if (strings.isRussian) "\u041C\u0443\u0437\u044B\u043A\u0430" else "Music"
+    "podcasts" -> strings.t("library.tab_podcasts", "Podcasts")
+    "audiobooks" -> if (strings.isRussian) "\u0410\u0443\u0434\u0438\u043E\u043A\u043D\u0438\u0433\u0438" else "Audiobooks"
+    "following" -> strings.t("hero.following", "Following")
+    else -> rawLabel
 }
 
 @Composable
@@ -210,7 +247,7 @@ internal fun OfflineQuickTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(
                 when {
                     hovered -> palette.surfaceHover
@@ -221,10 +258,10 @@ internal fun OfflineQuickTrackRow(
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(interactionSource = interaction, indication = null, onClick = onPlay)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DesktopArtworkBox(item.coverUrl, item.outputPath, services, item.title, Modifier.size(42.dp), RoundedCornerShape(4.dp), MediaKind.TRACK)
+        DesktopArtworkBox(item.coverUrl, item.outputPath, services, item.title, Modifier.size(42.dp), RoundedCornerShape(8.dp), MediaKind.TRACK)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(item.title, color = if (isCurrent) palette.accent else palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -237,7 +274,12 @@ internal fun OfflineQuickTrackRow(
         }
         if (item.durationMs > 0L) {
             Spacer(Modifier.width(12.dp))
-            Text(formatDurationMs(item.durationMs), color = palette.textSecondary, fontSize = 12.sp)
+            Text(
+                text = formatDurationMs(item.durationMs),
+                color = palette.textSecondary,
+                fontSize = 12.sp,
+                style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
+            )
         }
         Spacer(Modifier.width(10.dp))
         if (isCurrent) {
@@ -246,7 +288,7 @@ internal fun OfflineQuickTrackRow(
             Icon(DesktopReveraIcons.Play, strings.t("hero.play"), tint = palette.textSecondary, modifier = Modifier.size(18.dp))
         }
         Spacer(Modifier.width(4.dp))
-        DesktopIconButton(Icons.Rounded.FolderOpen, strings.t("row.reveal_file"), onReveal, size = 28.dp, iconSize = 16.dp)
+        DesktopIconButton(Icons.Rounded.FolderOpen, strings.t("row.reveal_file"), onReveal, size = 36.dp, iconSize = 16.dp)
     }
 }
 

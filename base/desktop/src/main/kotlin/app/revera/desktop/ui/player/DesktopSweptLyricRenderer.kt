@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextLayoutResult
@@ -30,19 +31,22 @@ import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.round
 
-private val WordRisePeak = 1.5.dp
+internal val WordRisePeak = 1.5.dp
 private val WavefrontFeather = 28.dp
-private val GlowBlurRadius = 5.dp
+private val GlowBlurRadius = 4.dp
+private const val GLOW_ALPHA = 0.16f
+private val OffscreenLayerModifier = Modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
 
+// Cache one gradient brush per feather width and text direction; draw-time scaling avoids frame allocations.
 private class SweepBrushCache {
-    private var lastQuantizedFeather = Float.NaN
+    private var lastQuantizedWidth = Float.NaN
     private var lastRtl = false
     private var cachedBrush: Brush? = null
 
-    fun obtain(featherPx: Float, rtl: Boolean): Brush {
-        val quantized = (round(featherPx * 4f) / 4f).coerceAtLeast(0.5f)
+    fun obtain(featherWidthPx: Float, rtl: Boolean): Brush {
+        val quantized = (round(featherWidthPx * 4f) / 4f).coerceAtLeast(0.5f)
         val existing = cachedBrush
-        if (existing != null && lastQuantizedFeather == quantized && lastRtl == rtl) {
+        if (existing != null && lastQuantizedWidth == quantized && lastRtl == rtl) {
             return existing
         }
         val endOffset = if (rtl) -quantized else quantized
@@ -52,7 +56,7 @@ private class SweepBrushCache {
             startX = 0f,
             endX = endOffset,
         )
-        lastQuantizedFeather = quantized
+        lastQuantizedWidth = quantized
         lastRtl = rtl
         cachedBrush = created
         return created
@@ -68,20 +72,25 @@ internal fun DesktopSweptLyricText(
     unsungColor: Color,
     glowColor: Color,
     enableGlow: Boolean,
+    enableWordRise: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     var layout by remember(model) { mutableStateOf<TextLayoutResult?>(null) }
     val brushCache = remember { SweepBrushCache() }
     val latestPositionProvider by rememberUpdatedState(positionMsProvider)
 
-    val riseModifier = remember(model) {
-        Modifier.drawWithContent {
-            val measured = layout
-            val currentPositionMs = latestPositionProvider()
-            if (measured == null || !model.isAnyWordLifted(currentPositionMs)) {
-                drawContent()
-            } else {
-                drawRisenWords(measured, model, currentPositionMs, WordRisePeak.toPx())
+    val riseModifier = remember(model, enableWordRise) {
+        if (!enableWordRise) {
+            Modifier
+        } else {
+            Modifier.drawWithContent {
+                val measured = layout
+                val currentPositionMs = latestPositionProvider()
+                if (measured == null || !model.isAnyWordLifted(currentPositionMs)) {
+                    drawContent()
+                } else {
+                    drawRisenWords(measured, model, currentPositionMs, WordRisePeak.toPx())
+                }
             }
         }
     }
@@ -99,18 +108,20 @@ internal fun DesktopSweptLyricText(
             style = style,
             color = unsungColor,
             onTextLayout = { layout = it },
-            modifier = Modifier.fillMaxWidth().then(riseModifier),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(riseModifier),
         )
         if (enableGlow) {
             Text(
                 text = model.displayText,
                 style = style,
-                color = glowColor.copy(alpha = 0.28f),
+                color = glowColor.copy(alpha = GLOW_ALPHA),
                 modifier = Modifier
                     .fillMaxWidth()
                     .blur(GlowBlurRadius)
                     .then(riseModifier)
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .then(OffscreenLayerModifier)
                     .then(sweepModifier),
             )
         }
@@ -121,7 +132,7 @@ internal fun DesktopSweptLyricText(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(riseModifier)
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .then(OffscreenLayerModifier)
                 .then(sweepModifier),
         )
     }
@@ -190,6 +201,7 @@ private fun ContentDrawScope.drawFeatheredSweep(
         return
     }
     val rtl = layout.getParagraphDirection(layout.getLineStart(0).coerceIn(0, textLen - 1)) == ResolvedTextDirection.Rtl
+    val safeMaxFeather = featherPxMax.coerceAtLeast(0.5f)
     for (visualLine in 0 until layout.lineCount) {
         val lineStart = layout.getLineStart(visualLine)
         val lineEndAll = layout.getLineEnd(visualLine, visibleEnd = false)
@@ -205,7 +217,7 @@ private fun ContentDrawScope.drawFeatheredSweep(
         }.coerceIn(lineLeft, lineRight)
 
         val featherPx = if (isBoundaryLine) {
-            minOf(featherPxMax, if (rtl) lineRight - charX else charX - lineLeft)
+            minOf(safeMaxFeather, if (rtl) lineRight - charX else charX - lineLeft)
         } else {
             0f
         }
@@ -220,15 +232,18 @@ private fun ContentDrawScope.drawFeatheredSweep(
         if (featherPx >= 0.5f) {
             val lineHeight = (bottom - top).coerceAtLeast(0f)
             if (lineHeight > 0f) {
-                val sweepBrush = brushCache.obtain(featherPx, rtl)
+                val sweepBrush = brushCache.obtain(safeMaxFeather, rtl)
+                val featherScale = (featherPx / safeMaxFeather).coerceIn(0.01f, 1f)
                 clipRect(top = top, bottom = bottom) {
                     translate(left = charX) {
-                        drawRect(
-                            brush = sweepBrush,
-                            topLeft = Offset(-charX, top),
-                            size = Size(size.width, lineHeight),
-                            blendMode = BlendMode.DstIn,
-                        )
+                        scale(scaleX = featherScale, scaleY = 1f, pivot = Offset.Zero) {
+                            drawRect(
+                                brush = sweepBrush,
+                                topLeft = Offset(-charX / featherScale, top),
+                                size = Size(size.width / featherScale, lineHeight),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
                     }
                 }
             }

@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -48,6 +49,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -57,11 +61,12 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraAnimatedArtwork
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.look.reveraPressable
 
 private const val CANVAS_FADE_MS = 320
-private val CanvasTogglePillShape = RoundedCornerShape(999.dp)
-private val CanvasHeroShape = RoundedCornerShape(10.dp)
+private val CanvasToggleShape = RoundedCornerShape(6.dp)
+private val CanvasHeroShape = RoundedCornerShape(12.dp)
 
 @Composable
 internal fun NowPlayingCanvasHeroCard(
@@ -80,25 +85,31 @@ internal fun NowPlayingCanvasHeroCard(
     val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
     var firstFrameReady by remember(canvas.sequenceFile.absolutePath) { mutableStateOf(false) }
+    var heroFocused by remember { mutableStateOf(false) }
+    val showHeroFocus = isKeyboardFocusVisible(heroFocused)
     val videoAlpha by animateFloatAsState(
         targetValue = if (firstFrameReady) 1f else 0f,
         animationSpec = tween(durationMillis = if (palette.liteGpuMode) 0 else CANVAS_FADE_MS, easing = FastOutSlowInEasing),
         label = "nowPlayingCanvasAlpha",
     )
+    val focusRing = nowPlayingFocusRing(onDarkSurface = true)
     val heroBoxModifier = if (fullBleed) {
         modifier
             .fillMaxWidth()
             .aspectRatio(0.64f)
+            .then(if (showHeroFocus) Modifier.border(1.5.dp, focusRing) else Modifier)
     } else {
         modifier
             .fillMaxWidth()
             .aspectRatio(0.68f)
             .clip(CanvasHeroShape)
             .background(palette.surfaceRaised)
+            .then(if (showHeroFocus) Modifier.border(1.5.dp, focusRing, CanvasHeroShape) else Modifier)
     }
 
     Box(modifier = heroBoxModifier) {
-        val mediaMaskModifier = if (fullBleed) {
+        val useOffscreenFade = fullBleed && !palette.liteGpuMode
+        val mediaMaskModifier = if (useOffscreenFade) {
             Modifier
                 .fillMaxSize()
                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
@@ -121,8 +132,10 @@ internal fun NowPlayingCanvasHeroCard(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .onFocusChanged { heroFocused = it.isFocused }
                 .reveraPressable(pressedScale = 0.992f, liteGpuMode = palette.liteGpuMode, onClick = onOpenFullscreen)
-                .pointerHoverIcon(PointerIcon.Hand),
+                .pointerHoverIcon(PointerIcon.Hand)
+                .semantics { role = Role.Button },
             contentAlignment = Alignment.Center,
         ) {
             Box(modifier = mediaMaskModifier, contentAlignment = Alignment.Center) {
@@ -153,19 +166,19 @@ internal fun NowPlayingCanvasHeroCard(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
-                        if (fullBleed) {
+                        if (useOffscreenFade) {
                             Brush.verticalGradient(
-                                0.00f to Color.Black.copy(alpha = 0.46f),
+                                0.00f to Color.Black.copy(alpha = 0.48f),
                                 0.20f to Color.Transparent,
                                 0.56f to Color.Transparent,
-                                0.80f to Color.Black.copy(alpha = 0.40f),
+                                0.80f to Color.Black.copy(alpha = 0.44f),
                                 1.00f to Color.Transparent,
                             )
                         } else {
                             Brush.verticalGradient(
-                                0.00f to Color.Black.copy(alpha = 0.45f),
-                                0.25f to Color.Transparent,
-                                0.60f to Color.Black.copy(alpha = 0.22f),
+                                0.00f to Color.Black.copy(alpha = 0.48f),
+                                0.24f to Color.Transparent,
+                                0.58f to Color.Black.copy(alpha = 0.24f),
                                 0.85f to bottomFadeColor.copy(alpha = 0.88f),
                                 1.00f to bottomFadeColor,
                             )
@@ -234,15 +247,15 @@ internal fun ImmersiveArtworkOrCanvas(
             modifier = Modifier
                 .size(width = (artSize * 0.86f), height = (artSize * 1.12f))
                 .shadow(
-                    elevation = if (liteGpu) 0.dp else 28.dp,
+                    elevation = if (liteGpu) 0.dp else 20.dp,
                     shape = shape,
                     clip = false,
                     ambientColor = coverGlowColor,
-                    spotColor = Color.Black.copy(alpha = 0.85f),
+                    spotColor = Color.Black.copy(alpha = 0.80f),
                 )
                 .clip(shape)
                 .background(Color.Black)
-                .border(1.dp, Color.White.copy(alpha = 0.16f), shape),
+                .border(0.5.dp, Color.White.copy(alpha = 0.12f), shape),
             contentAlignment = Alignment.Center,
         ) {
             if (coverBitmap != null) {
@@ -283,11 +296,11 @@ internal fun ImmersiveArtworkOrCanvas(
                 modifier = Modifier
                     .size(artSize)
                     .shadow(
-                        elevation = if (liteGpu) 0.dp else 28.dp,
+                        elevation = if (liteGpu) 0.dp else 20.dp,
                         shape = shape,
                         clip = false,
                         ambientColor = coverGlowColor,
-                        spotColor = Color.Black.copy(alpha = 0.85f),
+                        spotColor = Color.Black.copy(alpha = 0.80f),
                     ),
                 pauseShrink = true,
                 liteGpuMode = liteGpu,
@@ -315,26 +328,31 @@ internal fun CanvasModeTogglePill(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val bg = if (hovered) Color.Black.copy(alpha = 0.72f) else Color.Black.copy(alpha = 0.48f)
+    var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
+    val bg = if (hovered) Color.Black.copy(alpha = 0.74f) else Color.Black.copy(alpha = 0.56f)
+    val focusRing = nowPlayingFocusRing(onDarkSurface = true)
 
     Row(
         modifier = modifier
-            .clip(CanvasTogglePillShape)
+            .clip(CanvasToggleShape)
             .background(bg)
-            .border(1.dp, Color.White.copy(alpha = if (hovered) 0.34f else 0.18f), CanvasTogglePillShape)
+            .then(if (showFocus) Modifier.border(1.5.dp, focusRing, CanvasToggleShape) else Modifier)
+            .onFocusChanged { focused = it.isFocused }
             .hoverable(interaction)
-            .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+            .reveraPressable(pressedScale = 0.96f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
             .pointerHoverIcon(PointerIcon.Hand)
+            .semantics { role = Role.Button }
             .padding(horizontal = 9.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(14.dp))
+        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
         Text(
             text = label,
             color = Color.White,
             fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
     }

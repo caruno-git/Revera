@@ -2,7 +2,11 @@
 package app.revera.desktop.ui.pages
 
 import androidx.compose.foundation.VerticalScrollbar
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -39,8 +43,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,11 +58,12 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.desktopScrollbarStyle
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-private val SortHeaderClipShape = RoundedCornerShape(4.dp)
+private val SortHeaderClipShape = RoundedCornerShape(6.dp)
 
 @Immutable
 private data class TrackTablePlaybackSlice(
@@ -132,11 +139,10 @@ fun DesktopTrackTable(
             DesktopTrackTableHeader(
                 showAlbum = responsiveCols.showAlbum,
                 showAddedAt = responsiveCols.showAddedAt,
-                showSource = responsiveCols.showSource,
                 sortState = if (sortable) sortState else null,
                 onSortColumn = onSortColumn,
             )
-            HorizontalDivider(color = palette.separator, thickness = 1.dp)
+            HorizontalDivider(color = palette.separator, thickness = 0.5.dp)
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 LazyColumn(
@@ -203,7 +209,6 @@ fun DesktopTrackTable(
 fun DesktopTrackTableHeader(
     showAlbum: Boolean = true,
     showAddedAt: Boolean = false,
-    showSource: Boolean = true,
     sortState: DesktopTrackSortState? = null,
     onSortColumn: ((DesktopTrackSortColumn) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -222,7 +227,7 @@ fun DesktopTrackTableHeader(
             onSort = onSortColumn,
             alignEnd = false,
             center = true,
-            modifier = Modifier.width(34.dp),
+            modifier = Modifier.width(36.dp),
         )
         Spacer(Modifier.width(8.dp))
         SortHeaderCell(
@@ -230,7 +235,7 @@ fun DesktopTrackTableHeader(
             column = DesktopTrackSortColumn.TITLE,
             sortState = sortState,
             onSort = onSortColumn,
-            modifier = Modifier.weight(2.6f),
+            modifier = Modifier.weight(2.8f),
         )
         if (showAlbum) {
             Spacer(Modifier.width(12.dp))
@@ -239,7 +244,7 @@ fun DesktopTrackTableHeader(
                 column = DesktopTrackSortColumn.ALBUM,
                 sortState = sortState,
                 onSort = onSortColumn,
-                modifier = Modifier.weight(1.45f),
+                modifier = Modifier.weight(1.5f),
             )
         }
         if (showAddedAt) {
@@ -249,17 +254,7 @@ fun DesktopTrackTableHeader(
                 column = DesktopTrackSortColumn.ADDED_AT,
                 sortState = sortState,
                 onSort = onSortColumn,
-                modifier = Modifier.width(116.dp),
-            )
-        }
-        if (showSource) {
-            Spacer(Modifier.width(12.dp))
-            SortHeaderCell(
-                label = strings.t("table.quality"),
-                column = DesktopTrackSortColumn.QUALITY,
-                sortState = sortState,
-                onSort = onSortColumn,
-                modifier = Modifier.width(136.dp),
+                modifier = Modifier.width(112.dp),
             )
         }
         Spacer(Modifier.width(10.dp))
@@ -270,7 +265,7 @@ fun DesktopTrackTableHeader(
             modifier = Modifier.width(54.dp),
         )
         Spacer(Modifier.width(8.dp))
-        Spacer(Modifier.width(120.dp))
+        Spacer(Modifier.width(96.dp))
     }
 }
 
@@ -283,11 +278,18 @@ private fun DurationSortHeaderCell(
 ) {
     val palette = LocalReveraPalette.current
     val active = sortState?.column == DesktopTrackSortColumn.DURATION
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
     val clickableModifier = if (onSort != null && sortState != null) {
         Modifier
+            .onFocusChanged { focused = it.isFocused }
             .clip(SortHeaderClipShape)
-            .clickable { onSort(DesktopTrackSortColumn.DURATION) }
+            .then(if (isKeyboardFocusVisible(focused)) Modifier.border(2.dp, palette.accent, SortHeaderClipShape) else Modifier)
+            .hoverable(interaction)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button) { onSort(DesktopTrackSortColumn.DURATION) }
             .pointerHoverIcon(PointerIcon.Hand)
+            .padding(vertical = 2.dp, horizontal = 2.dp)
     } else {
         Modifier
     }
@@ -300,7 +302,7 @@ private fun DurationSortHeaderCell(
             Icon(
                 imageVector = Icons.Rounded.Schedule,
                 contentDescription = label,
-                tint = if (active) palette.textPrimary else palette.textSecondary,
+                tint = if (active || hovered) palette.textPrimary else palette.textMuted,
                 modifier = Modifier.size(15.dp),
             )
             if (sortState != null && sortState.column == DesktopTrackSortColumn.DURATION) {
@@ -309,7 +311,7 @@ private fun DurationSortHeaderCell(
                     imageVector = if (sortState.ascending) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                     contentDescription = if (sortState.ascending) "Sorted ascending" else "Sorted descending",
                     tint = palette.accent,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(14.dp),
                 )
             }
         }
@@ -328,11 +330,18 @@ private fun SortHeaderCell(
 ) {
     val palette = LocalReveraPalette.current
     val active = sortState?.column == column
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
     val clickableModifier = if (onSort != null && sortState != null) {
         Modifier
+            .onFocusChanged { focused = it.isFocused }
             .clip(SortHeaderClipShape)
-            .clickable { onSort(column) }
+            .then(if (isKeyboardFocusVisible(focused)) Modifier.border(2.dp, palette.accent, SortHeaderClipShape) else Modifier)
+            .hoverable(interaction)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button) { onSort(column) }
             .pointerHoverIcon(PointerIcon.Hand)
+            .padding(vertical = 2.dp, horizontal = 2.dp)
     } else {
         Modifier
     }
@@ -348,10 +357,9 @@ private fun SortHeaderCell(
     ) {
         Text(
             text = label,
-            color = if (active) palette.textPrimary else palette.textSecondary.copy(alpha = 0.80f),
-            fontSize = 11.sp,
-            letterSpacing = 0.4.sp,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+            color = if (active || hovered) palette.textPrimary else palette.textMuted,
+            fontSize = 12.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),

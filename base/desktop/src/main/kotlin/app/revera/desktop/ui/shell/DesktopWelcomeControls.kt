@@ -2,6 +2,8 @@
 package app.revera.desktop.ui.shell
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -24,10 +26,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -41,6 +46,9 @@ import app.revera.desktop.contracts.DesktopAuthState
 import app.revera.desktop.host.DesktopBrowserSessionHelper
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.look.ReveraEaseOut
+import app.revera.desktop.ui.look.ReveraStandardEasing
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.look.reveraPressable
 import java.net.InetAddress
 
@@ -67,11 +75,23 @@ internal fun WelcomeAuthPanels(
     onCancelQrReceive: () -> Unit,
     onCopyQrUri: (String) -> Unit,
 ) {
+    val liteGpu = LocalReveraPalette.current.liteGpuMode
     val tvPairState = authState as? DesktopAuthState.AwaitingSpotifyTvPair
+    val expandSpec = if (liteGpu) {
+        EnterTransition.None
+    } else {
+        expandVertically(tween(220, easing = ReveraEaseOut)) + fadeIn(tween(180, easing = ReveraEaseOut))
+    }
+    val collapseSpec = if (liteGpu) {
+        ExitTransition.None
+    } else {
+        shrinkVertically(tween(160, easing = ReveraStandardEasing)) + fadeOut(tween(130, easing = ReveraStandardEasing))
+    }
+
     AnimatedVisibility(
         visible = tvPairState != null && !qrExpanded,
-        enter = expandVertically(tween(220)) + fadeIn(tween(200)),
-        exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
+        enter = expandSpec,
+        exit = collapseSpec,
     ) {
         tvPairState?.let { pair ->
             WelcomeSpotifyTvPairCard(
@@ -88,8 +108,8 @@ internal fun WelcomeAuthPanels(
 
     AnimatedVisibility(
         visible = pasteMode != null && tvPairState == null && !qrExpanded,
-        enter = expandVertically(tween(220)) + fadeIn(tween(200)),
-        exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
+        enter = expandSpec,
+        exit = collapseSpec,
     ) {
         val activePasteMode = pasteMode ?: DesktopAccountMode.SPOTIFY
         WelcomeSessionPasteSection(
@@ -106,8 +126,8 @@ internal fun WelcomeAuthPanels(
 
     AnimatedVisibility(
         visible = qrExpanded,
-        enter = expandVertically(tween(220)) + fadeIn(tween(200)),
-        exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
+        enter = expandSpec,
+        exit = collapseSpec,
     ) {
         PhoneQrSection(
             expanded = true,
@@ -172,21 +192,31 @@ internal fun WelcomeBigButton(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
+
     val bg = when {
         primary && hovered -> palette.accent.copy(alpha = 0.88f)
         primary -> palette.accent
-        hovered -> Color.White.copy(alpha = 0.08f)
-        else -> Color.Transparent
+        hovered -> palette.surfaceHover
+        else -> palette.surface
     }
     val fg = if (primary) palette.onAccent else palette.textPrimary
+    val borderMod = when {
+        showFocus -> Modifier.border(2.dp, if (primary) Color.White else palette.accent, WelcomeButtonShape)
+        !primary -> Modifier.border(1.dp, palette.border, WelcomeButtonShape)
+        else -> Modifier
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
             .clip(WelcomeButtonShape)
             .background(bg)
-            .then(if (primary) Modifier else Modifier.border(1.dp, Color.White.copy(alpha = 0.28f), WelcomeButtonShape))
+            .then(borderMod)
             .hoverable(interaction)
+            .onFocusChanged { focused = it.isFocused }
             .pointerHoverIcon(PointerIcon.Hand)
             .reveraPressable(pressedScale = 0.98f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
             .padding(horizontal = 20.dp),
@@ -207,17 +237,22 @@ internal fun WelcomeTextLink(label: String, onClick: () -> Unit, modifier: Modif
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
+
     Text(
         text = label,
-        color = if (hovered) palette.textPrimary else palette.textSecondary,
+        color = if (hovered || showFocus) palette.textPrimary else palette.textSecondary,
         fontSize = 13.sp,
         fontWeight = FontWeight.SemiBold,
         modifier = modifier
             .clip(WelcomeButtonShape)
+            .then(if (showFocus) Modifier.border(2.dp, palette.accent, WelcomeButtonShape) else Modifier)
             .hoverable(interaction)
+            .onFocusChanged { focused = it.isFocused }
             .pointerHoverIcon(PointerIcon.Hand)
             .reveraPressable(pressedScale = 0.97f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
     )
 }
 

@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,7 +49,11 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopDownloadItem
 import app.revera.desktop.contracts.DesktopDownloadState
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlin.math.roundToInt
+
+private val DownloadCardShape = RoundedCornerShape(12.dp)
 
 @Composable
 internal fun DownloadItemCard(
@@ -62,6 +67,7 @@ internal fun DownloadItemCard(
     onRemove: (Boolean) -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     var removeMenuOpen by remember { mutableStateOf(false) }
 
     val active = isDownloadActive(item)
@@ -75,55 +81,61 @@ internal fun DownloadItemCard(
         else -> palette.textSecondary
     }
     val stateLabel = when (item.state) {
-        DesktopDownloadState.QUEUED -> "Queued"
-        DesktopDownloadState.RESOLVING -> "Resolving source..."
+        DesktopDownloadState.QUEUED -> if (strings.isRussian) "\u0412 \u043E\u0447\u0435\u0440\u0435\u0434\u0438" else "Queued"
+        DesktopDownloadState.RESOLVING -> if (strings.isRussian) "\u041F\u043E\u0438\u0441\u043A \u0430\u0443\u0434\u0438\u043E\u2026" else "Finding audio\u2026"
         DesktopDownloadState.DOWNLOADING -> {
             val pct = (item.progress.coerceIn(0f, 1f) * 100f).roundToInt()
-            if (pct > 0) "Downloading $pct%" else "Downloading..."
+            if (strings.isRussian) {
+                if (pct > 0) "\u0417\u0430\u0433\u0440\u0443\u0437\u043A\u0430 $pct%" else "\u0417\u0430\u0433\u0440\u0443\u0437\u043A\u0430\u2026"
+            } else {
+                if (pct > 0) "Downloading $pct%" else "Downloading\u2026"
+            }
         }
-        DesktopDownloadState.TAGGING -> "Embedding tags..."
-        DesktopDownloadState.COMPLETED -> "Completed"
-        DesktopDownloadState.FAILED -> "Failed"
-        DesktopDownloadState.UNAVAILABLE -> "Unavailable"
-        DesktopDownloadState.CANCELLED -> "Cancelled"
+        DesktopDownloadState.TAGGING -> if (strings.isRussian) "\u0417\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u0438\u0435\u2026" else "Finishing up\u2026"
+        DesktopDownloadState.COMPLETED -> if (strings.isRussian) "\u0417\u0430\u0433\u0440\u0443\u0436\u0435\u043D\u043E" else "Completed"
+        DesktopDownloadState.FAILED -> if (strings.isRussian) "\u041E\u0448\u0438\u0431\u043A\u0430" else "Failed"
+        DesktopDownloadState.UNAVAILABLE -> if (strings.isRussian) "\u041D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u043E" else "Unavailable"
+        DesktopDownloadState.CANCELLED -> if (strings.isRussian) "\u041E\u0442\u043C\u0435\u043D\u0435\u043D\u043E" else "Cancelled"
     }
 
-    val contextItems = remember(item.trackId, item.state, item.outputPath, item.alternateSourceId) {
+    val contextItems = remember(item.trackId, item.state, item.outputPath, item.alternateSourceId, strings) {
         buildList {
             if (item.state == DesktopDownloadState.COMPLETED && hasOutputFile) {
-                add(ContextMenuItem("Play Offline File") { onPlay() })
-                add(ContextMenuItem("Reveal in File Manager") { onReveal() })
+                add(ContextMenuItem(if (strings.isRussian) "\u0412\u043E\u0441\u043F\u0440\u043E\u0438\u0437\u0432\u0435\u0441\u0442\u0438 \u0444\u0430\u0439\u043B" else "Play Offline File") { onPlay() })
+                add(ContextMenuItem(strings.t("row.reveal_file", "Reveal in File Manager")) { onReveal() })
             }
             if (active) {
-                add(ContextMenuItem("Cancel Download") { onCancel() })
+                add(ContextMenuItem(if (strings.isRussian) "\u041E\u0442\u043C\u0435\u043D\u0438\u0442\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0443" else "Cancel Download") { onCancel() })
             }
             if (canRetry) {
-                add(ContextMenuItem("Retry") { onRetry(null) })
+                add(ContextMenuItem(strings.t("common.retry", "Retry")) { onRetry(null) })
                 val altId = item.alternateSourceId
                 if (altId != null) {
                     val altName = item.alternateSourceName?.takeIf { it.isNotBlank() } ?: altId
-                    add(ContextMenuItem("Switch to $altName") { onRetry(altId) })
+                    add(ContextMenuItem(if (strings.isRussian) "\u0418\u0441\u0442\u043E\u0447\u043D\u0438\u043A: $altName" else "Switch to $altName") { onRetry(altId) })
                 }
             }
-            add(ContextMenuItem("Remove from List") { onRemove(false) })
+            add(ContextMenuItem(if (strings.isRussian) "\u0423\u0431\u0440\u0430\u0442\u044C \u0438\u0437 \u0441\u043F\u0438\u0441\u043A\u0430" else "Remove from List") { onRemove(false) })
             if (hasOutputFile) {
-                add(ContextMenuItem("Remove and Delete File") { onRemove(true) })
+                add(ContextMenuItem(if (strings.isRussian) "\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u0437\u0430\u043F\u0438\u0441\u044C \u0438 \u0444\u0430\u0439\u043B" else "Remove and Delete File") { onRemove(true) })
             }
         }
+    }
+
+    val cardBorder = when {
+        failed -> Modifier.border(1.dp, palette.destructive.copy(alpha = 0.45f), DownloadCardShape)
+        palette.isAmoled -> Modifier.border(1.dp, palette.border, DownloadCardShape)
+        else -> Modifier
     }
 
     ContextMenuArea(items = { contextItems }) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(6.dp))
+                .clip(DownloadCardShape)
                 .background(palette.surface)
-                .border(
-                    width = 1.dp,
-                    color = if (failed) palette.destructive.copy(alpha = 0.45f) else palette.border,
-                    shape = RoundedCornerShape(6.dp),
-                )
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .then(cardBorder)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
@@ -135,7 +147,7 @@ internal fun DownloadItemCard(
                     localPath = item.outputPath,
                     services = services,
                     fallbackLabel = item.title,
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.size(48.dp),
                 )
                 Spacer(Modifier.width(12.dp))
@@ -184,7 +196,8 @@ internal fun DownloadItemCard(
                                 text = bytesLabel,
                                 color = palette.textSecondary,
                                 fontSize = 11.sp,
-                                modifier = Modifier.padding(top = 2.dp),
+                                style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
+                                modifier = Modifier.padding(top = 3.dp),
                             )
                         }
                     }
@@ -193,31 +206,31 @@ internal fun DownloadItemCard(
                 Spacer(Modifier.width(12.dp))
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (item.state == DesktopDownloadState.COMPLETED && hasOutputFile) {
                         DesktopPrimaryButton(
-                            label = "Play",
+                            label = strings.t("hero.play", "Play"),
                             icon = Icons.Rounded.PlayArrow,
                             onClick = onPlay,
                         )
                         DesktopSecondaryButton(
-                            label = "Reveal",
+                            label = if (strings.isRussian) "\u041F\u043E\u043A\u0430\u0437\u0430\u0442\u044C" else "Reveal",
                             icon = Icons.Rounded.FolderOpen,
                             onClick = onReveal,
                         )
                     }
                     if (active) {
                         DesktopSecondaryButton(
-                            label = "Cancel",
+                            label = strings.t("common.cancel", "Cancel"),
                             icon = Icons.Rounded.Close,
                             onClick = onCancel,
                         )
                     }
                     if (canRetry) {
                         DesktopPrimaryButton(
-                            label = "Retry",
+                            label = strings.t("common.retry", "Retry"),
                             icon = Icons.Rounded.Replay,
                             onClick = { onRetry(null) },
                         )
@@ -225,7 +238,7 @@ internal fun DownloadItemCard(
                         if (altId != null) {
                             val altName = item.alternateSourceName?.takeIf { it.isNotBlank() } ?: altId
                             DesktopSecondaryButton(
-                                label = "Switch to $altName",
+                                label = if (strings.isRussian) "\u0418\u0441\u0442\u043E\u0447\u043D\u0438\u043A: $altName" else "Switch to $altName",
                                 icon = Icons.Rounded.SwapHoriz,
                                 onClick = { onRetry(altId) },
                             )
@@ -234,23 +247,23 @@ internal fun DownloadItemCard(
                     Box {
                         DesktopIconButton(
                             icon = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Remove download",
+                            contentDescription = if (strings.isRussian) "\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0443" else "Remove download",
                             onClick = {
                                 if (hasOutputFile) removeMenuOpen = true else onRemove(false)
                             },
-                            size = 34.dp,
+                            size = 36.dp,
                             iconSize = 18.dp,
                         )
                         DropdownMenu(
                             expanded = removeMenuOpen,
                             onDismissRequest = { removeMenuOpen = false },
                             containerColor = palette.surfaceRaised,
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, palette.border),
                         ) {
                             val menuColors = MenuDefaults.itemColors(textColor = palette.textPrimary)
                             DropdownMenuItem(
-                                text = { Text("Remove from List (Keep File)", fontSize = 13.sp) },
+                                text = { Text(if (strings.isRussian) "\u0423\u0431\u0440\u0430\u0442\u044C \u0438\u0437 \u0441\u043F\u0438\u0441\u043A\u0430 (\u043E\u0441\u0442\u0430\u0432\u0438\u0442\u044C \u0444\u0430\u0439\u043B)" else "Remove from List (Keep File)", fontSize = 13.sp) },
                                 colors = menuColors,
                                 onClick = {
                                     removeMenuOpen = false
@@ -260,7 +273,7 @@ internal fun DownloadItemCard(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        "Remove and Delete File",
+                                        if (strings.isRussian) "\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u0437\u0430\u043F\u0438\u0441\u044C \u0438 \u0444\u0430\u0439\u043B" else "Remove and Delete File",
                                         fontSize = 13.sp,
                                         color = palette.destructive,
                                     )
@@ -298,14 +311,13 @@ internal fun DownloadItemCard(
 
             if (failed) {
                 val reason = item.failureReason?.takeIf { it.isNotBlank() }
-                    ?: "Download did not succeed from the configured sources."
+                    ?: if (strings.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0441\u043A\u0430\u0447\u0430\u0442\u044C \u0442\u0440\u0435\u043A \u0438\u0437 \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B\u0445 \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A\u043E\u0432." else "Download did not succeed from the configured sources."
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(palette.destructive.copy(alpha = 0.12f))
-                        .border(1.dp, palette.destructive.copy(alpha = 0.35f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {

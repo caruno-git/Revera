@@ -138,6 +138,7 @@ internal object DesktopPlaybackAdapters {
         contextUriProvider: () -> String? = { null },
         usingRemoteSpotify: () -> Boolean,
         routingToExtension: () -> Boolean,
+        allowRemoteControl: Boolean = false,
         onPlayRemotePick: suspend (DesktopAudioTrack, Long) -> Unit,
     ): ListenSyncHost = object : ListenSyncHost {
         override fun local(): LocalNow? = toLocalNow(
@@ -157,16 +158,17 @@ internal object DesktopPlaybackAdapters {
         override val enabled: Boolean get() = settingsStore.current().listenSyncEnabled
         override val dataSaver: Boolean get() = settingsStore.current().dataSaverEnabled
         override val engineIntended: Boolean get() = usingRemoteSpotify()
-        override fun pause() { scope.launch { audioEngine.pause() } }
-        override fun resume() { scope.launch { audioEngine.resume() } }
-        override fun seekTo(ms: Long) { scope.launch { audioEngine.seekTo(ms) } }
-        override fun next() { scope.launch { audioEngine.next() } }
-        override fun previous() { scope.launch { audioEngine.previous() } }
-        override fun stop() { scope.launch { audioEngine.pause() } }
-        override fun playHereAgain() { scope.launch { audioEngine.resume() } }
+        override fun pause() { if (allowRemoteControl) scope.launch { audioEngine.pause() } }
+        override fun resume() { if (allowRemoteControl) scope.launch { audioEngine.resume() } }
+        override fun seekTo(ms: Long) { if (allowRemoteControl) scope.launch { audioEngine.seekTo(ms) } }
+        override fun next() { if (allowRemoteControl) scope.launch { audioEngine.next() } }
+        override fun previous() { if (allowRemoteControl) scope.launch { audioEngine.previous() } }
+        override fun stop() { if (allowRemoteControl) scope.launch { audioEngine.pause() } }
+        override fun playHereAgain() { if (allowRemoteControl) scope.launch { audioEngine.resume() } }
         override fun syncRunning(on: Boolean) { logger.debug(tag, "Listen sync active=$on") }
         override fun log(line: String) { logger.debug(tag, "ListenSync: $line") }
         override fun playRemotePick(item: NowPlaying, contextUri: Uri?, positionMs: Long) {
+            if (!allowRemoteControl) return
             scope.launch {
                 val track = DesktopAudioTrack(
                     id = item.uri.substringAfterLast(':'),

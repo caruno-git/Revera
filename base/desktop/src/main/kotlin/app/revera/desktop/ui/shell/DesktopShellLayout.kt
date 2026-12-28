@@ -5,13 +5,11 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -48,6 +46,8 @@ import app.revera.desktop.ui.look.DesktopSnowfallProvider
 import app.revera.desktop.ui.look.DesktopSnowfallSimulation
 import app.revera.desktop.ui.look.DesktopWallpaperLayer
 import app.revera.desktop.ui.look.LocalDesktopSnowfallSimulation
+import app.revera.desktop.ui.look.ReveraEaseOut
+import app.revera.desktop.ui.look.ReveraStandardEasing
 import app.revera.desktop.ui.look.rememberDesktopLayerBackdrop
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
@@ -61,14 +61,14 @@ import kotlin.math.roundToInt
 
 private const val STARTUP_SPLASH_MAX_MS = 20_000L
 private const val STARTUP_FEED_WAIT_MS = 3_500L
-private const val STATUS_BANNER_TIMEOUT_MS = 4_000L
+private const val STATUS_BANNER_TIMEOUT_MS = 3_000L
 private const val SCALE_PERSIST_DEBOUNCE_MS = 250L
 private const val UI_SCALE_MIN = 0.75f
 private const val UI_SCALE_MAX = 1.50f
 private const val UI_SCALE_STEP = 0.05f
 private const val SIDEBAR_MIN_DP = 210f
 private const val SIDEBAR_MAX_DP = 400f
-private const val SIDEBAR_DEFAULT_DP = 280f
+private const val SIDEBAR_DEFAULT_DP = 248f
 private const val RIGHT_PANEL_MIN_DP = 260f
 private const val RIGHT_PANEL_MAX_DP = 520f
 private const val RIGHT_PANEL_DEFAULT_DP = 356f
@@ -207,8 +207,8 @@ fun DesktopAppShell(
                     if (palette.liteGpuMode) {
                         EnterTransition.None togetherWith ExitTransition.None
                     } else {
-                        (fadeIn(tween(560, easing = FastOutSlowInEasing)) + scaleIn(tween(560, easing = FastOutSlowInEasing), initialScale = 0.985f)) togetherWith
-                            (fadeOut(tween(420)) + scaleOut(tween(420), targetScale = 1.015f))
+                        fadeIn(tween(220, easing = ReveraEaseOut)) togetherWith
+                            fadeOut(tween(160, easing = ReveraStandardEasing))
                     }
                 },
                 label = "welcomeToShellFade",
@@ -239,17 +239,24 @@ fun DesktopAppShell(
                 val snowDensityState = rememberUpdatedState(scaledDensity.density)
                 val rightPanelOpen = rightPanel != DesktopRightPanel.NONE
                 val statusBannerVisible = statusBanner != null && lastBannerMessage.isNotBlank()
+                var isDraggingSidebar by remember { mutableStateOf(false) }
                 val sidebarVisualWidth by animateDpAsState(
                     targetValue = if (settings.sidebarCollapsed) SidebarCollapsedWidth else liveSidebarWidthDp.dp,
-                    animationSpec = tween(durationMillis = if (palette.liteGpuMode) 0 else 180),
+                    animationSpec = if (palette.liteGpuMode || isDraggingSidebar) {
+                        snap()
+                    } else {
+                        tween(durationMillis = 180, easing = ReveraEaseOut)
+                    },
                     label = "shellSidebarWidth",
                 )
 
                 val resizeCallbacks = ShellResizeCallbacks(
                     onDragSidebar = { d ->
+                        isDraggingSidebar = true
                         liveSidebarWidthDp = (liveSidebarWidthDp + d).coerceIn(SIDEBAR_MIN_DP, SIDEBAR_MAX_DP)
                     },
                     onEndSidebarDrag = {
+                        isDraggingSidebar = false
                         val width = liveSidebarWidthDp.roundToInt()
                         persistShellSetting(scope, services, "sidebarWidth") {
                             if (it.sidebarWidthDp == width) it else it.copy(sidebarWidthDp = width)
@@ -314,14 +321,14 @@ fun DesktopAppShell(
                                 liveRightPanelWidthDp = liveRightPanelWidthDp.dp,
                                 rightPanelOpen = rightPanelOpen,
                                 lastVisiblePanel = lastVisiblePanel,
-                                statusBannerVisible = statusBannerVisible,
-                                lastBannerMessage = lastBannerMessage,
                                 pageBackdrop = pageBackdrop,
                                 resize = resizeCallbacks,
                                 onOpenWelcome = onOpenWelcome,
                                 centerContent = centerContent,
                                 rightPanelContent = rightPanelContent,
                                 playerBarContent = playerBarContent,
+                                showGlobalDialogs = !immersiveFullscreen,
+                                instantSidebarResize = isDraggingSidebar,
                             )
                         } else {
                             DesktopClassicShellBody(
@@ -334,13 +341,13 @@ fun DesktopAppShell(
                                 liveRightPanelWidthDp = liveRightPanelWidthDp.dp,
                                 rightPanelOpen = rightPanelOpen,
                                 lastVisiblePanel = lastVisiblePanel,
-                                statusBannerVisible = statusBannerVisible,
-                                lastBannerMessage = lastBannerMessage,
                                 resize = resizeCallbacks,
                                 onOpenWelcome = onOpenWelcome,
                                 centerContent = centerContent,
                                 rightPanelContent = rightPanelContent,
                                 playerBarContent = playerBarContent,
+                                showGlobalDialogs = !immersiveFullscreen,
+                                instantSidebarResize = isDraggingSidebar,
                             )
                         }
 
@@ -351,16 +358,32 @@ fun DesktopAppShell(
                         } else {
                             AnimatedVisibility(
                                 visible = immersiveFullscreen,
-                                enter = fadeIn(tween(200)),
-                                exit = fadeOut(tween(170)),
+                                enter = fadeIn(tween(200, easing = ReveraEaseOut)),
+                                exit = fadeOut(tween(170, easing = ReveraStandardEasing)),
                                 modifier = Modifier.fillMaxSize(),
                             ) {
                                 Box(Modifier.fillMaxSize().background(Color.Black)) { immersiveOverlayContent() }
                             }
                         }
 
+                        if (immersiveFullscreen) {
+                            DesktopGlobalDialogs(services = services, navigator = navigator)
+                        }
+
+                        ShellStatusToastOverlay(
+                            visible = statusBannerVisible,
+                            message = lastBannerMessage,
+                            liteGpuMode = palette.liteGpuMode,
+                            bottomPadding = when {
+                                immersiveFullscreen -> 28.dp
+                                palette.isImmersive -> 106.dp
+                                else -> 98.dp
+                            },
+                            onDismiss = { navigator.clearStatus() },
+                        )
+
                         DesktopSnowfallOverlay(
-                            enabled = settings.snowfallEnabled,
+                            enabled = settings.snowfallEnabled && !immersiveFullscreen,
                             registry = snowRegistry,
                             simulation = snowSimulation,
                             liteGpuMode = palette.liteGpuMode,

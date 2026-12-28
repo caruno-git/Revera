@@ -7,6 +7,7 @@ import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -47,9 +48,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,6 +67,10 @@ import app.revera.desktop.ui.ReveraStrings
 import app.revera.desktop.ui.copyToDesktopClipboard
 import app.revera.desktop.ui.desktopScrollbarStyle
 import app.revera.desktop.ui.formatDurationMs
+import app.revera.desktop.ui.look.DesktopListSkeleton
+import app.revera.desktop.ui.look.ReveraEaseOut
+import app.revera.desktop.ui.look.reveraPressable
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -106,8 +111,8 @@ fun DesktopRecentsPage(
                 services.library.refreshRecents()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                navigator.showStatus(e.message ?: strings.t("recents.refresh_failed", "Could not refresh recents"))
+            } catch (_: Exception) {
+                navigator.showStatus(strings.t("recents.refresh_failed", "Could not refresh recents"))
             }
         }
     }
@@ -184,9 +189,9 @@ fun DesktopRecentsPage(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
-                snapshot.loading && snapshot.entries.isEmpty() -> DesktopLoadingState(
-                    label = strings.t("recents.loading_title", "Loading listening history\u2026"),
-                    detail = strings.t("recents.loading_detail", "Fetching recently played items"),
+                snapshot.loading && snapshot.entries.isEmpty() -> DesktopListSkeleton(
+                    rowCount = 8,
+                    modifier = Modifier.padding(end = 14.dp),
                 )
 
                 snapshot.error != null && snapshot.entries.isEmpty() -> DesktopErrorState(
@@ -264,13 +269,14 @@ private fun RecentEntryRow(
         targetValue = when {
             hovered -> palette.surfaceHover
             isCurrent -> palette.accent.copy(alpha = 0.12f)
-            palette.isImmersive -> palette.glassFill.copy(alpha = 0.42f)
+            palette.isImmersive -> palette.surface.copy(alpha = 0.72f)
             else -> palette.surface
         },
-        animationSpec = tween(150),
+        animationSpec = tween(150, easing = ReveraEaseOut),
         label = "recentRowBg",
     )
-    val artShape = if (entry.kind == MediaKind.ARTIST) CircleShape else RoundedCornerShape(4.dp)
+    val rowShape = RoundedCornerShape(12.dp)
+    val artShape = if (entry.kind == MediaKind.ARTIST) CircleShape else RoundedCornerShape(8.dp)
     val typeBadge = entry.typeLabel?.takeIf { it.isNotBlank() } ?: strings.kindLabel(entry.kind)
     val timeLabel = remember(entry.playedAtMs) {
         if (entry.playedAtMs <= 0L) "" else Instant.ofEpochMilli(entry.playedAtMs).atZone(ZoneId.systemDefault()).format(RECENTS_TIME_FMT)
@@ -281,7 +287,7 @@ private fun RecentEntryRow(
             if (entry.kind != MediaKind.TRACK && entry.kind != MediaKind.EPISODE) {
                 add(ContextMenuItem(strings.tf("menu.open_kind", strings.kindLabel(entry.kind))) { onOpen() })
             }
-            add(ContextMenuItem(strings.t("menu.copy_uri", "Copy URI")) { copyToDesktopClipboard(entry.uri) })
+            add(ContextMenuItem(strings.t("hero.copy_link", "Copy Link")) { copyToDesktopClipboard(entry.uri) })
         }
     }
 
@@ -289,8 +295,9 @@ private fun RecentEntryRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(6.dp))
+                .clip(rowShape)
                 .background(bg)
+                .then(if (palette.isAmoled) Modifier.border(1.dp, palette.border, rowShape) else Modifier)
                 .hoverable(interaction)
                 .clickable(onClick = onOpen)
                 .pointerHoverIcon(PointerIcon.Hand)
@@ -323,17 +330,29 @@ private fun RecentEntryRow(
                     DesktopStatusTag(strings.tf("recents.plays_count", count), palette.accent)
                 }
                 if (entry.durationMs > 0L) {
-                    Text(formatDurationMs(entry.durationMs), color = palette.textSecondary, fontSize = 12.sp)
+                    Text(
+                        text = formatDurationMs(entry.durationMs),
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                        style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
+                    )
                 }
                 if (timeLabel.isNotBlank()) {
-                    Text(timeLabel, color = palette.textMuted, fontSize = 12.sp)
+                    Text(
+                        text = timeLabel,
+                        color = palette.textMuted,
+                        fontSize = 12.sp,
+                        style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
+                    )
                 }
                 Surface(
-                    onClick = onPlay,
                     shape = CircleShape,
-                    color = if (hovered || isPlaying) palette.accent else Color.White.copy(alpha = 0.10f),
-                    contentColor = if (hovered || isPlaying) Color.Black else palette.textPrimary,
-                    modifier = Modifier.size(36.dp).pointerHoverIcon(PointerIcon.Hand),
+                    color = if (hovered || isPlaying) palette.accent else palette.surfaceRaised,
+                    contentColor = if (hovered || isPlaying) palette.onAccent else palette.textPrimary,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
+                        .pointerHoverIcon(PointerIcon.Hand),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(

@@ -36,11 +36,13 @@ import androidx.compose.ui.unit.dp
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.ui.DesktopArtworkLoader
 import app.revera.desktop.ui.look.DesktopShimmerBox
+import app.revera.desktop.ui.look.LocalDesktopWindowVisible
+import app.revera.desktop.ui.look.ReveraEaseOut
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-private val CoverTileShape = RoundedCornerShape(6.dp)
+private val CoverTileShape = RoundedCornerShape(10.dp)
 private const val COVERS_PER_COLUMN = 6
 private const val SEAMLESS_CYCLES = 2
 
@@ -99,7 +101,8 @@ internal fun DesktopWelcomeCoverWall(
     modifier: Modifier = Modifier,
     services: DesktopAppServices? = null,
 ) {
-    val animate = !liteGpuMode
+    val windowVisible = LocalDesktopWindowVisible.current
+    val animate = !liteGpuMode && windowVisible
     var elapsedSeconds by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(services) {
@@ -212,7 +215,7 @@ private fun WelcomeAlbumArtworkTile(
     }
     val artAlpha by animateFloatAsState(
         targetValue = if (bitmap != null) 1f else 0f,
-        animationSpec = tween(durationMillis = if (liteGpuMode) 0 else 360),
+        animationSpec = tween(durationMillis = if (liteGpuMode) 0 else 360, easing = ReveraEaseOut),
         label = "welcomeCoverFade",
     )
     Box(modifier = modifier.background(Color(0xFF14141C))) {

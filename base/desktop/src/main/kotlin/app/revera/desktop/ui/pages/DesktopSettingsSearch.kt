@@ -53,9 +53,14 @@ import app.revera.desktop.contracts.DesktopSettings
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.ReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
+import java.util.Locale
+
+private val SearchInputShape = RoundedCornerShape(10.dp)
 
 internal data class SettingsSearchMatches(
     val look: Boolean,
@@ -78,35 +83,135 @@ internal data class SettingsSearchMatches(
             audioAdvanced || downloads || localFolders || extensions || integration || diagnostics
 }
 
-internal fun matchSettingsQuery(rawQuery: String): SettingsSearchMatches {
-    val q = rawQuery.trim().lowercase()
-    fun has(vararg terms: String): Boolean = terms.any { it.contains(q) || q.contains(it) }
+internal fun matchSettingsQuery(
+    rawQuery: String,
+    strings: ReveraStrings? = null,
+): SettingsSearchMatches {
+    val q = rawQuery.trim().lowercase(Locale.ROOT)
+    if (q.isEmpty()) {
+        return SettingsSearchMatches(
+            look = false, style = false, controls = false, feed = false,
+            account = false, accountAdvanced = false, audio = false, lyrics = false,
+            audioAdvanced = false, downloads = false, localFolders = false,
+            extensions = false, integration = false, diagnostics = false,
+        )
+    }
+
+    fun matchesAny(englishTerms: Array<String>, localizedKeys: Array<String>): Boolean {
+        if (englishTerms.any { it.contains(q) || q.contains(it) }) return true
+        if (strings == null) return false
+        return localizedKeys.any { key ->
+            val localized = strings.t(key, "").trim().lowercase(Locale.ROOT)
+            localized.isNotEmpty() && (localized.contains(q) || (localized.length >= 3 && q.contains(localized)))
+        }
+    }
+
     return SettingsSearchMatches(
-        look = has("theme", "look", "classic", "immersive", "glass", "liquid", "mesh", "amoled", "oled", "black", "dark"),
-        style = has("language", "locale", "russian", "english", "scale", "zoom", "accent", "color", "font", "manrope", "inter", "typography", "wallpaper", "background", "dim", "blur"),
-        controls = has(
-            "controls", "buttons", "topbar", "sidebar", "player", "friends", "updates", "equalizer",
-            "dsp", "now playing", "lyrics", "queue", "devices", "radio", "recents", "recap",
-            "canvas", "video", "videos", "loop", "visuals",
+        look = matchesAny(
+            arrayOf(
+                "theme", "look", "classic", "immersive", "glass", "liquid", "mesh",
+                "amoled", "oled", "black", "dark", "shader", "gpu", "lite", "skia",
+            ),
+            arrayOf(
+                "settings.tab_appearance", "settings.theme_heading", "settings.look_classic",
+                "settings.look_classic_sub", "settings.look_immersive", "settings.look_immersive_sub",
+                "settings.amoled_title", "settings.amoled_desc",
+            ),
         ),
-        feed = has("feed", "home", "podcast", "audiobook", "dj", "hide", "discovery"),
-        account = has("account", "sign", "login", "spotify", "tv", "vidaa", "pair", "youtube", "ytm", "qr", "phone", "reconnect", "sync", "logout"),
-        accountAdvanced = has("cookie", "sp_dc", "sapisid", "https", "session", "token", "import", "browser"),
-        audio = has("audio", "playback", "quality", "lossless", "automix", "crossfade", "autoplay", "radio", "similar", "recommendations", "infinite", "chromium", "chrome", "browser", "slim", "tv", "vidaa", "128k", "aac", "free", "cookie", "widevine", "sync", "dsp", "equalizer", "eq", "autoeq", "reverb"),
-        lyrics = has(
-            "lyric", "karaoke", "word", "translation", "translator", "romanization",
-            "netease", "genius", "provider", "cache", "ai", "llm", "ollama",
-            "groq", "openrouter", "deepseek", "gemini", "bing", "yandex", "google", "slang",
+        style = matchesAny(
+            arrayOf(
+                "language", "locale", "english", "scale", "zoom", "accent", "color",
+                "font", "manrope", "inter", "typography", "wallpaper", "background", "dim", "blur",
+                "canvas", "video", "videos", "loop", "visuals", "snowfall", "snow",
+            ),
+            arrayOf(
+                "settings.style_group", "settings.language_title", "settings.language_desc",
+                "settings.scale_title", "settings.scale_desc", "settings.accent_title", "settings.accent_desc",
+                "settings.font_title", "settings.font_desc", "settings.wallpaper_title",
+                "settings.wallpaper_dim", "settings.wallpaper_blur",
+                "settings.canvas_title", "settings.canvas_desc",
+            ),
         ),
-        audioAdvanced = has("bit-perfect", "bitperfect", "bypass", "data saver", "prefetch", "queue", "advanced"),
-        downloads = has("download", "offline", "bitrate", "320", "compact", "folder", "storage"),
-        localFolders = has("local", "folder", "directory", "scan", "music", "library", "files"),
-        extensions = has("extension", "extensions", "plugin", "provider", "source", "audio source", "zip"),
-        integration = has("tray", "close", "minimize", "media", "smtc", "mpris", "keys", "os", "system", "desktop", "update", "updates", "version", "release"),
-        diagnostics = has(
-            "diagnostic", "log", "export", "report", "debug", "bug", "advanced",
-            "adblock", "ads", "ublock", "advert", "tracker", "cache", "timer",
-            "latency", "http", "hook", "inspector", "developer",
+        controls = matchesAny(
+            arrayOf(
+                "controls", "buttons", "topbar", "sidebar", "player", "friends", "updates", "equalizer",
+                "dsp", "now playing", "lyrics", "queue", "devices", "radio", "recents", "recap",
+            ),
+            arrayOf(
+                "settings.controls_group", "settings.controls_desc",
+                "settings.ctrl_topbar_updates", "settings.ctrl_topbar_friends", "settings.ctrl_player_now_playing",
+                "settings.ctrl_player_lyrics", "settings.ctrl_player_queue", "settings.ctrl_player_dsp",
+                "settings.ctrl_player_devices", "settings.ctrl_sidebar_whats_new", "settings.ctrl_sidebar_live_radio",
+                "settings.ctrl_sidebar_recents", "settings.ctrl_sidebar_recap",
+            ),
+        ),
+        feed = matchesAny(
+            arrayOf("feed", "home", "podcast", "audiobook", "dj", "hide", "discovery"),
+            arrayOf(
+                "settings.feed_group", "settings.hide_podcasts", "settings.hide_podcasts_desc",
+                "settings.hide_audiobooks", "settings.hide_audiobooks_desc", "settings.hide_dj", "settings.hide_dj_desc",
+            ),
+        ),
+        account = matchesAny(
+            arrayOf("account", "sign", "login", "spotify", "youtube", "ytm", "qr", "phone", "reconnect", "logout"),
+            arrayOf("settings.tab_account", "topbar.account", "topbar.menu_sign_out"),
+        ),
+        accountAdvanced = matchesAny(
+            arrayOf(
+                "cookie", "sp_dc", "sapisid", "https", "session", "token", "import", "browser",
+                "librespot", "spotify tv", "tv", "vidaa", "chromium", "chrome", "slim", "128k", "aac", "pair", "engine",
+            ),
+            arrayOf("welcome.browser_connect"),
+        ),
+        audio = matchesAny(
+            arrayOf(
+                "audio", "playback", "quality", "lossless", "automix", "crossfade", "autoplay", "radio",
+                "similar", "recommendations", "infinite", "sync", "dsp", "equalizer", "eq", "autoeq", "reverb",
+                "data saver", "saver",
+            ),
+            arrayOf("panel.dsp_title", "settings.tab_audio_lyrics", "player.dsp"),
+        ),
+        lyrics = matchesAny(
+            arrayOf(
+                "lyric", "lyrics", "karaoke", "word", "translation", "translator", "romanization",
+                "netease", "genius", "provider", "cache", "ai", "llm", "ollama",
+                "groq", "openrouter", "deepseek", "gemini", "bing", "yandex", "google", "slang",
+            ),
+            arrayOf("panel.lyrics_title", "settings.lyrics_translate_lang_title", "settings.lyrics_translate_lang_desc"),
+        ),
+        audioAdvanced = matchesAny(
+            arrayOf("bit-perfect", "bitperfect", "bypass", "prefetch", "queue", "pipeline", "advanced"),
+            arrayOf("panel.dsp_title"),
+        ),
+        downloads = matchesAny(
+            arrayOf("download", "offline", "bitrate", "320", "compact", "folder", "storage"),
+            arrayOf("settings.tab_library_storage", "downloads.title", "nav.downloads"),
+        ),
+        localFolders = matchesAny(
+            arrayOf("local", "folder", "directory", "scan", "music", "library", "files"),
+            arrayOf("settings.tab_library_storage", "local.title", "nav.local_files"),
+        ),
+        extensions = matchesAny(
+            arrayOf("extension", "extensions", "plugin", "provider", "source", "audio source", "zip"),
+            arrayOf("settings.tab_extensions", "nav.extensions"),
+        ),
+        integration = matchesAny(
+            arrayOf(
+                "tray", "close", "minimize", "media", "smtc", "mpris", "keys", "os", "system", "desktop",
+                "update", "updates", "version", "release", "about", "gpu", "lite", "skia", "shader", "snowfall",
+                "window", "reset layout", "layout", "panel", "adblock", "ads", "ublock", "advert", "tracker",
+            ),
+            arrayOf(
+                "settings.tab_app", "settings.updates_group", "settings.updates_title",
+                "settings.updates_check", "keys.settings_group", "keys.settings_title",
+            ),
+        ),
+        diagnostics = matchesAny(
+            arrayOf(
+                "diagnostic", "log", "logs", "export", "report", "debug", "bug", "advanced",
+                "cache", "timer", "latency", "http", "hook", "inspector", "developer", "geometry",
+            ),
+            arrayOf("settings.tab_app"),
         ),
     )
 }
@@ -123,7 +228,7 @@ internal fun SettingsSearchResults(
 ) {
     val palette = LocalReveraPalette.current
     val strings = LocalReveraStrings.current
-    val matches = remember(query) { matchSettingsQuery(query) }
+    val matches = remember(query, strings) { matchSettingsQuery(query, strings) }
     if (!matches.anyMatch) {
         SettingsGroup {
             Column(
@@ -131,9 +236,21 @@ internal fun SettingsSearchResults(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(strings.tf("settings.no_matches", query), color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text(strings.t("settings.subtitle"), color = palette.textSecondary, fontSize = 12.sp)
-                DesktopSecondaryButton(label = strings.t("settings.clear_search"), onClick = onClear)
+                Text(
+                    text = strings.tf("settings.no_matches", query),
+                    color = palette.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = strings.t("settings.subtitle"),
+                    color = palette.textSecondary,
+                    fontSize = 12.sp,
+                )
+                SettingsActionButton(
+                    label = strings.t("settings.clear_search"),
+                    onClick = onClear,
+                )
             }
         }
         return
@@ -149,16 +266,23 @@ internal fun SettingsSearchResults(
                 showStyle = matches.style,
                 showControls = matches.controls,
                 showFeed = matches.feed,
+                forceExpandControls = matches.controls,
             )
         }
         if (matches.account || matches.accountAdvanced) {
-            AccountSettingsSection(settings, services, navigator, onOpenWelcome, forceExpandAdvanced = matches.accountAdvanced)
+            AccountSettingsSection(
+                settings = settings,
+                services = services,
+                navigator = navigator,
+                onOpenWelcome = onOpenWelcome,
+                forceExpandAdvanced = matches.accountAdvanced,
+            )
         }
         if (matches.audio || matches.lyrics || matches.audioAdvanced) {
             AudioAndLyricsSettingsSection(
-                settings,
-                services,
-                navigator,
+                settings = settings,
+                services = services,
+                navigator = navigator,
                 showAudio = matches.audio,
                 showLyrics = matches.lyrics,
                 showAdvancedAudio = matches.audioAdvanced,
@@ -172,7 +296,14 @@ internal fun SettingsSearchResults(
             ExtensionsSettingsSummarySection(services, onOpenExtensions)
         }
         if (matches.integration || matches.diagnostics) {
-            AppSystemSettingsSection(settings, services, navigator, matches.integration, matches.diagnostics, forceExpandAdvanced = matches.diagnostics)
+            AppSystemSettingsSection(
+                settings = settings,
+                services = services,
+                navigator = navigator,
+                showIntegration = matches.integration,
+                showDiagnostics = matches.diagnostics,
+                forceExpandAdvanced = matches.diagnostics,
+            )
         }
     }
 }
@@ -184,22 +315,35 @@ private fun ExtensionsSettingsSummarySection(
 ) {
     val palette = LocalReveraPalette.current
     val strings = LocalReveraStrings.current
+    val ru = strings.isRussian
     val extensions by services.extensions.extensions.collectAsState()
     val ready by services.extensions.ready.collectAsState()
     val enabledCount = remember(extensions) { extensions.count { it.enabled } }
     val description = when {
-        !ready && extensions.isEmpty() -> "Initializing extension host\u2026"
-        extensions.isEmpty() -> "No extensions installed. Install .zip packages and manage source priority."
-        else -> "$enabledCount of ${extensions.size} enabled. Manage .zip packages, source order, and logs."
+        !ready && extensions.isEmpty() -> if (ru) "\u0417\u0430\u0433\u0440\u0443\u0437\u043A\u0430 \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u0439\u2026" else "Loading extensions\u2026"
+        extensions.isEmpty() -> if (ru) {
+            "\u0420\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u044F \u043D\u0435 \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u044B. \u0414\u043E\u0431\u0430\u0432\u043B\u044F\u0439\u0442\u0435 \u043F\u0430\u043A\u0435\u0442\u044B .zip \u0438 \u043D\u0430\u0441\u0442\u0440\u0430\u0438\u0432\u0430\u0439\u0442\u0435 \u043F\u0440\u0438\u043E\u0440\u0438\u0442\u0435\u0442 \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A\u043E\u0432."
+        } else {
+            "No extensions installed. Install .zip packages and manage source priority."
+        }
+        else -> if (ru) {
+            "\u0412\u043A\u043B\u044E\u0447\u0435\u043D\u043E $enabledCount \u0438\u0437 ${extensions.size}. \u0423\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u0438\u0435 \u043F\u0430\u043A\u0435\u0442\u0430\u043C\u0438 \u0438 \u043F\u0440\u0438\u043E\u0440\u0438\u0442\u0435\u0442\u043E\u043C \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A\u043E\u0432."
+        } else {
+            "$enabledCount of ${extensions.size} enabled. Manage packages and source priority."
+        }
     }
     SettingsGroup(title = strings.t("settings.tab_extensions")) {
         SettingsActionRow(
             title = strings.t("settings.tab_extensions"),
             description = description,
             icon = Icons.Rounded.Extension,
-            iconTint = palette.accent,
+            iconTint = palette.textSecondary,
         ) {
-            DesktopSecondaryButton(label = strings.t("settings.tab_extensions"), icon = Icons.Rounded.Extension, onClick = onOpenExtensions)
+            SettingsActionButton(
+                label = strings.t("settings.tab_extensions"),
+                icon = Icons.Rounded.Extension,
+                onClick = onOpenExtensions,
+            )
         }
     }
 }
@@ -215,27 +359,44 @@ internal fun SettingsSearchPill(
     val strings = LocalReveraStrings.current
     var focused by remember { mutableStateOf(false) }
     val trackFocus = rememberDesktopTextInputFocusCallback { focused = it }
-    val searchShape = RoundedCornerShape(6.dp)
-    val surfaceModifier = Modifier
-        .clip(searchShape)
-        .background(if (focused) palette.surfaceHover else palette.surfaceRaised)
-        .border(
-            width = if (focused) 1.5.dp else 1.dp,
-            color = if (focused) Color.White.copy(alpha = 0.65f) else palette.border,
-            shape = searchShape,
-        )
+    val baseFill = when {
+        focused -> palette.surfaceHover
+        palette.isImmersive -> palette.surface.copy(alpha = 0.78f)
+        else -> palette.surfaceRaised
+    }
 
     Row(
         modifier = modifier
             .height(38.dp)
-            .then(surfaceModifier)
-            .padding(horizontal = 13.dp),
+            .clip(SearchInputShape)
+            .background(baseFill)
+            .then(
+                when {
+                    focused -> Modifier.border(2.dp, palette.accent, SearchInputShape)
+                    palette.isAmoled -> Modifier.border(1.dp, palette.border, SearchInputShape)
+                    else -> Modifier
+                },
+            )
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(DesktopReveraIcons.Search, null, tint = if (focused || query.isNotEmpty()) palette.textPrimary else palette.textSecondary, modifier = Modifier.size(16.dp))
+        Icon(
+            imageVector = DesktopReveraIcons.Search,
+            contentDescription = null,
+            tint = if (focused || query.isNotEmpty()) palette.textPrimary else palette.textMuted,
+            modifier = Modifier.size(15.dp),
+        )
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (query.isEmpty()) Text(strings.t("settings.search_placeholder"), color = palette.textMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (query.isEmpty()) {
+                Text(
+                    text = strings.t("settings.search_placeholder"),
+                    color = palette.textMuted,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             BasicTextField(
                 value = query,
                 onValueChange = onQueryChange,
@@ -263,16 +424,19 @@ internal fun SettingsSearchPill(
         if (query.isNotEmpty()) {
             val clearInteraction = remember { MutableInteractionSource() }
             val clearHovered by clearInteraction.collectIsHoveredAsState()
+            var clearFocused by remember { mutableStateOf(false) }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(22.dp)
+                    .size(28.dp)
                     .clip(CircleShape)
-                    .background(if (clearHovered) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+                    .background(if (clearHovered) palette.surfaceHover else Color.Transparent)
+                    .then(if (isKeyboardFocusVisible(clearFocused)) Modifier.border(2.dp, palette.accent, CircleShape) else Modifier)
                     .hoverable(clearInteraction)
+                    .onFocusChanged { clearFocused = it.isFocused }
                     .semantics { contentDescription = strings.t("settings.clear_search") }
                     .pointerHoverIcon(PointerIcon.Hand)
-                    .reveraPressable(pressedScale = 0.90f, onClick = onClear),
+                    .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onClear),
             ) {
                 Icon(DesktopReveraIcons.Close, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
             }

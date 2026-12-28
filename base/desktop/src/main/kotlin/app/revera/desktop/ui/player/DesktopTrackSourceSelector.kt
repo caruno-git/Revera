@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.player
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
@@ -18,13 +20,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,10 +37,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -53,11 +58,13 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.look.ReveraEaseOut
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.look.reveraPressable
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlinx.coroutines.launch
 
-private val SourceMenuShape = RoundedCornerShape(10.dp)
-private val SourcePillShape = RoundedCornerShape(6.dp)
+private val SourceControlShape = RoundedCornerShape(8.dp)
 
 @Composable
 internal fun DesktopTrackSourceSubmenuItems(
@@ -67,6 +74,7 @@ internal fun DesktopTrackSourceSubmenuItems(
     onSelect: (DesktopTrackSourceOption) -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val isLight = !palette.isImmersive && palette.surfaceRaised.luminance() > 0.5f
     val authState by services.auth.state.collectAsState()
     val librespotStatus by services.auth.librespotStatus.collectAsState()
     val slimChromiumStatus by services.auth.slimChromiumStatus.collectAsState()
@@ -85,6 +93,8 @@ internal fun DesktopTrackSourceSubmenuItems(
     )
     val effectiveSelected = resolveEffectiveSelectedSourceId(rawOverride, options)
     val itemColors = MenuDefaults.itemColors(textColor = palette.textPrimary, leadingIconColor = palette.textSecondary)
+    val authColor = if (isLight) Color(0xFFB45309) else Color(0xFFFBBF24)
+
     for (option in options) {
         val isSelected = normalizeTrackSourceId(option.sourceId) == effectiveSelected
         DropdownMenuItem(
@@ -93,7 +103,7 @@ internal fun DesktopTrackSourceSubmenuItems(
                     Text(
                         text = "  ${option.title}",
                         fontSize = 12.sp,
-                        color = if (isSelected) palette.accent else palette.textSecondary,
+                        color = if (isSelected) palette.textPrimary else palette.textSecondary,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -102,7 +112,7 @@ internal fun DesktopTrackSourceSubmenuItems(
                         Text(
                             text = "  ${option.subtitle}",
                             fontSize = 10.sp,
-                            color = palette.textMuted,
+                            color = authColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -114,6 +124,7 @@ internal fun DesktopTrackSourceSubmenuItems(
             } else null,
             colors = itemColors,
             onClick = { onSelect(option) },
+            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
         )
     }
 }
@@ -142,18 +153,13 @@ internal fun DesktopTrackSourceSelector(
     val audioSourceIds = remember(extensions) { services.extensions.audioSourceIds() }
 
     val canSwitch = canSwitchTrackSource(track)
-    val badgeLabel = remember(track, extensions, compactLabel) {
-        formatTrackSourceBadgeLabel(track, extensions, compact = compactLabel)
-    }
-    if (badgeLabel.isBlank()) return
-
-    val openStats = onOpenStats ?: { navigator.toggleRightPanel(DesktopRightPanel.STATS) }
-    val hoverSource = remember { MutableInteractionSource() }
-    val hovered by hoverSource.collectIsHoveredAsState()
-
-    var menuExpanded by remember(track.id) { mutableStateOf(false) }
-    var switching by remember(track.id) { mutableStateOf(false) }
-    val busy = switching || librespotStatus.authorizing
+    val presentation = remember(track, extensions, compactLabel) {
+        resolveTrackSourcePillPresentation(
+            track = track,
+            extensions = extensions,
+            compact = compactLabel,
+        )
+    } ?: return
 
     val rawOverrideId = normalizeTrackSourceId(settings.perTrackSourceOverrides[track.id])
     val activeSourceName = remember(track, extensions) { resolveActiveSourceShortName(track, extensions) }
@@ -185,14 +191,40 @@ internal fun DesktopTrackSourceSelector(
     }
     val effectiveOverrideId = resolveEffectiveSelectedSourceId(rawOverrideId, options)
 
-    val labelColor = when {
-        menuExpanded || statsActive -> palette.accent
-        onDarkSurface && hovered -> Color.White
-        onDarkSurface -> Color.White.copy(alpha = 0.78f)
-        hovered -> palette.textSecondary
-        else -> palette.textMuted
+    val openStats = onOpenStats ?: { navigator.toggleRightPanel(DesktopRightPanel.STATS) }
+    val hoverSource = remember { MutableInteractionSource() }
+    val hovered by hoverSource.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
+    var menuExpanded by remember(track.id) { mutableStateOf(false) }
+    var switching by remember(track.id) { mutableStateOf(false) }
+    val busy = switching || librespotStatus.authorizing
+
+    val darkChrome = onDarkSurface || palette.isImmersive || palette.surfaceRaised.luminance() <= 0.5f
+    val triggerBg = when {
+        darkChrome && (menuExpanded || statsActive) -> Color.White.copy(alpha = 0.14f)
+        darkChrome && hovered -> Color.White.copy(alpha = 0.11f)
+        darkChrome -> Color.White.copy(alpha = 0.06f)
+        menuExpanded || statsActive -> Color.Black.copy(alpha = 0.12f)
+        hovered -> Color.Black.copy(alpha = 0.09f)
+        else -> Color.Black.copy(alpha = 0.05f)
     }
-    val dotColor = if (onDarkSurface) Color.White.copy(alpha = 0.50f) else palette.textMuted
+    val primaryTextColor = if (onDarkSurface || palette.isImmersive) Color.White else palette.textPrimary
+    val qualityTextColor = if (onDarkSurface || palette.isImmersive) Color.White.copy(alpha = 0.68f) else palette.textSecondary
+    val chevronColor = when {
+        menuExpanded || statsActive -> primaryTextColor
+        hovered -> primaryTextColor
+        else -> qualityTextColor
+    }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (menuExpanded) 180f else 0f,
+        animationSpec = tween(durationMillis = if (palette.liteGpuMode) 0 else 160, easing = ReveraEaseOut),
+        label = "sourceSelectorChevron",
+    )
+
+    val horizontalPad = if (pillStyle) 9.dp else if (compactLabel) 7.dp else 8.dp
+    val verticalPad = if (pillStyle) 4.dp else 3.dp
+    val textSize = if (compactLabel) 11.sp else 11.5.sp
 
     Row(
         modifier = modifier,
@@ -201,73 +233,60 @@ internal fun DesktopTrackSourceSelector(
         if (prefixDot) {
             Text(
                 text = " · ",
-                color = dotColor,
-                fontSize = 12.sp,
+                color = if (onDarkSurface) Color.White.copy(alpha = 0.45f) else palette.textMuted,
+                fontSize = 11.sp,
                 maxLines = 1,
             )
         }
         Box {
-            val triggerModifier = Modifier
-                .hoverable(hoverSource)
-                .then(
-                    if (pillStyle) {
-                        val bg = when {
-                            menuExpanded || statsActive -> palette.accent.copy(alpha = 0.16f)
-                            onDarkSurface && hovered -> Color.White.copy(alpha = 0.16f)
-                            onDarkSurface -> Color.White.copy(alpha = 0.09f)
-                            hovered -> palette.surfaceHover
-                            else -> Color.White.copy(alpha = 0.07f)
-                        }
-                        val border = when {
-                            menuExpanded || statsActive -> palette.accent.copy(alpha = 0.55f)
-                            onDarkSurface -> Color.White.copy(alpha = 0.16f)
-                            else -> Color.White.copy(alpha = 0.12f)
-                        }
-                        Modifier
-                            .clip(SourcePillShape)
-                            .background(bg)
-                            .border(1.dp, border, SourcePillShape)
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    } else {
-                        Modifier
-                    },
-                )
-                .reveraPressable(pressedScale = 0.96f, liteGpuMode = palette.liteGpuMode) {
-                    if (canSwitch) {
-                        menuExpanded = true
-                    } else {
-                        openStats()
-                    }
-                }
-                .pointerHoverIcon(PointerIcon.Hand)
-                .semantics {
-                    contentDescription = if (canSwitch) {
-                        "Audio source: $badgeLabel"
-                    } else {
-                        "${s.t("player.stats")}: $badgeLabel"
-                    }
-                    selected = menuExpanded || statsActive
-                }
-
             Row(
-                modifier = triggerModifier,
+                modifier = Modifier
+                    .clip(SourceControlShape)
+                    .background(triggerBg)
+                    .then(if (showFocus) Modifier.border(2.dp, palette.accent, SourceControlShape) else Modifier)
+                    .onFocusChanged { focused = it.isFocused }
+                    .hoverable(hoverSource)
+                    .reveraPressable(pressedScale = 0.97f, liteGpuMode = palette.liteGpuMode) {
+                        if (canSwitch) menuExpanded = true else openStats()
+                    }
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = if (canSwitch) {
+                            "Audio source: ${presentation.accessibilityLabel}"
+                        } else {
+                            "${s.t("player.stats")}: ${presentation.accessibilityLabel}"
+                        }
+                        selected = menuExpanded || statsActive
+                    }
+                    .padding(horizontal = horizontalPad, vertical = verticalPad),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = badgeLabel,
-                    color = labelColor,
-                    fontSize = if (pillStyle) 11.sp else 12.sp,
-                    fontWeight = if (pillStyle || menuExpanded || statsActive) FontWeight.Medium else FontWeight.Normal,
+                    text = presentation.sourceName,
+                    color = primaryTextColor,
+                    fontSize = textSize,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = if (!pillStyle) {
-                        Modifier.widthIn(max = if (compactLabel) 108.dp else 156.dp)
-                    } else {
-                        Modifier.widthIn(max = 200.dp)
-                    },
+                    modifier = Modifier.widthIn(max = if (compactLabel) 96.dp else 132.dp),
                 )
+                val tag = presentation.qualityTag
+                if (!tag.isNullOrBlank()) {
+                    Text(
+                        text = " · $tag",
+                        color = qualityTextColor,
+                        style = LocalTextStyle.current.copy(
+                            fontSize = textSize,
+                            fontWeight = FontWeight.Normal,
+                            fontFeatureSettings = DesktopTabularNumsFeature,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (canSwitch) {
-                    Spacer(Modifier.width(2.dp))
+                    Spacer(Modifier.width(4.dp))
                     if (busy) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(11.dp),
@@ -280,107 +299,38 @@ internal fun DesktopTrackSourceSelector(
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = null,
-                            tint = labelColor,
-                            modifier = Modifier.size(14.dp),
+                            tint = chevronColor,
+                            modifier = Modifier
+                                .size(12.dp)
+                                .graphicsLayer { rotationZ = chevronRotation },
                         )
                     }
                 }
             }
 
             if (canSwitch) {
-                DropdownMenu(
+                DesktopTrackSourceDropdownMenu(
                     expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    containerColor = palette.surfaceRaised,
-                    shape = SourceMenuShape,
-                    modifier = Modifier.widthIn(min = 236.dp, max = 304.dp),
-                ) {
-                    options.forEach { option ->
-                        val isSelected = normalizeTrackSourceId(option.sourceId) == effectiveOverrideId
-                        DropdownMenuItem(
-                            text = {
-                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Text(
-                                        text = option.title,
-                                        color = if (isSelected) palette.accent else palette.textPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    val sub = option.subtitle
-                                    if (!sub.isNullOrBlank()) {
-                                        Text(
-                                            text = sub,
-                                            color = if (isSelected) palette.accent.copy(alpha = 0.80f) else palette.textMuted,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            },
-                            trailingIcon = when {
-                                isSelected -> {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = null,
-                                            tint = palette.accent,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                }
-                                option.isAuthorizing -> {
-                                    {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(14.dp),
-                                            color = palette.accent,
-                                            strokeWidth = 2.dp,
-                                            trackColor = palette.border,
-                                            gapSize = 0.dp,
-                                        )
-                                    }
-                                }
-                                else -> null
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                scope.launch {
-                                    switching = true
-                                    try {
-                                        executeTrackSourceSelection(track, option, services, navigator)
-                                    } finally {
-                                        switching = false
-                                    }
-                                }
-                            },
-                        )
-                    }
-                    HorizontalDivider(color = palette.border.copy(alpha = 0.6f), thickness = 1.dp)
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = "Audio Stats",
-                                color = if (statsActive) palette.accent else palette.textPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = if (statsActive) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = null,
-                                tint = if (statsActive) palette.accent else palette.textSecondary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            openStats()
-                        },
-                    )
-                }
+                    options = options,
+                    effectiveOverrideId = effectiveOverrideId,
+                    statsActive = statsActive,
+                    onDismiss = { menuExpanded = false },
+                    onSelectOption = { option ->
+                        menuExpanded = false
+                        scope.launch {
+                            switching = true
+                            try {
+                                executeTrackSourceSelection(track, option, services, navigator)
+                            } finally {
+                                switching = false
+                            }
+                        }
+                    },
+                    onOpenStats = {
+                        menuExpanded = false
+                        openStats()
+                    },
+                )
             }
         }
     }

@@ -16,14 +16,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +52,7 @@ import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopDownloadItem
 import app.revera.desktop.contracts.DesktopDownloadState
 import app.revera.desktop.runtime.buildDesktopShareUrl
+import app.revera.desktop.ui.DesktopClickableArtistsRow
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
@@ -58,18 +60,20 @@ import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraNowPlayingBars
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
+import app.revera.desktop.ui.openDesktopTrackArtist
+import app.revera.desktop.ui.parseDesktopTrackArtists
 import app.revera.desktop.ui.player.buildTrackSourceOptionsSnapshot
 import app.revera.desktop.ui.player.executeTrackSourceSelection
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private val TrackRowShape = RoundedCornerShape(8.dp)
-private val TrackRowArtworkShape = RoundedCornerShape(6.dp)
-private val TrackRowHoverFill = Color.White.copy(alpha = 0.08f)
-private val TrackRowFocusBorder = Color.White.copy(alpha = 0.45f)
+private val TrackRowShape = RoundedCornerShape(10.dp)
+private val TrackRowArtworkShape = RoundedCornerShape(8.dp)
 
 @Composable
 fun DesktopTrackRow(
@@ -107,13 +111,14 @@ fun DesktopTrackRow(
         }
     }
     var rowFocused by remember { mutableStateOf(false) }
+    val showRowFocus = isKeyboardFocusVisible(rowFocused)
     var menuExpanded by remember { mutableStateOf(false) }
     var menuEverOpened by remember { mutableStateOf(false) }
     var showSourcePicker by remember { mutableStateOf(false) }
-    val revealActions = hoverRevealed || menuExpanded || rowFocused
+    val revealActions = hoverRevealed || menuExpanded || showRowFocus
     val downloadState = downloadItem?.state
     val isDownloadActive = downloadState.isActiveDownload()
-    val showDownloadAction = isDownloadActive || downloadState == DesktopDownloadState.COMPLETED || revealActions
+    val showDownloadIndicator = isDownloadActive || downloadState == DesktopDownloadState.COMPLETED
 
     val latestOnPlay by rememberUpdatedState(onPlay)
     val latestOnToggleLike by rememberUpdatedState(onToggleLike)
@@ -222,18 +227,29 @@ fun DesktopTrackRow(
                     })
                 }
                 if (canOpenAlbum) add(ContextMenuItem(strings.t("row.open_album"), openAlbumAction))
-                if (canOpenArtist) add(ContextMenuItem(strings.t("row.open_artist"), openArtistAction))
+                val trackArtists = parseDesktopTrackArtists(track)
+                if (trackArtists.size > 1) {
+                    trackArtists.forEach { entry ->
+                        add(ContextMenuItem("${strings.t("row.open_artist")} \u00B7 ${entry.name}") {
+                            scope.launch { openDesktopTrackArtist(entry, services, navigator) }
+                        })
+                    }
+                } else if (canOpenArtist) {
+                    add(ContextMenuItem(strings.t("row.open_artist"), openArtistAction))
+                }
                 if (revealPath != null) add(ContextMenuItem(strings.t("row.reveal_file"), revealFileAction))
             }
         }
     }
-    val qualityBadgeText = remember(track) { track.qualityBadge() }
+    val losslessBadgeText = remember(track, showSource) { if (showSource) inlineLosslessTag(track) else null }
     val addedAtText = remember(track.addedAt, strings) { if (showAddedAt) strings.formatAddedAt(track.addedAt) else "" }
     val durationText = remember(track.durationMs) { if (track.durationMs > 0L) formatDurationMs(track.durationMs) else "" }
+    val tabularStyle = LocalTextStyle.current.copy(fontFeatureSettings = DesktopTabularNumsFeature)
 
     val rowBackground = when {
-        revealActions -> TrackRowHoverFill
-        isCurrentTrack -> palette.accent.copy(alpha = 0.14f)
+        isCurrentTrack && revealActions -> palette.surfaceHover
+        revealActions -> palette.surfaceHover.copy(alpha = 0.72f)
+        isCurrentTrack -> palette.surface.copy(alpha = 0.72f)
         else -> Color.Transparent
     }
 
@@ -241,29 +257,46 @@ fun DesktopTrackRow(
         Row(
             modifier = modifier
                 .fillMaxWidth()
+                .heightIn(min = 56.dp)
                 .onFocusChanged { rowFocused = it.hasFocus }
                 .clip(TrackRowShape)
                 .then(
-                    if (rowFocused) Modifier.border(1.5.dp, TrackRowFocusBorder, TrackRowShape)
+                    if (showRowFocus) Modifier.border(2.dp, palette.accent, TrackRowShape)
                     else Modifier,
                 )
                 .background(rowBackground)
                 .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(interactionSource = interaction, indication = null, onClick = onPlay)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(modifier = Modifier.width(34.dp), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.width(36.dp), contentAlignment = Alignment.Center) {
                 when {
-                    hovered && isPlaying -> Icon(DesktopReveraIcons.Pause, strings.t("hero.pause"), tint = palette.accent, modifier = Modifier.size(18.dp))
-                    hovered -> Icon(DesktopReveraIcons.Play, strings.t("hero.play"), tint = palette.textPrimary, modifier = Modifier.size(18.dp))
-                    isCurrentTrack -> ReveraNowPlayingBars(playing = isPlaying, color = palette.accent, modifier = Modifier.size(16.dp))
-                    else -> Text(index.toString(), color = palette.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    hovered && isPlaying -> Icon(
+                        imageVector = DesktopReveraIcons.Pause,
+                        contentDescription = strings.t("hero.pause"),
+                        tint = if (isCurrentTrack) palette.accent else palette.textPrimary,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    hovered -> Icon(
+                        imageVector = DesktopReveraIcons.Play,
+                        contentDescription = strings.t("hero.play"),
+                        tint = if (isCurrentTrack) palette.accent else palette.textPrimary,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    isCurrentTrack -> ReveraNowPlayingBars(playing = isPlaying, color = palette.accent, modifier = Modifier.size(15.dp))
+                    else -> Text(
+                        text = index.toString(),
+                        color = palette.textMuted,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        style = tabularStyle,
+                    )
                 }
             }
             Spacer(Modifier.width(8.dp))
-            Row(modifier = Modifier.weight(2.6f), verticalAlignment = Alignment.CenterVertically) {
+            Row(modifier = Modifier.weight(2.8f), verticalAlignment = Alignment.CenterVertically) {
                 DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(42.dp), TrackRowArtworkShape, MediaKind.TRACK, maxDimensionPx = 96)
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -276,17 +309,35 @@ fun DesktopTrackRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(2.dp))
-                    TrackRowLinkText(
-                        text = track.artist.ifBlank { strings.t("kind.artist") },
-                        enabled = onOpenArtist != null || canOpenArtist,
-                        fontSize = 12.sp,
-                        onClick = openArtistAction,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val artistCount = remember(track.artist, track.artists, track.primaryArtistUri) {
+                            parseDesktopTrackArtists(track).size
+                        }
+                        DesktopClickableArtistsRow(
+                            track = track,
+                            services = services,
+                            navigator = navigator,
+                            color = palette.textSecondary,
+                            hoverColor = palette.textPrimary,
+                            fontSize = 12.sp,
+                            enabled = onOpenArtist != null || canOpenArtist,
+                            fallbackText = strings.t("kind.artist"),
+                            onArtistClick = if (onOpenArtist != null && artistCount <= 1) {
+                                { _ -> latestOnOpenArtist?.invoke(track) }
+                            } else {
+                                { entry -> scope.launch { openDesktopTrackArtist(entry, services, navigator) } }
+                            },
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (losslessBadgeText != null) {
+                            TrackQualityTag(label = losslessBadgeText)
+                        }
+                    }
                 }
             }
             if (showAlbum) {
                 Spacer(Modifier.width(12.dp))
-                Box(modifier = Modifier.weight(1.45f), contentAlignment = Alignment.CenterStart) {
+                Box(modifier = Modifier.weight(1.5f), contentAlignment = Alignment.CenterStart) {
                     TrackRowLinkText(
                         text = track.album,
                         enabled = track.album.isNotBlank(),
@@ -297,14 +348,15 @@ fun DesktopTrackRow(
             }
             if (showAddedAt) {
                 Spacer(Modifier.width(12.dp))
-                Box(modifier = Modifier.width(116.dp), contentAlignment = Alignment.CenterStart) {
-                    Text(addedAtText, color = palette.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            if (showSource) {
-                Spacer(Modifier.width(12.dp))
-                Box(modifier = Modifier.width(136.dp)) {
-                    Text(qualityBadgeText, color = palette.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Box(modifier = Modifier.width(112.dp), contentAlignment = Alignment.CenterStart) {
+                    Text(
+                        text = addedAtText,
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                        style = tabularStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             Spacer(Modifier.width(10.dp))
@@ -312,27 +364,23 @@ fun DesktopTrackRow(
                 text = durationText,
                 color = palette.textSecondary,
                 fontSize = 12.sp,
+                style = tabularStyle,
                 textAlign = TextAlign.End,
                 modifier = Modifier.width(54.dp),
             )
             Spacer(Modifier.width(8.dp))
-            Row(modifier = Modifier.width(120.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            Row(modifier = Modifier.width(96.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                 if (isLiked || revealActions) {
                     TrackHeartButton(isLiked = isLiked, onToggleLike = onToggleLike)
                 } else {
-                    Spacer(Modifier.size(30.dp))
+                    Spacer(Modifier.size(36.dp))
                 }
-                if (revealActions) {
-                    TrackRowActionIcon(Icons.AutoMirrored.Rounded.PlaylistAdd, strings.t("row.add_to_playlist"), addToPlaylistAction)
+                if (showDownloadIndicator) {
+                    TrackDownloadIndicator(downloadState = downloadState, isActive = isDownloadActive)
                 } else {
-                    Spacer(Modifier.size(30.dp))
+                    Spacer(Modifier.size(24.dp))
                 }
-                if (showDownloadAction) {
-                    TrackDownloadButton(downloadState = downloadState, isActive = isDownloadActive, onDownload = downloadTrack)
-                } else {
-                    Spacer(Modifier.size(30.dp))
-                }
-                Box(modifier = Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
                     if (revealActions) {
                         TrackRowActionIcon(
                             icon = Icons.Rounded.MoreHoriz,
@@ -372,6 +420,10 @@ fun DesktopTrackRow(
                             onDownload = { menuExpanded = false; downloadTrack() },
                             onOpenAlbum = { menuExpanded = false; openAlbumAction() },
                             onOpenArtist = { menuExpanded = false; openArtistAction() },
+                            onOpenArtistEntry = { entry ->
+                                menuExpanded = false
+                                scope.launch { openDesktopTrackArtist(entry, services, navigator) }
+                            },
                             onShare = if (canShareTrack) ({ menuExpanded = false; shareTrackAction() }) else null,
                             onReveal = { menuExpanded = false; revealFileAction() },
                         )

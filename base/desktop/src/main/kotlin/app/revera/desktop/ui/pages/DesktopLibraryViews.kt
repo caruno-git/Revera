@@ -2,6 +2,7 @@
 package app.revera.desktop.ui.pages
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
@@ -44,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,7 +63,9 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.desktopScrollbarStyle
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.ReveraEaseOut
 import app.revera.desktop.ui.look.reveraPressable
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlinx.coroutines.launch
 
 @Composable
@@ -72,6 +76,7 @@ internal fun PlaylistsGridView(
     filterQuery: String,
     pinnedSet: Set<String>,
     accountMode: DesktopAccountMode,
+    isSignedIn: Boolean,
     services: DesktopAppServices,
     navigator: DesktopNavigator,
     onClearFilter: () -> Unit,
@@ -85,7 +90,16 @@ internal fun PlaylistsGridView(
         (likedTracks.isNotEmpty() || accountMode != DesktopAccountMode.NONE)
 
     if (playlists.isEmpty() && !showLikedHero) {
-        LibraryEmptyView(strings.t("library.tab_playlists"), rawEmpty, filterQuery, onClearFilter, onRefresh)
+        LibraryEmptyView(
+            categoryLabel = strings.t("library.tab_playlists"),
+            rawEmpty = rawEmpty,
+            filterQuery = filterQuery,
+            isSignedIn = isSignedIn,
+            isPlaylistsTab = true,
+            navigator = navigator,
+            onClearFilter = onClearFilter,
+            onRefresh = onRefresh,
+        )
         return
     }
     val gridState = rememberLazyGridState()
@@ -165,23 +179,39 @@ private fun LikedSongsHeroCard(
     val strings = LocalReveraStrings.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val fabProgress by animateFloatAsState(if (hovered) 1f else 0f, tween(170), label = "likedHeroFab")
+    val fabProgress by animateFloatAsState(
+        targetValue = if (hovered) 1f else 0f,
+        animationSpec = if (palette.liteGpuMode) snap() else tween(180, easing = ReveraEaseOut),
+        label = "likedHeroFab",
+    )
     val previewLine = remember(likedTracks) {
         likedTracks.take(5).joinToString("  •  ") { tr ->
             if (tr.artist.isNotBlank()) "${tr.artist} - ${tr.title}" else tr.title
         }
     }
-    val cardShape = RoundedCornerShape(6.dp)
-    val heroGradient = remember {
-        Brush.linearGradient(listOf(Color(0xFF21161C), Color(0xFF151218), Color(0xFF101015)))
+    val emptyPreview = if (strings.isRussian) {
+        "\u0417\u0434\u0435\u0441\u044C \u043F\u043E\u044F\u0432\u044F\u0442\u0441\u044F \u0442\u0440\u0435\u043A\u0438, \u043A\u043E\u0442\u043E\u0440\u044B\u043C \u0432\u044B \u043F\u043E\u0441\u0442\u0430\u0432\u0438\u0442\u0435 \u043B\u0430\u0439\u043A."
+    } else {
+        "Tracks you like will appear right here."
+    }
+    val cardShape = RoundedCornerShape(14.dp)
+    val heroGradient = remember(palette.surface, palette.accent) {
+        Brush.linearGradient(
+            listOf(
+                palette.accent.copy(alpha = 0.24f),
+                palette.accent.copy(alpha = 0.08f),
+                Color.Transparent,
+            ),
+        )
     }
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(238.dp)
             .clip(cardShape)
+            .background(palette.surface)
             .background(heroGradient)
-            .border(width = 1.dp, color = palette.accent.copy(alpha = 0.28f), shape = cardShape)
+            .then(if (palette.isAmoled) Modifier.border(width = 1.dp, color = palette.border, shape = cardShape) else Modifier)
             .hoverable(interaction)
             .clickable(onClick = onOpen)
             .pointerHoverIcon(PointerIcon.Hand)
@@ -189,8 +219,8 @@ private fun LikedSongsHeroCard(
     ) {
         Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
             Text(
-                text = previewLine.ifBlank { strings.t("library.signin_detail") },
-                color = Color.White.copy(alpha = 0.86f),
+                text = previewLine.ifBlank { emptyPreview },
+                color = palette.textSecondary,
                 fontSize = 13.sp,
                 lineHeight = 20.sp,
                 maxLines = 4,
@@ -200,36 +230,42 @@ private fun LikedSongsHeroCard(
             Column(modifier = Modifier.padding(end = 56.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(
-                        modifier = Modifier.size(32.dp).clip(RoundedCornerShape(4.dp)).background(Color.Black.copy(alpha = 0.28f)),
+                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(palette.accent.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(DesktopReveraIcons.FavoriteFilled, null, tint = palette.accent, modifier = Modifier.size(17.dp))
+                        Icon(DesktopReveraIcons.FavoriteFilled, null, tint = palette.accent, modifier = Modifier.size(18.dp))
                     }
-                    Text(strings.t("nav.liked_songs"), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(strings.t("nav.liked_songs"), color = palette.textPrimary, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
                 }
                 Text(
                     text = if (likedTracks.size == 1) strings.t("hero.track_one") else strings.tf("hero.track_many", likedTracks.size),
-                    color = Color.White.copy(alpha = 0.85f),
-                    fontSize = 14.sp,
+                    color = palette.textSecondary,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
+                    style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
                 )
             }
         }
         if (fabProgress > 0.02f) {
             Surface(
-                onClick = onPlay,
                 shape = CircleShape,
                 color = palette.accent,
                 contentColor = palette.onAccent,
-                shadowElevation = 8.dp,
+                shadowElevation = if (palette.liteGpuMode) 0.dp else 8.dp,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .size(48.dp)
-                    .graphicsLayer { alpha = fabProgress; translationY = (1f - fabProgress) * 10f }
+                    .size(44.dp)
+                    .graphicsLayer {
+                        alpha = fabProgress
+                        if (!palette.liteGpuMode) {
+                            translationY = (1f - fabProgress) * 10f
+                        }
+                    }
+                    .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
                     .pointerHoverIcon(PointerIcon.Hand),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(DesktopReveraIcons.Play, strings.t("hero.play"), tint = palette.onAccent, modifier = Modifier.size(24.dp))
+                    Icon(DesktopReveraIcons.Play, strings.t("hero.play"), tint = palette.onAccent, modifier = Modifier.size(21.dp))
                 }
             }
         }
@@ -241,6 +277,7 @@ internal fun LikedSongsView(
     tracks: List<DesktopAudioTrack>,
     rawEmpty: Boolean,
     filterQuery: String,
+    isSignedIn: Boolean,
     services: DesktopAppServices,
     navigator: DesktopNavigator,
     onClearFilter: () -> Unit,
@@ -250,7 +287,16 @@ internal fun LikedSongsView(
     val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     if (tracks.isEmpty()) {
-        LibraryEmptyView(strings.t("library.tab_liked"), rawEmpty, filterQuery, onClearFilter, onRefresh)
+        LibraryEmptyView(
+            categoryLabel = strings.t("library.tab_liked"),
+            rawEmpty = rawEmpty,
+            filterQuery = filterQuery,
+            isSignedIn = isSignedIn,
+            isPlaylistsTab = false,
+            navigator = navigator,
+            onClearFilter = onClearFilter,
+            onRefresh = onRefresh,
+        )
         return
     }
     Column(modifier = Modifier.fillMaxSize()) {
@@ -264,6 +310,7 @@ internal fun LikedSongsView(
                 color = palette.textSecondary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
+                style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 HeroTooltip(text = strings.t("library.play_all")) {
@@ -273,8 +320,8 @@ internal fun LikedSongsView(
                         contentColor = palette.onAccent,
                         shadowElevation = if (palette.liteGpuMode) 0.dp else 4.dp,
                         modifier = Modifier
-                            .size(42.dp)
-                            .reveraPressable(pressedScale = 0.93f, liteGpuMode = palette.liteGpuMode) {
+                            .size(44.dp)
+                            .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode) {
                                 scope.launch {
                                     services.playback.setShuffle(false)
                                     services.playback.play(tracks.first(), tracks)
@@ -283,7 +330,7 @@ internal fun LikedSongsView(
                             .pointerHoverIcon(PointerIcon.Hand),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(DesktopReveraIcons.Play, strings.t("library.play_all"), tint = palette.onAccent, modifier = Modifier.size(22.dp))
+                            Icon(DesktopReveraIcons.Play, strings.t("library.play_all"), tint = palette.onAccent, modifier = Modifier.size(21.dp))
                         }
                     }
                 }
@@ -300,7 +347,10 @@ internal fun LikedSongsView(
                         },
                         size = 38.dp,
                         iconSize = 19.dp,
-                        modifier = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.08f)).border(1.dp, palette.border, CircleShape),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(palette.surfaceRaised)
+                            .then(if (palette.isAmoled) Modifier.border(1.dp, palette.border, CircleShape) else Modifier),
                     )
                 }
             }
@@ -315,6 +365,7 @@ internal fun MediaItemsGridView(
     items: List<DesktopMediaItem>,
     rawEmpty: Boolean,
     filterQuery: String,
+    isSignedIn: Boolean,
     services: DesktopAppServices,
     navigator: DesktopNavigator,
     onClearFilter: () -> Unit,
@@ -323,7 +374,16 @@ internal fun MediaItemsGridView(
     val palette = LocalReveraPalette.current
     val scope = rememberCoroutineScope()
     if (items.isEmpty()) {
-        LibraryEmptyView(label, rawEmpty, filterQuery, onClearFilter, onRefresh)
+        LibraryEmptyView(
+            categoryLabel = label,
+            rawEmpty = rawEmpty,
+            filterQuery = filterQuery,
+            isSignedIn = isSignedIn,
+            isPlaylistsTab = false,
+            navigator = navigator,
+            onClearFilter = onClearFilter,
+            onRefresh = onRefresh,
+        )
         return
     }
     val gridState = rememberLazyGridState()
@@ -358,13 +418,52 @@ internal fun LibraryEmptyView(
     categoryLabel: String,
     rawEmpty: Boolean,
     filterQuery: String,
+    isSignedIn: Boolean,
+    isPlaylistsTab: Boolean,
+    navigator: DesktopNavigator,
     onClearFilter: () -> Unit,
     onRefresh: () -> Unit,
 ) {
     val strings = LocalReveraStrings.current
-    if (!rawEmpty && filterQuery.isNotBlank()) {
-        DesktopEmptyState("\"$filterQuery\"", categoryLabel, actionLabel = strings.t("common.clear_filter"), onAction = onClearFilter)
-    } else {
-        DesktopEmptyState(categoryLabel, strings.t("library.signin_detail"), actionLabel = strings.t("common.refresh"), onAction = onRefresh)
+    when {
+        !rawEmpty && filterQuery.isNotBlank() -> DesktopEmptyState(
+            title = "\"$filterQuery\"",
+            detail = if (strings.isRussian) {
+                "\u041D\u0435\u0442 \u0441\u043E\u0432\u043F\u0430\u0434\u0435\u043D\u0438\u0439 \u0432 \u0440\u0430\u0437\u0434\u0435\u043B\u0435 «$categoryLabel»."
+            } else {
+                "No matches in $categoryLabel."
+            },
+            actionLabel = strings.t("common.clear_filter"),
+            onAction = onClearFilter,
+        )
+
+        isSignedIn && isPlaylistsTab -> DesktopEmptyState(
+            title = if (strings.isRussian) "\u041F\u043E\u043A\u0430 \u043D\u0435\u0442 \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442\u043E\u0432" else "No playlists yet",
+            detail = if (strings.isRussian) {
+                "\u0421\u043E\u0437\u0434\u0430\u0439\u0442\u0435 \u043F\u0435\u0440\u0432\u044B\u0439 \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442, \u0447\u0442\u043E\u0431\u044B \u0441\u043E\u0431\u0438\u0440\u0430\u0442\u044C \u0442\u0440\u0435\u043A\u0438 \u043F\u043E\u0434 \u043B\u044E\u0431\u043E\u0435 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043D\u0438\u0435."
+            } else {
+                "Create your first playlist to organize tracks for every mood."
+            },
+            actionLabel = strings.t("library.create_playlist"),
+            onAction = { navigator.openCreatePlaylistDialog() },
+        )
+
+        isSignedIn -> DesktopEmptyState(
+            title = if (strings.isRussian) "\u0420\u0430\u0437\u0434\u0435\u043B «$categoryLabel» \u043F\u043E\u043A\u0430 \u043F\u0443\u0441\u0442" else "No $categoryLabel yet",
+            detail = if (strings.isRussian) {
+                "\u041E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u0433\u043B\u0430\u0432\u043D\u0443\u044E, \u0447\u0442\u043E\u0431\u044B \u043D\u0430\u0445\u043E\u0434\u0438\u0442\u044C \u0438 \u0441\u043E\u0445\u0440\u0430\u043D\u044F\u0442\u044C \u043C\u0443\u0437\u044B\u043A\u0443 \u0432 \u0441\u0432\u043E\u044E \u043C\u0435\u0434\u0438\u0430\u0442\u0435\u043A\u0443."
+            } else {
+                "Explore Home to discover and save music to your library."
+            },
+            actionLabel = if (strings.isRussian) "\u041D\u0430 \u0433\u043B\u0430\u0432\u043D\u0443\u044E" else "Explore Home",
+            onAction = { navigator.navigate(DesktopRoute.Home) },
+        )
+
+        else -> DesktopEmptyState(
+            title = categoryLabel,
+            detail = strings.t("library.signin_detail"),
+            actionLabel = strings.t("common.refresh"),
+            onAction = onRefresh,
+        )
     }
 }

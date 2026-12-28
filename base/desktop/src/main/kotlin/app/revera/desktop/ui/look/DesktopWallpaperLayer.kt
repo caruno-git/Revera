@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -27,8 +28,18 @@ fun DesktopWallpaperLayer(
 ) {
     val bitmap = rememberDesktopFileImage(wallpaperPath) ?: return
     val scrimAlpha = dimPercent.coerceIn(15, 95) / 100f
+    // Floor top/bottom readability scrim so light wallpapers retain >= 4.5:1 text contrast.
+    val edgeFloorAlpha = maxOf(scrimAlpha, 0.44f)
+    val midFloorAlpha = maxOf(scrimAlpha, 0.34f)
     val blurRadius = if (blurDp > 0 && !liteGpuMode) blurDp.dp else 0.dp
-    val resolvedScrim = remember(scrimColor, scrimAlpha) { scrimColor.copy(alpha = scrimAlpha) }
+    val scrimBrush = remember(scrimColor, edgeFloorAlpha, midFloorAlpha) {
+        Brush.verticalGradient(
+            0.0f to scrimColor.copy(alpha = edgeFloorAlpha),
+            0.35f to scrimColor.copy(alpha = midFloorAlpha),
+            0.75f to scrimColor.copy(alpha = midFloorAlpha),
+            1.0f to scrimColor.copy(alpha = edgeFloorAlpha),
+        )
+    }
 
     Box(
         modifier = modifier
@@ -58,7 +69,7 @@ fun DesktopWallpaperLayer(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(resolvedScrim),
+                .background(scrimBrush),
         )
     }
 }

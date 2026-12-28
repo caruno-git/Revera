@@ -45,6 +45,7 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.ReveraStrings
 import app.revera.desktop.ui.desktopScrollbarStyle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -52,11 +53,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private enum class DownloadsFilter(val label: String) {
-    ALL("All"),
-    COMPLETED("Completed"),
-    IN_PROGRESS("In Progress"),
-    FAILED("Failed"),
+private enum class DownloadsFilter {
+    ALL,
+    COMPLETED,
+    IN_PROGRESS,
+    FAILED,
+}
+
+private fun downloadsFilterLabel(filter: DownloadsFilter, strings: ReveraStrings): String = when (filter) {
+    DownloadsFilter.ALL -> strings.t("sidebar.all_items", "All")
+    DownloadsFilter.COMPLETED -> if (strings.isRussian) "\u0417\u0430\u0433\u0440\u0443\u0436\u0435\u043D\u043E" else "Completed"
+    DownloadsFilter.IN_PROGRESS -> if (strings.isRussian) "\u0412 \u043F\u0440\u043E\u0446\u0435\u0441\u0441\u0435" else "In Progress"
+    DownloadsFilter.FAILED -> if (strings.isRussian) "\u041E\u0448\u0438\u0431\u043A\u0438" else "Failed"
 }
 
 @Composable
@@ -98,11 +106,15 @@ fun DesktopDownloadsPage(
 
     val listState = rememberLazyListState()
 
+    val folderDisplayName = remember(activeDownloadDir) {
+        File(activeDownloadDir).name.ifBlank { activeDownloadDir }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(palette.page)
-            .padding(start = 24.dp, end = 18.dp, top = 20.dp),
+            .background(palette.pageFill)
+            .padding(start = 26.dp, end = 20.dp, top = 22.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(end = 12.dp),
@@ -113,17 +125,20 @@ fun DesktopDownloadsPage(
                 Text(
                     text = strings.t("downloads.title"),
                     color = palette.textPrimary,
-                    fontSize = 24.sp,
+                    fontSize = 32.sp,
                     fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp,
                 )
                 Spacer(Modifier.height(3.dp))
-                Text(
-                    text = "Folder: $activeDownloadDir",
-                    color = palette.textSecondary,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                HeroTooltip(text = activeDownloadDir) {
+                    Text(
+                        text = if (strings.isRussian) "\u041F\u0430\u043F\u043A\u0430: $folderDisplayName" else "Folder: $folderDisplayName",
+                        color = palette.textSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Spacer(Modifier.width(12.dp))
             Row(
@@ -138,27 +153,34 @@ fun DesktopDownloadsPage(
                             scope.launch {
                                 try {
                                     val count = services.downloads.retryAllFailed()
-                                    navigator.showStatus("Retrying $count failed download(s)")
+                                    navigator.showStatus(
+                                        if (strings.isRussian) "\u041F\u043E\u0432\u0442\u043E\u0440\u043D\u0430\u044F \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0430: $count" else "Retrying $count failed download(s)",
+                                    )
                                 } catch (e: CancellationException) {
                                     throw e
-                                } catch (e: Exception) {
-                                    navigator.showStatus(e.message ?: "Retry failed")
+                                } catch (_: Exception) {
+                                    navigator.showStatus(if (strings.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0443" else "Retry failed")
                                 }
                             }
                         },
                     )
                 }
                 DesktopSecondaryButton(
-                    label = "Change Folder",
+                    label = if (strings.isRussian) "\u0418\u0437\u043C\u0435\u043D\u0438\u0442\u044C \u043F\u0430\u043F\u043A\u0443" else "Change Folder",
                     icon = Icons.Rounded.Folder,
                     onClick = {
                         scope.launch {
                             val chosen = withContext(Dispatchers.IO) {
-                                services.os.pickDirectory("Choose Download Folder", File(activeDownloadDir))
+                                services.os.pickDirectory(
+                                    if (strings.isRussian) "\u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043F\u0430\u043F\u043A\u0443 \u0437\u0430\u0433\u0440\u0443\u0437\u043E\u043A" else "Choose Download Folder",
+                                    File(activeDownloadDir),
+                                )
                             }
                             if (chosen != null) {
                                 services.settings.update { it.copy(downloadDirectory = chosen.absolutePath) }
-                                navigator.showStatus("Download folder updated: ${chosen.absolutePath}")
+                                navigator.showStatus(
+                                    if (strings.isRussian) "\u041F\u0430\u043F\u043A\u0430 \u0437\u0430\u0433\u0440\u0443\u0437\u043E\u043A \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0430: ${chosen.name}" else "Download folder updated: ${chosen.name}",
+                                )
                             }
                         }
                     },
@@ -173,7 +195,7 @@ fun DesktopDownloadsPage(
                                 services.os.revealInFileManager(dir)
                             }
                             if (!opened) {
-                                navigator.showStatus("Could not open folder: $activeDownloadDir")
+                                navigator.showStatus(if (strings.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0442\u043A\u0440\u044B\u0442\u044C \u043F\u0430\u043F\u043A\u0443 \u0437\u0430\u0433\u0440\u0443\u0437\u043E\u043A" else "Could not open download folder")
                             }
                         }
                     },
@@ -181,7 +203,7 @@ fun DesktopDownloadsPage(
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
 
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -196,7 +218,7 @@ fun DesktopDownloadsPage(
                     DownloadsFilter.FAILED -> failedItems.size
                 }
                 DesktopFilterChip(
-                    label = filter.label,
+                    label = downloadsFilterLabel(filter, strings),
                     count = count,
                     selected = activeFilter == filter,
                     onClick = { activeFilter = filter },
@@ -208,20 +230,29 @@ fun DesktopDownloadsPage(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (visibleItems.isEmpty()) {
+                val filterLabel = downloadsFilterLabel(activeFilter, strings)
                 val emptyTitle = if (items.isEmpty()) {
                     strings.t("downloads.empty")
+                } else if (strings.isRussian) {
+                    "\u041D\u0435\u0442 \u0437\u0430\u043F\u0438\u0441\u0435\u0439 \u0432 \u043A\u0430\u0442\u0435\u0433\u043E\u0440\u0438\u0438 «$filterLabel»"
                 } else {
-                    "No ${activeFilter.label.lowercase()} downloads"
+                    "No ${filterLabel.lowercase()} downloads"
                 }
                 val emptyDetail = if (items.isEmpty()) {
-                    "Click the Download icon on any track row or use Download All on an album or playlist to save audio files locally."
+                    if (strings.isRussian) {
+                        "\u0421\u043A\u0430\u0447\u0438\u0432\u0430\u0439\u0442\u0435 \u043E\u0442\u0434\u0435\u043B\u044C\u043D\u044B\u0435 \u0442\u0440\u0435\u043A\u0438 \u0447\u0435\u0440\u0435\u0437 \u043C\u0435\u043D\u044E \u0442\u0440\u0435\u043A\u0430 \u0438\u043B\u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 «\u0421\u043A\u0430\u0447\u0430\u0442\u044C \u0432\u0441\u0451» \u0432 \u0430\u043B\u044C\u0431\u043E\u043C\u0435 \u0438\u043B\u0438 \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442\u0435."
+                    } else {
+                        "Download any song from its menu or use Download All on an album or playlist to listen offline."
+                    }
+                } else if (strings.isRussian) {
+                    "\u041F\u0435\u0440\u0435\u043A\u043B\u044E\u0447\u0438\u0442\u0435\u0441\u044C \u043D\u0430 «\u0412\u0441\u0435», \u0447\u0442\u043E\u0431\u044B \u043F\u043E\u0441\u043C\u043E\u0442\u0440\u0435\u0442\u044C \u0432\u0441\u0435 ${items.size} \u0437\u0430\u0433\u0440\u0443\u0437\u043E\u043A."
                 } else {
                     "Switch back to All to inspect all ${items.size} download entries."
                 }
                 DesktopEmptyState(
                     title = emptyTitle,
                     detail = emptyDetail,
-                    actionLabel = if (items.isEmpty()) strings.t("search.title") else "Show All",
+                    actionLabel = if (items.isEmpty()) strings.t("search.title") else if (strings.isRussian) "\u041F\u043E\u043A\u0430\u0437\u0430\u0442\u044C \u0432\u0441\u0435" else "Show All",
                     onAction = {
                         if (items.isEmpty()) navigator.navigate(DesktopRoute.Search())
                         else activeFilter = DownloadsFilter.ALL
@@ -256,8 +287,8 @@ fun DesktopDownloadsPage(
                                         services.downloads.retry(item.trackId, alternateSourceId = altId)
                                     } catch (e: CancellationException) {
                                         throw e
-                                    } catch (e: Exception) {
-                                        navigator.showStatus(e.message ?: "Retry failed")
+                                    } catch (_: Exception) {
+                                        navigator.showStatus(if (strings.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0443" else "Retry failed")
                                     }
                                 }
                             },
@@ -272,7 +303,7 @@ fun DesktopDownloadsPage(
                                             services.os.revealInFileManager(File(path))
                                         }
                                         if (!ok) {
-                                            navigator.showStatus("File not found at $path")
+                                            navigator.showStatus(if (strings.isRussian) "\u0424\u0430\u0439\u043B \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D" else "File could not be found")
                                         }
                                     }
                                 }
@@ -283,8 +314,8 @@ fun DesktopDownloadsPage(
                                         services.downloads.remove(item.trackId, deleteFile = deleteFile)
                                     } catch (e: CancellationException) {
                                         throw e
-                                    } catch (e: Exception) {
-                                        navigator.showStatus(e.message ?: "Failed to remove item")
+                                    } catch (_: Exception) {
+                                        navigator.showStatus(if (strings.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0443\u0434\u0430\u043B\u0438\u0442\u044C \u0437\u0430\u043F\u0438\u0441\u044C" else "Failed to remove item")
                                     }
                                 }
                             },

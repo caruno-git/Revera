@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -65,6 +67,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+
+private val EmptyEmblemShape = RoundedCornerShape(10.dp)
 
 private class NowPlayingPanelCache private constructor() {
     companion object {
@@ -156,15 +160,19 @@ fun DesktopNowPlayingPanel(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(
-                    modifier = Modifier.size(64.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.06f)),
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(EmptyEmblemShape)
+                        .background(nowPlayingCardFill(palette))
+                        .border(0.5.dp, nowPlayingCardHairline(palette), EmptyEmblemShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(DesktopReveraIcons.ReveraLogo, null, tint = palette.textMuted, modifier = Modifier.size(30.dp))
+                    Icon(DesktopReveraIcons.ReveraLogo, null, tint = palette.textMuted, modifier = Modifier.size(26.dp))
                 }
                 Spacer(Modifier.height(14.dp))
-                Text(s.t("now_playing.empty_title"), color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(s.t("now_playing.empty_title"), color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
-                Text(s.t("now_playing.empty_detail"), color = palette.textMuted, fontSize = 12.sp, textAlign = TextAlign.Center, lineHeight = 18.sp)
+                Text(s.t("now_playing.empty_detail"), color = palette.textSecondary, fontSize = 12.sp, textAlign = TextAlign.Center, lineHeight = 18.sp)
             }
         }
         return
@@ -234,7 +242,12 @@ fun DesktopNowPlayingPanel(
         scope.launch {
             try { isLiked = services.library.toggleLike(track) }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { navigator.showStatus(e.message ?: s.t("player.like")) }
+            catch (e: Exception) {
+                services.logger.warn("NowPlayingPanel", "Could not toggle liked status: ${e.message}")
+                navigator.showStatus(
+                    if (s.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C «\u041B\u044E\u0431\u0438\u043C\u044B\u0435 \u0442\u0440\u0435\u043A\u0438»" else "Could not update liked songs",
+                )
+            }
         }
     }
     val onShareAction: () -> Unit = {
@@ -247,13 +260,16 @@ fun DesktopNowPlayingPanel(
         }
     }
 
-    val ambientTopWash = remember(coverAccent, palette.isAmoled, palette.isImmersive) {
+    val isLight = nowPlayingIsLightSurface(palette)
+    val ambientTopWash = remember(coverAccent, palette.isAmoled, palette.isImmersive, isLight) {
         val seed = coverAccent ?: Color(0xFF2A2A34)
-        val muted = lerp(seed, Color.Black, if (palette.isAmoled) 0.84f else 0.70f)
+        val anchor = if (isLight) palette.sidebar else Color.Black
+        val muted = lerp(seed, anchor, if (palette.isAmoled) 0.86f else 0.74f)
         val alpha = when {
-            palette.isAmoled -> 0.22f
-            palette.isImmersive -> 0.34f
-            else -> 0.56f
+            palette.isAmoled -> 0.16f
+            palette.isImmersive -> 0.24f
+            isLight -> 0.18f
+            else -> 0.34f
         }
         muted.copy(alpha = alpha)
     }
@@ -263,7 +279,7 @@ fun DesktopNowPlayingPanel(
         else -> palette.sidebar
     }
     val scrollbarAlpha by animateFloatAsState(
-        targetValue = if (panelHovered || scrollState.isScrollInProgress) 0.78f else 0f,
+        targetValue = if (panelHovered || scrollState.isScrollInProgress) 0.72f else 0f,
         animationSpec = tween(durationMillis = if (palette.liteGpuMode) 0 else 200),
         label = "nowPlayingScrollbarAlpha",
     )
@@ -278,7 +294,7 @@ fun DesktopNowPlayingPanel(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(380.dp)
+                    .height(340.dp)
                     .background(Brush.verticalGradient(0f to ambientTopWash, 1f to Color.Transparent)),
             )
         }
@@ -313,7 +329,7 @@ fun DesktopNowPlayingPanel(
                 Spacer(Modifier.height(FloatingHeaderHeight + 4.dp))
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     NowPlayingCoverHero(
                         coverBitmap = coverBitmap,
@@ -339,8 +355,8 @@ fun DesktopNowPlayingPanel(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = if (activeCanvas != null) 8.dp else 18.dp, bottom = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = if (activeCanvas != null) 8.dp else 16.dp, bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 NowPlayingLyricsPreviewCard(
                     services = services,
@@ -399,8 +415,8 @@ fun DesktopNowPlayingPanel(
                 thickness = 4.dp,
                 shape = CircleShape,
                 hoverDurationMillis = 200,
-                unhoverColor = Color.White.copy(alpha = 0.24f),
-                hoverColor = Color.White.copy(alpha = 0.50f),
+                unhoverColor = if (isLight) Color.Black.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.22f),
+                hoverColor = if (isLight) Color.Black.copy(alpha = 0.44f) else Color.White.copy(alpha = 0.48f),
             ),
             modifier = Modifier
                 .align(Alignment.CenterEnd)

@@ -26,17 +26,25 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraBrandLogo
+import app.revera.desktop.ui.look.LocalDesktopWindowVisible
+import app.revera.desktop.ui.look.ReveraEaseOut
 
 /** Cold-start splash: only the Revera mark, softly breathing, then the shell fades in. */
 @Composable
 internal fun DesktopStartupLoadingScreen(modifier: Modifier = Modifier) {
     val palette = LocalReveraPalette.current
+    val windowVisible = LocalDesktopWindowVisible.current
     val lite = palette.liteGpuMode
+    val animate = !lite && windowVisible
     val appear = remember { Animatable(if (lite) 1f else 0f) }
-    LaunchedEffect(Unit) {
-        if (!lite) appear.animateTo(1f, tween(durationMillis = 520, easing = FastOutSlowInEasing))
+    LaunchedEffect(lite) {
+        if (!lite) {
+            appear.animateTo(1f, tween(durationMillis = 480, easing = ReveraEaseOut))
+        } else {
+            appear.snapTo(1f)
+        }
     }
-    val breath = if (lite) {
+    val breath = if (!animate) {
         1f
     } else {
         val transition = rememberInfiniteTransition(label = "splashBreath")

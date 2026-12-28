@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,7 +44,12 @@ import app.revera.desktop.contracts.DesktopExtensionLogEntry
 import app.revera.desktop.contracts.DesktopExtensionRecord
 import app.revera.desktop.contracts.DesktopSettings
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.desktopScrollbarStyle
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
+
+private val ExtensionCardShape = RoundedCornerShape(12.dp)
+private val ExtensionRowShape = RoundedCornerShape(10.dp)
 
 @Composable
 internal fun SourceOrderView(
@@ -133,20 +139,21 @@ private fun ReorderableSourceCard(
     onReset: (() -> Unit)?,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
+            .clip(ExtensionCardShape)
             .background(palette.surface)
-            .border(1.dp, palette.border, RoundedCornerShape(6.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .then(if (palette.isAmoled) Modifier.border(1.dp, palette.border, ExtensionCardShape) else Modifier)
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         DesktopSectionHeader(
             title = title,
             subtitle = subtitle,
             trailing = if (onReset != null) {
-                { DesktopSecondaryButton(label = "Reset Order", onClick = onReset) }
+                { DesktopSecondaryButton(label = if (strings.isRussian) "\u0421\u0431\u0440\u043E\u0441\u0438\u0442\u044C \u043F\u043E\u0440\u044F\u0434\u043E\u043A" else "Reset Order", onClick = onReset) }
             } else {
                 null
             },
@@ -159,15 +166,14 @@ private fun ReorderableSourceCard(
                 lineHeight = 18.sp,
             )
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items.forEachIndexed { index, id ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(ExtensionRowShape)
                             .background(palette.surfaceRaised)
-                            .border(1.dp, palette.border.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -175,6 +181,7 @@ private fun ReorderableSourceCard(
                             color = palette.accent,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
+                            style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
                             modifier = Modifier.width(28.dp),
                         )
                         Column(modifier = Modifier.weight(1f)) {
@@ -199,19 +206,19 @@ private fun ReorderableSourceCard(
                         }
                         DesktopIconButton(
                             icon = Icons.Rounded.ArrowUpward,
-                            contentDescription = "Move up",
+                            contentDescription = if (strings.isRussian) "\u0412\u044B\u0448\u0435" else "Move up",
                             enabled = index > 0,
                             onClick = { onReorder(swapItems(items, index, index - 1)) },
-                            size = 30.dp,
-                            iconSize = 16.dp,
+                            size = 36.dp,
+                            iconSize = 17.dp,
                         )
                         DesktopIconButton(
                             icon = Icons.Rounded.ArrowDownward,
-                            contentDescription = "Move down",
+                            contentDescription = if (strings.isRussian) "\u041D\u0438\u0436\u0435" else "Move down",
                             enabled = index < items.lastIndex,
                             onClick = { onReorder(swapItems(items, index, index + 1)) },
-                            size = 30.dp,
-                            iconSize = 16.dp,
+                            size = 36.dp,
+                            iconSize = 17.dp,
                         )
                     }
                 }
@@ -296,9 +303,9 @@ internal fun ExtensionLogsView(
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(end = 12.dp, bottom = 16.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(ExtensionCardShape)
                     .background(palette.surface)
-                    .border(1.dp, palette.border, RoundedCornerShape(6.dp)),
+                    .then(if (palette.isAmoled) Modifier.border(1.dp, palette.border, ExtensionCardShape) else Modifier),
             ) {
                 LazyColumn(
                     state = listState,

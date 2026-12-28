@@ -21,25 +21,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Lyrics
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -47,93 +50,143 @@ import androidx.compose.ui.unit.sp
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.ReveraEaseOut
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
+import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 
-private val ImmersiveTooltipShape = RoundedCornerShape(6.dp)
+private val ImmersiveTooltipShape = RoundedCornerShape(8.dp)
+private val TopCapsuleGlassTint = Color(0x46101016)
+private val TopCapsuleLiteBg = Color(0x88101016)
+private val TopChromeFrostFill = Color.White.copy(alpha = 0.07f)
+private val TopChromeHairline = Color.White.copy(alpha = 0.12f)
+private val LiveContextDotColor = Color(0xFFFF4D5E)
 
 internal enum class ImmersiveRightView {
     LYRICS,
     QUEUE,
     DSP,
+    DEVICES,
+    NOW_PLAYING,
     CREDITS,
+    STATS,
+    FRIENDS,
+    DEBUG,
 }
 
 @Composable
 internal fun ImmersiveTopBar(
-    activeView: ImmersiveRightView,
+    isLive: Boolean,
+    activeView: ImmersiveRightView?,
     liteGpu: Boolean,
-    onSelectView: (ImmersiveRightView) -> Unit,
+    compact: Boolean,
+    onToggleView: (ImmersiveRightView) -> Unit,
     onClose: () -> Unit,
 ) {
     val s = LocalReveraStrings.current
+    val soundLabel = if (s.isRussian) "\u0417\u0432\u0443\u043A" else "Sound"
+
+    val glassCircleSurface: Modifier = if (liteGpu) {
+        Modifier
+            .clip(CircleShape)
+            .background(TopCapsuleLiteBg, CircleShape)
+            .background(TopChromeFrostFill, CircleShape)
+            .border(0.5.dp, TopChromeHairline, CircleShape)
+    } else {
+        Modifier
+            .reveraLiquidGlass(
+                shape = CircleShape,
+                tint = TopCapsuleGlassTint,
+                elevated = false,
+                refraction = false,
+                rim = false,
+                useBackdrop = true,
+                liteGpuMode = false,
+            )
+            .background(TopChromeFrostFill, CircleShape)
+            .border(0.5.dp, TopChromeHairline, CircleShape)
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(56.dp)
-            .padding(horizontal = 24.dp),
+            .height(60.dp)
+            .padding(horizontal = if (compact) 16.dp else 28.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.End,
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Row(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.28f))
-                .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape)
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            ImmersiveModeIcon(
-                icon = Icons.Rounded.Lyrics,
-                tooltip = s.t("player.lyrics"),
-                selected = activeView == ImmersiveRightView.LYRICS,
-                liteGpu = liteGpu,
-                onClick = { onSelectView(ImmersiveRightView.LYRICS) },
-            )
-            ImmersiveModeIcon(
-                icon = DesktopReveraIcons.Queue,
-                tooltip = s.t("player.queue"),
-                selected = activeView == ImmersiveRightView.QUEUE,
-                liteGpu = liteGpu,
-                onClick = { onSelectView(ImmersiveRightView.QUEUE) },
-            )
-            ImmersiveModeIcon(
-                icon = Icons.Rounded.Tune,
-                tooltip = s.t("player.dsp"),
-                selected = activeView == ImmersiveRightView.DSP,
-                liteGpu = liteGpu,
-                onClick = { onSelectView(ImmersiveRightView.DSP) },
-            )
-            ImmersiveModeIcon(
-                icon = DesktopReveraIcons.Info,
-                tooltip = s.t("now_playing.credits"),
-                selected = activeView == ImmersiveRightView.CREDITS,
-                liteGpu = liteGpu,
-                onClick = { onSelectView(ImmersiveRightView.CREDITS) },
-            )
+        if (isLive) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(TopChromeFrostFill, CircleShape)
+                    .border(0.5.dp, TopChromeHairline, CircleShape)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(LiveContextDotColor),
+                )
+                Text(
+                    text = "LIVE",
+                    color = Color.White.copy(alpha = 0.90f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        } else {
+            Spacer(Modifier.size(1.dp))
         }
 
-        Spacer(Modifier.width(10.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // Focal glass surface #1 (R-10 cap: top-right switcher + floating drawer refract live mesh).
+            Row(
+                modifier = glassCircleSurface.padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                ImmersiveCapsuleIcon(
+                    icon = DesktopReveraIcons.Lyrics,
+                    tooltip = s.t("player.lyrics"),
+                    selected = activeView == ImmersiveRightView.LYRICS,
+                    liteGpu = liteGpu,
+                    onClick = { onToggleView(ImmersiveRightView.LYRICS) },
+                )
+                ImmersiveCapsuleIcon(
+                    icon = DesktopReveraIcons.Queue,
+                    tooltip = s.t("player.queue"),
+                    selected = activeView == ImmersiveRightView.QUEUE,
+                    liteGpu = liteGpu,
+                    onClick = { onToggleView(ImmersiveRightView.QUEUE) },
+                )
+                ImmersiveCapsuleIcon(
+                    icon = DesktopReveraIcons.Dsp,
+                    tooltip = soundLabel,
+                    selected = activeView == ImmersiveRightView.DSP,
+                    liteGpu = liteGpu,
+                    onClick = { onToggleView(ImmersiveRightView.DSP) },
+                )
+            }
 
-        ImmersiveTooltip(text = s.t("player.fullscreen_exit")) {
-            val closeInteraction = remember { MutableInteractionSource() }
-            val closeHovered by closeInteraction.collectIsHoveredAsState()
             Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = if (closeHovered) 0.48f else 0.28f))
-                    .border(1.dp, Color.White.copy(alpha = if (closeHovered) 0.22f else 0.10f), CircleShape)
-                    .hoverable(closeInteraction)
-                    .reveraPressable(pressedScale = 0.92f, liteGpuMode = liteGpu, onClick = onClose)
-                    .pointerHoverIcon(PointerIcon.Hand),
+                modifier = glassCircleSurface.padding(4.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = DesktopReveraIcons.FullscreenExit,
-                    contentDescription = s.t("player.fullscreen_exit"),
-                    tint = Color.White.copy(alpha = if (closeHovered) 1f else 0.88f),
-                    modifier = Modifier.size(18.dp),
+                ImmersiveCapsuleIcon(
+                    icon = DesktopReveraIcons.FullscreenExit,
+                    tooltip = s.t("player.fullscreen_exit"),
+                    selected = false,
+                    liteGpu = liteGpu,
+                    emphasizeRest = true,
+                    onClick = onClose,
                 )
             }
         }
@@ -141,40 +194,56 @@ internal fun ImmersiveTopBar(
 }
 
 @Composable
-private fun ImmersiveModeIcon(
+private fun ImmersiveCapsuleIcon(
     icon: ImageVector,
     tooltip: String,
     selected: Boolean,
     liteGpu: Boolean,
     onClick: () -> Unit,
+    emphasizeRest: Boolean = false,
 ) {
+    val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
     val bg by animateColorAsState(
         targetValue = when {
             selected -> Color.White.copy(alpha = 0.20f)
-            hovered -> Color.White.copy(alpha = 0.10f)
+            hovered -> Color.White.copy(alpha = 0.11f)
             else -> Color.Transparent
         },
-        animationSpec = if (liteGpu) snap() else tween(140),
-        label = "immersiveModeBg",
+        animationSpec = if (liteGpu) snap() else tween(140, easing = ReveraEaseOut),
+        label = "immersiveCapsuleBg",
     )
+    val tint = when {
+        selected || hovered -> Color.White
+        emphasizeRest -> Color.White.copy(alpha = 0.90f)
+        else -> Color.White.copy(alpha = 0.72f)
+    }
+
     ImmersiveTooltip(text = tooltip) {
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(36.dp)
                 .clip(CircleShape)
-                .background(bg)
+                .background(bg, CircleShape)
+                .then(if (showFocus) Modifier.border(2.dp, palette.accent, CircleShape) else Modifier)
                 .hoverable(interaction)
-                .reveraPressable(pressedScale = 0.92f, liteGpuMode = liteGpu, onClick = onClick)
+                .onFocusChanged { focused = it.isFocused }
+                .semantics {
+                    contentDescription = tooltip
+                    this.selected = selected
+                }
+                .reveraPressable(pressedScale = 0.94f, liteGpuMode = liteGpu, onClick = onClick)
                 .pointerHoverIcon(PointerIcon.Hand),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = tooltip,
-                tint = if (selected || hovered) Color.White else Color.White.copy(alpha = 0.64f),
-                modifier = Modifier.size(17.dp),
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(18.dp),
             )
         }
     }
@@ -188,29 +257,68 @@ internal fun ImmersiveGhostIconButton(
     enabled: Boolean,
     liteGpu: Boolean,
     onClick: () -> Unit,
-    iconSize: Dp = 20.dp,
+    iconSize: Dp = 18.dp,
+    buttonSize: Dp = 36.dp,
+    subtleCircle: Boolean = false,
+    activeTint: Color? = null,
+    showActiveDot: Boolean = false,
 ) {
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
+    val bg by animateColorAsState(
+        targetValue = when {
+            !enabled -> if (subtleCircle) Color.White.copy(alpha = 0.04f) else Color.Transparent
+            active -> Color.White.copy(alpha = 0.18f)
+            hovered -> Color.White.copy(alpha = 0.14f)
+            subtleCircle -> Color.White.copy(alpha = 0.07f)
+            else -> Color.Transparent
+        },
+        animationSpec = if (liteGpu) snap() else tween(140, easing = ReveraEaseOut),
+        label = "immersiveActionBg",
+    )
     val tint = when {
         !enabled -> Color.White.copy(alpha = 0.30f)
-        active -> palette.accent
+        active -> activeTint ?: Color.White
         hovered -> Color.White
-        else -> Color.White.copy(alpha = 0.76f)
+        else -> Color.White.copy(alpha = 0.80f)
     }
+
     ImmersiveTooltip(text = tooltip) {
         Box(
             modifier = Modifier
-                .size(34.dp)
+                .size(buttonSize)
                 .clip(CircleShape)
-                .background(if (hovered && enabled) Color.White.copy(alpha = 0.12f) else Color.Transparent)
-                .hoverable(interaction)
-                .reveraPressable(pressedScale = 0.90f, enabled = enabled, liteGpuMode = liteGpu, onClick = onClick)
+                .background(bg, CircleShape)
+                .then(if (showFocus && enabled) Modifier.border(2.dp, palette.accent, CircleShape) else Modifier)
+                .hoverable(interaction, enabled = enabled)
+                .onFocusChanged { focused = it.isFocused }
+                .semantics {
+                    contentDescription = tooltip
+                    selected = active
+                }
+                .reveraPressable(pressedScale = 0.94f, enabled = enabled, liteGpuMode = liteGpu, onClick = onClick)
                 .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(imageVector = icon, contentDescription = tooltip, tint = tint, modifier = Modifier.size(iconSize))
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(iconSize),
+            )
+            if (showActiveDot && active && enabled) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 3.dp)
+                        .size(4.dp)
+                        .clip(CircleShape)
+                        .background(activeTint ?: palette.accent),
+                )
+            }
         }
     }
 }
@@ -222,20 +330,20 @@ internal fun ImmersiveTooltip(text: String, content: @Composable () -> Unit) {
     TooltipArea(
         tooltip = {
             Surface(
-                color = Color(0xE816161C),
+                color = Color(0xEB14141A),
                 shape = ImmersiveTooltipShape,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                shadowElevation = 6.dp,
+                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)),
+                shadowElevation = if (palette.liteGpuMode) 0.dp else 6.dp,
             ) {
                 Text(
                     text = text,
-                    color = palette.textPrimary,
+                    color = Color.White,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                 )
             }
         },
-        delayMillis = 380,
+        delayMillis = 360,
         tooltipPlacement = TooltipPlacement.CursorPoint(offset = DpOffset(0.dp, 16.dp)),
         content = content,
     )

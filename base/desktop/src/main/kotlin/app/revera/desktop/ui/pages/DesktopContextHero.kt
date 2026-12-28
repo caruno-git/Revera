@@ -4,7 +4,7 @@ package app.revera.desktop.ui.pages
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,12 +27,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -46,11 +49,14 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.ReveraStrings
 import app.revera.desktop.ui.formatDurationMs
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.rememberDesktopArtwork
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val HeroCoverShape = RoundedCornerShape(10.dp)
+private val HeroCoverShape = RoundedCornerShape(14.dp)
+private val DescriptionToggleShape = RoundedCornerShape(6.dp)
 private val ISO_DATE_PATTERN = Regex("""\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?""")
 
 internal fun ReveraStrings.kindLabel(kind: MediaKind): String = when (kind) {
@@ -104,6 +110,12 @@ internal fun DesktopContextHero(
     showFilterInput: Boolean = false,
     filteredCountLabel: String? = null,
     topInset: Dp = 0.dp,
+    availableWidth: Dp = 960.dp,
+    sortState: DesktopTrackSortState? = null,
+    onSortColumn: ((DesktopTrackSortColumn) -> Unit)? = null,
+    showAlbumSort: Boolean = false,
+    showAddedAtSort: Boolean = false,
+    showSourceSort: Boolean = false,
 ) {
     val palette = LocalReveraPalette.current
     val strings = LocalReveraStrings.current
@@ -132,17 +144,23 @@ internal fun DesktopContextHero(
         if (isLikedCollection) LIKED_SONGS_ACCENT else DesktopArtworkLoader.extractAccentColor(page.uri, bitmap) ?: palette.surfaceRaised
     }
     val heroTint by animateColorAsState(
-        targetValue = DesktopArtworkLoader.headerTint(dominant, darkenAmount = 0.34f),
-        animationSpec = if (palette.liteGpuMode) snap() else tween(durationMillis = 800),
+        targetValue = DesktopArtworkLoader.headerTint(dominant, darkenAmount = 0.56f),
+        animationSpec = if (palette.liteGpuMode) snap() else tween(durationMillis = 480),
         label = "contextHeroTint",
     )
+    val canvasColor = resolveContextDetailCanvasColor(palette)
     val totalDurationMs = remember(page.tracks) { page.tracks.sumOf { it.durationMs.coerceAtLeast(0L) } }
     val isUserProfile = page.kind == MediaKind.USER
     val isOwnProfile = isUserProfile && page.editable
     val artworkShape = if (page.kind == MediaKind.ARTIST || isUserProfile) CircleShape else HeroCoverShape
+    val compact = availableWidth < 680.dp
+    val artworkSize = if (compact) 160.dp else 200.dp
+    val startPad = if (compact) 20.dp else 28.dp
+    val endPad = if (compact) 20.dp else 32.dp
     var showRenameDialog by remember(page.uri) { mutableStateOf(false) }
     var showDeleteDialog by remember(page.uri) { mutableStateOf(false) }
     var overflowExpanded by remember(page.uri) { mutableStateOf(false) }
+    var descToggleFocused by remember(page.uri) { mutableStateOf(false) }
 
     val trackCountLabel = page.tracks.size.takeIf { it > 0 }?.let { count ->
         if (count == 1) strings.t("hero.track_one") else strings.tf("hero.track_many", count)
@@ -156,45 +174,63 @@ internal fun DesktopContextHero(
     }
     val displayTitle = if (isLikedCollection) strings.t("nav.liked_songs") else page.title.ifBlank { strings.t("hero.untitled") }
     val titleFontSize = when {
-        displayTitle.length <= 14 -> 52.sp
+        compact && displayTitle.length <= 14 -> 34.sp
+        compact && displayTitle.length <= 28 -> 28.sp
+        compact -> 24.sp
+        displayTitle.length <= 14 -> 44.sp
+        displayTitle.length <= 28 -> 36.sp
+        else -> 28.sp
+    }
+    val titleLineHeight = when {
+        compact && displayTitle.length <= 14 -> 40.sp
+        compact && displayTitle.length <= 28 -> 34.sp
+        compact -> 30.sp
+        displayTitle.length <= 14 -> 50.sp
         displayTitle.length <= 28 -> 42.sp
         else -> 34.sp
     }
-    val titleLineHeight = when {
-        displayTitle.length <= 14 -> 56.sp
-        displayTitle.length <= 28 -> 46.sp
-        else -> 40.sp
-    }
     val titleLetterSpacing = when {
-        displayTitle.length <= 14 -> (-1.6).sp
-        displayTitle.length <= 28 -> (-1.1).sp
-        else -> (-0.7).sp
+        displayTitle.length <= 14 -> (-1.1).sp
+        displayTitle.length <= 28 -> (-0.8).sp
+        else -> (-0.4).sp
     }
-    val headerGradient = Brush.verticalGradient(
-        0.00f to heroTint.copy(alpha = if (palette.isAmoled) 0.56f else if (palette.isImmersive) 0.68f else 0.80f),
-        0.65f to heroTint.copy(alpha = if (palette.isAmoled) 0.20f else 0.30f),
-        1.00f to Color.Transparent,
-    )
+    val contextKindLabel = when {
+        page.kind == MediaKind.PLAYLIST && !isLikedCollection && page.playlistAccess == PlaylistAccess.COLLABORATIVE ->
+            strings.t("hero.playlist_collaborative")
+        page.kind == MediaKind.PLAYLIST && !isLikedCollection && isPlaylistPublic == false ->
+            strings.t("hero.playlist_private")
+        page.kind == MediaKind.PLAYLIST && !isLikedCollection && isPlaylistPublic == true ->
+            strings.t("hero.playlist_public")
+        else -> strings.kindLabel(page.kind)
+    }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(headerGradient)
-                .padding(start = 28.dp, end = 32.dp, top = 28.dp + topInset, bottom = 22.dp),
-        ) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+    Box(modifier = Modifier.fillMaxWidth()) {
+        DesktopContextHeroBackdrop(
+            bitmap = bitmap,
+            heroTint = heroTint,
+            canvasColor = canvasColor,
+            isLikedCollection = isLikedCollection,
+            topInset = topInset,
+            modifier = Modifier.matchParentSize(),
+        )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = startPad, end = endPad, top = 24.dp + topInset, bottom = 18.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
                 val artMod = Modifier
-                    .size(216.dp)
+                    .size(artworkSize)
                     .shadow(
-                        elevation = if (palette.liteGpuMode || palette.isAmoled) 0.dp else 24.dp,
+                        elevation = if (palette.liteGpuMode || palette.isAmoled) 0.dp else 16.dp,
                         shape = artworkShape,
                         clip = false,
-                        ambientColor = Color.Black.copy(alpha = 0.65f),
-                        spotColor = Color.Black.copy(alpha = 0.80f),
+                        ambientColor = Color.Black.copy(alpha = 0.55f),
+                        spotColor = Color.Black.copy(alpha = 0.70f),
                     )
                 if (isLikedCollection) {
-                    DesktopLikedSongsCover(size = 216.dp, shape = artworkShape, modifier = artMod)
+                    DesktopLikedSongsCover(size = artworkSize, shape = artworkShape, modifier = artMod)
                 } else {
                     DesktopHeroEditableCover(
                         imageUrl = page.imageUrl ?: page.headerImageUrl,
@@ -209,25 +245,17 @@ internal fun DesktopContextHero(
                         modifier = artMod,
                     )
                 }
-                Spacer(Modifier.width(26.dp))
-                Column(modifier = Modifier.weight(1f).padding(bottom = 4.dp)) {
-                    val eyebrowLabel = when {
-                        page.kind == MediaKind.PLAYLIST && !isLikedCollection && page.playlistAccess == PlaylistAccess.COLLABORATIVE ->
-                            strings.t("hero.playlist_collaborative")
-                        page.kind == MediaKind.PLAYLIST && !isLikedCollection && isPlaylistPublic == false ->
-                            strings.t("hero.playlist_private")
-                        page.kind == MediaKind.PLAYLIST && !isLikedCollection && isPlaylistPublic == true ->
-                            strings.t("hero.playlist_public")
-                        else -> strings.kindLabel(page.kind)
-                    }
+                Spacer(Modifier.width(if (compact) 18.dp else 24.dp))
+                Column(modifier = Modifier.weight(1f).padding(bottom = 2.dp)) {
                     Text(
-                        text = eyebrowLabel.uppercase(strings.locale),
-                        color = palette.textPrimary.copy(alpha = 0.74f),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.4.sp,
+                        text = contextKindLabel,
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         text = displayTitle,
                         color = palette.textPrimary,
@@ -257,8 +285,18 @@ internal fun DesktopContextHero(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier
                                     .padding(top = 3.dp)
-                                    .clickable(onClick = onToggleDescription)
-                                    .pointerHoverIcon(PointerIcon.Hand),
+                                    .onFocusChanged { descToggleFocused = it.isFocused }
+                                    .clip(DescriptionToggleShape)
+                                    .then(
+                                        if (isKeyboardFocusVisible(descToggleFocused)) {
+                                            Modifier.border(2.dp, palette.accent, DescriptionToggleShape)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .clickable(role = Role.Button, onClick = onToggleDescription)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
                             )
                         }
                     }
@@ -268,7 +306,7 @@ internal fun DesktopContextHero(
                             trackCountLabel?.let { add(it) }
                             if (totalDurationMs > 0L) add(formatDurationMs(totalDurationMs))
                         }
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(10.dp))
                         HeroCreatorRow(
                             avatarUrl = page.primaryArtistAvatarUrl,
                             creatorName = creatorName,
@@ -280,7 +318,24 @@ internal fun DesktopContextHero(
                         val metaParts = buildList {
                             if (!isLikedCollection) {
                                 val hasListeners = (page.monthlyListeners ?: 0L) > 0L
-                                page.subtitle?.trim()?.takeIf { it.isNotEmpty() && (!hasListeners || !it.contains("monthly", ignoreCase = true)) }?.let { add(it) }
+                                page.subtitle?.trim()?.takeIf { sub ->
+                                    sub.isNotEmpty() &&
+                                        !sub.equals(contextKindLabel, ignoreCase = true) &&
+                                        !sub.equals(strings.kindLabel(page.kind), ignoreCase = true) &&
+                                        !sub.equals(mediaKindLabel(page.kind), ignoreCase = true) &&
+                                        !sub.equals(displayTitle, ignoreCase = true) &&
+                                        (!hasListeners || !sub.contains("monthly", ignoreCase = true))
+                                }?.let { rawSub ->
+                                    val localizedSub = if (strings.isRussian) {
+                                        rawSub.replace(
+                                            Regex("""(\d[\d\s,.]*)\s+following\b""", RegexOption.IGNORE_CASE),
+                                            "$1 \u043F\u043E\u0434\u043F\u0438\u0441\u043E\u043A",
+                                        )
+                                    } else {
+                                        rawSub
+                                    }
+                                    add(localizedSub)
+                                }
                                 page.monthlyListeners?.takeIf { it > 0L }?.let { add(strings.tf("now_playing.monthly_listeners", strings.formatGroupedNumber(it))) }
                                 page.followersCount?.takeIf { it > 0L }?.let { add(strings.tf("now_playing.followers", strings.formatGroupedNumber(it))) }
                             }
@@ -294,6 +349,7 @@ internal fun DesktopContextHero(
                                 color = palette.textSecondary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
+                                style = LocalTextStyle.current.copy(fontFeatureSettings = DesktopTabularNumsFeature),
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -301,45 +357,50 @@ internal fun DesktopContextHero(
                     }
                 }
             }
-        }
 
-        ContextHeroActionBar(
-            page = page,
-            isLikedCollection = isLikedCollection,
-            isUserProfile = isUserProfile,
-            isOwnProfile = isOwnProfile,
-            isOwnEditablePlaylist = isOwnEditablePlaylist,
-            canEditCover = canEditCover,
-            isPlayingContext = isPlayingContext,
-            shuffleActive = shuffleActive,
-            savedState = savedState,
-            isPinned = isPinned,
-            refreshing = refreshing,
-            isPlaylistPublic = isPlaylistPublic,
-            isPlaylistPublished = isPlaylistPublished,
-            localCoverOverride = localCoverOverride,
-            overflowExpanded = overflowExpanded,
-            onOverflowExpandedChange = { overflowExpanded = it },
-            onPlay = onPlay,
-            onToggleShuffle = onToggleShuffle,
-            onToggleFollow = onToggleFollow,
-            onDownloadAll = onDownloadAll,
-            onStartRadio = onStartRadio,
-            onTogglePin = onTogglePin,
-            onRefresh = onRefresh,
-            onShare = onShare,
-            onTogglePublic = onTogglePublic,
-            onTogglePublished = onTogglePublished,
-            onInviteCollaborators = onInviteCollaborators,
-            onPickCoverDirectly = pickCoverDirectly,
-            onRemoveCover = onSetPlaylistCover?.let { setCover -> { setCover(null, null) } },
-            onOpenRenameDialog = { showRenameDialog = true },
-            onOpenDeleteDialog = { showDeleteDialog = true },
-            filterQuery = filterQuery,
-            onFilterQueryChange = onFilterQueryChange,
-            showFilterInput = showFilterInput,
-            filteredCountLabel = filteredCountLabel,
-        )
+            ContextHeroActionBar(
+                page = page,
+                isLikedCollection = isLikedCollection,
+                isUserProfile = isUserProfile,
+                isOwnProfile = isOwnProfile,
+                isOwnEditablePlaylist = isOwnEditablePlaylist,
+                canEditCover = canEditCover,
+                isPlayingContext = isPlayingContext,
+                shuffleActive = shuffleActive,
+                savedState = savedState,
+                isPinned = isPinned,
+                refreshing = refreshing,
+                isPlaylistPublic = isPlaylistPublic,
+                isPlaylistPublished = isPlaylistPublished,
+                localCoverOverride = localCoverOverride,
+                overflowExpanded = overflowExpanded,
+                onOverflowExpandedChange = { overflowExpanded = it },
+                onPlay = onPlay,
+                onToggleShuffle = onToggleShuffle,
+                onToggleFollow = onToggleFollow,
+                onDownloadAll = onDownloadAll,
+                onStartRadio = onStartRadio,
+                onTogglePin = onTogglePin,
+                onRefresh = onRefresh,
+                onShare = onShare,
+                onTogglePublic = onTogglePublic,
+                onTogglePublished = onTogglePublished,
+                onInviteCollaborators = onInviteCollaborators,
+                onPickCoverDirectly = pickCoverDirectly,
+                onRemoveCover = onSetPlaylistCover?.let { setCover -> { setCover(null, null) } },
+                onOpenRenameDialog = { showRenameDialog = true },
+                onOpenDeleteDialog = { showDeleteDialog = true },
+                filterQuery = filterQuery,
+                onFilterQueryChange = onFilterQueryChange,
+                showFilterInput = showFilterInput,
+                filteredCountLabel = filteredCountLabel,
+                sortState = sortState,
+                onSortColumn = onSortColumn,
+                showAlbumSort = showAlbumSort,
+                showAddedAtSort = showAddedAtSort,
+                showSourceSort = showSourceSort,
+            )
+        }
     }
 
     if (showRenameDialog) {

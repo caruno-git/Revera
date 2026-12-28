@@ -24,9 +24,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -45,16 +48,23 @@ import app.revera.desktop.ui.look.DesktopLayerBackdrop
 import app.revera.desktop.ui.look.DesktopSnowfallSimulation
 import app.revera.desktop.ui.look.LocalDesktopBackdrop
 import app.revera.desktop.ui.look.LocalDesktopOverlayInsets
+import app.revera.desktop.ui.look.ReveraEaseOut
 import app.revera.desktop.ui.look.ReveraPageTransition
+import app.revera.desktop.ui.look.ReveraStandardEasing
 import app.revera.desktop.ui.look.desktopBackdropSource
 import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.snowLedge
 import kotlin.math.roundToInt
 
-private val FloatingTopBarShape = RoundedCornerShape(4.dp)
-private val FloatingPlayerShape = RoundedCornerShape(6.dp)
-private val ClassicPlayerBarHeight = 82.dp
-private val FloatingPlayerBarHeight = 76.dp
+private val ImmersiveChromeShape = RoundedCornerShape(14.dp)
+private val FloatingPlayerShape = RoundedCornerShape(16.dp)
+private val ImmersiveChromeSurface = Color(0xDC0C0C10)
+private val ImmersiveChromeBorder = Color.White.copy(alpha = 0.08f)
+private val ClassicPlayerBarHeight = 84.dp
+private val FloatingPlayerBarHeight = 78.dp
+private val ImmersiveTopBarHeight = 52.dp
+private val ImmersiveOuterMargin = 12.dp
+private val ImmersiveGap = 12.dp
 private val ZeroOverlayInsets = PaddingValues(0.dp)
 
 internal data class ShellResizeCallbacks(
@@ -132,53 +142,69 @@ internal fun DesktopImmersiveShellBody(
     liveRightPanelWidthDp: Dp,
     rightPanelOpen: Boolean,
     lastVisiblePanel: DesktopRightPanel,
-    statusBannerVisible: Boolean,
-    lastBannerMessage: String,
     pageBackdrop: DesktopLayerBackdrop,
     resize: ShellResizeCallbacks,
     onOpenWelcome: () -> Unit,
     centerContent: @Composable () -> Unit,
     rightPanelContent: @Composable (DesktopRightPanel) -> Unit,
     playerBarContent: @Composable () -> Unit,
+    showGlobalDialogs: Boolean = true,
+    instantSidebarResize: Boolean = false,
 ) {
-    // Authentic Immersive Liquid Glass: full-bleed page canvas refracted by all floating chrome.
+    // Full-bleed canvas behind semi-matte sidebar/topbar and two focal glass layers (dock + right panel).
+    val ambientTint by navigator.ambientTint.collectAsState()
+    val dockClearance = FloatingPlayerBarHeight + ImmersiveOuterMargin + ImmersiveGap
+    val topBarStart = sidebarVisualWidth + ImmersiveOuterMargin + ImmersiveGap
+    val topBarEnd = if (rightPanelOpen) liveRightPanelWidthDp + ImmersiveOuterMargin + ImmersiveGap else ImmersiveOuterMargin
     val immersiveInsets = PaddingValues(
-        start = sidebarVisualWidth + 20.dp,
-        top = 68.dp,
-        end = if (rightPanelOpen) liveRightPanelWidthDp + 24.dp else 0.dp,
-        bottom = FloatingPlayerBarHeight + 24.dp,
+        start = topBarStart,
+        top = ImmersiveOuterMargin + ImmersiveTopBarHeight + ImmersiveGap,
+        end = if (rightPanelOpen) liveRightPanelWidthDp + ImmersiveOuterMargin + ImmersiveGap else 0.dp,
+        bottom = dockClearance,
     )
+    val backdropSourceMod = if (palette.liteGpuMode) {
+        Modifier.fillMaxSize().background(palette.page)
+    } else {
+        Modifier.fillMaxSize().desktopBackdropSource(pageBackdrop, palette.page)
+    }
     Box(modifier = Modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalDesktopOverlayInsets provides immersiveInsets) {
-            Box(Modifier.fillMaxSize().desktopBackdropSource(pageBackdrop, palette.page)) {
-                if (!palette.hasWallpaper) ImmersiveAmbientGlow(accent = palette.accent, modifier = Modifier.fillMaxSize())
+            Box(backdropSourceMod) {
+                if (!palette.hasWallpaper) {
+                    ImmersiveAmbientGlow(
+                        accent = palette.accent,
+                        modifier = Modifier.fillMaxSize(),
+                        hoverTint = ambientTint,
+                    )
+                }
                 ReveraPageTransition(currentRoute, Modifier.fillMaxSize(), palette.liteGpuMode) { _ -> centerContent() }
             }
         }
-        CompositionLocalProvider(LocalDesktopBackdrop provides pageBackdrop) {
+        CompositionLocalProvider(LocalDesktopBackdrop provides if (palette.liteGpuMode) null else pageBackdrop) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .fillMaxHeight()
-                    .padding(start = 12.dp, top = 12.dp, bottom = FloatingPlayerBarHeight + 22.dp),
+                    .padding(start = ImmersiveOuterMargin, top = ImmersiveOuterMargin, bottom = dockClearance),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .snowLedge(id = "sidebar_card", maxHeight = 16.dp, overhang = 2.dp, seedScale = 0.50f)
-                        .reveraLiquidGlass(
-                            shape = FloatingPanelShape,
-                            elevated = true,
-                            refraction = true,
-                            rim = true,
-                            liteGpuMode = palette.liteGpuMode,
-                        ),
+                        .snowLedge(id = "sidebar_card", maxHeight = 10.dp, overhang = 2.dp, seedScale = 0.35f)
+                        .clip(ImmersiveChromeShape)
+                        .background(ImmersiveChromeSurface, ImmersiveChromeShape)
+                        .border(0.5.dp, ImmersiveChromeBorder, ImmersiveChromeShape),
                 ) {
-                    DesktopSidebar(services, navigator, expandedWidthDp = liveSidebarWidthDp)
+                    DesktopSidebar(
+                        services = services,
+                        navigator = navigator,
+                        expandedWidthDp = liveSidebarWidthDp,
+                        instantResize = instantSidebarResize,
+                    )
                 }
                 DesktopResizeHandle(
                     enabled = !settings.sidebarCollapsed,
-                    gutterWidth = 8.dp,
+                    gutterWidth = ImmersiveGap,
                     subtle = true,
                     onDragDeltaDp = resize.onDragSidebar,
                     onDragEnd = resize.onEndSidebarDrag,
@@ -186,23 +212,18 @@ internal fun DesktopImmersiveShellBody(
                 )
             }
 
-            val topBarEnd = if (rightPanelOpen) liveRightPanelWidthDp + 24.dp else 12.dp
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .fillMaxWidth()
-                    .padding(start = sidebarVisualWidth + 24.dp, end = topBarEnd, top = 12.dp)
-                    .reveraLiquidGlass(
-                        shape = FloatingTopBarShape,
-                        elevated = true,
-                        refraction = true,
-                        rim = true,
-                        liteGpuMode = palette.liteGpuMode,
-                    ),
+                    .padding(start = topBarStart, end = topBarEnd, top = ImmersiveOuterMargin)
+                    .clip(ImmersiveChromeShape)
+                    .background(ImmersiveChromeSurface, ImmersiveChromeShape)
+                    .border(0.5.dp, ImmersiveChromeBorder, ImmersiveChromeShape),
             ) { DesktopTopBar(services, navigator, onOpenWelcome) }
 
             val rightPanelSnowModifier = if (rightPanelOpen) {
-                Modifier.snowLedge(id = "right_panel_card", maxHeight = 16.dp, overhang = 2.dp, seedScale = 0.50f)
+                Modifier.snowLedge(id = "right_panel_card", maxHeight = 10.dp, overhang = 2.dp, seedScale = 0.35f)
             } else {
                 Modifier
             }
@@ -218,7 +239,7 @@ internal fun DesktopImmersiveShellBody(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .fillMaxHeight()
-                    .padding(end = 12.dp, top = 12.dp, bottom = FloatingPlayerBarHeight + 22.dp)
+                    .padding(end = ImmersiveOuterMargin, top = ImmersiveOuterMargin, bottom = dockClearance)
                     .then(rightPanelSnowModifier),
             )
 
@@ -226,9 +247,23 @@ internal fun DesktopImmersiveShellBody(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                    .height(FloatingPlayerBarHeight + ImmersiveOuterMargin + 16.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.55f to palette.page.copy(alpha = 0.55f),
+                            0.84f to palette.page.copy(alpha = 0.94f),
+                            1.0f to palette.page,
+                        ),
+                    ),
+            )
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(start = ImmersiveOuterMargin, end = ImmersiveOuterMargin, bottom = ImmersiveOuterMargin)
                     .height(FloatingPlayerBarHeight)
-                    .snowLedge(id = "player_bar", maxHeight = 62.dp, overhang = 5.dp, seedScale = 0.78f)
                     .reveraLiquidGlass(
                         shape = FloatingPlayerShape,
                         elevated = true,
@@ -238,15 +273,9 @@ internal fun DesktopImmersiveShellBody(
                     ),
             ) { playerBarContent() }
 
-            DesktopGlobalDialogs(services = services, navigator = navigator)
-
-            ShellStatusToastOverlay(
-                visible = statusBannerVisible,
-                message = lastBannerMessage,
-                liteGpuMode = palette.liteGpuMode,
-                bottomPadding = FloatingPlayerBarHeight + 26.dp,
-                onDismiss = { navigator.clearStatus() },
-            )
+            if (showGlobalDialogs) {
+                DesktopGlobalDialogs(services = services, navigator = navigator)
+            }
         }
     }
 }
@@ -262,54 +291,69 @@ internal fun BoxScope.DesktopClassicShellBody(
     liveRightPanelWidthDp: Dp,
     rightPanelOpen: Boolean,
     lastVisiblePanel: DesktopRightPanel,
-    statusBannerVisible: Boolean,
-    lastBannerMessage: String,
     resize: ShellResizeCallbacks,
     onOpenWelcome: () -> Unit,
     centerContent: @Composable () -> Unit,
     rightPanelContent: @Composable (DesktopRightPanel) -> Unit,
     playerBarContent: @Composable () -> Unit,
+    showGlobalDialogs: Boolean = true,
+    instantSidebarResize: Boolean = false,
 ) {
-    // Classic Spotify Desktop layout: pure #000000 shell with separated #121212 rounded panel cards.
-    val cardBorder = if (palette.isAmoled) palette.border else Color.White.copy(alpha = 0.04f)
-    val cardBg = if (palette.hasWallpaper) palette.sidebar.copy(alpha = 0.84f) else palette.sidebar
+    // Seamless edge-to-edge tonal architecture (pure #000000 canvas + crisp #1F1F27 hairlines in AMOLED).
+    val hairlineColor = if (palette.isAmoled) palette.border else palette.separator
+    val railBg = if (palette.hasWallpaper) palette.sidebar.copy(alpha = 0.86f) else palette.sidebar
+    val playerBarBg = if (palette.hasWallpaper) palette.playerBar.copy(alpha = 0.92f) else palette.playerBar
     Column(modifier = Modifier.fillMaxSize()) {
-        DesktopTopBar(services, navigator, onOpenWelcome)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(railBg),
+        ) {
+            DesktopTopBar(services, navigator, onOpenWelcome)
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(hairlineColor),
+        )
 
         Row(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp),
+                .fillMaxWidth(),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .snowLedge(id = "sidebar_card", maxHeight = 16.dp, overhang = 2.dp, seedScale = 0.50f)
-                    .clip(ClassicCardShape)
-                    .background(cardBg)
-                    .border(1.dp, cardBorder, ClassicCardShape),
+                    .snowLedge(id = "sidebar_card", maxHeight = 10.dp, overhang = 2.dp, seedScale = 0.35f)
+                    .background(railBg),
             ) {
-                DesktopSidebar(services, navigator, expandedWidthDp = liveSidebarWidthDp)
+                DesktopSidebar(
+                    services = services,
+                    navigator = navigator,
+                    expandedWidthDp = liveSidebarWidthDp,
+                    instantResize = instantSidebarResize,
+                )
+                DesktopResizeHandle(
+                    enabled = !settings.sidebarCollapsed,
+                    gutterWidth = 6.dp,
+                    subtle = false,
+                    restingLineColor = hairlineColor,
+                    lineAlignment = Alignment.CenterEnd,
+                    onDragDeltaDp = resize.onDragSidebar,
+                    onDragEnd = resize.onEndSidebarDrag,
+                    onReset = resize.onResetSidebar,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
             }
-
-            DesktopResizeHandle(
-                enabled = !settings.sidebarCollapsed,
-                gutterWidth = 8.dp,
-                subtle = true,
-                onDragDeltaDp = resize.onDragSidebar,
-                onDragEnd = resize.onEndSidebarDrag,
-                onReset = resize.onResetSidebar,
-            )
 
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .snowLedge(id = "center_card", maxHeight = 18.dp, overhang = 2.dp, seedScale = 0.52f)
-                    .clip(ClassicCardShape)
-                    .background(palette.pageFill)
-                    .border(1.dp, cardBorder, ClassicCardShape),
+                    .snowLedge(id = "center_card", maxHeight = 10.dp, overhang = 2.dp, seedScale = 0.35f)
+                    .background(palette.pageFill),
             ) {
                 CompositionLocalProvider(LocalDesktopOverlayInsets provides ZeroOverlayInsets) {
                     ReveraPageTransition(currentRoute, Modifier.fillMaxSize(), palette.liteGpuMode) { _ -> centerContent() }
@@ -320,8 +364,8 @@ internal fun BoxScope.DesktopClassicShellBody(
                 visible = rightPanelOpen,
                 panel = lastVisiblePanel,
                 panelWidthDp = liveRightPanelWidthDp,
-                cardBg = cardBg,
-                cardBorder = cardBorder,
+                cardBg = railBg,
+                hairlineColor = hairlineColor,
                 palette = palette,
                 onDragDeltaDp = resize.onDragRightPanel,
                 onDragEnd = resize.onEndRightPanelDrag,
@@ -334,26 +378,26 @@ internal fun BoxScope.DesktopClassicShellBody(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(ClassicPlayerBarHeight)
-                .snowLedge(id = "player_bar", maxHeight = 62.dp, overhang = 5.dp, seedScale = 0.78f)
-                .background(if (palette.hasWallpaper) palette.playerBar.copy(alpha = 0.90f) else palette.playerBar),
+                .background(playerBarBg),
         ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(hairlineColor),
+            )
             playerBarContent()
         }
     }
 
-    DesktopGlobalDialogs(services = services, navigator = navigator)
-
-    ShellStatusToastOverlay(
-        visible = statusBannerVisible,
-        message = lastBannerMessage,
-        liteGpuMode = palette.liteGpuMode,
-        bottomPadding = ClassicPlayerBarHeight + 14.dp,
-        onDismiss = { navigator.clearStatus() },
-    )
+    if (showGlobalDialogs) {
+        DesktopGlobalDialogs(services = services, navigator = navigator)
+    }
 }
 
 @Composable
-private fun BoxScope.ShellStatusToastOverlay(
+internal fun BoxScope.ShellStatusToastOverlay(
     visible: Boolean,
     message: String,
     liteGpuMode: Boolean,
@@ -362,9 +406,20 @@ private fun BoxScope.ShellStatusToastOverlay(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = if (liteGpuMode) fadeIn(tween(0)) else slideInVertically(tween(220)) { it } + fadeIn(tween(180)),
-        exit = if (liteGpuMode) fadeOut(tween(0)) else slideOutVertically(tween(180)) { it } + fadeOut(tween(140)),
-        modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = bottomPadding),
+        enter = if (liteGpuMode) {
+            fadeIn(tween(0))
+        } else {
+            slideInVertically(tween(200, easing = ReveraEaseOut)) { it / 2 } + fadeIn(tween(170, easing = ReveraEaseOut))
+        },
+        exit = if (liteGpuMode) {
+            fadeOut(tween(0))
+        } else {
+            slideOutVertically(tween(160, easing = ReveraStandardEasing)) { it / 2 } + fadeOut(tween(130, easing = ReveraStandardEasing))
+        },
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(horizontal = 24.dp, vertical = 0.dp)
+            .padding(bottom = bottomPadding),
     ) {
         StatusToastBanner(message = message, onDismiss = onDismiss)
     }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.pages
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -56,6 +58,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,13 +69,15 @@ import app.revera.desktop.ui.DesktopAppLanguage
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.desktopScrollbarStyle
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
 import java.util.Locale
 
-private val PickerTriggerShape = RoundedCornerShape(6.dp)
-private val PickerSearchShape = RoundedCornerShape(6.dp)
-private val PickerItemShape = RoundedCornerShape(5.dp)
+private val PickerTriggerShape = RoundedCornerShape(10.dp)
+private val PickerMenuShape = RoundedCornerShape(14.dp)
+private val PickerSearchShape = RoundedCornerShape(10.dp)
+private val PickerItemShape = RoundedCornerShape(8.dp)
 
 private data class LanguageEntry(
     val tag: String,
@@ -95,6 +101,7 @@ internal fun DesktopLanguagePickerButton(
 
     val triggerInteraction = remember { MutableInteractionSource() }
     val triggerHovered by triggerInteraction.collectIsHoveredAsState()
+    var triggerFocused by remember { mutableStateOf(false) }
     val systemLabel = strings.t("lang.system")
     val activeLabel = remember(normalizedSelected, systemLabel) {
         if (normalizedSelected == DesktopAppLanguage.SYSTEM) systemLabel else DesktopAppLanguage.nativeName(normalizedSelected)
@@ -136,13 +143,21 @@ internal fun DesktopLanguagePickerButton(
         Row(
             modifier = Modifier
                 .widthIn(min = 148.dp, max = 230.dp)
-                .height(34.dp)
+                .height(36.dp)
                 .clip(PickerTriggerShape)
-                .background(if (triggerHovered || expanded) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.08f))
-                .border(1.dp, if (expanded) palette.accent.copy(alpha = 0.65f) else palette.border, PickerTriggerShape)
+                .background(if (triggerHovered || expanded) palette.surfaceHover else palette.surfaceRaised)
+                .then(
+                    when {
+                        isKeyboardFocusVisible(triggerFocused) -> Modifier.border(2.dp, palette.accent, PickerTriggerShape)
+                        expanded || palette.isAmoled -> Modifier.border(1.dp, palette.border, PickerTriggerShape)
+                        else -> Modifier
+                    },
+                )
                 .hoverable(triggerInteraction)
+                .onFocusChanged { triggerFocused = it.isFocused }
+                .semantics { contentDescription = activeLabel }
                 .pointerHoverIcon(PointerIcon.Hand)
-                .reveraPressable(pressedScale = 0.97f, liteGpuMode = palette.liteGpuMode) {
+                .reveraPressable(pressedScale = 0.98f, liteGpuMode = palette.liteGpuMode) {
                     query = ""
                     expanded = true
                 }
@@ -171,6 +186,8 @@ internal fun DesktopLanguagePickerButton(
             expanded = expanded,
             onDismissRequest = { expanded = false },
             containerColor = palette.surfaceRaised,
+            shape = PickerMenuShape,
+            border = BorderStroke(1.dp, palette.border),
         ) {
             Column(
                 modifier = Modifier
@@ -184,7 +201,7 @@ internal fun DesktopLanguagePickerButton(
                     onQueryChange = { query = it },
                     onClear = { query = "" },
                 )
-                HorizontalDivider(color = palette.border.copy(alpha = 0.65f), thickness = 1.dp)
+                HorizontalDivider(color = palette.separator, thickness = 0.5.dp)
 
                 val listState = rememberLazyListState()
                 Box(
@@ -192,37 +209,50 @@ internal fun DesktopLanguagePickerButton(
                         .fillMaxWidth()
                         .height(308.dp),
                 ) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize().padding(end = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        items(filteredEntries, key = { it.tag }) { entry ->
-                            LanguagePickerRow(
-                                entry = entry,
-                                selected = entry.tag.equals(normalizedSelected, ignoreCase = true),
-                                onClick = {
-                                    expanded = false
-                                    onSelect(entry.tag)
-                                },
+                    if (filteredEntries.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxSize().padding(16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = strings.tf("settings.no_matches", query),
+                                color = palette.textMuted,
+                                fontSize = 12.sp,
                             )
-                            if (trimmedQuery.isEmpty() && entry.tag == DesktopAppLanguage.SYSTEM) {
-                                HorizontalDivider(
-                                    color = palette.border.copy(alpha = 0.5f),
-                                    thickness = 1.dp,
-                                    modifier = Modifier.padding(vertical = 4.dp, horizontal = 4.dp),
+                        }
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().padding(end = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            items(filteredEntries, key = { it.tag }) { entry ->
+                                LanguagePickerRow(
+                                    entry = entry,
+                                    selected = entry.tag.equals(normalizedSelected, ignoreCase = true),
+                                    onClick = {
+                                        expanded = false
+                                        onSelect(entry.tag)
+                                    },
                                 )
+                                if (trimmedQuery.isEmpty() && entry.tag == DesktopAppLanguage.SYSTEM) {
+                                    HorizontalDivider(
+                                        color = palette.separator,
+                                        thickness = 0.5.dp,
+                                        modifier = Modifier.padding(vertical = 4.dp, horizontal = 4.dp),
+                                    )
+                                }
                             }
                         }
+                        VerticalScrollbar(
+                            adapter = rememberScrollbarAdapter(listState),
+                            style = desktopScrollbarStyle(palette),
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .padding(vertical = 2.dp),
+                        )
                     }
-                    VerticalScrollbar(
-                        adapter = rememberScrollbarAdapter(listState),
-                        style = desktopScrollbarStyle(palette),
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .padding(vertical = 2.dp),
-                    )
                 }
             }
         }
@@ -237,15 +267,18 @@ private fun LanguageSearchBox(
     onClear: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
-    val trackFocus = rememberDesktopTextInputFocusCallback()
+    val strings = LocalReveraStrings.current
+    var focused by remember { mutableStateOf(false) }
+    val trackFocus = rememberDesktopTextInputFocusCallback { focused = it }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(32.dp)
+            .height(36.dp)
             .clip(PickerSearchShape)
-            .background(Color.White.copy(alpha = 0.07f))
-            .border(1.dp, palette.border.copy(alpha = 0.7f), PickerSearchShape)
-            .padding(horizontal = 9.dp),
+            .background(if (focused) palette.surfaceHover else palette.surface)
+            .then(if (focused) Modifier.border(2.dp, palette.accent, PickerSearchShape) else Modifier)
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -262,6 +295,7 @@ private fun LanguageSearchBox(
                 cursorBrush = SolidColor(palette.accent),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .semantics { contentDescription = placeholder }
                     .onFocusChanged { trackFocus(it.isFocused) }
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown && event.key == Key.Escape && query.isNotEmpty()) {
@@ -274,12 +308,21 @@ private fun LanguageSearchBox(
             )
         }
         if (query.isNotEmpty()) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = null,
-                tint = palette.textSecondary,
-                modifier = Modifier.size(15.dp).pointerHoverIcon(PointerIcon.Hand).clickable(role = Role.Button, onClick = onClear),
-            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(role = Role.Button, onClick = onClear),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = strings.t("settings.clear_search"),
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
         }
     }
 }
@@ -293,9 +336,10 @@ private fun LanguagePickerRow(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
     val bg = when {
-        selected -> palette.accent.copy(alpha = 0.16f)
-        hovered -> Color.White.copy(alpha = 0.08f)
+        selected -> palette.surfaceHover
+        hovered -> palette.surface.copy(alpha = 0.85f)
         else -> Color.Transparent
     }
 
@@ -304,17 +348,19 @@ private fun LanguagePickerRow(
             .fillMaxWidth()
             .clip(PickerItemShape)
             .background(bg)
+            .then(if (isKeyboardFocusVisible(focused)) Modifier.border(2.dp, palette.accent, PickerItemShape) else Modifier)
             .hoverable(interaction)
+            .onFocusChanged { focused = it.isFocused }
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = entry.primaryLabel,
-                color = if (selected) palette.accent else palette.textPrimary,
+                color = palette.textPrimary,
                 fontSize = 13.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1,
@@ -336,7 +382,7 @@ private fun LanguagePickerRow(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = null,
                 tint = palette.accent,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(15.dp),
             )
         }
     }

@@ -75,8 +75,8 @@ fun DesktopLibraryPage(
                 services.library.refreshLibrary(force = false)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                loadError = e.message ?: "Could not load your library."
+            } catch (_: Exception) {
+                loadError = if (strings.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u043C\u0435\u0434\u0438\u0430\u0442\u0435\u043A\u0443." else "Could not load your library."
             }
         }
     }
@@ -104,8 +104,8 @@ fun DesktopLibraryPage(
                 services.library.refreshLibrary(force = true)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                loadError = e.message ?: "Library refresh failed."
+            } catch (_: Exception) {
+                loadError = if (strings.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u043C\u0435\u0434\u0438\u0430\u0442\u0435\u043A\u0443." else "Library refresh failed."
             }
         }
     }
@@ -189,6 +189,7 @@ fun DesktopLibraryPage(
             DesktopLibraryTab.PODCASTS -> savedPodcasts.isEmpty()
         }
 
+        val isSignedIn = accountMode != DesktopAccountMode.NONE && authState is DesktopAuthState.Connected
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 accountMode == DesktopAccountMode.NONE && rawEmpty -> DesktopEmptyState(
@@ -215,19 +216,19 @@ fun DesktopLibraryPage(
                 else -> when (activeTab) {
                     DesktopLibraryTab.PLAYLISTS -> PlaylistsGridView(
                         filteredPlaylists, likedTracks, playlists.isEmpty() && likedTracks.isEmpty(), trimmedFilter,
-                        pinnedSet, accountMode, services, navigator, { filterQuery = "" }, refreshLibraryAction,
+                        pinnedSet, accountMode, isSignedIn, services, navigator, { filterQuery = "" }, refreshLibraryAction,
                     )
                     DesktopLibraryTab.LIKED -> LikedSongsView(
-                        filteredLiked, likedTracks.isEmpty(), trimmedFilter, services, navigator, { filterQuery = "" }, refreshLibraryAction,
+                        filteredLiked, likedTracks.isEmpty(), trimmedFilter, isSignedIn, services, navigator, { filterQuery = "" }, refreshLibraryAction,
                     )
                     DesktopLibraryTab.ALBUMS -> MediaItemsGridView(
-                        strings.t("library.tab_albums"), filteredAlbums, savedAlbums.isEmpty(), trimmedFilter, services, navigator, { filterQuery = "" }, refreshLibraryAction,
+                        strings.t("library.tab_albums"), filteredAlbums, savedAlbums.isEmpty(), trimmedFilter, isSignedIn, services, navigator, { filterQuery = "" }, refreshLibraryAction,
                     )
                     DesktopLibraryTab.ARTISTS -> MediaItemsGridView(
-                        strings.t("library.tab_artists"), filteredArtists, savedArtists.isEmpty(), trimmedFilter, services, navigator, { filterQuery = "" }, refreshLibraryAction,
+                        strings.t("library.tab_artists"), filteredArtists, savedArtists.isEmpty(), trimmedFilter, isSignedIn, services, navigator, { filterQuery = "" }, refreshLibraryAction,
                     )
                     DesktopLibraryTab.PODCASTS -> MediaItemsGridView(
-                        strings.t("library.tab_podcasts"), filteredPodcasts, savedPodcasts.isEmpty(), trimmedFilter, services, navigator, { filterQuery = "" }, refreshLibraryAction,
+                        strings.t("library.tab_podcasts"), filteredPodcasts, savedPodcasts.isEmpty(), trimmedFilter, isSignedIn, services, navigator, { filterQuery = "" }, refreshLibraryAction,
                     )
                 }
             }

@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
@@ -52,6 +54,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -70,13 +73,19 @@ import app.revera.desktop.contracts.DesktopDownloadItem
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.ReveraEaseOut
 import app.revera.desktop.ui.look.ReveraGlyphSwap
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlinx.coroutines.launch
 
-private val HeroTooltipShape = RoundedCornerShape(6.dp)
-private val InlineFilterShape = RoundedCornerShape(999.dp)
+private val HeroTooltipShape = RoundedCornerShape(8.dp)
+private val HeroActionShape = RoundedCornerShape(10.dp)
+private val HeroClearButtonShape = RoundedCornerShape(8.dp)
+private val HeroCreatorLinkShape = RoundedCornerShape(4.dp)
+private val HeroActiveBarShape = RoundedCornerShape(1.dp)
 
 @Composable
 internal fun ContextDetailTrackItem(
@@ -99,6 +108,8 @@ internal fun ContextDetailTrackItem(
     navigator: DesktopNavigator,
     onLikeChanged: (Boolean) -> Unit,
     onRemoved: () -> Unit,
+    horizontalStart: Dp = 28.dp,
+    horizontalEnd: Dp = 32.dp,
 ) {
     val scope = rememberCoroutineScope()
     val isCurrent = playbackCurrent.matchesTrack(track)
@@ -115,7 +126,7 @@ internal fun ContextDetailTrackItem(
     } else {
         null
     }
-    Box(modifier = Modifier.fillMaxWidth().padding(start = 28.dp, end = 32.dp, top = 1.dp, bottom = 1.dp)) {
+    Box(modifier = Modifier.fillMaxWidth().padding(start = horizontalStart, end = horizontalEnd, top = 1.dp, bottom = 1.dp)) {
         DesktopTrackRow(
             index = index,
             track = track,
@@ -157,12 +168,18 @@ internal fun HeroCreatorRow(
     val palette = LocalReveraPalette.current
     val hoverInteraction = remember { MutableInteractionSource() }
     val hovered by hoverInteraction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
     val clickInteraction = remember { MutableInteractionSource() }
     val nameMod = if (onClickCreator != null) {
         Modifier
+            .onFocusChanged { focused = it.isFocused }
+            .clip(HeroCreatorLinkShape)
+            .then(if (showFocus) Modifier.border(2.dp, palette.accent, HeroCreatorLinkShape) else Modifier)
             .hoverable(hoverInteraction)
-            .clickable(interactionSource = clickInteraction, indication = null, onClick = onClickCreator)
+            .clickable(interactionSource = clickInteraction, indication = null, role = Role.Button, onClick = onClickCreator)
             .pointerHoverIcon(PointerIcon.Hand)
+            .padding(horizontal = 2.dp)
     } else {
         Modifier
     }
@@ -172,8 +189,8 @@ internal fun HeroCreatorRow(
         Text(
             text = creatorName,
             color = palette.textPrimary,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
             textDecoration = if (hovered && onClickCreator != null) TextDecoration.Underline else TextDecoration.None,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -185,6 +202,7 @@ internal fun HeroCreatorRow(
                 color = palette.textSecondary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = DesktopTabularNumsFeature),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
@@ -221,20 +239,25 @@ internal fun HeroPlayButton(isPlaying: Boolean, tooltip: String, onClick: () -> 
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
+    val inkColor = palette.onAccent
     val container by animateColorAsState(
-        targetValue = if (hovered) palette.accent.copy(alpha = 0.90f) else palette.accent,
-        animationSpec = if (palette.liteGpuMode) snap() else tween(140),
+        targetValue = if (hovered) palette.accent.copy(alpha = 0.88f) else palette.accent,
+        animationSpec = if (palette.liteGpuMode) snap() else tween(150, easing = ReveraEaseOut),
         label = "heroPlayBg",
     )
     HeroTooltip(text = tooltip) {
         Surface(
             shape = CircleShape,
             color = container,
-            contentColor = palette.onAccent,
-            shadowElevation = if (palette.liteGpuMode) 0.dp else 10.dp,
+            contentColor = inkColor,
+            shadowElevation = if (palette.liteGpuMode || palette.isAmoled) 0.dp else 8.dp,
+            border = if (showFocus) BorderStroke(2.dp, inkColor.copy(alpha = 0.90f)) else null,
             modifier = Modifier
-                .size(54.dp)
-                .reveraPressable(pressedScale = 0.94f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+                .size(50.dp)
+                .onFocusChanged { focused = it.isFocused }
+                .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
                 .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon.Hand),
         ) {
@@ -243,8 +266,8 @@ internal fun HeroPlayButton(isPlaying: Boolean, tooltip: String, onClick: () -> 
                     Icon(
                         imageVector = if (playing) DesktopReveraIcons.Pause else DesktopReveraIcons.Play,
                         contentDescription = tooltip,
-                        tint = palette.onAccent,
-                        modifier = Modifier.size(28.dp),
+                        tint = inkColor,
+                        modifier = Modifier.size(24.dp),
                     )
                 }
             }
@@ -287,19 +310,21 @@ internal fun HeroActionIconButton(
     isToggle: Boolean = false,
     accentWhenActive: Boolean = true,
     showActiveDot: Boolean = false,
-    iconSize: Dp = 21.dp,
+    iconSize: Dp = 19.dp,
 ) {
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
     val useAccent = active && accentWhenActive
     val fillColor by animateColorAsState(
         targetValue = when {
-            hovered -> Color.White.copy(alpha = 0.11f)
-            active && !accentWhenActive -> Color.White.copy(alpha = 0.10f)
+            hovered -> palette.surfaceHover
+            active && !accentWhenActive -> palette.surfaceRaised
             else -> Color.Transparent
         },
-        animationSpec = if (palette.liteGpuMode) snap() else tween(140),
+        animationSpec = if (palette.liteGpuMode) snap() else tween(140, easing = ReveraEaseOut),
         label = "heroIconBtnBg",
     )
     val tintColor = when {
@@ -310,10 +335,12 @@ internal fun HeroActionIconButton(
     HeroTooltip(text = contentDescription) {
         Box(
             modifier = Modifier
-                .size(40.dp)
-                .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
-                .clip(CircleShape)
+                .size(36.dp)
+                .onFocusChanged { focused = it.isFocused }
+                .reveraPressable(pressedScale = 0.93f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+                .clip(HeroActionShape)
                 .background(fillColor)
+                .then(if (showFocus) Modifier.border(2.dp, palette.accent, HeroActionShape) else Modifier)
                 .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .semantics { if (isToggle) stateDescription = if (active) "On" else "Off" },
@@ -330,8 +357,9 @@ internal fun HeroActionIconButton(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 3.dp)
-                        .size(4.dp)
-                        .clip(CircleShape)
+                        .width(10.dp)
+                        .height(2.dp)
+                        .clip(HeroActiveBarShape)
                         .background(palette.accent),
                 )
             }
@@ -344,39 +372,51 @@ internal fun HeroFollowButton(label: String, saved: Boolean, onClick: () -> Unit
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
     val bgColor by animateColorAsState(
         targetValue = when {
-            saved && hovered -> palette.accent.copy(alpha = 0.22f)
-            saved -> palette.accent.copy(alpha = 0.14f)
-            hovered -> Color.White.copy(alpha = 0.12f)
-            else -> Color.Transparent
+            saved && hovered -> palette.accent.copy(alpha = 0.20f)
+            saved -> palette.accent.copy(alpha = 0.13f)
+            hovered -> palette.surfaceHover
+            else -> palette.surfaceRaised
         },
-        animationSpec = if (palette.liteGpuMode) snap() else tween(140),
+        animationSpec = if (palette.liteGpuMode) snap() else tween(140, easing = ReveraEaseOut),
         label = "heroFollowBg",
     )
-    val strokeColor = when {
-        saved -> palette.accent.copy(alpha = 0.70f)
-        hovered -> Color.White.copy(alpha = 0.72f)
-        else -> Color.White.copy(alpha = 0.32f)
+    val borderMod = when {
+        showFocus -> Modifier.border(2.dp, palette.accent, HeroActionShape)
+        palette.isAmoled -> Modifier.border(1.dp, palette.border, HeroActionShape)
+        else -> Modifier
     }
     Row(
         modifier = Modifier
-            .height(34.dp)
+            .height(36.dp)
+            .onFocusChanged { focused = it.isFocused }
             .reveraPressable(pressedScale = 0.96f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
-            .clip(CircleShape)
+            .clip(HeroActionShape)
             .background(bgColor)
-            .border(1.dp, strokeColor, CircleShape)
+            .then(borderMod)
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
-            .padding(horizontal = 16.dp),
+            .semantics { stateDescription = if (saved) "Following" else "Not following" }
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        if (saved) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(15.dp),
+            )
+        }
         Text(
             text = label,
             color = if (saved) palette.accent else palette.textPrimary,
             fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -391,38 +431,42 @@ internal fun HeroInlineFilterField(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val fieldInteraction = remember { MutableInteractionSource() }
+    val hovered by fieldInteraction.collectIsHoveredAsState()
     var focused by remember { mutableStateOf(false) }
     val trackFocus = rememberDesktopTextInputFocusCallback { focused = it }
     val displayPlaceholder = placeholder.replace("...", "…")
     val accessibleLabel = displayPlaceholder.trimEnd('…', '.', ' ').ifBlank { "Filter list" }
     val fillColor by animateColorAsState(
         targetValue = when {
-            focused -> Color.White.copy(alpha = 0.13f)
-            value.isNotEmpty() -> Color.White.copy(alpha = 0.10f)
-            else -> Color.White.copy(alpha = 0.06f)
+            focused -> palette.surfaceHover
+            hovered || value.isNotEmpty() -> palette.surfaceRaised
+            else -> palette.surface
         },
-        animationSpec = if (palette.liteGpuMode) snap() else tween(140),
+        animationSpec = if (palette.liteGpuMode) snap() else tween(140, easing = ReveraEaseOut),
         label = "heroInlineFilterBg",
     )
+    val borderMod = when {
+        focused -> Modifier.border(2.dp, palette.accent, HeroActionShape)
+        palette.isAmoled -> Modifier.border(1.dp, palette.border, HeroActionShape)
+        else -> Modifier
+    }
 
     Row(
         modifier = modifier
             .height(36.dp)
-            .clip(InlineFilterShape)
+            .clip(HeroActionShape)
             .background(fillColor)
-            .border(
-                width = 1.dp,
-                color = if (focused) palette.accent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.08f),
-                shape = InlineFilterShape,
-            )
-            .padding(horizontal = 12.dp),
+            .then(borderMod)
+            .hoverable(fieldInteraction)
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = DesktopReveraIcons.Search,
             contentDescription = null,
             tint = if (focused || value.isNotEmpty()) palette.textPrimary else palette.textSecondary,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(15.dp),
         )
         Spacer(Modifier.width(8.dp))
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -462,7 +506,35 @@ internal fun HeroInlineFilterField(
         }
         if (value.isNotEmpty()) {
             Spacer(Modifier.width(4.dp))
-            DesktopIconButton(DesktopReveraIcons.Close, "Clear search", onClick = { onValueChange("") }, size = 22.dp, iconSize = 14.dp)
+            HeroFilterClearButton(onClear = { onValueChange("") })
         }
+    }
+}
+
+@Composable
+private fun HeroFilterClearButton(onClear: () -> Unit) {
+    val palette = LocalReveraPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .clip(HeroClearButtonShape)
+            .background(if (hovered) palette.surfaceHover else Color.Transparent)
+            .then(if (showFocus) Modifier.border(2.dp, palette.accent, HeroClearButtonShape) else Modifier)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClear),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = DesktopReveraIcons.Close,
+            contentDescription = "Clear search",
+            tint = if (hovered) palette.textPrimary else palette.textSecondary,
+            modifier = Modifier.size(14.dp),
+        )
     }
 }

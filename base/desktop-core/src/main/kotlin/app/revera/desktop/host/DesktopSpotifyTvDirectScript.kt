@@ -344,6 +344,17 @@ internal object DesktopSpotifyTvDirectScript {
       } catch (e) { void e; }
     };
 
+    let metaWarmGen = 0;
+    const warmQueueMeta = async (mse, uris, gen) => {
+      for (let i = 0; i < uris.length; i += 3) {
+        if (!active || gen !== metaWarmGen || window.__reveraMirrorMuted) return;
+        const batch = uris.slice(i, i + 3).filter(u => !metaCache.has(u));
+        if (batch.length === 0) continue;
+        const res = await Promise.all(batch.map(u => fetchMediaEntry(mse, u).catch(() => null)));
+        if (active && gen === metaWarmGen && res.some(Boolean)) emitState();
+      }
+    };
+
     const warmUpcoming = mse => {
       const upcoming = userQueue.slice(0, 2);
       if (upcoming.length < 2 && contextIndex >= 0) {
@@ -354,11 +365,27 @@ internal object DesktopSpotifyTvDirectScript {
           if (contextOrder[i] !== currentUri && !upcoming.includes(contextOrder[i])) upcoming.push(contextOrder[i]);
         }
       }
-      if (upcoming.length === 0) return;
+      const visibleMeta = [];
+      for (const u of userQueue) { if (!upcoming.includes(u) && !metaCache.has(u)) visibleMeta.push(u); }
+      if (contextIndex >= 0 && contextIndex + 1 < contextOrder.length) {
+        const end = Math.min(contextOrder.length, contextIndex + 25);
+        for (let i = contextIndex + 1; i < end; i++) {
+          const u = contextOrder[i];
+          if (!upcoming.includes(u) && !visibleMeta.includes(u) && !metaCache.has(u)) visibleMeta.push(u);
+        }
+      }
+      const gen = ++metaWarmGen;
+      if (upcoming.length === 0) {
+        if (visibleMeta.length > 0) warmQueueMeta(mse, visibleMeta, gen).catch(() => {});
+        return;
+      }
       Promise.all(upcoming.map(u => fetchMediaEntry(mse, u).then(item => {
         warmFileAssets(mse, item).catch(() => {});
         return item;
-      }).catch(() => null))).then(() => { if (active) emitState(); });
+      }).catch(() => null))).then(() => {
+        if (active) emitState();
+        if (active && visibleMeta.length > 0) warmQueueMeta(mse, visibleMeta, gen).catch(() => {});
+      });
     };
 
     const isSafeToPreload = () => {

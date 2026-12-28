@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.DropdownMenu
@@ -37,6 +38,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,12 +54,13 @@ import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
-import app.revera.desktop.ui.look.snowLedge
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private val AccountMenuShape = RoundedCornerShape(6.dp)
+private val AccountMenuShape = RoundedCornerShape(12.dp)
+private val AccountMenuBorderColor = Color.White.copy(alpha = 0.10f)
+private val AccountMenuDividerColor = Color.White.copy(alpha = 0.07f)
 
 @Composable
 fun DesktopTopBar(
@@ -64,13 +68,16 @@ fun DesktopTopBar(
     navigator: DesktopNavigator,
     onOpenAccountSwitcher: () -> Unit,
     modifier: Modifier = Modifier,
+    onToggleSnowfall: (() -> Unit)? = null,
 ) {
     val palette = LocalReveraPalette.current
     val strings = LocalReveraStrings.current
+    val scope = rememberCoroutineScope()
     val canGoBack by navigator.canGoBack.collectAsState()
     val canGoForward by navigator.canGoForward.collectAsState()
     val activePanel by navigator.rightPanel.collectAsState()
     val currentRoute by navigator.currentRoute.collectAsState()
+    val searchFocusSignal by navigator.searchFocusSignal.collectAsState()
     val settings by services.settings.settings.collectAsState()
     val whatsNew by services.library.whatsNew.collectAsState()
     val authState by services.auth.state.collectAsState()
@@ -82,11 +89,27 @@ fun DesktopTopBar(
     val submitSearch: () -> Unit = {
         navigator.navigate(DesktopRoute.Search())
     }
-
     val onQueryChange: (String) -> Unit = { next -> navigator.updateSearchQuery(next) }
+    val toggleSnowfall: () -> Unit = {
+        if (onToggleSnowfall != null) {
+            onToggleSnowfall()
+        } else {
+            scope.launch {
+                try {
+                    services.settings.update { it.copy(snowfallEnabled = !it.snowfallEnabled) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    services.logger.warn("DesktopTopBar", "Failed to toggle snowfall: ${e.message}", e)
+                }
+            }
+        }
+    }
 
-    val barHeight = if (palette.isImmersive) 48.dp else 56.dp
+    val barHeight = if (palette.isImmersive) 52.dp else 56.dp
     val horizontalPad = if (palette.isImmersive) 12.dp else 14.dp
+    val snowfallLabel = if (strings.isRussian) "\u0421\u043D\u0435\u0433\u043E\u043F\u0430\u0434" else "Snowfall"
+    val debugLabel = if (strings.isRussian) "\u041E\u0442\u043B\u0430\u0434\u0447\u0438\u043A" else "Debug Inspector"
 
     Row(
         modifier = modifier
@@ -97,8 +120,10 @@ fun DesktopTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        TopBarBrandButton(onClick = { navigator.navigate(DesktopRoute.Home) })
-        Spacer(Modifier.width(4.dp))
+        if (!palette.isImmersive) {
+            TopBarBrandButton(onClick = { navigator.navigate(DesktopRoute.Home) })
+            Spacer(Modifier.width(2.dp))
+        }
 
         TopBarHistoryButton(
             icon = DesktopReveraIcons.Back,
@@ -118,29 +143,22 @@ fun DesktopTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            TopBarHomePillButton(
-                tooltip = strings.t("topbar.home"),
-                active = currentRoute is DesktopRoute.Home,
-                onClick = { navigator.navigate(DesktopRoute.Home) },
-            )
-            Spacer(Modifier.width(8.dp))
             TopBarSearchInput(
                 query = draftQuery,
                 focused = searchFocused,
+                focusSignal = searchFocusSignal,
                 onFocusedChange = { searchFocused = it },
                 onQueryChange = onQueryChange,
                 onSubmit = submitSearch,
                 onClear = { navigator.updateSearchQuery("") },
-                classicPill = true,
+                classicPill = !palette.isImmersive,
                 onBrowseClick = { navigator.navigate(DesktopRoute.Search("")) },
                 modifier = Modifier
-                    .widthIn(min = 240.dp, max = 460.dp)
                     .weight(1f, fill = false)
-                    .snowLedge(id = "search_bar", maxHeight = 16.dp, overhang = 2.5.dp, seedScale = 0.62f),
+                    .widthIn(min = 180.dp, max = 440.dp),
             )
         }
 
-        val scope = rememberCoroutineScope()
         if (settings.showTopBarUpdates) {
             val whatsNewTooltip = if (whatsNew.unseenCount > 0) {
                 strings.tf("topbar.whats_new_unread", whatsNew.unseenCount)
@@ -165,22 +183,12 @@ fun DesktopTopBar(
         }
         if (settings.debugModeEnabled) {
             TopBarActionButton(
-                tooltip = "Debug Inspector",
+                tooltip = debugLabel,
                 icon = Icons.Rounded.BugReport,
                 active = activePanel == DesktopRightPanel.DEBUG,
                 onClick = { navigator.toggleRightPanel(DesktopRightPanel.DEBUG) },
             )
         }
-        TopBarActionButton(
-            tooltip = "Snowfall",
-            icon = Icons.Rounded.AcUnit,
-            active = settings.snowfallEnabled,
-            onClick = {
-                scope.launch {
-                    services.settings.update { it.copy(snowfallEnabled = !it.snowfallEnabled) }
-                }
-            },
-        )
         TopBarActionButton(
             tooltip = strings.t("topbar.settings"),
             icon = DesktopReveraIcons.Settings,
@@ -200,24 +208,18 @@ fun DesktopTopBar(
         )
         Box {
             TopBarAccountAvatarButton(
-                tooltip = "${summary.title} · ${summary.subtitle}",
+                tooltip = "${summary.title} \u00B7 ${summary.subtitle}",
                 avatarBitmap = avatarBitmap,
                 initial = summary.initial,
                 statusColor = summary.statusColor,
-                onClick = {
-                    if (connected != null) {
-                        accountMenuOpen = true
-                    } else {
-                        onOpenAccountSwitcher()
-                    }
-                },
+                onClick = { accountMenuOpen = true },
             )
             DropdownMenu(
                 expanded = accountMenuOpen,
                 onDismissRequest = { accountMenuOpen = false },
                 containerColor = palette.surfaceRaised,
                 shape = AccountMenuShape,
-                border = BorderStroke(1.dp, palette.border),
+                border = BorderStroke(1.dp, AccountMenuBorderColor),
             ) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
                     Text(
@@ -236,12 +238,13 @@ fun DesktopTopBar(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 4.dp))
+                HorizontalDivider(color = AccountMenuDividerColor, thickness = 0.5.dp, modifier = Modifier.padding(vertical = 4.dp))
                 if (profileUri != null) {
                     DropdownMenuItem(
                         text = { Text(strings.t("topbar.menu_profile"), fontSize = 13.sp) },
                         leadingIcon = { Icon(Icons.Rounded.Person, null, modifier = Modifier.size(17.dp)) },
                         colors = menuItemColors,
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                         onClick = {
                             accountMenuOpen = false
                             navigator.navigate(DesktopRoute.ContextDetail(profileUri, MediaKind.USER, summary.title))
@@ -252,25 +255,62 @@ fun DesktopTopBar(
                     text = { Text(strings.t("nav.recap"), fontSize = 13.sp) },
                     leadingIcon = { Icon(DesktopReveraIcons.Recap, null, modifier = Modifier.size(17.dp)) },
                     colors = menuItemColors,
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                     onClick = {
                         accountMenuOpen = false
                         navigator.navigate(DesktopRoute.Recap)
                     },
                 )
                 DropdownMenuItem(
+                    text = { Text(snowfallLabel, fontSize = 13.sp) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.AcUnit,
+                            contentDescription = null,
+                            tint = if (settings.snowfallEnabled) palette.accent else palette.textSecondary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    },
+                    trailingIcon = if (settings.snowfallEnabled) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    colors = menuItemColors,
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    onClick = {
+                        accountMenuOpen = false
+                        toggleSnowfall()
+                    },
+                )
+                DropdownMenuItem(
                     text = { Text(strings.t("topbar.settings"), fontSize = 13.sp) },
                     leadingIcon = { Icon(DesktopReveraIcons.Settings, null, modifier = Modifier.size(17.dp)) },
                     colors = menuItemColors,
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                     onClick = {
                         accountMenuOpen = false
                         navigator.navigate(DesktopRoute.Settings)
                     },
                 )
-                HorizontalDivider(color = palette.separator, modifier = Modifier.padding(vertical = 4.dp))
+                HorizontalDivider(color = AccountMenuDividerColor, thickness = 0.5.dp, modifier = Modifier.padding(vertical = 4.dp))
                 DropdownMenuItem(
-                    text = { Text(strings.t("nav.account_switch"), fontSize = 13.sp) },
+                    text = {
+                        Text(
+                            text = if (connected != null) strings.t("nav.account_switch") else strings.t("nav.account_signin"),
+                            fontSize = 13.sp,
+                        )
+                    },
                     leadingIcon = { Icon(Icons.Rounded.SwapHoriz, null, modifier = Modifier.size(17.dp)) },
                     colors = menuItemColors,
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                     onClick = {
                         accountMenuOpen = false
                         onOpenAccountSwitcher()
@@ -281,6 +321,7 @@ fun DesktopTopBar(
                         text = { Text(strings.t("topbar.menu_sign_out"), fontSize = 13.sp, color = palette.destructive) },
                         leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Logout, null, tint = palette.destructive, modifier = Modifier.size(17.dp)) },
                         colors = menuItemColors,
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                         onClick = {
                             accountMenuOpen = false
                             scope.launch {

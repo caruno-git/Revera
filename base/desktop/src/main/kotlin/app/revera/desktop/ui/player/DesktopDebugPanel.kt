@@ -52,6 +52,7 @@ import app.revera.desktop.contracts.DesktopDebugEventKind
 import app.revera.desktop.contracts.DesktopDebugEventStatus
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.desktopScrollbarStyle
 import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.CancellationException
@@ -66,6 +67,7 @@ fun DesktopDebugPanel(
     navigator: DesktopNavigator,
     modifier: Modifier = Modifier,
 ) {
+    val s = LocalReveraStrings.current
     val events by services.debug.events.collectAsState()
     val cacheItems by services.debug.activeCaching.collectAsState()
     val inFlight = remember(events) { events.count { it.status == DesktopDebugEventStatus.PENDING } }
@@ -73,14 +75,14 @@ fun DesktopDebugPanel(
         cacheItems.count { it.state == DesktopDebugCacheState.RESOLVING || it.state == DesktopDebugCacheState.CACHING }
     }
     val subtitle = buildString {
-        append("${events.size} events")
-        if (inFlight > 0) append(" · $inFlight in-flight")
-        if (activeCaching > 0) append(" · $activeCaching caching")
+        append(if (s.isRussian) "\u0421\u043E\u0431\u044B\u0442\u0438\u0439: ${events.size}" else "${events.size} events")
+        if (inFlight > 0) append(if (s.isRussian) " · \u0432 \u0440\u0430\u0431\u043E\u0442\u0435: $inFlight" else " · $inFlight in-flight")
+        if (activeCaching > 0) append(if (s.isRussian) " · \u043A\u044D\u0448: $activeCaching" else " · $activeCaching caching")
     }
 
     Column(modifier = modifier.fillMaxSize().background(Color.Transparent)) {
         DesktopDrawerHeader(
-            title = "Debug Inspector",
+            title = if (s.isRussian) "\u0418\u043D\u0441\u043F\u0435\u043A\u0442\u043E\u0440 \u043E\u0442\u043B\u0430\u0434\u043A\u0438" else "Debug Inspector",
             subtitle = subtitle,
             onClose = { navigator.closeRightPanel() },
         )
@@ -101,6 +103,7 @@ fun DesktopDebugConsoleContent(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val debugEnabled by services.debug.enabled.collectAsState()
     val events by services.debug.events.collectAsState()
@@ -121,6 +124,7 @@ fun DesktopDebugConsoleContent(
             matchesKind && matchesQuery
         }
     }
+    val showCardBorder = palette.isAmoled || palette.isImmersive
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         DebugToolbarRow(
@@ -132,24 +136,34 @@ fun DesktopDebugConsoleContent(
             },
             onClear = {
                 services.debug.clear()
-                navigator.showStatus("Cleared debug telemetry")
+                navigator.showStatus(
+                    if (s.isRussian) "\u0416\u0443\u0440\u043D\u0430\u043B \u043E\u0442\u043B\u0430\u0434\u043A\u0438 \u043E\u0447\u0438\u0449\u0435\u043D" else "Cleared debug telemetry",
+                )
             },
             onExport = {
                 scope.launch {
                     exporting = true
                     try {
                         val dir = withContext(Dispatchers.IO) {
-                            services.os.pickDirectory("Export Debug Log To", services.os.paths.logsDir)
+                            services.os.pickDirectory(
+                                if (s.isRussian) "\u042D\u043A\u0441\u043F\u043E\u0440\u0442 \u0436\u0443\u0440\u043D\u0430\u043B\u0430 \u043E\u0442\u043B\u0430\u0434\u043A\u0438" else "Export Debug Log To",
+                                services.os.paths.logsDir,
+                            )
                         }
                         if (dir != null) {
                             val target = File(dir, "revera-debug-${System.currentTimeMillis()}.txt")
                             val saved = withContext(Dispatchers.IO) { services.debug.exportText(target) }
-                            navigator.showStatus("Debug export saved to ${saved.name}")
+                            navigator.showStatus(
+                                if (s.isRussian) "\u041B\u043E\u0433 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D: ${saved.name}" else "Debug export saved to ${saved.name}",
+                            )
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        navigator.showStatus(e.message ?: "Debug export failed")
+                        services.logger.warn("DebugPanel", "Debug export failed: ${e.message}")
+                        navigator.showStatus(
+                            if (s.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u044D\u043A\u0441\u043F\u043E\u0440\u0442\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u0436\u0443\u0440\u043D\u0430\u043B" else "Could not export debug log",
+                        )
                     } finally {
                         exporting = false
                     }
@@ -174,7 +188,7 @@ fun DesktopDebugConsoleContent(
             modifier = Modifier.fillMaxWidth(),
         ) {
             DebugFilterChip(
-                label = "All",
+                label = if (s.isRussian) "\u0412\u0441\u0435" else "All",
                 count = events.size,
                 selected = selectedKind == null,
                 onClick = { selectedKind = null },
@@ -201,14 +215,20 @@ fun DesktopDebugConsoleContent(
                 .weight(1f)
                 .fillMaxWidth()
                 .clip(DebugCardShape)
-                .background(palette.surface)
-                .border(1.dp, palette.border, DebugCardShape),
+                .background(nowPlayingCardFill(palette))
+                .then(if (showCardBorder) Modifier.border(0.5.dp, palette.border, DebugCardShape) else Modifier),
         ) {
             if (filteredEvents.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize().padding(18.dp), contentAlignment = Alignment.Center) {
                     Text(
                         text = if (debugEnabled) {
-                            "Play or skip a track to capture live song caching, outgoing HTTP requests, extension hooks, and ms timers."
+                            if (s.isRussian) {
+                                "\u0412\u043A\u043B\u044E\u0447\u0438\u0442\u0435 \u0438\u043B\u0438 \u043F\u0435\u0440\u0435\u043A\u043B\u044E\u0447\u0438\u0442\u0435 \u0442\u0440\u0435\u043A, \u0447\u0442\u043E\u0431\u044B \u0443\u0432\u0438\u0434\u0435\u0442\u044C \u043A\u044D\u0448\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435, HTTP-\u0437\u0430\u043F\u0440\u043E\u0441\u044B, \u0445\u0443\u043A\u0438 \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u0439 \u0438 \u0437\u0430\u0434\u0435\u0440\u0436\u043A\u0438."
+                            } else {
+                                "Play or skip a track to capture live song caching, outgoing HTTP requests, extension hooks, and ms timers."
+                            }
+                        } else if (s.isRussian) {
+                            "\u0417\u0430\u043F\u0438\u0441\u044C \u043E\u0442\u043B\u0430\u0434\u043E\u0447\u043D\u044B\u0445 \u0441\u043E\u0431\u044B\u0442\u0438\u0439 \u043D\u0430 \u043F\u0430\u0443\u0437\u0435."
                         } else {
                             "Debug recording is paused."
                         },
@@ -249,13 +269,15 @@ private fun DebugToolbarRow(
     onExport: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
+    val showBorder = palette.isAmoled || palette.isImmersive
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(DebugCardShape)
-            .background(palette.surface)
-            .border(1.dp, palette.border, DebugCardShape)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .background(nowPlayingCardFill(palette))
+            .then(if (showBorder) Modifier.border(0.5.dp, palette.border, DebugCardShape) else Modifier)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -266,9 +288,15 @@ private fun DebugToolbarRow(
             modifier = Modifier.size(16.dp),
         )
         Text(
-            text = if (enabled) "Recording" else "Paused",
+            text = if (enabled) {
+                if (s.isRussian) "\u0417\u0430\u043F\u0438\u0441\u044C" else "Recording"
+            } else if (s.isRussian) {
+                "\u041F\u0430\u0443\u0437\u0430"
+            } else {
+                "Paused"
+            },
             color = if (enabled) palette.textPrimary else palette.textMuted,
-            fontSize = 12.sp,
+            fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
         )
@@ -285,19 +313,19 @@ private fun DebugToolbarRow(
         )
         DesktopIconButton(
             icon = Icons.Rounded.Download,
-            contentDescription = "Export debug log",
+            contentDescription = if (s.isRussian) "\u042D\u043A\u0441\u043F\u043E\u0440\u0442 \u043B\u043E\u0433\u0430" else "Export debug log",
             enabled = hasData && !exporting,
             onClick = onExport,
-            size = 28.dp,
-            iconSize = 16.dp,
+            size = 34.dp,
+            iconSize = 17.dp,
         )
         DesktopIconButton(
             icon = Icons.Rounded.DeleteOutline,
-            contentDescription = "Clear debug telemetry",
+            contentDescription = if (s.isRussian) "\u041E\u0447\u0438\u0441\u0442\u0438\u0442\u044C \u043B\u043E\u0433" else "Clear debug telemetry",
             enabled = hasData,
             onClick = onClear,
-            size = 28.dp,
-            iconSize = 16.dp,
+            size = 34.dp,
+            iconSize = 17.dp,
         )
     }
 }
@@ -305,25 +333,31 @@ private fun DebugToolbarRow(
 @Composable
 private fun DebugDisabledBanner(onEnable: () -> Unit) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val showBorder = palette.isAmoled || palette.isImmersive
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(DebugCardShape)
-            .background(palette.surface)
-            .border(1.dp, palette.border, DebugCardShape)
+            .background(nowPlayingCardFill(palette))
+            .then(if (showBorder) Modifier.border(0.5.dp, palette.border, DebugCardShape) else Modifier)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = "Enhanced Debug Mode is off",
+            text = if (s.isRussian) "\u0420\u0435\u0436\u0438\u043C \u043E\u0442\u043B\u0430\u0434\u043A\u0438 \u0432\u044B\u043A\u043B\u044E\u0447\u0435\u043D" else "Enhanced Debug Mode is off",
             color = palette.textPrimary,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
         )
         Text(
-            text = "Enable it to inspect which songs are caching in real time, when extension HTTP requests go out, and exact millisecond response timers.",
+            text = if (s.isRussian) {
+                "\u0412\u043A\u043B\u044E\u0447\u0438\u0442\u0435 \u0435\u0433\u043E, \u0447\u0442\u043E\u0431\u044B \u043E\u0442\u0441\u043B\u0435\u0436\u0438\u0432\u0430\u0442\u044C \u043A\u044D\u0448\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435 \u0442\u0440\u0435\u043A\u043E\u0432, HTTP-\u0437\u0430\u043F\u0440\u043E\u0441\u044B \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u0439 \u0438 \u0442\u043E\u0447\u043D\u044B\u0435 \u0437\u0430\u0434\u0435\u0440\u0436\u043A\u0438 \u0432 \u043C\u0438\u043B\u043B\u0438\u0441\u0435\u043A\u0443\u043D\u0434\u0430\u0445."
+            } else {
+                "Enable it to inspect which songs are caching in real time, when extension HTTP requests go out, and exact millisecond response timers."
+            },
             color = palette.textSecondary,
             fontSize = 12.sp,
             lineHeight = 18.sp,
@@ -335,10 +369,10 @@ private fun DebugDisabledBanner(onEnable: () -> Unit) {
                 .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .reveraPressable(pressedScale = 0.96f, liteGpuMode = palette.liteGpuMode, onClick = onEnable)
-                .padding(horizontal = 14.dp, vertical = 7.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
         ) {
             Text(
-                text = "Enable Debug Mode",
+                text = if (s.isRussian) "\u0412\u043A\u043B\u044E\u0447\u0438\u0442\u044C \u0440\u0435\u0436\u0438\u043C \u043E\u0442\u043B\u0430\u0434\u043A\u0438" else "Enable Debug Mode",
                 color = palette.onAccent,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,

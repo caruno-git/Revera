@@ -3,6 +3,7 @@ package app.revera.desktop.ui.shell
 
 import androidx.compose.foundation.DefaultContextMenuRepresentation
 import androidx.compose.foundation.LocalContextMenuRepresentation
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -11,11 +12,22 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -29,11 +41,14 @@ import app.revera.desktop.ui.DesktopUiPalette
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraBrandLogo
+import app.revera.desktop.ui.look.LocalDesktopKeyboardNavActive
 
 private val ReveraDefaultAccent = Color(0xFFFF4F7B)
 private val ReveraImmersiveDefaultAccent = Color(0xFFFF4F7B)
 
 val LocalReveraTypography = staticCompositionLocalOf { Typography() }
+
+const val DesktopTabularNumsFeature = "tnum"
 
 private data class FontWeightResource(
     val resourcePath: String,
@@ -134,28 +149,28 @@ fun buildDesktopPalette(
     val hasWallpaper = !settings.wallpaperPath.isNullOrBlank() && settings.themeMode != DesktopThemeMode.AMOLED
     return when (settings.themeMode) {
         DesktopThemeMode.DARK -> {
-            // Classic Spotify Desktop visual language: pure #000000 shell frame with #121212 rounded panel cards.
-            val pageColor = Color(0xFF121212)
+            // Seamless obsidian tonal hierarchy: recessed #0C0C0F rail, #121216 stage, #19191F borderless cards.
+            val pageColor = Color(0xFF121216)
             DesktopUiPalette(
-                outerFrame = Color.Black,
+                outerFrame = Color(0xFF0C0C0F),
                 page = pageColor,
                 pageFill = if (hasWallpaper) Color.Transparent else pageColor,
-                sidebar = Color(0xFF121212),
-                surface = Color(0xFF181818),
-                surfaceRaised = Color(0xFF242424),
-                surfaceHover = Color(0xFF2A2A2A),
-                border = Color.White.copy(alpha = 0.09f),
-                separator = Color.White.copy(alpha = 0.08f),
-                glassFill = Color(0xE0181818),
-                glassEdge = Color.White.copy(alpha = 0.12f),
+                sidebar = Color(0xFF0C0C0F),
+                surface = Color(0xFF19191F),
+                surfaceRaised = Color(0xFF22222A),
+                surfaceHover = Color(0xFF2A2A34),
+                border = Color.White.copy(alpha = 0.07f),
+                separator = Color.White.copy(alpha = 0.06f),
+                glassFill = Color(0xE616161C),
+                glassEdge = Color.White.copy(alpha = 0.10f),
                 accent = userAccent,
                 onAccent = readableInkOn(userAccent),
                 textPrimary = Color.White,
                 textSecondary = Color(0xFFD4D4DC),
-                textMuted = Color(0xFFB3B3BC),
-                destructive = Color(0xFFF15E6C),
+                textMuted = Color(0xFFA8A8B4),
+                destructive = Color(0xFFF25C6B),
                 warning = Color(0xFFF5A623),
-                playerBar = Color.Black,
+                playerBar = Color(0xFF101014),
                 isAmoled = false,
                 isImmersive = false,
                 liteGpuMode = settings.liteGpuMode,
@@ -167,19 +182,19 @@ fun buildDesktopPalette(
             outerFrame = Color.Black,
             page = Color.Black,
             pageFill = Color.Black,
-            sidebar = Color(0xFF050506),
-            surface = Color(0xFF0E0E10),
-            surfaceRaised = Color(0xFF18181C),
-            surfaceHover = Color(0xFF222228),
-            border = Color(0xFF22222A),
+            sidebar = Color.Black,
+            surface = Color(0xFF0C0C0F),
+            surfaceRaised = Color(0xFF16161C),
+            surfaceHover = Color(0xFF202028),
+            border = Color(0xFF1F1F27),
             separator = Color.White.copy(alpha = 0.08f),
-            glassFill = Color(0xE0101014),
-            glassEdge = Color.White.copy(alpha = 0.10f),
+            glassFill = Color(0xE60E0E13),
+            glassEdge = Color.White.copy(alpha = 0.11f),
             accent = userAccent,
             onAccent = readableInkOn(userAccent),
             textPrimary = Color.White,
-            textSecondary = Color(0xFFD2D2DE),
-            textMuted = Color(0xFFB4B4C2),
+            textSecondary = Color(0xFFD4D4DC),
+            textMuted = Color(0xFFA8A8B4),
             destructive = Color(0xFFFF5C6C),
             warning = Color(0xFFF5A623),
             playerBar = Color.Black,
@@ -195,28 +210,27 @@ fun buildDesktopPalette(
             } else {
                 userAccent
             }
-            // Authentic Revera Immersive: pure black canvas with refractive Liquid Glass floating chrome.
+            // Deep obsidian canvas with semi-matte rail/header and strictly two focal liquid-glass surfaces.
             DesktopUiPalette(
-                outerFrame = Color.Black,
-                page = Color.Black,
-                // Transparent page lets the ambient artwork glow sit behind content and glass chrome.
+                outerFrame = Color(0xFF060609),
+                page = Color(0xFF060609),
                 pageFill = Color.Transparent,
-                sidebar = Color(0xFF0A0A0E),
-                surface = Color(0xFF15151A),
-                surfaceRaised = Color(0xFF1D1D23),
-                surfaceHover = Color(0xFF27272F),
-                border = Color.White.copy(alpha = 0.10f),
-                separator = Color.White.copy(alpha = 0.08f),
-                glassFill = Color(0x9916161C),
-                glassEdge = Color.White.copy(alpha = 0.16f),
+                sidebar = Color(0xFF0C0C10),
+                surface = Color(0xFF16161C),
+                surfaceRaised = Color(0xFF1F1F27),
+                surfaceHover = Color(0xFF292933),
+                border = Color.White.copy(alpha = 0.08f),
+                separator = Color.White.copy(alpha = 0.07f),
+                glassFill = Color(0xA60D0D12),
+                glassEdge = Color.White.copy(alpha = 0.15f),
                 accent = effectiveAccent,
                 onAccent = readableInkOn(effectiveAccent),
                 textPrimary = Color.White,
-                textSecondary = Color(0xFFD2D2DE),
-                textMuted = Color(0xFFB4B4C2),
-                destructive = Color(0xFFFF453A),
+                textSecondary = Color(0xFFD4D4DC),
+                textMuted = Color(0xFFA8A8B4),
+                destructive = Color(0xFFFF5C6C),
                 warning = Color(0xFFF5A623),
-                playerBar = Color(0xFF0B0B0F),
+                playerBar = Color(0xFF0C0C10),
                 isAmoled = false,
                 isImmersive = true,
                 liteGpuMode = settings.liteGpuMode,
@@ -387,10 +401,13 @@ fun ReveraDesktopTheme(
         )
     }
 
+    var keyboardNavActive by remember { mutableStateOf(false) }
+
     CompositionLocalProvider(
         LocalReveraPalette provides palette,
         LocalReveraStrings provides strings,
         LocalReveraTypography provides typography,
+        LocalDesktopKeyboardNavActive provides keyboardNavActive,
         LocalContextMenuRepresentation provides contextMenuRepresentation,
     ) {
         MaterialTheme(
@@ -404,7 +421,27 @@ fun ReveraDesktopTheme(
                     color = palette.textPrimary,
                 )
             }
-            ProvideTextStyle(value = resolvedStyle, content = content)
+            Box(
+                modifier = Modifier
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.type == PointerEventType.Press) {
+                                    keyboardNavActive = false
+                                }
+                            }
+                        }
+                    }
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Tab) {
+                            keyboardNavActive = true
+                        }
+                        false
+                    },
+            ) {
+                ProvideTextStyle(value = resolvedStyle, content = content)
+            }
         }
     }
 }

@@ -167,6 +167,8 @@ class DesktopSpotifyTvPlayer internal constructor(
         positionMs: Long?,
         order: List<Uri>?,
     ) {
+        _localMute = false
+        _mirroring = false
         val uriLit = json.encodeToString(String.serializer(), contextUri)
         val trackLit = if (trackUri.isNullOrBlank()) "null" else json.encodeToString(String.serializer(), trackUri)
         val orderLit = if (order.isNullOrEmpty()) "null" else json.encodeToString(ListSerializer(String.serializer()), order)

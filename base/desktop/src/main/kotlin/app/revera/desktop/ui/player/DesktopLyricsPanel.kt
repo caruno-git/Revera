@@ -2,13 +2,13 @@
 package app.revera.desktop.ui.player
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -24,11 +24,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopLyricsState
+import app.revera.desktop.contracts.DesktopLyricsTranslateProvider
 import app.revera.desktop.contracts.DesktopLyricsTranslationNotice
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.copyToDesktopClipboard
+import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.LocalDesktopWindowVisible
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -42,7 +44,6 @@ fun DesktopLyricsPanel(
     modifier: Modifier = Modifier,
     showCloseButton: Boolean = true,
 ) {
-    val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
     val trackTitleFlow = remember(services.playback) {
         services.playback.playback.map { it.currentTrack?.title }.distinctUntilChanged()
@@ -61,10 +62,10 @@ fun DesktopLyricsPanel(
             actions = {
                 if (showCloseButton) {
                     DesktopIconButton(
-                        icon = Icons.Rounded.Close,
+                        icon = DesktopReveraIcons.Close,
                         contentDescription = s.t("panel.close"),
                         onClick = { navigator.closeRightPanel() },
-                        size = 30.dp,
+                        size = 34.dp,
                         iconSize = 18.dp,
                     )
                 }
@@ -109,13 +110,19 @@ fun DesktopLyricsContent(
         is DesktopLyricsState.Unavailable -> st.selectedProvider
         DesktopLyricsState.Idle -> null
     }
+    val loadedProviderId = loadedLyrics?.provider?.takeIf { it.isNotBlank() }
     val activeProviderLabel = when {
         selectedProvider != null -> lyricsProviderLabel(selectedProvider)
-        !loadedLyrics?.provider.isNullOrBlank() -> loadedLyrics.provider
+        loadedProviderId != null -> lyricsProviderLabel(loadedProviderId)
         else -> s.t("panel.lyrics_auto_provider")
     }
     val isTranslating = loadedState?.translating == true
     val translationNotice = loadedState?.translationNotice
+    val hasAiConfig = settings.lyricsAiBaseUrl.isNotBlank() ||
+        settings.lyricsAiModel.isNotBlank() ||
+        settings.lyricsAiApiKey.isNotBlank()
+    val aiTranslationActive = settings.lyricsTranslateProvider == DesktopLyricsTranslateProvider.AI ||
+        (settings.lyricsTranslateProvider == DesktopLyricsTranslateProvider.AUTO && hasAiConfig)
 
     LaunchedEffect(translationNotice, loadedLyrics?.trackKey, settings.showLyricsTranslation) {
         if (!settings.showLyricsTranslation || translationNotice == null) return@LaunchedEffect
@@ -134,7 +141,7 @@ fun DesktopLyricsContent(
         }
     }
 
-    // Interpolate playback position smoothly between engine ticks for the karaoke wavefront.
+    // Interpolate playback position between engine ticks for the karaoke wavefront.
     val windowVisible = LocalDesktopWindowVisible.current
     var displayPositionMs by remember { mutableLongStateOf(playbackState.positionMs) }
     val speedFactor = playbackState.stats.speedFactor.takeIf { it > 0.05f } ?: 1.0f
@@ -170,8 +177,14 @@ fun DesktopLyricsContent(
     val onSelectProviderAction: (String?) -> Unit = { provider ->
         scope.launch { services.playback.refreshLyrics(preferredProvider = provider, force = true) }
     }
+    val onToggleWordSyncAction: () -> Unit = {
+        scope.launch { services.settings.update { cur -> cur.copy(wordSyncedLyrics = !cur.wordSyncedLyrics) } }
+    }
     val onToggleTranslationAction: () -> Unit = {
         scope.launch { services.settings.update { cur -> cur.copy(showLyricsTranslation = !cur.showLyricsTranslation) } }
+    }
+    val onToggleRomanizationAction: () -> Unit = {
+        scope.launch { services.settings.update { cur -> cur.copy(showLyricsRomanization = !cur.showLyricsRomanization) } }
     }
     val onShareAction: () -> Unit = {
         val track = playbackState.currentTrack
@@ -185,7 +198,9 @@ fun DesktopLyricsContent(
             sharedRecently = true
             navigator?.showStatus(s.t("panel.lyrics_copied"))
         } else {
-            navigator?.showStatus("Clipboard is unavailable on this display")
+            navigator?.showStatus(
+                if (s.isRussian) "\u0411\u0443\u0444\u0435\u0440 \u043E\u0431\u043C\u0435\u043D\u0430 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D" else "Clipboard is unavailable",
+            )
         }
     }
     val onRefreshAction: () -> Unit = {
@@ -193,6 +208,7 @@ fun DesktopLyricsContent(
     }
     val canShareLyrics = loadedLyrics != null && loadedLyrics.lines.isNotEmpty()
     val canRefreshLyrics = playbackState.currentTrack != null && lyricsState !is DesktopLyricsState.Loading
+    val wordSyncAvailable = loadedLyrics?.wordSynced == true
 
     Box(modifier = modifier) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -217,6 +233,12 @@ fun DesktopLyricsContent(
                     onToggleTranslation = onToggleTranslationAction,
                     onShare = onShareAction,
                     onRefresh = onRefreshAction,
+                    wordSyncEnabled = settings.wordSyncedLyrics,
+                    wordSyncAvailable = wordSyncAvailable,
+                    onToggleWordSync = onToggleWordSyncAction,
+                    aiTranslationActive = aiTranslationActive,
+                    romanizationEnabled = settings.showLyricsRomanization,
+                    onToggleRomanization = onToggleRomanizationAction,
                 )
             }
 
@@ -227,6 +249,7 @@ fun DesktopLyricsContent(
                         message = s.t("player.choose_track"),
                         loading = false,
                         onRetry = null,
+                        largeTypography = largeTypography,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
@@ -242,6 +265,7 @@ fun DesktopLyricsContent(
                         message = loadingMessage,
                         loading = true,
                         onRetry = null,
+                        largeTypography = largeTypography,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
@@ -264,12 +288,18 @@ fun DesktopLyricsContent(
                         } else {
                             null
                         },
-                        secondaryActionLabel = if (pinned != null && playbackState.currentTrack != null) s.t("panel.lyrics_try_auto") else null,
+                        secondaryActionLabel = if (pinned != null && playbackState.currentTrack != null) {
+                            s.t("panel.lyrics_try_auto")
+                        } else {
+                            null
+                        },
                         onSecondaryAction = if (pinned != null && playbackState.currentTrack != null) {
                             { scope.launch { services.playback.refreshLyrics(preferredProvider = null, force = true) } }
                         } else {
                             null
                         },
+                        largeTypography = largeTypography,
+                        isError = true,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
@@ -292,26 +322,36 @@ fun DesktopLyricsContent(
                     )
                 }
             }
-        }
-
-        if (minimalFullscreenChrome) {
-            FullscreenLyricsFloatingControls(
-                activeProviderLabel = activeProviderLabel,
-                selectedProvider = selectedProvider,
-                availableProviders = providers,
-                translationEnabled = settings.showLyricsTranslation,
-                translating = isTranslating,
-                canShare = canShareLyrics,
-                sharedRecently = sharedRecently,
-                canRefresh = canRefreshLyrics,
-                onSelectProvider = onSelectProviderAction,
-                onToggleTranslation = onToggleTranslationAction,
-                onShare = onShareAction,
-                onRefresh = onRefreshAction,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 14.dp, bottom = 10.dp),
-            )
+            if (minimalFullscreenChrome) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 2.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FullscreenLyricsFloatingControls(
+                        activeProviderLabel = activeProviderLabel,
+                        selectedProvider = selectedProvider,
+                        availableProviders = providers,
+                        translationEnabled = settings.showLyricsTranslation,
+                        translating = isTranslating,
+                        canShare = canShareLyrics,
+                        sharedRecently = sharedRecently,
+                        canRefresh = canRefreshLyrics,
+                        onSelectProvider = onSelectProviderAction,
+                        onToggleTranslation = onToggleTranslationAction,
+                        onShare = onShareAction,
+                        onRefresh = onRefreshAction,
+                        wordSyncEnabled = settings.wordSyncedLyrics,
+                        wordSyncAvailable = wordSyncAvailable,
+                        onToggleWordSync = onToggleWordSyncAction,
+                        aiTranslationActive = aiTranslationActive,
+                        romanizationEnabled = settings.showLyricsRomanization,
+                        onToggleRomanization = onToggleRomanizationAction,
+                    )
+                }
+            }
         }
     }
 }

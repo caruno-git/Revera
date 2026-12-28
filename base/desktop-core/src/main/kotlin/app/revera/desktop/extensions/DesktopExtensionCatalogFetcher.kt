@@ -30,6 +30,7 @@ import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.URI
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 internal data class DesktopDiscoveryFetchResult(
@@ -50,6 +51,8 @@ internal class DesktopExtensionCatalogFetcher(
     private val discoverySearchUrlOverride: ((CodeHost) -> String?)? = null,
     private val ratingsUrlOverride: String? = null,
     private val blockedUrlOverride: String? = null,
+    private val remoteSearchUrlOverride: ((String) -> String?)? = null,
+    private val directRepoManifestUrlOverride: ((GitHubRepo, String) -> String?)? = null,
 ) {
     internal data class HttpAnswer(
         val status: Int,
@@ -152,22 +155,7 @@ internal class DesktopExtensionCatalogFetcher(
             found.map { repoFound ->
                 async {
                     gate.withPermit {
-                        val manifestUrl = repoFound.manifestUrl() ?: return@withPermit null
-                        try {
-                            val manifestText = fetchCachedText(
-                                url = manifestUrl,
-                                maxAgeMs = Discovery.CACHE_MS,
-                                maxBytes = MAX_TEXT_BYTES,
-                                force = force,
-                            ) ?: return@withPermit null
-                            val parsed = Manifest.parse(manifestText)
-                            if (parsed.problems().isNotEmpty()) return@withPermit null
-                            Discovery.entry(repoFound, parsed.localized(languageTag))
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            null
-                        }
+                        fetchManifestEntry(repoFound, languageTag = languageTag, force = force)
                     }
                 }
             }.awaitAll().filterNotNull().distinctBy { it.id }
@@ -193,6 +181,126 @@ internal class DesktopExtensionCatalogFetcher(
             ratings = ratings,
             partialError = failedHosts.takeIf { it.isNotEmpty() }?.joinToString("; "),
         )
+    }
+
+    /**
+     * Searches GitHub/GitLab/Codeberg directly by repository reference (`owner/repo` or URL)
+     * or searches GitHub for Revera/Myspoti extension repositories matching [rawQuery] whose
+     * root `manifest.json` parses and validates cleanly.
+     */
+    suspend fun searchRemoteRepositories(
+        rawQuery: String,
+        languageTag: String,
+    ): List<Catalog.Entry> = withContext(dispatcher) {
+        val trimmed = rawQuery.trim()
+        if (trimmed.length < 2) return@withContext emptyList()
+
+        val directRepo = DesktopExtensionSearch.extractDirectRepoReference(trimmed)
+        if (directRepo != null) {
+            val branch = concreteBranch(directRepo, GitHubRepo.HEAD)
+            val syntheticFound = Discovery.Found(
+                fullName = "${directRepo.owner}/${directRepo.name}",
+                owner = Discovery.Owner(login = directRepo.owner.substringBefore('/')),
+                htmlUrl = directRepo.page,
+                defaultBranch = branch,
+                host = directRepo.host,
+            )
+            val directEntry = fetchManifestEntry(syntheticFound, languageTag = languageTag, force = false)
+            return@withContext listOfNotNull(directEntry)
+        }
+
+        val terms = DesktopExtensionSearch.remoteSearchTerms(trimmed)
+        if (terms.length < 2) return@withContext emptyList()
+
+        val candidateRepos = LinkedHashMap<String, Discovery.Found>()
+        val searchQueries = if (remoteSearchUrlOverride != null) {
+            listOf(terms)
+        } else {
+            listOf(
+                "$terms myspoti in:name,description,readme archived:false",
+                "$terms revera in:name,description,readme archived:false",
+            )
+        }
+
+        var lastError: Exception? = null
+        for (searchExpr in searchQueries) {
+            val url = remoteSearchUrlOverride?.invoke(searchExpr) ?: buildGitHubRemoteSearchUrl(searchExpr)
+            try {
+                val body = fetchCachedText(
+                    url = url,
+                    maxAgeMs = REMOTE_SEARCH_CACHE_MS,
+                    maxBytes = MAX_SEARCH_BYTES,
+                    force = false,
+                ) ?: continue
+                val found = Discovery.parseSearch(body)
+                for (repoFound in found) {
+                    val key = repoFound.repo?.slug ?: repoFound.fullName
+                    candidateRepos.putIfAbsent(key, repoFound)
+                }
+                if (candidateRepos.size >= MAX_REMOTE_CANDIDATES) break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                if (candidateRepos.isNotEmpty()) break
+            }
+        }
+
+        if (candidateRepos.isEmpty() && lastError != null) {
+            throw lastError
+        }
+
+        val gate = Semaphore(MANIFEST_CONCURRENCY)
+        coroutineScope {
+            candidateRepos.values.take(MAX_REMOTE_CANDIDATES).map { repoFound ->
+                async {
+                    gate.withPermit {
+                        fetchManifestEntry(repoFound, languageTag = languageTag, force = false)
+                    }
+                }
+            }.awaitAll().filterNotNull().distinctBy { it.id }
+        }
+    }
+
+    private fun buildGitHubRemoteSearchUrl(expr: String): String {
+        val encoded = URLEncoder.encode(expr, "UTF-8").replace("+", "%20")
+        return "https://api.github.com/search/repositories?q=$encoded&sort=updated&order=desc&per_page=$MAX_REMOTE_CANDIDATES"
+    }
+
+    private fun fetchManifestEntry(
+        repoFound: Discovery.Found,
+        languageTag: String,
+        force: Boolean,
+    ): Catalog.Entry? {
+        val repo = repoFound.repo ?: return null
+        val branchCandidates = buildList {
+            add(repoFound.defaultBranch)
+            if (repoFound.defaultBranch == GitHubRepo.HEAD) {
+                add("main")
+                add("master")
+            }
+        }.distinct()
+        for (branch in branchCandidates) {
+            val manifestUrl = directRepoManifestUrlOverride?.invoke(repo, branch)
+                ?: repo.raw(branch, "manifest.json")
+            try {
+                val manifestText = fetchCachedText(
+                    url = manifestUrl,
+                    maxAgeMs = Discovery.CACHE_MS,
+                    maxBytes = MAX_TEXT_BYTES,
+                    force = force,
+                ) ?: continue
+                val parsed = Manifest.parse(manifestText)
+                if (parsed.problems().isNotEmpty()) return null
+                val resolvedFound = if (branch == repoFound.defaultBranch) repoFound else repoFound.copy(defaultBranch = branch)
+                return Discovery.entry(resolvedFound, parsed.localized(languageTag))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return null
+            }
+        }
+        return null
     }
 
     suspend fun downloadFromGitHub(
@@ -368,8 +476,10 @@ internal class DesktopExtensionCatalogFetcher(
         private const val MAX_INDEX_BYTES = 1024 * 1024
         private const val MAX_SEARCH_BYTES = 2 * 1024 * 1024
         private const val INDEX_CACHE_MS = 15L * 60L * 1000L
+        private const val REMOTE_SEARCH_CACHE_MS = 15L * 60L * 1000L
         private const val BLOCKS_CACHE_MS = 24L * 3600L * 1000L
         private const val MANIFEST_CONCURRENCY = 8
+        private const val MAX_REMOTE_CANDIDATES = 12
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
     }
 }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.extensions
 
+import app.myspoti.extensions.CodeHost
 import app.myspoti.extensions.ExtensionException
 import app.myspoti.extensions.ExtensionPackage
 import app.revera.desktop.contracts.DesktopCatalogEntryAction
@@ -315,6 +316,178 @@ class DesktopExtensionCatalogTest {
             catalog.removeRepository(customRepoUrl)
             assertTrue(settings.current().extensionRepositories.isEmpty())
             assertTrue(catalog.snapshot.value.entries.none { it.id == "com.test.archive" })
+        } finally {
+            catalog.close()
+            host.close()
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun searchesRemoteGitHubAndDirectRepoAndAppliesBlocklistOnFirstDiscovery(@TempDir tempDir: Path) = runTest {
+        val server = HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+        server.createContext("/official/index.json") { ex ->
+            val body = """{"format":1,"name":"Official","extensions":[]}""".toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/blocked.json") { ex ->
+            val body = """{"blocked":[{"id":"io.test.badext","reason":"unsafe"}],"flagged":[]}""".toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/discovery/github") { ex ->
+            val body = """
+                {
+                  "items": [
+                    {
+                      "full_name": "acme/bad-ext",
+                      "owner": { "login": "acme", "id": 10 },
+                      "default_branch": "main",
+                      "pushed_at": "2026-12-20T00:00:00Z",
+                      "id": 101
+                    }
+                  ]
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/discovery/empty-gitlab") { ex ->
+            val body = "[]".toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/discovery/codeberg-429") { ex ->
+            ex.sendResponseHeaders(429, -1)
+            ex.close()
+        }
+        server.createContext("/ratings") { ex ->
+            val body = """{"items":[]}""".toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/remote-search") { ex ->
+            val body = """
+                {
+                  "items": [
+                    {
+                      "full_name": "mehfooz/editvault",
+                      "owner": { "login": "mehfooz", "id": 22 },
+                      "default_branch": "main",
+                      "pushed_at": "2026-12-28T00:00:00Z",
+                      "id": 202
+                    },
+                    {
+                      "full_name": "noise/not-an-ext",
+                      "owner": { "login": "noise", "id": 23 },
+                      "default_branch": "main",
+                      "id": 203
+                    }
+                  ]
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/raw/acme/bad-ext/main/manifest.json") { ex ->
+            val body = """
+                {
+                  "id": "io.test.badext",
+                  "name": "Bad Ext",
+                  "version": "1.0.0",
+                  "versionCode": 1,
+                  "apiVersion": 1,
+                  "author": "Acme",
+                  "description": "Blocked test extension",
+                  "main": "main.js",
+                  "actions": [{ "name": "audio.source", "why": "Test audio" }]
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/raw/mehfooz/editvault/main/manifest.json") { ex ->
+            val body = """
+                {
+                  "id": "io.github.editvault.audio",
+                  "name": "EditVault",
+                  "version": "4.2.6",
+                  "versionCode": 18,
+                  "apiVersion": 1,
+                  "author": "EditVault",
+                  "description": "Audio and download source with FLAC and SoundCloud support.",
+                  "main": "main.js",
+                  "category": "tools",
+                  "tags": ["flac", "soundcloud"],
+                  "actions": [
+                    { "name": "audio.source", "why": "Resolve audio stream" },
+                    { "name": "download.source", "why": "Download track audio" }
+                  ]
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/raw/noise/not-an-ext/main/manifest.json") { ex ->
+            ex.sendResponseHeaders(404, -1)
+            ex.close()
+        }
+        server.start()
+
+        val port = server.address.port
+        val paths = testPaths(tempDir.toFile())
+        val settings = FakeSettingsStore()
+        val host = DesktopExtensionHostImpl(paths = paths, settingsStore = settings, loadBuiltins = false)
+        val fetcher = DesktopExtensionCatalogFetcher(
+            paths = paths,
+            httpClient = plainTestHttpClient(),
+            allowPlainHttpForTests = true,
+            discoverySearchUrlOverride = { codeHost ->
+                when (codeHost) {
+                    CodeHost.GITHUB -> localUrl(port, "/discovery/github")
+                    CodeHost.GITLAB -> localUrl(port, "/discovery/empty-gitlab")
+                    CodeHost.CODEBERG -> localUrl(port, "/discovery/codeberg-429")
+                }
+            },
+            ratingsUrlOverride = localUrl(port, "/ratings"),
+            blockedUrlOverride = localUrl(port, "/blocked.json"),
+            remoteSearchUrlOverride = { localUrl(port, "/remote-search") },
+            directRepoManifestUrlOverride = { repo, branch ->
+                localUrl(port, "/raw/${repo.owner}/${repo.name}/$branch/manifest.json")
+            },
+        )
+        val catalog = DesktopExtensionCatalogServiceImpl(
+            settingsStore = settings,
+            extensions = host,
+            fetcher = fetcher,
+            officialRepoUrl = localUrl(port, "/official/index.json"),
+            includeCommunityDiscovery = true,
+        )
+
+        try {
+            host.initialize()
+            catalog.refresh(force = true)
+
+            val snap = catalog.snapshot.value
+            assertEquals(1, snap.entries.size)
+            assertEquals("blocked", snap.entries.first().hiddenReason)
+            val discoveryStatus = snap.repos.first { it.community }
+            assertEquals(1, discoveryStatus.entryCount)
+            assertEquals(null, discoveryStatus.error)
+
+            // Remote keyword search finds EditVault and ignores repos without valid manifests.
+            val keywordResults = catalog.searchRemote("editvault")
+            assertEquals(1, keywordResults.size)
+            assertEquals("io.github.editvault.audio", keywordResults.first().id)
+            assertEquals("EditVault", keywordResults.first().name)
+            assertTrue(keywordResults.first().providesAudio)
+            assertTrue(keywordResults.first().providesDownloads)
+
+            // Direct owner/repo lookup resolves manifest via HEAD -> main fallback.
+            val directResults = catalog.searchRemote("mehfooz/editvault")
+            assertEquals(1, directResults.size)
+            assertEquals("io.github.editvault.audio", directResults.first().id)
         } finally {
             catalog.close()
             host.close()

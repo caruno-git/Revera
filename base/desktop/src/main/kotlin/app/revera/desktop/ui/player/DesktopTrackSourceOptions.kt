@@ -227,7 +227,7 @@ internal suspend fun executeTrackSourceSelection(
                 navigator.showStatus("Direct Spotify 320 kbps linked")
                 services.playback.playWithSource(track, DesktopLibrespotService.PROVIDER_ID)
             } else if (res.connected && !res.premium) {
-                navigator.showStatus("Free account detected — using built-in engine")
+                navigator.showStatus("Free account detected, using built-in engine")
             } else {
                 res.lastError?.takeIf { it.isNotBlank() }?.let(navigator::showStatus)
             }
@@ -239,4 +239,145 @@ internal suspend fun executeTrackSourceSelection(
     } catch (e: Exception) {
         navigator.showStatus(e.message?.takeIf { it.isNotBlank() } ?: "Failed to switch audio source")
     }
+}
+
+@Immutable
+internal data class TrackSourcePillPresentation(
+    val sourceName: String,
+    val qualityTag: String?,
+    val accessibilityLabel: String,
+)
+
+internal enum class TrackSourceMenuGroup(val label: String) {
+    AUTOMATIC("Automatic"),
+    DIRECT_SPOTIFY("Direct Spotify"),
+    HI_RES_EXTENSIONS("Hi-Res & Extensions"),
+    FALLBACK("Fallback"),
+}
+
+@Immutable
+internal data class GroupedTrackSourceSection(
+    val group: TrackSourceMenuGroup,
+    val options: List<DesktopTrackSourceOption>,
+)
+
+internal fun resolveTrackSourcePillPresentation(
+    track: DesktopAudioTrack,
+    extensions: List<DesktopExtensionRecord>,
+    compact: Boolean = false,
+): TrackSourcePillPresentation? {
+    val badgeLabel = formatTrackSourceBadgeLabel(track, extensions, compact = compact)
+    if (badgeLabel.isBlank()) return null
+
+    if (track.isLive) {
+        return TrackSourcePillPresentation(
+            sourceName = "LIVE",
+            qualityTag = null,
+            accessibilityLabel = badgeLabel,
+        )
+    }
+
+    val codecUpper = track.codec?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+    val depthPrefix = track.bitDepth?.takeIf { it > 16 }?.let { "$it-bit " }.orEmpty()
+    val kbps = track.bitrateKbps?.takeIf { it > 0 }
+
+    if (!track.localPath.isNullOrBlank()) {
+        val tag = when {
+            compact -> null
+            codecUpper != null -> "$depthPrefix$codecUpper"
+            kbps != null -> "${kbps}k"
+            else -> null
+        }
+        return TrackSourcePillPresentation(
+            sourceName = if (tag != null) "Local" else badgeLabel,
+            qualityTag = tag,
+            accessibilityLabel = badgeLabel,
+        )
+    }
+
+    val extId = track.sourceExtensionId?.trim()?.takeIf { it.isNotEmpty() }
+
+    if (extId == DesktopLibrespotService.PROVIDER_ID ||
+        track.streamUrl?.startsWith(DesktopLibrespotService.URI_SCHEME) == true
+    ) {
+        return TrackSourcePillPresentation(
+            sourceName = "Spotify",
+            qualityTag = if (compact) null else kbps?.let { "${it}k" },
+            accessibilityLabel = badgeLabel,
+        )
+    }
+
+    if (extId == DesktopSlimChromiumAudioHost.PROVIDER_ID) {
+        val codec = codecUpper ?: "AAC"
+        return TrackSourcePillPresentation(
+            sourceName = "Spotify TV",
+            qualityTag = if (compact) null else "${kbps ?: 128}k $codec",
+            accessibilityLabel = badgeLabel,
+        )
+    }
+
+    if (extId == DesktopLosslessAudioResolver.PROVIDER_ID) {
+        return TrackSourcePillPresentation(
+            sourceName = "Hi-Fi",
+            qualityTag = if (compact) null else codecUpper?.let { "$depthPrefix$it" },
+            accessibilityLabel = badgeLabel,
+        )
+    }
+
+    if (extId == DesktopSoundCloudAudioFallback.PROVIDER_ID) {
+        return TrackSourcePillPresentation(
+            sourceName = "SoundCloud",
+            qualityTag = if (compact) null else codecUpper,
+            accessibilityLabel = badgeLabel,
+        )
+    }
+
+    if (extId == DesktopBuiltinAudioResolver.PROVIDER_ID) {
+        return TrackSourcePillPresentation(
+            sourceName = "YT Music",
+            qualityTag = if (compact) null else codecUpper,
+            accessibilityLabel = badgeLabel,
+        )
+    }
+
+    if (extId != null) {
+        val extName = extensions.firstOrNull { it.id == extId }?.name?.takeIf { it.isNotBlank() }
+            ?: extId.substringAfterLast('.').replaceFirstChar { it.titlecase(Locale.ROOT) }
+        return TrackSourcePillPresentation(
+            sourceName = extName,
+            qualityTag = if (compact) null else codecUpper?.let { "$depthPrefix$it" },
+            accessibilityLabel = badgeLabel,
+        )
+    }
+
+    return TrackSourcePillPresentation(
+        sourceName = badgeLabel,
+        qualityTag = null,
+        accessibilityLabel = badgeLabel,
+    )
+}
+
+internal fun groupTrackSourceOptions(
+    options: List<DesktopTrackSourceOption>,
+): List<GroupedTrackSourceSection> {
+    val buckets = linkedMapOf<TrackSourceMenuGroup, MutableList<DesktopTrackSourceOption>>(
+        TrackSourceMenuGroup.AUTOMATIC to mutableListOf(),
+        TrackSourceMenuGroup.DIRECT_SPOTIFY to mutableListOf(),
+        TrackSourceMenuGroup.HI_RES_EXTENSIONS to mutableListOf(),
+        TrackSourceMenuGroup.FALLBACK to mutableListOf(),
+    )
+    for (option in options) {
+        val group = when (normalizeTrackSourceId(option.sourceId)) {
+            null -> TrackSourceMenuGroup.AUTOMATIC
+            DesktopLibrespotService.PROVIDER_ID,
+            DesktopSlimChromiumAudioHost.PROVIDER_ID -> TrackSourceMenuGroup.DIRECT_SPOTIFY
+            DesktopSoundCloudAudioFallback.PROVIDER_ID,
+            DesktopBuiltinAudioResolver.PROVIDER_ID -> TrackSourceMenuGroup.FALLBACK
+            else -> TrackSourceMenuGroup.HI_RES_EXTENSIONS
+        }
+        buckets[group]?.add(option)
+    }
+    return buckets.entries
+        .filter { it.value.isNotEmpty() }
+        .map { GroupedTrackSourceSection(group = it.key, options = it.value) }
 }

@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.player
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -17,16 +16,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,6 +41,7 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.copyToDesktopClipboard
 import app.revera.desktop.ui.desktopScrollbarStyle
+import app.revera.desktop.ui.look.DesktopListSkeleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -68,94 +62,138 @@ fun DesktopStatsPanel(
     val stats = playback.stats
     val track = playback.currentTrack
     val scrollState = rememberScrollState()
-    val activeStages = remember(stats) { formatActiveStages(stats) }
+    val activeStages = remember(stats, s.isRussian) { formatActiveStages(stats, s.isRussian) }
+    val idleLabel = if (s.isRussian) "\u041E\u0436\u0438\u0434\u0430\u043D\u0438\u0435" else "Idle"
     val automixStatus = when {
-        stats.automixActive -> "Active"
-        dsp.autoMixEnabled -> "Armed"
-        else -> "Off"
+        stats.automixActive -> if (s.isRussian) "\u0410\u043A\u0442\u0438\u0432\u0435\u043D" else "Active"
+        dsp.autoMixEnabled -> if (s.isRussian) "\u0413\u043E\u0442\u043E\u0432" else "Armed"
+        else -> s.t("settings.off", default = if (s.isRussian) "\u0412\u044B\u043A\u043B" else "Off")
     }
 
-    Column(modifier = modifier.fillMaxSize().background(Color.Transparent)) {
-        DesktopDrawerHeader(
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Transparent),
+    ) {
+        SidePanelHeader(
             title = s.t("panel.stats_title"),
-            subtitle = stats.sourceLabel.ifBlank { "Idle" },
-            showCloseButton = false,
-            actions = {
-                if (showCloseButton) {
-                    DesktopIconButton(
-                        icon = Icons.Rounded.Close,
-                        contentDescription = s.t("panel.close"),
-                        onClick = { navigator.closeRightPanel() },
-                        size = 30.dp,
-                        iconSize = 18.dp,
-                    )
-                }
-            },
+            subtitle = stats.sourceLabel.ifBlank { idleLabel },
+            showCloseButton = showCloseButton,
+            onClose = { navigator.closeRightPanel() },
         )
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
             Column(
-                modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 val playbackError = playback.error
                 if (!playbackError.isNullOrBlank()) {
-                    Surface(
-                        color = palette.destructive.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(4.dp),
-                        border = BorderStroke(1.dp, palette.destructive.copy(alpha = 0.55f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = palette.destructive, modifier = Modifier.size(16.dp))
-                            Text(playbackError, color = palette.textPrimary, fontSize = 12.sp, lineHeight = 17.sp)
-                        }
-                    }
+                    SidePanelInlineErrorBanner(message = playbackError)
                 }
 
                 if (track != null) {
-                    DesktopDspActionButton(
-                        label = s.t("now_playing.show_credits"),
-                        onClick = { navigator.openTrackCredits(track.uri, track.title) },
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = track.title,
+                            color = palette.textSecondary,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp),
+                        )
+                        SidePanelActionButton(
+                            label = s.t("now_playing.show_credits"),
+                            onClick = { navigator.openTrackCredits(track.uri, track.title) },
+                        )
+                    }
+                } else if (playbackError.isNullOrBlank()) {
+                    Text(
+                        text = if (s.isRussian) {
+                            "\u0412\u043E\u0441\u043F\u0440\u043E\u0438\u0437\u0432\u0435\u0434\u0435\u043D\u0438\u0435 \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043E. \u0412\u043A\u043B\u044E\u0447\u0438\u0442\u0435 \u0442\u0440\u0435\u043A, \u0447\u0442\u043E\u0431\u044B \u0443\u0432\u0438\u0434\u0435\u0442\u044C \u043F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u044B \u0441\u0438\u0433\u043D\u0430\u043B\u0430."
+                        } else {
+                            "Playback is idle. Play a track to inspect live audio telemetry."
+                        },
+                        color = palette.textMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
                     )
                 }
 
-                StatsGroup(title = "Stream and Decoder") {
-                    StatRow("Source", stats.sourceLabel.ifBlank { "Idle" })
-                    StatRow("Decoder Backend", stats.decoderBackend.ifBlank { "Idle" })
-                    StatRow("Codec", stats.codec.ifBlank { "N/A" })
-                    StatRow("Container", stats.container.ifBlank { "N/A" })
-                    StatRow("Sample Rate", if (stats.sampleRateHz > 0) formatSampleRate(stats.sampleRateHz) else "N/A")
-                    StatRow("Bit Depth", if (stats.bitDepth > 0) "${stats.bitDepth}-bit" else "N/A")
-                    StatRow("Bitrate", if (stats.bitrateKbps > 0) "${stats.bitrateKbps} kbps" else "N/A")
-                    StatRow("Channels", formatChannels(stats.channels))
-                    StatRow("Output Device", stats.outputDevice.ifBlank { "System Default" })
+                StatsGroup(title = if (s.isRussian) "\u0421\u0438\u0433\u043D\u0430\u043B" else "Signal") {
+                    StatRow(if (s.isRussian) "\u0418\u0441\u0442\u043E\u0447\u043D\u0438\u043A" else "Source", stats.sourceLabel.ifBlank { idleLabel })
+                    StatRow(
+                        if (s.isRussian) "\u0427\u0430\u0441\u0442\u043E\u0442\u0430" else "Sample Rate",
+                        if (stats.sampleRateHz > 0) formatSampleRate(stats.sampleRateHz) else "N/A",
+                    )
+                    StatRow(
+                        if (s.isRussian) "\u0420\u0430\u0437\u0440\u044F\u0434\u043D\u043E\u0441\u0442\u044C" else "Bit Depth",
+                        if (stats.bitDepth > 0) "${stats.bitDepth}-bit" else "N/A",
+                    )
+                    StatRow(
+                        if (s.isRussian) "\u0411\u0438\u0442\u0440\u0435\u0439\u0442" else "Bitrate",
+                        if (stats.bitrateKbps > 0) "${stats.bitrateKbps} kbps" else "N/A",
+                    )
+                    StatRow(
+                        if (s.isRussian) "\u041A\u0430\u043D\u0430\u043B\u044B" else "Channels",
+                        formatChannels(stats.channels, s.isRussian),
+                    )
+                    StatRow(
+                        if (s.isRussian) "\u0423\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u043E \u0432\u044B\u0432\u043E\u0434\u0430" else "Output Device",
+                        stats.outputDevice.ifBlank { if (s.isRussian) "\u0421\u0438\u0441\u0442\u0435\u043C\u043D\u043E\u0435 \u043F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E" else "System Default" },
+                    )
                 }
 
-                HorizontalDivider(color = palette.border, thickness = 1.dp)
+                StatsGroup(title = if (s.isRussian) "\u0414\u0435\u043A\u043E\u0434\u0435\u0440" else "Decoder") {
+                    StatRow(if (s.isRussian) "\u0414\u0432\u0438\u0436\u043E\u043A" else "Backend", stats.decoderBackend.ifBlank { idleLabel })
+                    StatRow(if (s.isRussian) "\u041A\u043E\u0434\u0435\u043A" else "Codec", stats.codec.ifBlank { "N/A" })
+                    StatRow(if (s.isRussian) "\u041A\u043E\u043D\u0442\u0435\u0439\u043D\u0435\u0440" else "Container", stats.container.ifBlank { "N/A" })
+                }
 
-                StatsGroup(title = "DSP and Signal Path") {
+                StatsGroup(title = if (s.isRussian) "\u041E\u0431\u0440\u0430\u0431\u043E\u0442\u043A\u0430 \u0437\u0432\u0443\u043A\u0430 (DSP)" else "DSP") {
                     StatRow(
-                        label = "DSP Bypass",
-                        value = if (stats.dspBypassActive) "Active (Bit-Perfect)" else "Processing",
+                        label = if (s.isRussian) "\u041F\u0440\u044F\u043C\u043E\u0439 \u0432\u044B\u0432\u043E\u0434" else "Bypass",
+                        value = if (stats.dspBypassActive) {
+                            if (s.isRussian) "\u0410\u043A\u0442\u0438\u0432\u0435\u043D (Bit-Perfect)" else "Active (Bit-Perfect)"
+                        } else if (s.isRussian) {
+                            "\u041E\u0431\u0440\u0430\u0431\u043E\u0442\u043A\u0430"
+                        } else {
+                            "Processing"
+                        },
                         valueColor = if (stats.dspBypassActive) palette.textPrimary else palette.accent,
                     )
-                    StatRow("Active Stages", activeStages)
-                    StatRow("Speed / Pitch", String.format(Locale.ROOT, "%.2fx / %.2fx", stats.speedFactor, stats.pitchFactor))
-                    StatRow("Normalization Gain", String.format(Locale.ROOT, "%+.1f dB", stats.normalizationGainDb))
+                    StatRow(if (s.isRussian) "\u0410\u043A\u0442\u0438\u0432\u043D\u044B\u0435 \u044D\u0442\u0430\u043F\u044B" else "Active Stages", activeStages)
+                    StatRow(
+                        if (s.isRussian) "\u0422\u0435\u043C\u043F / \u0422\u043E\u043D" else "Speed / Pitch",
+                        String.format(Locale.ROOT, "%.2fx / %.2fx", stats.speedFactor, stats.pitchFactor),
+                    )
+                    StatRow(
+                        if (s.isRussian) "\u0412\u044B\u0440\u0430\u0432\u043D\u0438\u0432\u0430\u043D\u0438\u0435 \u0433\u0440\u043E\u043C\u043A\u043E\u0441\u0442\u0438" else "Normalization Gain",
+                        String.format(Locale.ROOT, "%+.1f dB", stats.normalizationGainDb),
+                    )
                 }
 
-                HorizontalDivider(color = palette.border, thickness = 1.dp)
-
-                StatsGroup(title = "Buffering and Transitions") {
-                    StatRow("Buffer Filled", "${stats.bufferFilledMs} ms")
-                    StatRow("Prefetched Queue", if (stats.prefetchedCount == 1) "1 track" else "${stats.prefetchedCount} tracks")
+                StatsGroup(title = if (s.isRussian) "\u0411\u0443\u0444\u0435\u0440" else "Buffer") {
+                    StatRow(if (s.isRussian) "\u0417\u0430\u043F\u043E\u043B\u043D\u0435\u043D\u0438\u0435 \u0431\u0443\u0444\u0435\u0440\u0430" else "Buffer Filled", "${stats.bufferFilledMs} ms")
                     StatRow(
-                        label = "Underruns",
+                        if (s.isRussian) "\u041F\u0440\u0435\u0434\u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043D\u043E" else "Prefetched Queue",
+                        if (stats.prefetchedCount == 1) s.t("hero.track_one") else s.tf("hero.track_many", stats.prefetchedCount),
+                    )
+                    StatRow(
+                        label = if (s.isRussian) "\u041F\u0440\u043E\u043F\u0443\u0441\u043A\u0438 (Underruns)" else "Underruns",
                         value = stats.underrunCount.toString(),
                         valueColor = if (stats.underrunCount > 0) palette.warning else palette.textPrimary,
                     )
@@ -166,7 +204,7 @@ fun DesktopStatsPanel(
                     )
                     val note = stats.automixNote
                     if (!note.isNullOrBlank()) {
-                        StatRow("AutoMix Note", note)
+                        StatRow(if (s.isRussian) "\u0417\u0430\u043C\u0435\u0442\u043A\u0430 AutoMix" else "AutoMix Note", note)
                     }
                 }
             }
@@ -174,7 +212,10 @@ fun DesktopStatsPanel(
             VerticalScrollbar(
                 adapter = rememberScrollbarAdapter(scrollState),
                 style = desktopScrollbarStyle(palette),
-                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 8.dp, horizontal = 2.dp),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .padding(vertical = 8.dp, horizontal = 2.dp),
             )
         }
     }
@@ -197,36 +238,47 @@ fun DesktopDevicesPanel(
     val settings by services.settings.settings.collectAsState()
     val authState by services.auth.state.collectAsState()
     val librespotStatus by services.auth.librespotStatus.collectAsState()
+    val slimChromiumStatus by services.auth.slimChromiumStatus.collectAsState()
     val scrollState = rememberScrollState()
 
     var refreshing by remember { mutableStateOf(false) }
+    var refreshError by remember { mutableStateOf<String?>(null) }
     var transferringDeviceId by remember { mutableStateOf<String?>(null) }
     var switchingSourceId by remember { mutableStateOf<String?>(null) }
 
     val refreshAll: () -> Unit = {
         scope.launch {
             refreshing = true
+            refreshError = null
             try {
                 services.playback.refreshDevices()
                 services.playback.refreshJam()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                navigator.showStatus("Failed to refresh devices: ${e.message ?: "unknown error"}")
+                services.logger.warn("DevicesPanel", "Failed to refresh devices: ${e.message}")
+                val msg = if (s.isRussian) {
+                    "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u043F\u0438\u0441\u043E\u043A \u0443\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432"
+                } else {
+                    "Could not refresh devices"
+                }
+                refreshError = msg
+                navigator.showStatus(msg)
             } finally {
                 refreshing = false
             }
         }
     }
 
-    val runJamAction: (String, suspend () -> Unit) -> Unit = { failurePrefix, block ->
+    val runJamAction: (String, suspend () -> Unit) -> Unit = { failureMessage, block ->
         scope.launch {
             try {
                 block()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                navigator.showStatus("$failurePrefix: ${e.message ?: "unknown error"}")
+                services.logger.warn("DevicesPanel", "$failureMessage: ${e.message}")
+                navigator.showStatus(failureMessage)
             }
         }
     }
@@ -246,6 +298,8 @@ fun DesktopDevicesPanel(
         currentTrack?.isLive,
         authState,
         librespotStatus,
+        slimChromiumStatus,
+        settings.slimChromiumSpotifyAudio,
         extensions,
         audioSourceIds,
         activeSourceOverride,
@@ -260,88 +314,131 @@ fun DesktopDevicesPanel(
                 audioSourceIds = audioSourceIds,
                 currentOverrideId = activeSourceOverride,
                 activeSourceName = activeSourceName,
+                slimChromiumStatus = slimChromiumStatus,
+                slimChromiumEnabled = settings.slimChromiumSpotifyAudio,
             )
         } else {
             emptyList()
         }
     }
 
-    Column(modifier = modifier.fillMaxSize().background(Color.Transparent)) {
-        DesktopDrawerHeader(
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Transparent),
+    ) {
+        SidePanelHeader(
             title = s.t("panel.devices_title"),
-            subtitle = currentTrack?.source?.badgeLabel ?: "Local desktop output",
-            showCloseButton = false,
+            subtitle = currentTrack?.source?.badgeLabel ?: if (s.isRussian) "\u0412\u044B\u0432\u043E\u0434 \u043D\u0430 \u044D\u0442\u043E\u0442 \u043A\u043E\u043C\u043F\u044C\u044E\u0442\u0435\u0440" else "Local desktop output",
+            showCloseButton = showCloseButton,
+            onClose = { navigator.closeRightPanel() },
             actions = {
                 if (refreshing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        color = palette.accent,
-                        strokeWidth = 2.dp,
-                        trackColor = palette.border,
-                        gapSize = 0.dp,
-                    )
+                    Box(
+                        modifier = Modifier.size(34.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            color = palette.accent,
+                            strokeWidth = 2.dp,
+                            trackColor = sidePanelHairlineColor(palette),
+                            gapSize = 0.dp,
+                        )
+                    }
                 } else {
-                    DesktopIconButton(
+                    SidePanelIconButton(
                         icon = Icons.Rounded.Refresh,
                         contentDescription = s.t("common.refresh"),
                         onClick = refreshAll,
-                        size = 30.dp,
-                        iconSize = 17.dp,
-                    )
-                }
-                if (showCloseButton) {
-                    DesktopIconButton(
-                        icon = Icons.Rounded.Close,
-                        contentDescription = s.t("panel.close"),
-                        onClick = { navigator.closeRightPanel() },
-                        size = 30.dp,
+                        size = 34.dp,
                         iconSize = 18.dp,
                     )
                 }
             },
         )
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
             Column(
-                modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                val activeRefreshError = refreshError
+                if (!activeRefreshError.isNullOrBlank()) {
+                    SidePanelInlineErrorBanner(
+                        message = activeRefreshError,
+                        actionLabel = s.t("common.retry"),
+                        onAction = refreshAll,
+                    )
+                }
+
                 DesktopJamCard(
                     jam = jam,
                     services = services,
                     busy = jam.busy,
                     onStartReveraRoom = { services.playback.startReveraRoom() },
-                    onStartSpotifyJam = { runJamAction("Could not start Jam") { services.playback.startJam() } },
-                    onJoinJam = { token -> runJamAction("Could not join session") { services.playback.joinJam(token) } },
-                    onLeaveJam = { runJamAction("Could not leave session") { services.playback.leaveJam() } },
-                    onEndJam = { runJamAction("Could not end session") { services.playback.endJam() } },
+                    onStartSpotifyJam = {
+                        runJamAction(if (s.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u044C Jam" else "Could not start Jam") {
+                            services.playback.startJam()
+                        }
+                    },
+                    onJoinJam = { token ->
+                        runJamAction(if (s.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u0440\u0438\u0441\u043E\u0435\u0434\u0438\u043D\u0438\u0442\u044C\u0441\u044F \u043A \u0441\u0435\u0441\u0441\u0438\u0438" else "Could not join session") {
+                            services.playback.joinJam(token)
+                        }
+                    },
+                    onLeaveJam = {
+                        runJamAction(if (s.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u043E\u043A\u0438\u043D\u0443\u0442\u044C \u0441\u0435\u0441\u0441\u0438\u044E" else "Could not leave session") {
+                            services.playback.leaveJam()
+                        }
+                    },
+                    onEndJam = {
+                        runJamAction(if (s.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0432\u0435\u0440\u0448\u0438\u0442\u044C \u0441\u0435\u0441\u0441\u0438\u044E" else "Could not end session") {
+                            services.playback.endJam()
+                        }
+                    },
                     onSetMirrorEnabled = { enabled -> services.playback.setJamMirrorEnabled(enabled) },
                     onSetGuestControl = { allow -> services.playback.setJamGuestControl(allow) },
                     onCopyInvite = { url ->
                         if (copyToDesktopClipboard(url)) {
-                            navigator.showStatus("Copied invite link")
+                            navigator.showStatus(s.t("hero.invite_copied"))
                         } else {
-                            navigator.showStatus("Clipboard is unavailable on this display")
+                            navigator.showStatus(
+                                if (s.isRussian) "\u0411\u0443\u0444\u0435\u0440 \u043E\u0431\u043C\u0435\u043D\u0430 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D" else "Clipboard is unavailable",
+                            )
                         }
                     },
                 )
 
-                HorizontalDivider(color = palette.border, thickness = 1.dp)
-
-                StatsGroup(title = "Connect Devices") {
+                StatsGroup(title = if (s.isRussian) "\u0423\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u0430 \u0432\u043E\u0441\u043F\u0440\u043E\u0438\u0437\u0432\u0435\u0434\u0435\u043D\u0438\u044F" else "Connect Devices") {
                     if (devices.isEmpty()) {
-                        Text(
-                            text = if (refreshing) {
-                                "Scanning for available Connect devices..."
-                            } else {
-                                "No remote Connect devices detected. Playback remains on this desktop."
-                            },
-                            color = palette.textMuted,
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                        )
+                        if (refreshing) {
+                            DesktopListSkeleton(
+                                rowCount = 3,
+                                showLeadingArtwork = false,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        } else {
+                            Text(
+                                text = if (s.isRussian) {
+                                    "\u0414\u0440\u0443\u0433\u0438\u0435 \u0443\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u0430 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u044B. \u041C\u0443\u0437\u044B\u043A\u0430 \u0432\u043E\u0441\u043F\u0440\u043E\u0438\u0437\u0432\u043E\u0434\u0438\u0442\u0441\u044F \u043D\u0430 \u044D\u0442\u043E\u043C \u043A\u043E\u043C\u043F\u044C\u044E\u0442\u0435\u0440\u0435."
+                                } else {
+                                    "No remote Connect devices detected. Playback remains on this desktop."
+                                },
+                                color = palette.textMuted,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                            )
+                        }
                     } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             devices.forEach { device ->
                                 ConnectDeviceRow(
                                     device = device,
@@ -355,7 +452,14 @@ fun DesktopDevicesPanel(
                                             } catch (e: CancellationException) {
                                                 throw e
                                             } catch (e: Exception) {
-                                                navigator.showStatus("Could not transfer to ${device.name}: ${e.message ?: "unknown error"}")
+                                                services.logger.warn("DevicesPanel", "Transfer to ${device.name} failed: ${e.message}")
+                                                navigator.showStatus(
+                                                    if (s.isRussian) {
+                                                        "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u0435\u0440\u0435\u043A\u043B\u044E\u0447\u0438\u0442\u044C \u043D\u0430 ${device.name}"
+                                                    } else {
+                                                        "Could not switch playback to ${device.name}"
+                                                    },
+                                                )
                                             } finally {
                                                 transferringDeviceId = null
                                             }
@@ -367,33 +471,39 @@ fun DesktopDevicesPanel(
                     }
                 }
 
-                HorizontalDivider(color = palette.border, thickness = 1.dp)
-
-                StatsGroup(title = "Active Track Audio Source") {
+                StatsGroup(title = if (s.isRussian) "\u0418\u0441\u0442\u043E\u0447\u043D\u0438\u043A \u0430\u0443\u0434\u0438\u043E \u0434\u043B\u044F \u0442\u0440\u0435\u043A\u0430" else "Active Track Audio Source") {
                     if (currentTrack == null) {
                         Text(
-                            text = "Play a track to switch its active audio source on the fly.",
+                            text = if (s.isRussian) {
+                                "\u0412\u043A\u043B\u044E\u0447\u0438\u0442\u0435 \u0442\u0440\u0435\u043A, \u0447\u0442\u043E\u0431\u044B \u0432\u044B\u0431\u0438\u0440\u0430\u0442\u044C \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A \u0430\u0443\u0434\u0438\u043E \u043D\u0430 \u043B\u0435\u0442\u0443."
+                            } else {
+                                "Play a track to switch its active audio source on the fly."
+                            },
                             color = palette.textMuted,
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
                         )
                     } else if (sourceOptions.isEmpty()) {
                         Text(
-                            text = "Source switching is unavailable for local files, offline downloads, and live radio.",
+                            text = if (s.isRussian) {
+                                "\u041F\u0435\u0440\u0435\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435 \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A\u0430 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u043E \u0434\u043B\u044F \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0445 \u0444\u0430\u0439\u043B\u043E\u0432, \u0437\u0430\u0433\u0440\u0443\u0437\u043E\u043A \u0438 \u0440\u0430\u0434\u0438\u043E."
+                            } else {
+                                "Source switching is unavailable for local files, offline downloads, and live radio."
+                            },
                             color = palette.textMuted,
                             fontSize = 12.sp,
                             lineHeight = 18.sp,
                         )
                     } else {
                         Text(
-                            text = "Now playing: ${currentTrack.title}",
+                            text = if (s.isRussian) "\u0421\u0435\u0439\u0447\u0430\u0441 \u0438\u0433\u0440\u0430\u0435\u0442: ${currentTrack.title}" else "Now playing: ${currentTrack.title}",
                             color = palette.textSecondary,
                             fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(Modifier.height(2.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             sourceOptions.forEach { option ->
                                 val key = option.sourceId ?: AUTO_SOURCE_SENTINEL
                                 val isSelected = normalizeTrackSourceId(option.sourceId) == activeSourceOverride
@@ -422,7 +532,10 @@ fun DesktopDevicesPanel(
             VerticalScrollbar(
                 adapter = rememberScrollbarAdapter(scrollState),
                 style = desktopScrollbarStyle(palette),
-                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 8.dp, horizontal = 2.dp),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .padding(vertical = 8.dp, horizontal = 2.dp),
             )
         }
     }

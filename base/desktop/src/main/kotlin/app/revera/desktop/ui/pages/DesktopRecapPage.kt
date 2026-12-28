@@ -3,6 +3,7 @@ package app.revera.desktop.ui.pages
 
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -51,6 +52,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,8 +64,11 @@ import app.revera.desktop.contracts.DesktopRecapRange
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.desktopScrollbarStyle
 import app.revera.desktop.ui.formatDurationMs
+import app.revera.desktop.ui.look.DesktopCardGridSkeleton
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -74,6 +79,7 @@ fun DesktopRecapPage(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val recap by services.library.recap.collectAsState()
     val playback by rememberTrackPlaybackSlice(services.playback)
@@ -97,8 +103,8 @@ fun DesktopRecapPage(
                 services.library.refreshRecap(selectedRange)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                navigator.showStatus(e.message ?: "Could not refresh Listening Recap")
+            } catch (_: Exception) {
+                navigator.showStatus(if (strings.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0438\u0442\u043E\u0433\u0438" else "Could not refresh Listening Recap")
             }
         }
     }
@@ -118,13 +124,23 @@ fun DesktopRecapPage(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Listening Recap", color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                Text(
+                    text = if (strings.isRussian) "\u0418\u0442\u043E\u0433\u0438 \u043F\u0440\u043E\u0441\u043B\u0443\u0448\u0438\u0432\u0430\u043D\u0438\u044F" else "Listening Recap",
+                    color = palette.textPrimary,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp,
+                )
                 Spacer(Modifier.height(2.dp))
-                Text("Your top tracks, favorite artists, and desktop listening statistics.", color = palette.textSecondary, fontSize = 13.sp)
+                Text(
+                    text = if (strings.isRussian) "\u041B\u044E\u0431\u0438\u043C\u044B\u0435 \u0442\u0440\u0435\u043A\u0438, \u0438\u0441\u043F\u043E\u043B\u043D\u0438\u0442\u0435\u043B\u0438 \u0438 \u0441\u0442\u0430\u0442\u0438\u0441\u0442\u0438\u043A\u0430 \u043F\u0440\u043E\u0441\u043B\u0443\u0448\u0438\u0432\u0430\u043D\u0438\u044F." else "Your top tracks, favorite artists, and desktop listening statistics.",
+                    color = palette.textSecondary,
+                    fontSize = 13.sp,
+                )
             }
             DesktopIconButton(
                 icon = Icons.Rounded.Refresh,
-                contentDescription = "Refresh recap",
+                contentDescription = strings.t("common.refresh", "Refresh"),
                 enabled = !recap.loading,
                 onClick = refreshAction,
                 size = 38.dp,
@@ -148,21 +164,25 @@ fun DesktopRecapPage(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
-                recap.loading && !hasData -> DesktopLoadingState(
-                    label = "Building your ${selectedRange.label.lowercase()} recap...",
-                    detail = "Summarizing top tracks, artists, and local play history",
+                recap.loading && !hasData -> DesktopCardGridSkeleton(
+                    rows = 2,
+                    modifier = Modifier.padding(end = 14.dp),
                 )
 
                 recap.error != null && !hasData -> DesktopErrorState(
-                    title = "Could not load Listening Recap",
+                    title = if (strings.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u0438\u0442\u043E\u0433\u0438" else "Could not load Listening Recap",
                     message = recap.error.orEmpty(),
                     onRetry = refreshAction,
                 )
 
                 !hasData -> DesktopEmptyState(
-                    title = "No listening stats yet",
-                    detail = "Listen to tracks on Revera Desktop or sign into Spotify to see your top artists, tracks, and listening minutes.",
-                    actionLabel = "Explore Home",
+                    title = if (strings.isRussian) "\u041F\u043E\u043A\u0430 \u043D\u0435\u0442 \u0441\u0442\u0430\u0442\u0438\u0441\u0442\u0438\u043A\u0438" else "No listening stats yet",
+                    detail = if (strings.isRussian) {
+                        "\u0421\u043B\u0443\u0448\u0430\u0439\u0442\u0435 \u043C\u0443\u0437\u044B\u043A\u0443 \u0432 Revera \u0438\u043B\u0438 \u0432\u043E\u0439\u0434\u0438\u0442\u0435 \u0432 \u0430\u043A\u043A\u0430\u0443\u043D\u0442, \u0447\u0442\u043E\u0431\u044B \u0443\u0432\u0438\u0434\u0435\u0442\u044C \u043B\u044E\u0431\u0438\u043C\u044B\u0445 \u0430\u0440\u0442\u0438\u0441\u0442\u043E\u0432 \u0438 \u0442\u0440\u0435\u043A\u0438."
+                    } else {
+                        "Listen to tracks on Revera Desktop or sign into your account to see your top artists, tracks, and listening minutes."
+                    },
+                    actionLabel = if (strings.isRussian) "\u041D\u0430 \u0433\u043B\u0430\u0432\u043D\u0443\u044E" else "Explore Home",
                     onAction = { navigator.navigate(DesktopRoute.Home) },
                     icon = Icons.Rounded.BarChart,
                 )
@@ -176,16 +196,16 @@ fun DesktopRecapPage(
                     ) {
                         item(key = "recap-stats") {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                RecapStatTile("Local Plays", formatCompactCount(recap.localPlayCount.toLong()), palette.accent, Modifier.weight(1f))
-                                RecapStatTile("Minutes Listened", formatCompactCount(recap.localListeningMinutes), Color(0xFF3B82F6), Modifier.weight(1f))
-                                RecapStatTile("Top Tracks", recap.topTracks.size.toString(), Color(0xFF8B5CF6), Modifier.weight(1f))
-                                RecapStatTile("Top Artists", recap.topArtists.size.toString(), Color(0xFFF59E0B), Modifier.weight(1f))
+                                RecapStatTile(if (strings.isRussian) "\u041B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0445 \u043F\u0440\u043E\u0441\u043B\u0443\u0448\u0438\u0432\u0430\u043D\u0438\u0439" else "Local Plays", formatCompactCount(recap.localPlayCount.toLong()), palette.accent, Modifier.weight(1f))
+                                RecapStatTile(if (strings.isRussian) "\u041C\u0438\u043D\u0443\u0442 \u043F\u0440\u043E\u0441\u043B\u0443\u0448\u0430\u043D\u043E" else "Minutes Listened", formatCompactCount(recap.localListeningMinutes), Color(0xFF3B82F6), Modifier.weight(1f))
+                                RecapStatTile(if (strings.isRussian) "\u0422\u043E\u043F \u0442\u0440\u0435\u043A\u043E\u0432" else "Top Tracks", recap.topTracks.size.toString(), Color(0xFF8B5CF6), Modifier.weight(1f))
+                                RecapStatTile(if (strings.isRussian) "\u0422\u043E\u043F \u0430\u0440\u0442\u0438\u0441\u0442\u043E\u0432" else "Top Artists", recap.topArtists.size.toString(), Color(0xFFF59E0B), Modifier.weight(1f))
                             }
                         }
 
                         if (recap.topArtists.isNotEmpty()) {
                             item(key = "recap-top-artists") {
-                                DesktopHorizontalShelf(title = "Top Artists", subtitle = selectedRange.label) {
+                                DesktopHorizontalShelf(title = if (strings.isRussian) "\u0422\u043E\u043F \u0438\u0441\u043F\u043E\u043B\u043D\u0438\u0442\u0435\u043B\u0435\u0439" else "Top Artists", subtitle = selectedRange.label) {
                                     items(items = recap.topArtists, key = { "recap-art:${it.uri}" }) { artist ->
                                         DesktopMediaCard(
                                             item = artist,
@@ -202,11 +222,11 @@ fun DesktopRecapPage(
                         if (recap.topTracks.isNotEmpty()) {
                             item(key = "recap-tracks-hdr") {
                                 DesktopSectionHeader(
-                                    title = "Top Tracks",
+                                    title = if (strings.isRussian) "\u0422\u043E\u043F \u0442\u0440\u0435\u043A\u043E\u0432" else "Top Tracks",
                                     subtitle = selectedRange.label,
                                     trailing = {
                                         DesktopPrimaryButton(
-                                            label = "Play Top Tracks",
+                                            label = if (strings.isRussian) "\u0412\u043A\u043B\u044E\u0447\u0438\u0442\u044C \u0442\u043E\u043F" else "Play Top Tracks",
                                             icon = Icons.Rounded.PlayArrow,
                                             onClick = { scope.launch { services.playback.play(recap.topTracks.first(), recap.topTracks) } },
                                         )
@@ -281,21 +301,30 @@ private fun RecapStatTile(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val shape = RoundedCornerShape(14.dp)
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(shape)
+            .background(palette.surface)
             .background(
                 Brush.linearGradient(
                     listOf(
                         tint.copy(alpha = if (palette.isAmoled) 0.16f else 0.22f),
-                        if (palette.isImmersive) palette.glassFill.copy(alpha = 0.55f) else palette.surface,
+                        Color.Transparent,
                     ),
                 ),
             )
+            .then(if (palette.isAmoled) Modifier.border(1.dp, palette.border, shape) else Modifier)
             .padding(horizontal = 18.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(value, color = palette.textPrimary, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+        Text(
+            text = value,
+            color = palette.textPrimary,
+            fontSize = 28.sp,
+            fontWeight = FontWeight.ExtraBold,
+            style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
+        )
         Text(label, color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }
@@ -315,8 +344,8 @@ private fun RecapTopTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(4.dp))
-            .background(when { hovered -> Color.White.copy(alpha = 0.08f); isCurrent -> palette.accent.copy(alpha = 0.12f); else -> Color.Transparent })
+            .clip(RoundedCornerShape(10.dp))
+            .background(when { hovered -> palette.surfaceHover; isCurrent -> palette.accent.copy(alpha = 0.12f); else -> Color.Transparent })
             .hoverable(interaction)
             .clickable(onClick = onPlay)
             .pointerHoverIcon(PointerIcon.Hand)
@@ -328,10 +357,16 @@ private fun RecapTopTrackRow(
                 hovered && isPlaying -> Icon(Icons.Rounded.Pause, "Pause", tint = palette.accent, modifier = Modifier.size(18.dp))
                 hovered -> Icon(Icons.Rounded.PlayArrow, "Play", tint = palette.textPrimary, modifier = Modifier.size(18.dp))
                 isPlaying -> Icon(Icons.Rounded.GraphicEq, "Playing", tint = palette.accent, modifier = Modifier.size(18.dp))
-                else -> Text(rank.toString(), color = if (rank <= 3) palette.accent else palette.textSecondary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                else -> Text(
+                    text = rank.toString(),
+                    color = if (rank <= 3) palette.accent else palette.textSecondary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
+                )
             }
         }
-        DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(44.dp), RoundedCornerShape(4.dp))
+        DesktopArtworkBox(track.coverUrl, track.localPath, services, track.title, Modifier.size(44.dp), RoundedCornerShape(8.dp))
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1.6f)) {
             Text(track.title, color = if (isCurrent) palette.accent else palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -343,7 +378,12 @@ private fun RecapTopTrackRow(
         }
         if (track.durationMs > 0L) {
             Spacer(Modifier.width(12.dp))
-            Text(formatDurationMs(track.durationMs), color = palette.textSecondary, fontSize = 12.sp)
+            Text(
+                text = formatDurationMs(track.durationMs),
+                color = palette.textSecondary,
+                fontSize = 12.sp,
+                style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
+            )
         }
     }
 }
@@ -358,10 +398,12 @@ private fun LocalRecapCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val shape = RoundedCornerShape(14.dp)
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (palette.isImmersive) palette.glassFill.copy(alpha = 0.55f) else palette.surface)
+            .clip(shape)
+            .background(if (palette.isImmersive) palette.surface.copy(alpha = 0.78f) else palette.surface)
+            .then(if (palette.isAmoled) Modifier.border(1.dp, palette.border, shape) else Modifier)
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -371,14 +413,21 @@ private fun LocalRecapCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable { onClickItem(summary) }
                     .pointerHoverIcon(PointerIcon.Hand)
                     .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("${idx + 1}", color = if (idx < 3) palette.accent else palette.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(24.dp))
-                DesktopArtworkBox(summary.coverUrl, null, services, summary.name, Modifier.size(38.dp), if (circularArt) CircleShape else RoundedCornerShape(4.dp))
+                Text(
+                    text = "${idx + 1}",
+                    color = if (idx < 3) palette.accent else palette.textSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
+                    modifier = Modifier.width(24.dp),
+                )
+                DesktopArtworkBox(summary.coverUrl, null, services, summary.name, Modifier.size(38.dp), if (circularArt) CircleShape else RoundedCornerShape(8.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(summary.name, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -388,9 +437,10 @@ private fun LocalRecapCard(
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = if (minutes > 0L) "${summary.playCount} plays · ${minutes}m" else "${summary.playCount} plays",
+                    text = if (minutes > 0L) "${summary.playCount} · ${minutes}m" else "${summary.playCount}",
                     color = palette.textSecondary,
                     fontSize = 12.sp,
+                    style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
                 )
             }
         }

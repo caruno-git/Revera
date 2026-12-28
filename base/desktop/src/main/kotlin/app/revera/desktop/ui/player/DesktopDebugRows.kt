@@ -24,7 +24,9 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,12 +48,14 @@ import app.revera.desktop.contracts.DesktopDebugEventKind
 import app.revera.desktop.contracts.DesktopDebugEventStatus
 import app.revera.desktop.runtime.DesktopDebugMonitorImpl
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 
-internal val DebugCardShape = RoundedCornerShape(6.dp)
-internal val DebugBadgeShape = RoundedCornerShape(4.dp)
+internal val DebugCardShape = RoundedCornerShape(12.dp)
+internal val DebugBadgeShape = RoundedCornerShape(6.dp)
 
 internal val DebugColorGreen = Color(0xFF22C55E)
 internal val DebugColorAmber = Color(0xFFF59E0B)
@@ -61,24 +65,25 @@ internal val DebugColorViolet = Color(0xFFA78BFA)
 @Composable
 internal fun DebugCacheBoard(items: List<DesktopDebugCacheItem>, compact: Boolean) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     val visible = remember(items, compact) { items.take(if (compact) 4 else 8) }
+    val showBorder = palette.isAmoled || palette.isImmersive
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(DebugCardShape)
-            .background(palette.surface)
-            .border(1.dp, palette.border, DebugCardShape)
+            .background(nowPlayingCardFill(palette))
+            .then(if (showBorder) Modifier.border(0.5.dp, palette.border, DebugCardShape) else Modifier)
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = "Song Cache & Prefetch (${items.size})",
+            text = if (s.isRussian) "\u041A\u044D\u0448 \u0438 \u043F\u0440\u0435\u0434\u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0430 (${items.size})" else "Song Cache & Prefetch (${items.size})",
             color = palette.textSecondary,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
+            style = TextStyle(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = DesktopTabularNumsFeature),
         )
         visible.forEachIndexed { idx, item ->
-            if (idx > 0) HorizontalDivider(color = palette.separator, thickness = 0.5.dp)
+            if (idx > 0) HorizontalDivider(color = palette.separator, thickness = 1.dp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -90,7 +95,7 @@ internal fun DebugCacheBoard(items: List<DesktopDebugCacheItem>, compact: Boolea
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (item.artist.isNotBlank()) "${item.title} — ${item.artist}" else item.title,
+                        text = if (item.artist.isNotBlank()) "${item.title} · ${item.artist}" else item.title,
                         color = palette.textPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
@@ -107,8 +112,11 @@ internal fun DebugCacheBoard(items: List<DesktopDebugCacheItem>, compact: Boolea
                     Text(
                         text = meta,
                         color = palette.textMuted,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
+                        style = TextStyle(
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = DesktopTabularNumsFeature,
+                        ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -123,9 +131,12 @@ internal fun DebugCacheBoard(items: List<DesktopDebugCacheItem>, compact: Boolea
                 Text(
                     text = timingText,
                     color = timingColor,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace,
+                    style = TextStyle(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        fontFeatureSettings = DesktopTabularNumsFeature,
+                    ),
                 )
             }
         }
@@ -157,8 +168,11 @@ internal fun DebugEventRow(event: DesktopDebugEvent, compact: Boolean) {
             Text(
                 text = DesktopDebugMonitorImpl.formatTime(event.timestampMs),
                 color = palette.textMuted,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
+                style = TextStyle(
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = DesktopTabularNumsFeature,
+                ),
             )
             DebugBadge(label = debugKindLabel(event.kind), color = kindTint)
             Text(
@@ -233,8 +247,11 @@ internal fun DebugFilterChip(
             Text(
                 text = count.toString(),
                 color = if (selected) fg.copy(alpha = 0.72f) else palette.textMuted,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
+                style = TextStyle(
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = DesktopTabularNumsFeature,
+                ),
             )
         }
     }
@@ -247,25 +264,35 @@ internal fun DebugSearchBar(
     onClear: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
-    val trackFocus = rememberDesktopTextInputFocusCallback()
+    val s = LocalReveraStrings.current
+    var focused by remember { mutableStateOf(false) }
+    val trackFocus = rememberDesktopTextInputFocusCallback { focused = it }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(32.dp)
+            .height(36.dp)
             .clip(DebugBadgeShape)
             .background(palette.surfaceRaised)
-            .border(1.dp, palette.border, DebugBadgeShape)
-            .padding(horizontal = 8.dp),
+            .border(
+                width = if (focused) 2.dp else 0.5.dp,
+                color = if (focused) palette.accent else palette.border,
+                shape = DebugBadgeShape,
+            )
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Icon(Icons.Rounded.Search, null, tint = palette.textMuted, modifier = Modifier.size(14.dp))
+        Icon(Icons.Rounded.Search, null, tint = palette.textMuted, modifier = Modifier.size(15.dp))
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (query.isEmpty()) {
                 Text(
-                    text = "Filter by extension, song, or host...",
+                    text = if (s.isRussian) {
+                        "\u0424\u0438\u043B\u044C\u0442\u0440 \u043F\u043E \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u044E, \u0442\u0440\u0435\u043A\u0443 \u0438\u043B\u0438 \u0445\u043E\u0441\u0442\u0443…"
+                    } else {
+                        "Filter by extension, song, or host…"
+                    },
                     color = palette.textMuted,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -277,7 +304,7 @@ internal fun DebugSearchBar(
                 textStyle = TextStyle(
                     fontFamily = LocalTextStyle.current.fontFamily,
                     color = palette.textPrimary,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                 ),
                 cursorBrush = SolidColor(palette.accent),
                 modifier = Modifier
@@ -286,7 +313,7 @@ internal fun DebugSearchBar(
             )
         }
         if (query.isNotEmpty()) {
-            DesktopIconButton(DesktopReveraIcons.Close, "Clear filter", onClear, size = 22.dp, iconSize = 13.dp)
+            DesktopIconButton(DesktopReveraIcons.Close, s.t("common.clear_filter"), onClear, size = 28.dp, iconSize = 14.dp)
         }
     }
 }
@@ -318,9 +345,12 @@ private fun DebugBadge(label: String, color: Color) {
         Text(
             text = label,
             color = color,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace,
+            style = TextStyle(
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                fontFeatureSettings = DesktopTabularNumsFeature,
+            ),
             maxLines = 1,
         )
     }

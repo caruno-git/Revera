@@ -116,10 +116,10 @@ class DesktopSnowLedgeRegistry {
                     left = -8f,
                     right = viewportWidth + 8f,
                     topY = viewportHeight + 2f,
-                    maxHeight = 26f * density,
+                    maxHeight = 12f * density,
                     overhang = 0f,
                     bottomDipCenter = true,
-                    seedScale = 0.76f,
+                    seedScale = 0.42f,
                 ),
             )
         }
@@ -138,9 +138,9 @@ val LocalDesktopSnowfallSimulation = compositionLocalOf<DesktopSnowfallSimulatio
 @Composable
 fun Modifier.snowLedge(
     id: String,
-    maxHeight: Dp = 32.dp,
-    overhang: Dp = 3.dp,
-    seedScale: Float = 0.56f,
+    maxHeight: Dp = 14.dp,
+    overhang: Dp = 2.dp,
+    seedScale: Float = 0.40f,
 ): Modifier {
     val registry = LocalSnowLedgeRegistry.current ?: return this
     val density = LocalDensity.current
@@ -180,13 +180,15 @@ fun DesktopSnowfallOverlay(
 ) {
     if (!enabled) return
     val density = LocalDensity.current.density
+    val windowVisible = LocalDesktopWindowVisible.current
     val shakeFeed = LocalDesktopWindowShakeFeed.current
     val grainShaderBrush = remember { buildSnowGrainShaderBrush() }
     var frameTick by remember { mutableLongStateOf(0L) }
     val frontPath = remember { Path() }
     val crestPath = remember { Path() }
 
-    LaunchedEffect(enabled, liteGpuMode, shakeFeed) {
+    LaunchedEffect(enabled, liteGpuMode, shakeFeed, windowVisible) {
+        if (!windowVisible || liteGpuMode) return@LaunchedEffect
         var lastNanos = 0L
         val minStepNanos = if (liteGpuMode) 33_333_333L else 16_000_000L
         while (true) {

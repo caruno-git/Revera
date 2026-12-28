@@ -140,7 +140,7 @@ internal object DesktopLiquidGlassShaders {
         }
         val clampedDepth = depth.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
         val inlineBlur = clampedDepth < INLINE_BLUR_MAX_DEPTH
-        // Calm Apple-style glass: strong frosted blur, refraction only in a thin edge band.
+        // Restrict refraction to a thin edge band so frosted interior content stays clear.
         val refractionHeightDp = lerpGlassFloat((minDp * 0.22f).coerceAtMost(10f), 16f, clampedDepth)
         val refractionAmountDp = refractionHeightDp * lerpGlassFloat(0.70f, 0.55f, clampedDepth)
         val refractionHeightPx = refractionHeightDp * scope.density * scaleFactor

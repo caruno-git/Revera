@@ -7,6 +7,7 @@ import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -47,9 +48,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,10 +70,13 @@ import app.revera.desktop.ui.ReveraStrings
 import app.revera.desktop.ui.copyToDesktopClipboard
 import app.revera.desktop.ui.desktopScrollbarStyle
 import app.revera.desktop.ui.formatDurationMs
+import app.revera.desktop.ui.look.DesktopListSkeleton
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.ReveraEaseOut
 import app.revera.desktop.ui.look.ReveraGlyphSwap
 import app.revera.desktop.ui.look.reveraHoverLift
 import app.revera.desktop.ui.look.reveraPressable
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -119,8 +123,8 @@ fun DesktopWhatsNewPage(
                 services.library.refreshWhatsNew(selectedFilter)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                navigator.showStatus(e.message ?: strings.t("whats_new.refresh_failed", "Could not refresh What's New"))
+            } catch (_: Exception) {
+                navigator.showStatus(strings.t("whats_new.refresh_failed", "Could not refresh What's New"))
             }
         }
     }
@@ -205,9 +209,9 @@ fun DesktopWhatsNewPage(
                     icon = Icons.Rounded.NewReleases,
                 )
 
-                snapshot.loading && !hasItems -> DesktopLoadingState(
-                    label = strings.t("whats_new.loading_title", "Checking new releases\u2026"),
-                    detail = strings.tf("whats_new.loading_detail", selectedFilter.label),
+                snapshot.loading && !hasItems -> DesktopListSkeleton(
+                    rowCount = 7,
+                    modifier = Modifier.padding(end = 14.dp),
                 )
 
                 snapshot.error != null && !hasItems -> DesktopErrorState(
@@ -302,13 +306,16 @@ private fun WhatsNewRow(
     val strings = LocalReveraStrings.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val rowShape = RoundedCornerShape(6.dp)
+    val rowShape = RoundedCornerShape(12.dp)
     val bg by animateColorAsState(
         targetValue = if (hovered) palette.surfaceHover else palette.surface,
-        animationSpec = tween(150),
+        animationSpec = tween(150, easing = ReveraEaseOut),
         label = "wnRowBg",
     )
-    val surfaceMod = Modifier.clip(rowShape).background(bg)
+    val surfaceMod = Modifier
+        .clip(rowShape)
+        .background(bg)
+        .then(if (palette.isAmoled) Modifier.border(1.dp, palette.border, rowShape) else Modifier)
     val dateLabel = remember(item.releaseLabel, item.releaseDateMs, strings) {
         item.releaseLabel.ifBlank { formatWhatsNewDate(item.releaseDateMs, strings) }
     }
@@ -316,7 +323,7 @@ private fun WhatsNewRow(
         listOf(
             ContextMenuItem(strings.t("hero.play", "Play")) { onPlay() },
             ContextMenuItem(strings.tf("menu.open_kind", strings.kindLabel(item.kind))) { onOpen() },
-            ContextMenuItem(strings.t("menu.copy_uri", "Copy URI")) { copyToDesktopClipboard(item.uri) },
+            ContextMenuItem(strings.t("hero.copy_link", "Copy Link")) { copyToDesktopClipboard(item.uri) },
         )
     }
 
@@ -333,7 +340,7 @@ private fun WhatsNewRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(modifier = Modifier.size(64.dp)) {
-                DesktopArtworkBox(item.imageUrl, null, services, item.title, Modifier.fillMaxSize(), RoundedCornerShape(4.dp), item.kind)
+                DesktopArtworkBox(item.imageUrl, null, services, item.title, Modifier.fillMaxSize(), RoundedCornerShape(8.dp), item.kind)
                 if (showUnseenDot || item.unseen) {
                     Box(
                         modifier = Modifier
@@ -373,16 +380,23 @@ private fun WhatsNewRow(
                     if (dateLabel.isNotBlank()) add(dateLabel)
                     if (item.durationMs > 0L) add(formatDurationMs(item.durationMs))
                 }.joinToString(" · ")
-                Text(meta, color = palette.textMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = meta,
+                    color = palette.textMuted,
+                    fontSize = 12.sp,
+                    style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             Spacer(Modifier.width(12.dp))
             Surface(
                 shape = CircleShape,
-                color = if (hovered || isPlaying) palette.accent else Color.White.copy(alpha = 0.12f),
+                color = if (hovered || isPlaying) palette.accent else palette.surfaceRaised,
                 contentColor = if (hovered || isPlaying) palette.onAccent else palette.textPrimary,
                 modifier = Modifier
                     .size(40.dp)
-                    .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
+                    .reveraPressable(pressedScale = 0.95f, liteGpuMode = palette.liteGpuMode, onClick = onPlay)
                     .pointerHoverIcon(PointerIcon.Hand),
             ) {
                 Box(contentAlignment = Alignment.Center) {

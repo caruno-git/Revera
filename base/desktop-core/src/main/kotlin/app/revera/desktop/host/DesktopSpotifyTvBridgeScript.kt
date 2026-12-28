@@ -350,10 +350,8 @@ internal object DesktopSpotifyTvBridgeScript {
         return directEngine.playMirror(uri || target, target, pos);
       }
       if (directEngine) directEngine.deactivate();
-      const ctx = (typeof uri === 'string' && uri.startsWith('spotify:') && uri !== target) ? uri : null;
       const runMirrorPlay = async () => {
-        if (ctx) await h.playURI(ctx, '@local', { trackURI: target });
-        else await h.playTracks([target], '@local', {});
+        await h.playTracks([target], '@local', {});
       };
       try {
         await runMirrorPlay();
@@ -427,6 +425,8 @@ internal object DesktopSpotifyTvBridgeScript {
       if (directEngine && directEngine.canHandlePlay(uri, trackUri, order)) {
         const handled = await directEngine.play(uri, trackUri, order);
         if (handled) {
+          window.__reveraMirrorMuted = false;
+          window.__reveraMirrorActive = false;
           applyElementVolume(desiredVolume);
           return true;
         }
@@ -459,6 +459,8 @@ internal object DesktopSpotifyTvBridgeScript {
           throw err;
         }
       }
+      window.__reveraMirrorMuted = false;
+      window.__reveraMirrorActive = false;
       applyElementVolume(desiredVolume);
       return true;
     },
@@ -472,6 +474,8 @@ internal object DesktopSpotifyTvBridgeScript {
       if (directEngine && directEngine.isActive()) return directEngine.resume();
       const h = await ensureHarmony();
       await h.resume();
+      window.__reveraMirrorMuted = false;
+      window.__reveraMirrorActive = false;
       applyElementVolume(desiredVolume);
       return true;
     },

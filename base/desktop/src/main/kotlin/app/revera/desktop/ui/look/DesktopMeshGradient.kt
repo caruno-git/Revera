@@ -4,7 +4,6 @@ package app.revera.desktop.ui.look
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -14,7 +13,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
@@ -31,6 +33,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.revera.desktop.ui.LocalReveraPalette
 import kotlinx.coroutines.isActive
 import org.jetbrains.skia.Paint as SkiaPaint
 import org.jetbrains.skia.Rect as SkiaRect
@@ -44,17 +47,17 @@ import kotlin.math.min
 import kotlin.math.sin
 
 private val FallbackMeshColors = listOf(
-    Color(0xFF281A4A),
-    Color(0xFF4A2138),
-    Color(0xFF1A2D42),
-    Color(0xFF3A2838),
+    Color(0xFF18181D),
+    Color(0xFF222228),
+    Color(0xFF111115),
+    Color(0xFF1C1C22),
 )
 
 private val AchromaticMeshColors = listOf(
-    Color(0xFF1E222E),
-    Color(0xFF2F3444),
-    Color(0xFF141720),
-    Color(0xFF262332),
+    Color(0xFF1A1A1F),
+    Color(0xFF24242A),
+    Color(0xFF121216),
+    Color(0xFF1E1E24),
 )
 
 // Irrational relative speeds prevent the four blobs from settling into a visible loop.
@@ -68,9 +71,9 @@ private val MeshSpeeds = listOf(1f, -0.7f, 0.85f, -1.15f)
 
 private const val COLOR_FADE_MILLIS = 1_400
 private const val DRIFT_MILLIS = 9_000
-private const val MAX_MESH_SATURATION = 0.62f
-private const val MIN_MESH_LIGHTNESS = 0.14f
-private const val MAX_MESH_LIGHTNESS = 0.34f
+private const val MAX_MESH_SATURATION = 0.50f
+private const val MIN_MESH_LIGHTNESS = 0.12f
+private const val MAX_MESH_LIGHTNESS = 0.28f
 private const val MONOCHROME_HUE_SPREAD_DEG = 24f
 private const val MONOCHROME_LUMA_SPREAD = 0.14f
 private val DriftRadians = (PI * 0.45).toFloat()
@@ -114,24 +117,24 @@ internal fun normalizeMeshPalette(rawColors: List<Color>): List<Color> {
     if (hueSpread < MONOCHROME_HUE_SPREAD_DEG && lumaSpread < MONOCHROME_LUMA_SPREAD) {
         val anchor = hslList.maxByOrNull { it[1] } ?: hslList.first()
         val h0 = anchor[0]
-        val s0 = anchor[1].coerceIn(0.24f, MAX_MESH_SATURATION)
+        val s0 = anchor[1].coerceIn(0.20f, MAX_MESH_SATURATION)
         return listOf(
-            hslToColor(h0, (s0 * 0.82f).coerceAtMost(0.56f), 0.16f),
-            hslToColor((h0 + 26f) % 360f, s0.coerceAtMost(0.58f), 0.28f),
-            hslToColor((h0 + 185f) % 360f, (s0 * 0.34f).coerceAtMost(0.24f), 0.14f),
-            hslToColor((h0 - 18f + 360f) % 360f, (s0 * 0.70f).coerceAtMost(0.52f), 0.23f),
+            hslToColor(h0, (s0 * 0.78f).coerceAtMost(0.46f), 0.15f),
+            hslToColor((h0 + 18f) % 360f, (s0 * 0.85f).coerceAtMost(0.48f), 0.24f),
+            hslToColor((h0 - 20f + 360f) % 360f, (s0 * 0.45f).coerceAtMost(0.28f), 0.13f),
+            hslToColor((h0 + 8f) % 360f, (s0 * 0.65f).coerceAtMost(0.40f), 0.19f),
         )
     }
 
-    val lightnessSlots = floatArrayOf(0.26f, 0.31f, 0.17f, 0.22f)
+    val lightnessSlots = floatArrayOf(0.22f, 0.26f, 0.15f, 0.19f)
     return hslList.mapIndexed { index, hsl ->
         val rawSat = hsl[1]
         val targetSat = if (rawSat < 0.08f) {
             rawSat
         } else {
-            (rawSat * 0.92f).coerceIn(0.22f, MAX_MESH_SATURATION)
+            (rawSat * 0.84f).coerceIn(0.18f, MAX_MESH_SATURATION)
         }
-        val blendedL = (hsl[2] * 0.55f + lightnessSlots[index] * 0.45f)
+        val blendedL = (hsl[2] * 0.50f + lightnessSlots[index] * 0.50f)
             .coerceIn(MIN_MESH_LIGHTNESS, MAX_MESH_LIGHTNESS)
         hslToColor(hsl[0], targetSat, blendedL)
     }
@@ -160,11 +163,17 @@ fun DesktopMeshGradient(
     liteGpuMode: Boolean = false,
     continuous: Boolean = false,
     blurRadius: Dp = 68.dp,
-    scrimAlpha: Float = 0.36f,
+    scrimAlpha: Float = 0.42f,
 ) {
+    val effectiveLite = liteGpuMode || LocalReveraPalette.current.liteGpuMode
+    val windowVisible = LocalDesktopWindowVisible.current
     val tuned = remember(colors) { normalizeMeshPalette(colors) }
 
-    val colorSpec: AnimationSpec<Color> = if (liteGpuMode) snap() else tween(COLOR_FADE_MILLIS)
+    val colorSpec: AnimationSpec<Color> = if (effectiveLite || !windowVisible) {
+        snap()
+    } else {
+        tween(COLOR_FADE_MILLIS, easing = ReveraEaseOut)
+    }
     val animatedColors = tuned.mapIndexed { index, color ->
         animateColorAsState(
             targetValue = color,
@@ -178,11 +187,11 @@ fun DesktopMeshGradient(
         label = "desktopMeshBase",
     )
 
-    val windowVisible = LocalDesktopWindowVisible.current
     val phase = remember { Animatable(0f) }
-    LaunchedEffect(trackKey, liteGpuMode, continuous, windowVisible) {
+    var lastDriftedTrackKey by remember { mutableStateOf<Any?>(Any()) }
+    LaunchedEffect(trackKey, effectiveLite, continuous, windowVisible) {
         when {
-            liteGpuMode -> phase.snapTo(0f)
+            effectiveLite -> phase.snapTo(0f)
             !windowVisible -> Unit
             continuous -> while (isActive) {
                 phase.animateTo(
@@ -191,10 +200,13 @@ fun DesktopMeshGradient(
                 )
             }
 
-            else -> phase.animateTo(
-                targetValue = phase.value + DriftRadians,
-                animationSpec = tween(DRIFT_MILLIS, easing = FastOutSlowInEasing),
-            )
+            else -> if (lastDriftedTrackKey != trackKey) {
+                lastDriftedTrackKey = trackKey
+                phase.animateTo(
+                    targetValue = phase.value + DriftRadians,
+                    animationSpec = tween(DRIFT_MILLIS, easing = ReveraEaseOut),
+                )
+            }
         }
     }
 
@@ -203,7 +215,7 @@ fun DesktopMeshGradient(
     val cachedLiteFlags = remember { BooleanArray(4) }
     val cachedBrushes = remember { arrayOfNulls<Brush>(4) }
 
-    val useBlur = !liteGpuMode && blurRadius > 0.dp
+    val useBlur = !effectiveLite && blurRadius > 0.dp
     val canvasModifier = Modifier
         .fillMaxSize()
         .then(
@@ -225,8 +237,7 @@ fun DesktopMeshGradient(
             .clipToBounds()
             .drawBehind { drawRect(baseColorState.value) },
     ) {
-        // Layer 1: Heavily blurred, gently breathing album artwork backdrop (Apple Music / Revera Mobile style).
-        if (artwork != null && !liteGpuMode) {
+        if (artwork != null && !effectiveLite) {
             Image(
                 bitmap = artwork,
                 contentDescription = null,
@@ -235,17 +246,16 @@ fun DesktopMeshGradient(
                     .fillMaxSize()
                     .graphicsLayer {
                         val drift = phase.value
-                        val breath = 1.48f + 0.05f * sin(drift)
+                        val breath = 1.44f + 0.03f * sin(drift)
                         scaleX = breath
                         scaleY = breath
-                        rotationZ = 6f * sin(drift * 0.45f)
-                        alpha = 0.30f
+                        rotationZ = 3f * sin(drift * 0.45f)
+                        alpha = 0.22f
                     }
                     .blur(54.dp),
             )
         }
 
-        // Layer 2: Multi-stop atmospheric drifting color mesh.
         Canvas(modifier = canvasModifier) {
             val drift = phase.value
             val radius = size.maxDimension * if (useBlur) 0.66f else 0.84f
@@ -263,15 +273,15 @@ fun DesktopMeshGradient(
                 ) {
                     brush = if (useBlur) {
                         Brush.radialGradient(
-                            colors = listOf(color.copy(alpha = 0.86f), color.copy(alpha = 0f)),
+                            colors = listOf(color.copy(alpha = 0.68f), color.copy(alpha = 0f)),
                             center = Offset.Zero,
                             radius = radius,
                         )
                     } else {
                         Brush.radialGradient(
                             colorStops = arrayOf(
-                                0f to color.copy(alpha = 0.72f),
-                                0.48f to color.copy(alpha = 0.30f),
+                                0f to color.copy(alpha = 0.56f),
+                                0.48f to color.copy(alpha = 0.24f),
                                 1f to color.copy(alpha = 0f),
                             ),
                             center = Offset.Zero,
@@ -292,7 +302,7 @@ fun DesktopMeshGradient(
             }
         }
 
-        // Layer 3: Deep vignette + vertical contrast scrim guaranteeing WCAG AA readability on any cover.
+        // Vignette and vertical scrim guarantee WCAG AA contrast over bright album covers.
         val clampedScrim = scrimAlpha.coerceIn(0f, 0.85f)
         Canvas(modifier = Modifier.fillMaxSize()) {
             val vignetteRadius = size.maxDimension * 0.78f
@@ -318,7 +328,7 @@ fun DesktopMeshGradient(
                     ),
                 ),
             )
-            // Layer 4: Subtle film-grain dither eliminating gradient banding in dark tones.
+            // Film-grain dither removes 8-bit banding in dark gradients.
             if (!liteGpuMode) {
                 DesktopMeshGrainShader.paint?.let { grainPaint ->
                     drawIntoCanvas { canvas ->
@@ -355,7 +365,7 @@ internal fun colorToHsl(color: Color): FloatArray {
     return floatArrayOf(h, s, l)
 }
 
-private fun hslToColor(h: Float, s: Float, l: Float): Color {
+internal fun hslToColor(h: Float, s: Float, l: Float): Color {
     val c = (1f - abs(2f * l - 1f)) * s
     val x = c * (1f - abs(((h / 60f) % 2f) - 1f))
     val m = l - c / 2f

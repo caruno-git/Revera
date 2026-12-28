@@ -39,7 +39,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -122,8 +121,12 @@ fun DesktopContextDetailPage(
             if (!loaded.imageUrl.isNullOrBlank() && loaded.imageUrl != coverReplacedFromUrl) localCoverOverride = null
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            loadError = e.message ?: "Failed to load ${strings.kindLabel(route.kind).lowercase(strings.locale)}."
+        } catch (_: Exception) {
+            loadError = if (strings.isRussian) {
+                "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u044D\u0442\u043E\u0442 \u0440\u0430\u0437\u0434\u0435\u043B. \u041F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435 \u0438 \u043F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0441\u043D\u043E\u0432\u0430."
+            } else {
+                "Could not load this ${strings.kindLabel(route.kind).lowercase(strings.locale)}. Check your connection and try again."
+            }
         } finally {
             loading = false
         }
@@ -189,21 +192,19 @@ fun DesktopContextDetailPage(
         animationSpec = tween(durationMillis = if (palette.liteGpuMode) 0 else 200),
         label = "contextPageScrollbarAlpha",
     )
-    val pageBackdropMod = if (palette.isImmersive) {
-        Modifier.background(
-            Brush.verticalGradient(0.00f to Color(0x3009090E), 0.32f to Color(0x940A0A0F), 1.00f to Color(0xB009090E)),
-        )
-    } else {
-        Modifier.background(palette.pageFill)
-    }
+    val canvasColor = resolveContextDetailCanvasColor(palette)
     val overlayInsets = LocalDesktopOverlayInsets.current
     val layoutDir = LocalLayoutDirection.current
     val startInset = overlayInsets.calculateStartPadding(layoutDir)
     val endInset = overlayInsets.calculateEndPadding(layoutDir)
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize().then(pageBackdropMod).hoverable(pageInteraction)) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().background(canvasColor).hoverable(pageInteraction)) {
+        val contentWidth = (maxWidth - startInset - endInset).coerceAtLeast(0.dp)
+        val compact = contentWidth < 680.dp
+        val rowStart = if (compact) 20.dp else 28.dp
+        val rowEnd = if (compact) 20.dp else 32.dp
         val responsiveCols = resolveResponsiveTrackColumns(
-            availableWidth = (maxWidth - startInset - endInset).coerceAtLeast(0.dp),
+            availableWidth = contentWidth,
             wantAlbum = showAlbumCol,
             wantAddedAt = showAddedAtCol,
             wantSource = showSourceCol,
@@ -263,11 +264,53 @@ fun DesktopContextDetailPage(
                             },
                             onToggleShuffle = { scope.launch { services.playback.setShuffle(!playback.shuffle) } },
                             onToggleFollow = {
+                                val wasSaved = savedOverride ?: currentPage.saved
+                                val isFollowKind = currentPage.kind == MediaKind.ARTIST || currentPage.kind == MediaKind.USER
+                                val title = currentPage.title
+                                val errorText = if (strings.isRussian) {
+                                    if (isFollowKind) {
+                                        "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0438\u0437\u043C\u0435\u043D\u0438\u0442\u044C \u043F\u043E\u0434\u043F\u0438\u0441\u043A\u0443 \u043D\u0430 $title"
+                                    } else {
+                                        "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u00AB$title\u00BB \u0432 \u043C\u0435\u0434\u0438\u0430\u0442\u0435\u043A\u0435"
+                                    }
+                                } else {
+                                    if (isFollowKind) {
+                                        "Could not update subscription for $title"
+                                    } else {
+                                        "Could not update $title in Library"
+                                    }
+                                }
                                 scope.launch {
-                                    runTrackAction(navigator, "Could not update library state") {
+                                    runTrackAction(navigator, errorText) {
                                         val nowSaved = services.library.toggleFollowContext(currentPage.uri, currentPage.kind)
+                                        if (nowSaved == wasSaved) {
+                                            navigator.showStatus(errorText)
+                                            return@runTrackAction
+                                        }
                                         savedOverride = nowSaved
-                                        navigator.showStatus(if (nowSaved) "Saved ${currentPage.title}" else "Removed ${currentPage.title}")
+                                        val statusText = when {
+                                            isFollowKind && nowSaved -> if (strings.isRussian) {
+                                                "\u0412\u044B \u043F\u043E\u0434\u043F\u0438\u0441\u0430\u043B\u0438\u0441\u044C \u043D\u0430 $title"
+                                            } else {
+                                                "Following $title"
+                                            }
+                                            isFollowKind -> if (strings.isRussian) {
+                                                "\u0412\u044B \u043E\u0442\u043F\u0438\u0441\u0430\u043B\u0438\u0441\u044C \u043E\u0442 $title"
+                                            } else {
+                                                "Unfollowed $title"
+                                            }
+                                            nowSaved -> if (strings.isRussian) {
+                                                "\u00AB$title\u00BB \u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u0432 \u043C\u0435\u0434\u0438\u0430\u0442\u0435\u043A\u0443"
+                                            } else {
+                                                "Saved $title to Library"
+                                            }
+                                            else -> if (strings.isRussian) {
+                                                "\u00AB$title\u00BB \u0443\u0434\u0430\u043B\u0435\u043D\u043E \u0438\u0437 \u043C\u0435\u0434\u0438\u0430\u0442\u0435\u043A\u0438"
+                                            } else {
+                                                "Removed $title from Library"
+                                            }
+                                        }
+                                        navigator.showStatus(statusText)
                                     }
                                 }
                             },
@@ -365,6 +408,12 @@ fun DesktopContextDetailPage(
                             } else {
                                 null
                             },
+                            availableWidth = contentWidth,
+                            sortState = if (rawTracks.isNotEmpty()) sortState else null,
+                            onSortColumn = if (rawTracks.isNotEmpty()) ({ col -> sortState = sortState.toggle(col) }) else null,
+                            showAlbumSort = showAlbumCol,
+                            showAddedAtSort = showAddedAtCol,
+                            showSourceSort = false,
                         )
                     }
 
@@ -373,7 +422,7 @@ fun DesktopContextDetailPage(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 28.dp, end = 32.dp, top = 2.dp, bottom = 6.dp),
+                                    .padding(start = rowStart, end = rowEnd, top = 4.dp, bottom = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 if (isArtist) {
@@ -385,11 +434,10 @@ fun DesktopContextDetailPage(
                                     DesktopTrackTableHeader(
                                         showAlbum = responsiveCols.showAlbum,
                                         showAddedAt = responsiveCols.showAddedAt,
-                                        showSource = responsiveCols.showSource,
                                         sortState = sortState,
                                         onSortColumn = { col -> sortState = sortState.toggle(col) },
                                     )
-                                    HorizontalDivider(color = Color.White.copy(alpha = 0.07f), thickness = 1.dp)
+                                    HorizontalDivider(color = palette.separator, thickness = 0.5.dp)
                                 }
                             }
                         }
@@ -423,6 +471,8 @@ fun DesktopContextDetailPage(
                                     navigator = navigator,
                                     onLikeChanged = { likedOverrides[track.uri] = it },
                                     onRemoved = { refreshNonce += 1 },
+                                    horizontalStart = rowStart,
+                                    horizontalEnd = rowEnd,
                                 )
                             }
                         } else if (trimmedFilter.isNotBlank()) {
@@ -438,8 +488,12 @@ fun DesktopContextDetailPage(
                     } else if (hasNoContent) {
                         item(key = "ctx-empty") {
                             DesktopEmptyState(
-                                title = strings.kindLabel(currentPage.kind),
-                                detail = currentPage.title.ifBlank { strings.t("hero.untitled") },
+                                title = currentPage.title.ifBlank { strings.kindLabel(currentPage.kind) },
+                                detail = if (strings.isRussian) {
+                                    "\u0417\u0434\u0435\u0441\u044C \u043F\u043E\u043A\u0430 \u043D\u0435\u0442 \u0442\u0440\u0435\u043A\u043E\u0432 \u0438\u043B\u0438 \u0440\u0435\u043B\u0438\u0437\u043E\u0432. \u041F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0443 \u043F\u043E\u0437\u0436\u0435."
+                                } else {
+                                    "There are no tracks or releases here yet. Try refreshing in a moment."
+                                },
                                 actionLabel = strings.t("common.refresh"),
                                 onAction = { refreshNonce += 1 },
                             )

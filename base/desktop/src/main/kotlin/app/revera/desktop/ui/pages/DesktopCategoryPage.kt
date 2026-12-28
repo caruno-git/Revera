@@ -6,6 +6,7 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,6 +51,8 @@ import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.desktopScrollbarStyle
+import app.revera.desktop.ui.look.DesktopCardGridSkeleton
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -76,8 +80,8 @@ fun DesktopCategoryPage(
             loadError = loaded.error
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            loadError = e.message ?: "Failed to load category."
+        } catch (_: Exception) {
+            loadError = if (strings.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u043A\u0430\u0442\u0435\u0433\u043E\u0440\u0438\u044E." else "Failed to load category."
         } finally {
             loading = false
         }
@@ -94,7 +98,10 @@ fun DesktopCategoryPage(
 
     Box(modifier = modifier.fillMaxSize().background(palette.pageFill)) {
         when {
-            loading && currentPage == null -> DesktopLoadingState("${route.title}\u2026")
+            loading && currentPage == null -> DesktopCardGridSkeleton(
+                rows = 3,
+                modifier = Modifier.padding(horizontal = 26.dp, vertical = 24.dp),
+            )
             loadError != null && items.isEmpty() -> DesktopErrorState(
                 route.title,
                 loadError.orEmpty(),
@@ -111,9 +118,11 @@ fun DesktopCategoryPage(
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     item(key = "cat-hero", span = { GridItemSpan(maxLineSpan) }) {
+                        val bannerShape = RoundedCornerShape(14.dp)
                         val bannerMod = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Brush.horizontalGradient(listOf(heroTint.copy(alpha = 0.72f), palette.surface)))
+                            .clip(bannerShape)
+                            .background(Brush.horizontalGradient(listOf(heroTint.copy(alpha = 0.60f), palette.surface)))
+                            .then(if (palette.isAmoled) Modifier.border(1.dp, palette.border, bannerShape) else Modifier)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -132,19 +141,29 @@ fun DesktopCategoryPage(
                             Text(
                                 text = currentPage?.title?.ifBlank { route.title } ?: route.title,
                                 color = palette.textPrimary,
-                                fontSize = 36.sp,
+                                fontSize = 34.sp,
                                 fontWeight = FontWeight.ExtraBold,
                             )
                             if (items.isNotEmpty()) {
-                                Text("${items.size}", color = palette.textSecondary, fontSize = 13.sp)
+                                val countLabel = when {
+                                    strings.isRussian -> "${items.size} \u044D\u043B."
+                                    items.size == 1 -> "1 item"
+                                    else -> "${items.size} items"
+                                }
+                                Text(
+                                    text = countLabel,
+                                    color = palette.textSecondary,
+                                    fontSize = 13.sp,
+                                    style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
+                                )
                             }
                         }
                     }
                     if (items.isEmpty()) {
                         item(key = "cat-empty", span = { GridItemSpan(maxLineSpan) }) {
                             DesktopEmptyState(
-                                route.title,
-                                "Try refreshing or browse another category.",
+                                title = route.title,
+                                detail = if (strings.isRussian) "\u041F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0438\u043B\u0438 \u0432\u044B\u0431\u0440\u0430\u0442\u044C \u0434\u0440\u0443\u0433\u0443\u044E \u043A\u0430\u0442\u0435\u0433\u043E\u0440\u0438\u044E." else "Try refreshing or browse another category.",
                                 actionLabel = strings.t("common.refresh"),
                                 onAction = { refreshNonce += 1 },
                             )
@@ -198,12 +217,14 @@ internal fun ContextCarouselBlock(
 internal fun ArtistAboutCard(page: DesktopContextPage) {
     val palette = LocalReveraPalette.current
     val strings = LocalReveraStrings.current
+    val cardShape = RoundedCornerShape(14.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 26.dp, end = 32.dp, top = 26.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (palette.isImmersive) palette.glassFill.copy(alpha = 0.55f) else palette.surface)
+            .clip(cardShape)
+            .background(if (palette.isImmersive) palette.surface.copy(alpha = 0.78f) else palette.surface)
+            .then(if (palette.isAmoled) Modifier.border(1.dp, palette.border, cardShape) else Modifier)
             .padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -211,7 +232,13 @@ internal fun ArtistAboutCard(page: DesktopContextPage) {
         Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             page.monthlyListeners?.takeIf { it > 0L }?.let { ml ->
                 Column {
-                    Text(strings.formatGroupedNumber(ml), color = palette.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = strings.formatGroupedNumber(ml),
+                        color = palette.textPrimary,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
+                    )
                     Text(
                         text = strings.tf("now_playing.monthly_listeners", "").trim().replaceFirstChar { it.titlecase(strings.locale) },
                         color = palette.textSecondary,
@@ -221,7 +248,13 @@ internal fun ArtistAboutCard(page: DesktopContextPage) {
             }
             page.followersCount?.takeIf { it > 0L }?.let { fl ->
                 Column {
-                    Text(strings.formatGroupedNumber(fl), color = palette.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = strings.formatGroupedNumber(fl),
+                        color = palette.textPrimary,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
+                    )
                     Text(
                         text = strings.tf("now_playing.followers", "").trim().replaceFirstChar { it.titlecase(strings.locale) },
                         color = palette.textSecondary,

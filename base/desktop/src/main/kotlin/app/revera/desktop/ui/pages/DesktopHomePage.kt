@@ -6,6 +6,7 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -30,7 +30,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -190,7 +189,7 @@ fun DesktopHomePage(
                 top = 18.dp + overlayInsets.calculateTopPadding(),
                 bottom = 32.dp + overlayInsets.calculateBottomPadding(),
             ),
-            verticalArrangement = Arrangement.spacedBy(26.dp),
+            verticalArrangement = Arrangement.spacedBy(28.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
             item(key = "home-top-bar") {
@@ -206,11 +205,17 @@ fun DesktopHomePage(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        if (isLoading || localLibrary.scanning) {
-                            CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.padding(end = 8.dp).size(18.dp))
-                        }
+                        val busy = isLoading || localLibrary.scanning
                         HomeRefreshTooltip(strings.t("home.refresh")) {
-                            DesktopIconButton(DesktopReveraIcons.Refresh, strings.t("home.refresh"), refreshAction, enabled = !isLoading, size = 36.dp, iconSize = 20.dp)
+                            DesktopIconButton(
+                                icon = DesktopReveraIcons.Refresh,
+                                contentDescription = strings.t("home.refresh"),
+                                onClick = refreshAction,
+                                tint = if (busy) palette.textMuted.copy(alpha = 0.55f) else null,
+                                enabled = !isLoading,
+                                size = 36.dp,
+                                iconSize = 20.dp,
+                            )
                         }
                     }
                     if (!isOfflineMode && effectiveChips.isNotEmpty()) {
@@ -240,7 +245,13 @@ fun DesktopHomePage(
                 }
             } else if (!isOfflineMode && feedError != null && filteredShelves.isEmpty()) {
                 item(key = "home-error") {
-                    DesktopErrorState("Could not load home feed", feedError, onRetry = refreshAction, secondaryLabel = "Account Setup", onSecondary = onOpenWelcome)
+                    DesktopErrorState(
+                        title = if (strings.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u0433\u043B\u0430\u0432\u043D\u0443\u044E" else "Could not load home feed",
+                        message = feedError,
+                        onRetry = refreshAction,
+                        secondaryLabel = if (strings.isRussian) "\u041D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430 \u0430\u043A\u043A\u0430\u0443\u043D\u0442\u0430" else "Account Setup",
+                        onSecondary = onOpenWelcome,
+                    )
                 }
             }
 
@@ -273,9 +284,14 @@ fun DesktopHomePage(
 
             if (isOfflineMode) {
                 item(key = "home-offline-strip") {
-                    val stripShape = RoundedCornerShape(6.dp)
+                    val stripShape = RoundedCornerShape(14.dp)
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(stripShape).background(palette.surface).padding(horizontal = 18.dp, vertical = 14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(stripShape)
+                            .background(palette.surface)
+                            .then(if (palette.isAmoled) Modifier.border(1.dp, palette.border, stripShape) else Modifier)
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

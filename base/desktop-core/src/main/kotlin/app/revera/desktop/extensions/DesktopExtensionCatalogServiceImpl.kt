@@ -22,6 +22,7 @@ import app.revera.desktop.contracts.DesktopPaths
 import app.revera.desktop.contracts.DesktopSettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -35,6 +36,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.net.URI
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Desktop implementation of [DesktopExtensionCatalogService].
@@ -67,6 +69,12 @@ class DesktopExtensionCatalogServiceImpl internal constructor(
     )
 
     private val refreshMutex = Mutex()
+    private val remoteSearchCache = ConcurrentHashMap<String, CachedRemoteSearch>()
+
+    private data class CachedRemoteSearch(
+        val fetchedAtMs: Long,
+        val entries: List<DesktopExtensionCatalogEntry>,
+    )
 
     @Volatile
     private var lastBlocks: BlockList = BlockList.EMPTY
@@ -99,7 +107,7 @@ class DesktopExtensionCatalogServiceImpl internal constructor(
                             async { fetchIndexRepo(url, isOfficial = url == officialRepoUrl, force = force) }
                         }
                         val discoveryDeferred = if (includeCommunityDiscovery) {
-                            async { fetchDiscoveryRepo(force) }
+                            async { fetchDiscoveryRepo(force = force, blocksDeferred = blocksDeferred) }
                         } else {
                             null
                         }
@@ -128,6 +136,45 @@ class DesktopExtensionCatalogServiceImpl internal constructor(
                 _snapshot.update { it.copy(loading = false, error = msg) }
             }
         }
+    }
+
+    override suspend fun searchRemote(query: String): List<DesktopExtensionCatalogEntry> {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return emptyList()
+        val cacheKey = trimmed.lowercase(Locale.ROOT)
+        val now = System.currentTimeMillis()
+        remoteSearchCache[cacheKey]?.let { cached ->
+            if (now - cached.fetchedAtMs < REMOTE_MEMORY_CACHE_MS) {
+                return cached.entries
+            }
+        }
+        val lang = Locale.getDefault().language.ifBlank { "en" }
+        val rawEntries = fetcher.searchRemoteRepositories(trimmed, languageTag = lang)
+        val existingById = _snapshot.value.entries.associateBy { it.id }
+        val blocks = lastBlocks
+        val mapped = rawEntries.map { entry ->
+            existingById[entry.id] ?: run {
+                val ranked = Ranking.Ranked(
+                    item = entry,
+                    id = entry.id,
+                    sha256 = entry.sha256.ifBlank { null },
+                    rating = null,
+                    updatedMs = Ranking.time(entry.updatedAt),
+                )
+                val hidden = Ranking.hidden(ranked, blocks, now)?.name?.lowercase(Locale.ROOT)
+                toCatalogEntry(
+                    entry = entry,
+                    sourceUrl = Discovery.SOURCE,
+                    sourceName = "GitHub Search",
+                    official = false,
+                    community = true,
+                    rating = null,
+                    hiddenReason = hidden,
+                )
+            }
+        }
+        remoteSearchCache[cacheKey] = CachedRemoteSearch(fetchedAtMs = now, entries = mapped)
+        return mapped
     }
 
     override suspend fun installEntry(entry: DesktopExtensionCatalogEntry): DesktopExtensionRecord {
@@ -296,10 +343,14 @@ class DesktopExtensionCatalogServiceImpl internal constructor(
         }
     }
 
-    private suspend fun fetchDiscoveryRepo(force: Boolean): DiscoveryRepoFetch {
+    private suspend fun fetchDiscoveryRepo(
+        force: Boolean,
+        blocksDeferred: Deferred<BlockList>,
+    ): DiscoveryRepoFetch {
         val lang = Locale.getDefault().language.ifBlank { "en" }
         return try {
             val result = fetcher.fetchCommunityDiscovery(force = force, languageTag = lang)
+            val blocks = blocksDeferred.await()
             val now = System.currentTimeMillis()
             val ranked = Ranking.order(
                 result.entries.map { entry ->
@@ -313,7 +364,7 @@ class DesktopExtensionCatalogServiceImpl internal constructor(
                 },
             )
             val mapped = ranked.map { item ->
-                val hidden = Ranking.hidden(item, lastBlocks, now)?.name?.lowercase(Locale.ROOT)
+                val hidden = Ranking.hidden(item, blocks, now)?.name?.lowercase(Locale.ROOT)
                 toCatalogEntry(
                     entry = item.item,
                     sourceUrl = Discovery.SOURCE,
@@ -324,6 +375,9 @@ class DesktopExtensionCatalogServiceImpl internal constructor(
                     hiddenReason = hidden,
                 )
             }
+            if (!result.partialError.isNullOrBlank()) {
+                logger?.debug(TAG, "Community discovery partial host notice: ${result.partialError}")
+            }
             DiscoveryRepoFetch(
                 status = DesktopExtensionRepoStatus(
                     url = Discovery.SOURCE,
@@ -332,7 +386,7 @@ class DesktopExtensionCatalogServiceImpl internal constructor(
                     community = true,
                     loading = false,
                     entryCount = mapped.size,
-                    error = result.partialError,
+                    error = if (mapped.isEmpty()) result.partialError else null,
                 ),
                 entries = mapped,
             )
@@ -443,5 +497,6 @@ class DesktopExtensionCatalogServiceImpl internal constructor(
         private const val TAG = "DesktopExtCatalog"
         const val OFFICIAL_REPO = "https://raw.githubusercontent.com/kota-zo/myspoti-extensions/main/index.json"
         private const val DESKTOP_COMPAT_VERSION = AppVersion.MYSPOTI_LAST
+        private const val REMOTE_MEMORY_CACHE_MS = 10L * 60L * 1000L
     }
 }

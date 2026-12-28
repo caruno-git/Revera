@@ -123,11 +123,8 @@ class DesktopPlaybackControllerImpl internal constructor(
         recommendOverride = spotifyTvRecommendOverride,
         autoplaySuppressedProvider = { listenSyncSuppressed || jamControllerHolder.get()?.isGuestSyncActive() == true },
         onStalledTrackFallback = ::fallbackFromStalledSpotifyTv,
-        onDrmError = { err ->
-            (auth as? DesktopAuthSessionManager)?.listenSyncBridge?.recordLicenceFailure(err.status, err.reason)
-        },
         onBeforeRemotePlay = {
-            (auth as? DesktopAuthSessionManager)?.listenSyncBridge?.stopSync(
+            (auth as? DesktopAuthSessionManager)?.listenSyncBridge?.stopSyncAndAwait(
                 reason = "switching to Spotify TV",
                 pauseRemote = false,
             )

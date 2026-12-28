@@ -3,6 +3,9 @@ package app.revera.desktop.ui.shell
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -37,12 +41,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -56,7 +65,10 @@ import app.revera.desktop.contracts.DesktopTrackCredits
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.look.DesktopListSkeleton
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
 import kotlinx.coroutines.CancellationException
@@ -71,19 +83,47 @@ internal fun CreatePlaylistModal(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
-    val trackFocus = rememberDesktopTextInputFocusCallback()
+    var inputFocused by remember { mutableStateOf(false) }
+    val trackFocus = rememberDesktopTextInputFocusCallback { inputFocused = it }
     var name by remember { mutableStateOf("") }
     var submitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    val emptyNameError = if (strings.isRussian) {
+        "\u0412\u0432\u0435\u0434\u0438\u0442\u0435 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442\u0430."
+    } else {
+        "Enter a playlist name."
+    }
+    val accountError = if (strings.isRussian) {
+        "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0441\u043E\u0437\u0434\u0430\u0442\u044C \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442 \u0432 \u0442\u0435\u043A\u0443\u0449\u0435\u043C \u0430\u043A\u043A\u0430\u0443\u043D\u0442\u0435."
+    } else {
+        "Could not create a playlist with this account."
+    }
+    val genericCreateError = if (strings.isRussian) {
+        "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0441\u043E\u0437\u0434\u0430\u0442\u044C \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442. \u041F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0441\u043D\u043E\u0432\u0430."
+    } else {
+        "Could not create playlist. Please try again."
+    }
+    val placeholderLabel = if (strings.isRussian) {
+        "\u041D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442\u0430"
+    } else {
+        "Playlist name"
+    }
+    val createBtnLabel = if (submitting) {
+        if (strings.isRussian) "\u0421\u043E\u0437\u0434\u0430\u043D\u0438\u0435..." else "Creating..."
+    } else {
+        if (strings.isRussian) "\u0421\u043E\u0437\u0434\u0430\u0442\u044C" else "Create"
+    }
 
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
 
     val submit: () -> Unit = {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) {
-            errorMessage = "Enter a playlist name."
+            errorMessage = emptyNameError
         } else if (!submitting) {
             submitting = true
             errorMessage = null
@@ -96,19 +136,27 @@ internal fun CreatePlaylistModal(
                         onDismiss()
                         navigator.navigate(DesktopRoute.ContextDetail(createdUri, MediaKind.PLAYLIST, trimmed))
                         val msg = if (pendingTrack != null) {
-                            "Created \"$trimmed\" and added \"${pendingTrack.title}\""
+                            if (strings.isRussian) {
+                                "\u041F\u043B\u0435\u0439\u043B\u0438\u0441\u0442 \u00AB$trimmed\u00BB \u0441\u043E\u0437\u0434\u0430\u043D, \u0442\u0440\u0435\u043A \u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D"
+                            } else {
+                                "Created \"$trimmed\" and added \"${pendingTrack.title}\""
+                            }
                         } else {
-                            "Created playlist \"$trimmed\""
+                            if (strings.isRussian) {
+                                "\u041F\u043B\u0435\u0439\u043B\u0438\u0441\u0442 \u00AB$trimmed\u00BB \u0441\u043E\u0437\u0434\u0430\u043D"
+                            } else {
+                                "Created playlist \"$trimmed\""
+                            }
                         }
                         navigator.showStatus(msg)
                     } else {
-                        errorMessage = "Could not create playlist with the current account."
+                        errorMessage = accountError
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     services.logger.warn("DesktopDialogs", "Create playlist failed: ${e.message}", e)
-                    errorMessage = e.message?.takeIf { it.isNotBlank() } ?: "Could not create playlist."
+                    errorMessage = genericCreateError
                 } finally {
                     submitting = false
                 }
@@ -116,12 +164,34 @@ internal fun CreatePlaylistModal(
         }
     }
 
-    DialogScrimFrame("Create Playlist", pendingTrack?.let { "Will also add \"${it.title}\"" }, cardModifier, onDismiss = { if (!submitting) onDismiss() }) {
+    val subtitle = pendingTrack?.let {
+        if (strings.isRussian) {
+            "\u0422\u0430\u043A\u0436\u0435 \u0434\u043E\u0431\u0430\u0432\u0438\u0442 \u00AB${it.title}\u00BB"
+        } else {
+            "Will also add \"${it.title}\""
+        }
+    }
+
+    DialogScrimFrame(
+        title = strings.t("library.create_playlist"),
+        subtitle = subtitle,
+        cardModifier = cardModifier,
+        onDismiss = { if (!submitting) onDismiss() },
+    ) {
         Box(
             contentAlignment = Alignment.CenterStart,
-            modifier = Modifier.fillMaxWidth().height(44.dp).clip(DialogInputShape).background(palette.surface).border(1.dp, palette.glassEdge, DialogInputShape).padding(horizontal = 14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .clip(DialogInputShape)
+                .background(palette.surface)
+                .then(
+                    if (inputFocused) Modifier.border(2.dp, palette.accent, DialogInputShape)
+                    else Modifier.border(1.dp, palette.border, DialogInputShape),
+                )
+                .padding(horizontal = 14.dp),
         ) {
-            if (name.isEmpty()) Text("Playlist name", color = palette.textMuted, fontSize = 14.sp)
+            if (name.isEmpty()) Text(placeholderLabel, color = palette.textMuted, fontSize = 14.sp)
             BasicTextField(
                 value = name,
                 onValueChange = { name = it; if (errorMessage != null) errorMessage = null },
@@ -141,22 +211,22 @@ internal fun CreatePlaylistModal(
                     .focusRequester(focusRequester)
                     .onFocusChanged { trackFocus(it.isFocused) }
                     .onPreviewKeyEvent { ev ->
-                    when {
-                        ev.type != KeyEventType.KeyDown -> false
-                        ev.key == Key.Enter || ev.key == Key.NumPadEnter -> true.also { submit() }
-                        ev.key == Key.Escape -> true.also { if (!submitting) onDismiss() }
-                        else -> false
-                    }
-                },
+                        when {
+                            ev.type != KeyEventType.KeyDown -> false
+                            ev.key == Key.Enter || ev.key == Key.NumPadEnter -> true.also { submit() }
+                            ev.key == Key.Escape -> true.also { if (!submitting) onDismiss() }
+                            else -> false
+                        }
+                    },
             )
         }
 
         errorMessage?.let { Text(it, color = palette.destructive, fontSize = 12.sp) }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-            DialogPillButton("Cancel", emphasized = false, enabled = !submitting, onClick = onDismiss)
+            DialogPillButton(strings.t("common.cancel"), emphasized = false, enabled = !submitting, onClick = onDismiss)
             Spacer(Modifier.size(10.dp))
-            DialogPillButton(if (submitting) "Creating..." else "Create", emphasized = true, enabled = !submitting && name.isNotBlank(), onClick = submit)
+            DialogPillButton(createBtnLabel, emphasized = true, enabled = !submitting && name.isNotBlank(), onClick = submit)
         }
     }
 }
@@ -171,13 +241,43 @@ internal fun AddToPlaylistModal(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val playlists by services.library.playlists.collectAsState()
     val editablePlaylists = remember(playlists) { playlists.filter { it.editable } }
     val trackArt = rememberDesktopArtwork(track.coverUrl, track.localPath, services)
     var busyPlaylistUri by remember { mutableStateOf<String?>(null) }
+    var filterQuery by remember { mutableStateOf("") }
+    var filterFocused by remember { mutableStateOf(false) }
+    val trackFilterFocus = rememberDesktopTextInputFocusCallback { filterFocused = it }
 
-    DialogScrimFrame("Add to Playlist", cardModifier = cardModifier, onDismiss = { if (busyPlaylistUri == null) onDismiss() }) {
+    val trimmedQuery = filterQuery.trim()
+    val visiblePlaylists = remember(editablePlaylists, trimmedQuery) {
+        if (trimmedQuery.isEmpty()) {
+            editablePlaylists
+        } else {
+            editablePlaylists.filter { pl ->
+                pl.name.contains(trimmedQuery, ignoreCase = true) ||
+                    (pl.owner?.contains(trimmedQuery, ignoreCase = true) == true)
+            }
+        }
+    }
+    val noEditableLabel = if (strings.isRussian) {
+        "\u041D\u0435\u0442 \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B\u0445 \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442\u043E\u0432. \u0421\u043E\u0437\u0434\u0430\u0439\u0442\u0435 \u043D\u043E\u0432\u044B\u0439 \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442 \u0432\u044B\u0448\u0435."
+    } else {
+        "No editable playlists yet. Create a new playlist above to save this track."
+    }
+    val addFailedLabel = if (strings.isRussian) {
+        "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u0442\u0440\u0435\u043A \u0432 \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442"
+    } else {
+        "Could not add track to playlist"
+    }
+
+    DialogScrimFrame(
+        title = strings.t("player.add_to_playlist"),
+        cardModifier = cardModifier,
+        onDismiss = { if (busyPlaylistUri == null) onDismiss() },
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().clip(DialogInputShape).background(palette.surface).padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -191,7 +291,7 @@ internal fun AddToPlaylistModal(
         }
 
         DialogSelectableRow(
-            title = "Create New Playlist",
+            title = strings.t("library.create_playlist"),
             subtitle = "",
             enabled = busyPlaylistUri == null,
             tintedBase = true,
@@ -203,19 +303,92 @@ internal fun AddToPlaylistModal(
             },
         )
 
+        if (editablePlaylists.size > 6) {
+            val filterPlaceholder = strings.t("library.filter_placeholder")
+            val clearLabel = strings.t("common.clear_filter")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .clip(DialogInputShape)
+                    .background(palette.surface)
+                    .then(
+                        if (filterFocused) Modifier.border(2.dp, palette.accent, DialogInputShape)
+                        else Modifier.border(1.dp, palette.border, DialogInputShape),
+                    )
+                    .padding(start = 10.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(DesktopReveraIcons.Search, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(15.dp))
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (filterQuery.isEmpty()) {
+                        Text(filterPlaceholder, color = palette.textMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    BasicTextField(
+                        value = filterQuery,
+                        onValueChange = { filterQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            fontFamily = LocalTextStyle.current.fontFamily,
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                        ),
+                        cursorBrush = SolidColor(palette.accent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { trackFilterFocus(it.isFocused) }
+                            .semantics { contentDescription = filterPlaceholder },
+                    )
+                }
+                if (filterQuery.isNotEmpty()) {
+                    val clearInteraction = remember { MutableInteractionSource() }
+                    val clearHovered by clearInteraction.collectIsHoveredAsState()
+                    var clearFocused by remember { mutableStateOf(false) }
+                    val showClearFocus = app.revera.desktop.ui.look.isKeyboardFocusVisible(clearFocused)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(if (clearHovered) palette.surfaceHover else Color.Transparent)
+                            .then(if (showClearFocus) Modifier.border(2.dp, palette.accent, CircleShape) else Modifier)
+                            .hoverable(clearInteraction)
+                            .onFocusChanged { clearFocused = it.isFocused }
+                            .semantics { contentDescription = clearLabel }
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .reveraPressable(pressedScale = 0.90f, liteGpuMode = palette.liteGpuMode) { filterQuery = "" },
+                    ) {
+                        Icon(DesktopReveraIcons.Close, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+        }
+
         if (editablePlaylists.isEmpty()) {
             Text(
-                text = "No editable playlists available yet. Create a new playlist above to save this track.",
+                text = noEditableLabel,
                 color = palette.textSecondary,
                 fontSize = 12.sp,
                 lineHeight = 18.sp,
                 modifier = Modifier.padding(vertical = 8.dp),
             )
+        } else if (visiblePlaylists.isEmpty()) {
+            Text(
+                text = strings.t("sidebar.empty_filter"),
+                color = palette.textSecondary,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
         } else {
             LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                items(editablePlaylists, key = { it.uri }) { playlist ->
+                items(visiblePlaylists, key = { it.uri }) { playlist ->
                     val artwork = rememberDesktopArtwork(coverUrl = playlist.imageUrl, services = services)
-                    val meta = if (playlist.trackCount > 0) "${playlist.trackCount} tracks" else playlist.owner.orEmpty()
+                    val meta = when {
+                        playlist.trackCount == 1 -> strings.t("hero.track_one")
+                        playlist.trackCount > 1 -> strings.tf("hero.track_many", playlist.trackCount)
+                        else -> playlist.owner.orEmpty()
+                    }
                     val isBusy = busyPlaylistUri == playlist.uri
                     DialogSelectableRow(
                         title = playlist.name,
@@ -228,12 +401,17 @@ internal fun AddToPlaylistModal(
                                 try {
                                     services.library.addTrackToPlaylist(playlist.uri, track.uri)
                                     onDismiss()
-                                    navigator.showStatus("Added \"${track.title}\" to \"${playlist.name}\"")
+                                    val addedMsg = if (strings.isRussian) {
+                                        "\u0414\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u0432 \u00AB${playlist.name}\u00BB"
+                                    } else {
+                                        "Added \"${track.title}\" to \"${playlist.name}\""
+                                    }
+                                    navigator.showStatus(addedMsg)
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
                                     services.logger.warn("DesktopDialogs", "Add track failed: ${e.message}", e)
-                                    navigator.showStatus(e.message?.takeIf { it.isNotBlank() } ?: "Could not add track to playlist")
+                                    navigator.showStatus(addFailedLabel)
                                 } finally {
                                     busyPlaylistUri = null
                                 }
@@ -261,10 +439,22 @@ internal fun TrackCreditsModal(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     var loading by remember(trackUri) { mutableStateOf(true) }
     var credits by remember(trackUri) { mutableStateOf<DesktopTrackCredits?>(null) }
     var errorMessage by remember(trackUri) { mutableStateOf<String?>(null) }
     var reloadNonce by remember(trackUri) { mutableIntStateOf(0) }
+
+    val loadErrorLabel = if (strings.isRussian) {
+        "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u0441\u0432\u0435\u0434\u0435\u043D\u0438\u044F \u043E\u0431 \u0430\u0432\u0442\u043E\u0440\u0430\u0445."
+    } else {
+        "Could not load track credits."
+    }
+    val emptyCreditsLabel = if (strings.isRussian) {
+        "\u0421\u0432\u0435\u0434\u0435\u043D\u0438\u044F \u043E\u0431 \u0430\u0432\u0442\u043E\u0440\u0430\u0445 \u0434\u043B\u044F \u044D\u0442\u043E\u0433\u043E \u0442\u0440\u0435\u043A\u0430 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B."
+    } else {
+        "Credits are not available for this track."
+    }
 
     LaunchedEffect(trackUri, reloadNonce) {
         loading = true
@@ -275,14 +465,14 @@ internal fun TrackCreditsModal(
             throw e
         } catch (e: Exception) {
             services.logger.warn("DesktopDialogs", "Load track credits failed: ${e.message}", e)
-            errorMessage = e.message?.takeIf { it.isNotBlank() } ?: "Could not load track credits."
+            errorMessage = loadErrorLabel
         } finally {
             loading = false
         }
     }
 
     DialogScrimFrame(
-        title = "Credits",
+        title = strings.t("now_playing.credits"),
         subtitle = credits?.trackTitle?.takeIf { it.isNotBlank() } ?: trackTitle,
         cardModifier = cardModifier,
         onDismiss = onDismiss,
@@ -290,19 +480,25 @@ internal fun TrackCreditsModal(
         val loaded = credits
         val err = errorMessage
         when {
-            loading -> Row(Modifier.fillMaxWidth().padding(vertical = 20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
-                Text("Loading credits...", color = palette.textSecondary, fontSize = 13.sp)
-            }
+            loading -> DesktopListSkeleton(
+                rowCount = 4,
+                showLeadingArtwork = false,
+                modifier = Modifier.padding(vertical = 6.dp),
+            )
 
             err != null -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(err, color = palette.destructive, fontSize = 13.sp)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    DialogPillButton("Retry", emphasized = true, enabled = true, onClick = { reloadNonce += 1 })
+                    DialogPillButton(strings.t("common.retry"), emphasized = true, enabled = true, onClick = { reloadNonce += 1 })
                 }
             }
 
-            loaded == null || loaded.roles.isEmpty() -> Text("Credits are not available for this track.", color = palette.textSecondary, fontSize = 13.sp, modifier = Modifier.padding(vertical = 10.dp))
+            loaded == null || loaded.roles.isEmpty() -> Text(
+                text = emptyCreditsLabel,
+                color = palette.textSecondary,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(vertical = 10.dp),
+            )
 
             else -> {
                 LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -314,7 +510,12 @@ internal fun TrackCreditsModal(
                     }
                 }
                 loaded.source?.takeIf { it.isNotBlank() }?.let { sourceLabel ->
-                    Text("Source: $sourceLabel", color = palette.textMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                    val sourceLine = if (strings.isRussian) {
+                        "\u0418\u0441\u0442\u043E\u0447\u043D\u0438\u043A: $sourceLabel"
+                    } else {
+                        "Source: $sourceLabel"
+                    }
+                    Text(sourceLine, color = palette.textMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
                 }
             }
         }

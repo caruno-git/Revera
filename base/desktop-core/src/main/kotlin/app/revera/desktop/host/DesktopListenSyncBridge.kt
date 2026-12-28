@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
@@ -161,6 +163,13 @@ class DesktopListenSyncBridge private constructor(
     fun onLocal(now: LocalNow) {
         val sync = activeSync ?: return
         bridgeScope.launch {
+            if (licenceGuard.isLicenceLimited(clock())) {
+                if (sync.running) {
+                    sync.stop("Widevine licence cooldown", pauseRemote = true)
+                    publishSnapshot()
+                }
+                return@launch
+            }
             sync.onLocal(now)
             publishSnapshot()
         }
@@ -204,6 +213,17 @@ class DesktopListenSyncBridge private constructor(
         bridgeScope.launch {
             sync.stop(reason, pauseRemote)
             publishSnapshot()
+        }
+    }
+
+    suspend fun stopSyncAndAwait(reason: String, pauseRemote: Boolean = true) {
+        val sync = activeSync ?: return
+        withTimeoutOrNull(2_000L) {
+            withContext(dispatcher) {
+                sync.stop(reason, pauseRemote)
+                sync.awaitEnded()
+                publishSnapshot()
+            }
         }
     }
 
@@ -306,6 +326,7 @@ class DesktopListenSyncBridge private constructor(
                 scope = childScope,
                 licenceLimited = { licenceGuard.isLicenceLimited(clock()) },
                 licenceRefused = { windowMs -> licenceGuard.licenceRefusedWithin(windowMs, clock()) },
+                canMirror = { !adapter.engineIntended && adapter.localActive && !licenceGuard.isLicenceLimited(clock()) },
                 onDrmError = { err -> recordLicenceFailure(err.status, err.reason) },
             )
         } else {

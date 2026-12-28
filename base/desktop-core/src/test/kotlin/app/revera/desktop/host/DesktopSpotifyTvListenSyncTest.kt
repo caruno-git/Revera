@@ -203,6 +203,77 @@ class DesktopSpotifyTvListenSyncTest {
         assertNull(DesktopPlaybackAdapters.toLocalNow(downloadState, speed = 1f))
     }
 
+    @Test
+    fun listenSyncNeverMutesOrPlaysMirrorDuringLicenceBackoffOrRemoteSpotifyPlayback(@TempDir tmpDir: Path) = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val logger = RecordingDesktopLogger()
+        val fakeTransport = FakeMirrorTransport()
+        val mirrorFlow = MutableStateFlow<SpotifyTvMirrorTransport?>(fakeTransport)
+        val http = OkHttpClient()
+        val tokenProvider = SpotifyDirectTokenProvider(http, File(tmpDir.toFile(), "totp.json"), logger)
+        val directHost = DirectSpotifyBridgeHost(tokenProvider, logger, scope)
+        val api = SpotifyApi(directHost, scope, http)
+        val bridge = DesktopListenSyncBridge.withMirrorTransport(
+            scope = scope,
+            logger = logger,
+            mirrorFlow = mirrorFlow,
+        )
+        val localNow = LocalNow(
+            track = SyncTrack(ids = mapOf("spotify" to "7BtajZvJRI3xAFNFbRb2HJ"), title = "we were in the bar", artists = listOf("overtonight"), durationMs = 180_000L),
+            live = true,
+            playing = true,
+            positionMs = 1_500L,
+            durationMs = 180_000L,
+            buffering = false,
+            audible = true,
+            rate = 1f,
+            contextUri = "spotify:playlist:3ooskW1EpPmmdGuxIz4Ih5",
+        )
+        var remoteActive = true
+        val syncHost = object : ListenSyncHost {
+            override fun local(): LocalNow? = if (remoteActive) null else localNow
+            override fun queued(): List<SyncTrack> = emptyList()
+            override val localActive: Boolean get() = !remoteActive
+            override val routing: Boolean get() = false
+            override val enabled: Boolean get() = true
+            override val dataSaver: Boolean get() = false
+            override val engineIntended: Boolean get() = remoteActive
+            override fun pause() = Unit
+            override fun resume() = Unit
+            override fun seekTo(ms: Long) = Unit
+            override fun next() = Unit
+            override fun previous() = Unit
+            override fun stop() = Unit
+            override fun playRemotePick(item: NowPlaying, contextUri: Uri?, positionMs: Long) = Unit
+            override fun playHereAgain() = Unit
+            override fun syncRunning(on: Boolean) = Unit
+            override fun log(line: String) = Unit
+        }
+        try {
+            bridge.attachHost(syncHost)
+            bridge.bindSpotify(api)
+            bridge.setEnabled(true)
+
+            // 1) While direct Spotify TV playback is active, ListenSync must never mute or mirror.
+            bridge.onLocal(localNow)
+            delay(1_200)
+            assertTrue(fakeTransport.playMirrorCalls.isEmpty())
+            assertFalse(fakeTransport.localMute)
+
+            // 2) Even when switching to native engine, active 429 licence backoff blocks mirror plays.
+            remoteActive = false
+            bridge.recordLicenceFailure(429, "cdp_license_http_429")
+            bridge.onLocal(localNow)
+            delay(1_200)
+            assertTrue(fakeTransport.playMirrorCalls.isEmpty())
+            assertFalse(fakeTransport.localMute)
+        } finally {
+            bridge.close()
+            directHost.close()
+            scope.cancel()
+        }
+    }
+
     private class FakeMirrorTransport : SpotifyTvMirrorTransport {
         private val _ready = MutableStateFlow(true)
         override val ready: StateFlow<Boolean> = _ready.asStateFlow()

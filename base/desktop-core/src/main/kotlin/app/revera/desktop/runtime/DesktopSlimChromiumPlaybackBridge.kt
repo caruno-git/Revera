@@ -48,7 +48,7 @@ internal class DesktopSlimChromiumPlaybackBridge(
     autoplaySuppressedProvider: () -> Boolean = { false },
     private val onStalledTrackFallback: (suspend (DesktopAudioTrack, Long, List<DesktopAudioTrack>) -> Unit)? = null,
     private val onDrmError: ((SpotifyTvDrmError) -> Unit)? = null,
-    private val onBeforeRemotePlay: (() -> Unit)? = null,
+    private val onBeforeRemotePlay: (suspend () -> Unit)? = null,
     private val adStallRecoveryDelayMs: Long = DEFAULT_AD_STALL_RECOVERY_DELAY_MS,
     private val trackStallRecoveryDelayMs: Long = DEFAULT_TRACK_STALL_RECOVERY_DELAY_MS,
     private val widevineCooldownMs: Long = DEFAULT_WIDEVINE_COOLDOWN_MS,
@@ -150,15 +150,12 @@ internal class DesktopSlimChromiumPlaybackBridge(
         }
         val player = activeTransport.player.value?.takeIf { activeTransport.isPlayerReady(it).value } ?: return false
         return try {
+            active.set(true)
             onBeforeRemotePlay?.invoke()
             audioEngine.pause()
-            active.set(true)
             remoteClock.clearSeekHold()
             if (player is DesktopSpotifyTvPlayer && (player.localMute || player.mirroring)) {
-                runRemoteSafely("clear mirror mode") {
-                    player.setLocalMute(false)
-                    player.setMirroring(false)
-                }
+                runRemoteSafely("clear mirror mode") { player.setLocalMute(false); player.setMirroring(false) }
             }
             if (!uri.startsWith("spotify:ad:")) {
                 stalledTrackUri = null
@@ -340,8 +337,7 @@ internal class DesktopSlimChromiumPlaybackBridge(
     private suspend fun observeRemotePlayerState(transport: RemoteSpotifyTvTransport, player: Player) {
         combine(player.state, player.queue, transport.isPlayerStalled(player)) { remote, queue, stalled ->
             Triple(remote, queue, stalled)
-        }
-            .collectLatest { (remote, queue, stalled) ->
+        }.collectLatest { (remote, queue, stalled) ->
                 if (!active.get()) return@collectLatest
                 if (remote == null) {
                     val cur = playbackProvider()
@@ -366,7 +362,7 @@ internal class DesktopSlimChromiumPlaybackBridge(
                 remoteClock.onRemoteState(remote)
                 val cur = playbackProvider()
                 val effectiveQueue = queue ?: player.queue.value
-                val mapped = buildSpotifyTvPlaybackState(remote, effectiveQueue, cur, audioEngine.dspConfig.value)
+                val mapped = buildSpotifyTvPlaybackState(remote, effectiveQueue, cur, audioEngine.dspConfig.value, lastSeedTracks)
                 val eff = if (remoteClock.isHoldingSeek()) mapped.copy(positionMs = cur.positionMs) else mapped
                 onPublishRemoteState(eff, true)
                 if (active.get()) {

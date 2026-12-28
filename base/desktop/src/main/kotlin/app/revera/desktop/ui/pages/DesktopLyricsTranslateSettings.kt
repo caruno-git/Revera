@@ -2,30 +2,23 @@
 package app.revera.desktop.ui.pages
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,18 +28,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
@@ -59,7 +42,9 @@ import app.revera.desktop.lyrics.DesktopLyricsAiTranslator
 import app.revera.desktop.lyrics.DesktopLyricsTranslateConfig
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
-import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
+import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.look.ReveraEaseOut
+import app.revera.desktop.ui.look.ReveraStandardEasing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -72,6 +57,8 @@ internal fun LyricsTranslatorSettingsRows(
     navigator: DesktopNavigator,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
+    val ru = strings.isRussian
     val scope = rememberCoroutineScope()
 
     var baseUrl by remember { mutableStateOf(settings.lyricsAiBaseUrl) }
@@ -80,7 +67,8 @@ internal fun LyricsTranslatorSettingsRows(
     var showKey by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var probingOllama by remember { mutableStateOf(false) }
-    var testResult by remember { mutableStateOf<DesktopLyricsAiTestResult?>(null) }
+    var detectedOllamaModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var testSnapshot by remember { mutableStateOf<AiTranslatorTestSnapshot?>(null) }
 
     LaunchedEffect(settings.lyricsAiBaseUrl, settings.lyricsAiModel, settings.lyricsAiApiKey) {
         baseUrl = settings.lyricsAiBaseUrl
@@ -94,17 +82,24 @@ internal fun LyricsTranslatorSettingsRows(
     val hasAiConfig = baseUrl.isNotBlank() || model.isNotBlank() || apiKey.isNotBlank()
     val showAiPanel = settings.lyricsTranslateProvider == DesktopLyricsTranslateProvider.AI ||
         (settings.lyricsTranslateProvider == DesktopLyricsTranslateProvider.AUTO && hasAiConfig)
+    val isLoopback = remember(baseUrl) { DesktopLyricsAiTranslator.isLoopbackUrl(baseUrl) }
+    val activePresetId = remember(baseUrl) { resolveActivePresetId(baseUrl, DesktopLyricsAiTranslator.PRESETS) }
+    val animMs = if (palette.liteGpuMode) 0 else 170
 
     SettingsControlBlock(
-        title = "Translation Engine",
-        description = "Auto uses AI when configured, otherwise Bing Neural with Yandex & Google fallbacks.",
+        title = if (ru) "\u0421\u0435\u0440\u0432\u0438\u0441 \u043F\u0435\u0440\u0435\u0432\u043E\u0434\u0430" else "Translation Engine",
+        description = if (ru) {
+            "\u0410\u0432\u0442\u043E \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u0443\u0435\u0442 \u0418\u0418 \u043F\u0440\u0438 \u043D\u0430\u043B\u0438\u0447\u0438\u0438 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043A, \u0438\u043D\u0430\u0447\u0435 Bing \u0441 \u0440\u0435\u0437\u0435\u0440\u0432\u043D\u044B\u043C\u0438 Yandex \u0438 Google."
+        } else {
+            "Auto uses AI when configured, otherwise Bing with Yandex and Google fallbacks."
+        },
         icon = Icons.Rounded.Translate,
-        iconTint = Color(0xFF10B981),
+        iconTint = palette.textSecondary,
     ) {
         SettingsSegmentedPills(
             options = DesktopLyricsTranslateProvider.entries,
             selected = settings.lyricsTranslateProvider,
-            labelOf = ::translateProviderLabel,
+            labelOf = { translateProviderLabel(it, ru) },
             onSelect = { provider ->
                 scope.launch {
                     services.settings.update { it.copy(lyricsTranslateProvider = provider) }
@@ -115,16 +110,28 @@ internal fun LyricsTranslatorSettingsRows(
 
     AnimatedVisibility(
         visible = showAiPanel,
-        enter = expandVertically() + fadeIn(),
-        exit = shrinkVertically() + fadeOut(),
+        enter = if (palette.liteGpuMode) {
+            EnterTransition.None
+        } else {
+            expandVertically(tween(animMs, easing = ReveraEaseOut)) + fadeIn(tween(140, easing = ReveraEaseOut))
+        },
+        exit = if (palette.liteGpuMode) {
+            ExitTransition.None
+        } else {
+            shrinkVertically(tween(130, easing = ReveraStandardEasing)) + fadeOut(tween(100, easing = ReveraStandardEasing))
+        },
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             SettingsRowDivider()
             SettingsToggleRow(
-                title = "Uncensored Slang & Profanity (AI)",
-                description = "Keep raw rap slang, metaphors, and explicit swearing intact without censoring.",
+                title = if (ru) "\u0421\u043B\u0435\u043D\u0433 \u0438 \u043B\u0435\u043A\u0441\u0438\u043A\u0430 \u0431\u0435\u0437 \u0446\u0435\u043D\u0437\u0443\u0440\u044B (\u0418\u0418)" else "Uncensored Slang & Profanity (AI)",
+                description = if (ru) {
+                    "\u0421\u043E\u0445\u0440\u0430\u043D\u044F\u0442\u044C \u0441\u043B\u0435\u043D\u0433, \u0438\u0434\u0438\u043E\u043C\u044B \u0438 \u043F\u0440\u044F\u043C\u044B\u0435 \u0444\u043E\u0440\u043C\u0443\u043B\u0438\u0440\u043E\u0432\u043A\u0438 \u043F\u0440\u0438 \u043F\u0435\u0440\u0435\u0432\u043E\u0434\u0435."
+                } else {
+                    "Keep rap slang, idioms, and explicit wording intact without censoring."
+                },
                 icon = Icons.Rounded.Whatshot,
-                iconTint = Color(0xFFF97316),
+                iconTint = palette.textSecondary,
                 checked = settings.lyricsAllowUncensoredSlang,
                 onCheckedChange = { enabled ->
                     scope.launch {
@@ -135,27 +142,39 @@ internal fun LyricsTranslatorSettingsRows(
 
             SettingsRowDivider()
             SettingsControlBlock(
-                title = "AI Slang Translator Setup",
-                description = "Pick a preset (local Ollama needs no key, or paste a free Groq / OpenRouter key).",
-                icon = Icons.Rounded.AutoAwesome,
-                iconTint = palette.accent,
+                title = if (ru) "\u041D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430 \u0418\u0418-\u043F\u0435\u0440\u0435\u0432\u043E\u0434\u0447\u0438\u043A\u0430" else "AI Translator Setup",
+                description = if (ru) {
+                    "\u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440\u0430 \u0438\u043B\u0438 \u0443\u043A\u0430\u0436\u0438\u0442\u0435 OpenAI-\u0441\u043E\u0432\u043C\u0435\u0441\u0442\u0438\u043C\u044B\u0439 \u0430\u0434\u0440\u0435\u0441. \u0414\u043B\u044F \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u043E\u0439 Ollama \u043A\u043B\u044E\u0447 \u043D\u0435 \u043D\u0443\u0436\u0435\u043D."
+                } else {
+                    "Pick a preset or enter an OpenAI-compatible address. Local Ollama needs no API key."
+                },
+                icon = Icons.Rounded.Tune,
+                iconTint = palette.textSecondary,
             ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     DesktopLyricsAiTranslator.PRESETS.forEach { preset ->
-                        DesktopSecondaryButton(
-                            label = if (preset.id == "ollama" && probingOllama) "Scanning Ollama..." else preset.label,
+                        val chipLabel = if (preset.id == "ollama" && probingOllama) {
+                            if (ru) "\u041F\u043E\u0438\u0441\u043A Ollama\u2026" else "Scanning Ollama\u2026"
+                        } else {
+                            preset.label
+                        }
+                        AiPresetChipButton(
+                            label = chipLabel,
+                            selected = activePresetId == preset.id,
                             enabled = !probingOllama,
                             onClick = {
                                 applyAiPreset(
                                     preset = preset,
+                                    isRussian = ru,
                                     onFieldsUpdated = { nextUrl, nextModel ->
                                         baseUrl = nextUrl
                                         model = nextModel
-                                        testResult = null
+                                        testSnapshot = null
                                     },
+                                    onOllamaModelsDetected = { detectedOllamaModels = it },
                                     setProbing = { probingOllama = it },
                                     savePreset = { nextUrl, nextModel ->
                                         services.settings.update {
@@ -174,43 +193,80 @@ internal fun LyricsTranslatorSettingsRows(
                     }
                 }
 
-                CompactSettingsInputField(
-                    label = "Endpoint URL",
+                if (isLoopback && detectedOllamaModels.size > 1) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            text = if (ru) {
+                                "\u041D\u0430\u0439\u0434\u0435\u043D\u043D\u044B\u0435 \u043C\u043E\u0434\u0435\u043B\u0438 Ollama (${detectedOllamaModels.size})"
+                            } else {
+                                "Detected local Ollama models (${detectedOllamaModels.size})"
+                            },
+                            color = palette.textMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            detectedOllamaModels.take(8).forEach { localModel ->
+                                AiPresetChipButton(
+                                    label = localModel,
+                                    selected = model.trim() == localModel,
+                                    enabled = !probingOllama,
+                                    onClick = {
+                                        model = localModel
+                                        testSnapshot = null
+                                        scope.launch {
+                                            services.settings.update { it.copy(lyricsAiModel = localModel) }
+                                            navigator.showStatus(
+                                                if (ru) "\u0412\u044B\u0431\u0440\u0430\u043D\u0430 \u043C\u043E\u0434\u0435\u043B\u044C: $localModel" else "Selected local model: $localModel",
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                AiTranslatorInputField(
+                    label = if (ru) "\u0410\u0434\u0440\u0435\u0441 \u0441\u0435\u0440\u0432\u0435\u0440\u0430" else "Endpoint URL",
                     value = baseUrl,
                     placeholder = "https://api.groq.com/openai/v1",
                     onValueChange = {
                         baseUrl = it
-                        testResult = null
+                        testSnapshot = null
                     },
                 )
 
-                CompactSettingsInputField(
-                    label = "Model",
+                AiTranslatorInputField(
+                    label = if (ru) "\u041C\u043E\u0434\u0435\u043B\u044C" else "Model",
                     value = model,
                     placeholder = "llama-3.3-70b-versatile",
                     onValueChange = {
                         model = it
-                        testResult = null
+                        testSnapshot = null
                     },
                 )
 
-                val isLoopback = remember(baseUrl) { DesktopLyricsAiTranslator.isLoopbackUrl(baseUrl) }
-                CompactSettingsInputField(
-                    label = "API Key",
+                AiTranslatorInputField(
+                    label = if (ru) "API-\u043A\u043B\u044E\u0447" else "API Key",
                     value = apiKey,
-                    placeholder = if (isLoopback) "Not needed for local Ollama" else "Paste API key...",
+                    placeholder = if (isLoopback) {
+                        if (ru) "\u041D\u0435 \u0442\u0440\u0435\u0431\u0443\u0435\u0442\u0441\u044F \u0434\u043B\u044F \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u043E\u0439 Ollama" else "Not needed for local Ollama"
+                    } else {
+                        if (ru) "\u0412\u0441\u0442\u0430\u0432\u044C\u0442\u0435 API-\u043A\u043B\u044E\u0447\u2026" else "Paste API key\u2026"
+                    },
                     secret = !showKey,
                     onValueChange = {
                         apiKey = it
-                        testResult = null
+                        testSnapshot = null
                     },
                     trailing = {
-                        DesktopIconButton(
-                            icon = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = if (showKey) "Hide API key" else "Show API key",
-                            onClick = { showKey = !showKey },
-                            size = 26.dp,
-                            iconSize = 15.dp,
+                        AiKeyVisibilityButton(
+                            visible = showKey,
+                            onToggle = { showKey = !showKey },
                         )
                     },
                 )
@@ -220,7 +276,7 @@ internal fun LyricsTranslatorSettingsRows(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     DesktopPrimaryButton(
-                        label = "Save",
+                        label = if (ru) "\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C" else "Save",
                         icon = Icons.Rounded.Check,
                         enabled = isDirty,
                         onClick = {
@@ -232,19 +288,23 @@ internal fun LyricsTranslatorSettingsRows(
                                         lyricsAiApiKey = apiKey.trim(),
                                     )
                                 }
-                                navigator.showStatus("AI translator settings saved")
+                                navigator.showStatus(if (ru) "\u041D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438 \u0418\u0418-\u043F\u0435\u0440\u0435\u0432\u043E\u0434\u0447\u0438\u043A\u0430 \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u044B" else "AI translator settings saved")
                             }
                         },
                     )
 
                     DesktopSecondaryButton(
-                        label = if (testing) "Testing..." else "Test Slang",
+                        label = if (testing) {
+                            if (ru) "\u041F\u0440\u043E\u0432\u0435\u0440\u043A\u0430\u2026" else "Testing\u2026"
+                        } else {
+                            if (ru) "\u041F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u0441\u043B\u0435\u043D\u0433" else "Test Slang"
+                        },
                         icon = Icons.Rounded.PlayArrow,
                         enabled = !testing && baseUrl.isNotBlank() && model.isNotBlank(),
                         onClick = {
                             scope.launch {
                                 testing = true
-                                testResult = null
+                                testSnapshot = null
                                 val trimmedUrl = baseUrl.trim()
                                 val trimmedModel = model.trim()
                                 val trimmedKey = apiKey.trim()
@@ -266,16 +326,23 @@ internal fun LyricsTranslatorSettingsRows(
                                     aiApiKey = trimmedKey,
                                     uncensoredSlang = settings.lyricsAllowUncensoredSlang,
                                 )
+                                val startedNs = System.nanoTime()
                                 val result = try {
                                     withContext(Dispatchers.IO) {
                                         DesktopLyricsAiTranslator.testConnection(cfg, targetLang)
                                     }
                                 } catch (e: CancellationException) {
                                     throw e
-                                } catch (e: Exception) {
-                                    DesktopLyricsAiTestResult(ok = false, error = e.message ?: "Test failed")
+                                } catch (_: Exception) {
+                                    DesktopLyricsAiTestResult(ok = false, error = null)
                                 }
-                                testResult = result
+                                val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                                testSnapshot = buildAiTestSnapshot(
+                                    result = result,
+                                    targetLang = targetLang,
+                                    modelName = trimmedModel,
+                                    latencyMs = elapsedMs,
+                                )
                                 testing = false
                             }
                         },
@@ -283,13 +350,14 @@ internal fun LyricsTranslatorSettingsRows(
 
                     if (hasAiConfig) {
                         DesktopSecondaryButton(
-                            label = "Clear",
+                            label = if (ru) "\u041E\u0447\u0438\u0441\u0442\u0438\u0442\u044C" else "Clear",
                             icon = Icons.Rounded.DeleteOutline,
                             onClick = {
                                 baseUrl = ""
                                 model = ""
                                 apiKey = ""
-                                testResult = null
+                                detectedOllamaModels = emptyList()
+                                testSnapshot = null
                                 scope.launch {
                                     services.settings.update {
                                         it.copy(
@@ -299,143 +367,40 @@ internal fun LyricsTranslatorSettingsRows(
                                             lyricsAiApiKey = "",
                                         )
                                     }
-                                    navigator.showStatus("AI translator cleared")
+                                    navigator.showStatus(if (ru) "\u041D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438 \u0418\u0418-\u043F\u0435\u0440\u0435\u0432\u043E\u0434\u0447\u0438\u043A\u0430 \u043E\u0447\u0438\u0449\u0435\u043D\u044B" else "AI translator cleared")
                                 }
                             },
                         )
                     }
                 }
 
-                testResult?.let { res ->
-                    val bg = if (res.ok) Color(0xFF10B981).copy(alpha = 0.14f) else palette.destructive.copy(alpha = 0.14f)
-                    val fg = if (res.ok) Color(0xFF34D399) else palette.destructive
-                    Text(
-                        text = if (res.ok) "Preview: ${res.preview.orEmpty()}" else "Error: ${res.error.orEmpty()}",
-                        color = fg,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(bg)
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-private fun applyAiPreset(
-    preset: DesktopLyricsAiPreset,
-    onFieldsUpdated: (String, String) -> Unit,
-    setProbing: (Boolean) -> Unit,
-    savePreset: suspend (String, String) -> Unit,
-    onStatus: (String) -> Unit,
-    scope: kotlinx.coroutines.CoroutineScope,
-) {
-    if (preset.id != "ollama") {
-        onFieldsUpdated(preset.baseUrl, preset.defaultModel)
-        scope.launch {
-            savePreset(preset.baseUrl, preset.defaultModel)
-            onStatus("${preset.label} preset selected")
-        }
-        return
-    }
-    scope.launch {
-        setProbing(true)
-        val installed = try {
-            withContext(Dispatchers.IO) {
-                DesktopLyricsAiTranslator.probeLocalOllamaModels(preset.baseUrl)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            emptyList()
-        }
-        val pickedModel = installed.firstOrNull() ?: preset.defaultModel
-        onFieldsUpdated(preset.baseUrl, pickedModel)
-        savePreset(preset.baseUrl, pickedModel)
-        setProbing(false)
-        if (installed.isNotEmpty()) {
-            onStatus("Ollama detected: $pickedModel")
-        } else {
-            onStatus("Ollama preset applied (start Ollama locally to use)")
-        }
-    }
-}
-
-@Composable
-private fun CompactSettingsInputField(
-    label: String,
-    value: String,
-    placeholder: String,
-    onValueChange: (String) -> Unit,
-    secret: Boolean = false,
-    trailing: (@Composable () -> Unit)? = null,
-) {
-    val palette = LocalReveraPalette.current
-    var focused by remember { mutableStateOf(false) }
-    val trackFocus = rememberDesktopTextInputFocusCallback { focused = it }
-    val shape = RoundedCornerShape(6.dp)
-
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = label,
-            color = palette.textMuted,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(36.dp)
-                .clip(shape)
-                .background(if (focused) palette.surfaceHover else palette.surfaceRaised)
-                .border(
-                    width = if (focused) 1.5.dp else 1.dp,
-                    color = if (focused) palette.accent.copy(alpha = 0.85f) else palette.border,
-                    shape = shape,
-                )
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                if (value.isEmpty()) {
-                    Text(
-                        text = placeholder,
-                        color = palette.textMuted,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    singleLine = true,
-                    visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-                    textStyle = TextStyle(
-                        fontFamily = FontFamily.Monospace,
-                        color = palette.textPrimary,
-                        fontSize = 12.sp,
-                    ),
-                    cursorBrush = SolidColor(palette.accent),
-                    modifier = Modifier.fillMaxWidth().onFocusChanged { trackFocus(it.isFocused) },
+                AiSlangPreviewBlock(
+                    testing = testing,
+                    modelName = model.trim(),
+                    snapshot = testSnapshot,
                 )
             }
-            if (trailing != null) {
-                trailing()
-            }
         }
     }
 }
 
-private fun translateProviderLabel(provider: DesktopLyricsTranslateProvider): String = when (provider) {
-    DesktopLyricsTranslateProvider.AUTO -> "Auto"
-    DesktopLyricsTranslateProvider.AI -> "AI (LLM)"
+private fun resolveActivePresetId(
+    rawBaseUrl: String,
+    presets: List<DesktopLyricsAiPreset>,
+): String? {
+    val trimmed = rawBaseUrl.trim().trimEnd('/')
+    if (trimmed.isEmpty()) return null
+    val exact = presets.firstOrNull { preset ->
+        preset.baseUrl.isNotBlank() && preset.baseUrl.trimEnd('/').equals(trimmed, ignoreCase = true)
+    }
+    if (exact != null) return exact.id
+    return presets.firstOrNull { it.baseUrl.isBlank() }?.id
+}
+
+private fun translateProviderLabel(provider: DesktopLyricsTranslateProvider, ru: Boolean): String = when (provider) {
+    DesktopLyricsTranslateProvider.AUTO -> if (ru) "\u0410\u0432\u0442\u043E" else "Auto"
+    DesktopLyricsTranslateProvider.AI -> if (ru) "\u0418\u0418 (LLM)" else "AI (LLM)"
     DesktopLyricsTranslateProvider.BING -> "Bing"
-    DesktopLyricsTranslateProvider.YANDEX -> "Yandex"
+    DesktopLyricsTranslateProvider.YANDEX -> if (ru) "\u042F\u043D\u0434\u0435\u043A\u0441" else "Yandex"
     DesktopLyricsTranslateProvider.GOOGLE -> "Google"
 }

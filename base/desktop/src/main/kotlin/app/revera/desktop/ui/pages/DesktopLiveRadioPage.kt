@@ -6,6 +6,7 @@ import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -51,6 +52,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,10 +64,12 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.copyToDesktopClipboard
 import app.revera.desktop.ui.desktopScrollbarStyle
+import app.revera.desktop.ui.look.DesktopListSkeleton
 import app.revera.desktop.ui.look.DesktopLiveRadioCover
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraNowPlayingBars
 import app.revera.desktop.ui.rememberDesktopArtwork
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -130,8 +134,8 @@ fun DesktopLiveRadioPage(
                 services.radio.search(q, tag)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                navigator.showStatus(e.message ?: strings.t("radio.search_failed", "Radio search failed"))
+            } catch (_: Exception) {
+                navigator.showStatus(strings.t("radio.search_failed", "Radio search failed"))
             }
         }
     }
@@ -164,8 +168,8 @@ fun DesktopLiveRadioPage(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                navigator.showStatus(e.message ?: strings.t("radio.random_failed", "Could not load random station"))
+            } catch (_: Exception) {
+                navigator.showStatus(strings.t("radio.random_failed", "Could not load random station"))
             } finally {
                 pickingRandom = false
             }
@@ -190,16 +194,28 @@ fun DesktopLiveRadioPage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                DesktopLiveRadioCover(size = 52.dp, shape = RoundedCornerShape(6.dp))
+                DesktopLiveRadioCover(size = 52.dp, shape = RoundedCornerShape(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(strings.t("nav.live_radio", "Live Radio"), color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
                     Spacer(Modifier.height(2.dp))
                     val subtitle = buildString {
                         append(strings.t("radio.subtitle", "Worldwide internet radio directory"))
-                        if (snapshot.stations.isNotEmpty()) append(" · ${strings.tf("radio.stations_count", snapshot.stations.size)}")
-                        if (snapshot.favorites.isNotEmpty()) append(" · ${strings.tf("radio.favorites_count", snapshot.favorites.size)}")
+                        if (snapshot.stations.isNotEmpty()) {
+                            val stationsLabel = if (strings.isRussian) {
+                                formatRussianStationsCount(snapshot.stations.size)
+                            } else {
+                                strings.tf("radio.stations_count", snapshot.stations.size)
+                            }
+                            append(" \u00B7 $stationsLabel")
+                        }
+                        if (snapshot.favorites.isNotEmpty()) append(" \u00B7 ${strings.tf("radio.favorites_count", snapshot.favorites.size)}")
                     }
-                    Text(subtitle, color = palette.textSecondary, fontSize = 13.sp)
+                    Text(
+                        text = subtitle,
+                        color = palette.textSecondary,
+                        fontSize = 13.sp,
+                        style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
+                    )
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -288,9 +304,9 @@ fun DesktopLiveRadioPage(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
-                activeTab == RadioTab.BROWSE && snapshot.loading && visibleStations.isEmpty() -> DesktopLoadingState(
-                    label = strings.t("radio.loading_title", "Loading live radio stations\u2026"),
-                    detail = strings.t("radio.loading_detail", "Querying Radio Browser directory"),
+                activeTab == RadioTab.BROWSE && snapshot.loading && visibleStations.isEmpty() -> DesktopListSkeleton(
+                    rowCount = 8,
+                    modifier = Modifier.padding(end = 14.dp),
                 )
 
                 activeTab == RadioTab.BROWSE && snapshot.error != null && visibleStations.isEmpty() -> DesktopErrorState(
@@ -388,7 +404,7 @@ private fun RadioStationRow(
     val favInteraction = remember { MutableInteractionSource() }
     val favHovered by favInteraction.collectIsHoveredAsState()
     val bitmap = rememberDesktopArtwork(coverUrl = station.favicon.ifBlank { null }, localPath = null, services = services)
-    val rowShape = RoundedCornerShape(6.dp)
+    val rowShape = RoundedCornerShape(12.dp)
     val bg = when {
         hovered -> palette.surfaceHover
         isCurrent -> palette.accent.copy(alpha = 0.14f)
@@ -408,6 +424,7 @@ private fun RadioStationRow(
                 .fillMaxWidth()
                 .clip(rowShape)
                 .background(bg)
+                .then(if (palette.isAmoled) Modifier.border(1.dp, palette.border, rowShape) else Modifier)
                 .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(interactionSource = interaction, indication = null, onClick = onPlay)
@@ -420,10 +437,10 @@ private fun RadioStationRow(
                     contentDescription = station.name,
                     contentScale = ContentScale.Crop,
                     filterQuality = FilterQuality.Low,
-                    modifier = Modifier.size(52.dp).clip(RoundedCornerShape(4.dp)),
+                    modifier = Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)),
                 )
             } else {
-                DesktopLiveRadioCover(size = 52.dp, shape = RoundedCornerShape(4.dp))
+                DesktopLiveRadioCover(size = 52.dp, shape = RoundedCornerShape(8.dp))
             }
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -459,16 +476,16 @@ private fun RadioStationRow(
                     if (station.bitrateKbps > 0) add("${station.bitrateKbps} kbps")
                 }.joinToString(" · ")
                 if (streamBadge.isNotEmpty()) {
-                    DesktopStatusTag(streamBadge, palette.textSecondary)
+                    DesktopStatusTag(streamBadge, palette.textMuted)
                 }
                 if (station.hls) {
                     DesktopStatusTag("HLS", palette.accent)
                 }
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
-                        .background(if (favHovered) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+                        .background(if (favHovered) palette.surfaceHover else Color.Transparent)
                         .hoverable(favInteraction)
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable(interactionSource = favInteraction, indication = null, onClick = onToggleFavorite),
@@ -483,7 +500,7 @@ private fun RadioStationRow(
                 }
                 Surface(
                     shape = CircleShape,
-                    color = if (hovered || isPlaying) palette.accent else Color.White.copy(alpha = 0.12f),
+                    color = if (hovered || isPlaying) palette.accent else palette.surfaceRaised,
                     contentColor = if (hovered || isPlaying) palette.onAccent else palette.textPrimary,
                     modifier = Modifier
                         .size(40.dp)
@@ -501,4 +518,16 @@ private fun RadioStationRow(
             }
         }
     }
+}
+
+private fun formatRussianStationsCount(count: Int): String {
+    val mod100 = count % 100
+    val mod10 = count % 10
+    val word = when {
+        mod100 in 11..14 -> "\u0441\u0442\u0430\u043D\u0446\u0438\u0439"
+        mod10 == 1 -> "\u0441\u0442\u0430\u043D\u0446\u0438\u044F"
+        mod10 in 2..4 -> "\u0441\u0442\u0430\u043D\u0446\u0438\u0438"
+        else -> "\u0441\u0442\u0430\u043D\u0446\u0438\u0439"
+    }
+    return "$count $word"
 }

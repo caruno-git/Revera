@@ -26,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -33,6 +34,8 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.look.DesktopListSkeleton
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -97,16 +100,16 @@ fun DesktopLocalFilesPage(
     val addFolderAction: () -> Unit = {
         scope.launch {
             val chosen = withContext(Dispatchers.IO) {
-                services.os.pickDirectory("Select Local Music Folder")
+                services.os.pickDirectory(if (strings.isRussian) "\u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043F\u0430\u043F\u043A\u0443 \u0441 \u043C\u0443\u0437\u044B\u043A\u043E\u0439" else "Select Local Music Folder")
             }
             if (chosen != null) {
                 try {
                     services.library.addLocalFolder(chosen.absolutePath)
-                    navigator.showStatus("Added local folder: ${chosen.name}")
+                    navigator.showStatus(if (strings.isRussian) "\u0414\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u0430 \u043F\u0430\u043F\u043A\u0430: ${chosen.name}" else "Added local folder: ${chosen.name}")
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
-                    navigator.showStatus(e.message ?: "Failed to add folder")
+                } catch (_: Exception) {
+                    navigator.showStatus(if (strings.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u0430\u043F\u043A\u0443" else "Failed to add folder")
                 }
             }
         }
@@ -116,19 +119,20 @@ fun DesktopLocalFilesPage(
         scope.launch {
             try {
                 services.library.scanLocalFolders()
-                navigator.showStatus("Local music scan complete")
+                navigator.showStatus(if (strings.isRussian) "\u0421\u043A\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u043E" else "Local music scan complete")
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                navigator.showStatus(e.message ?: "Scan failed")
+            } catch (_: Exception) {
+                navigator.showStatus(if (strings.isRussian) "\u041E\u0448\u0438\u0431\u043A\u0430 \u0441\u043A\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u044F" else "Scan failed")
             }
         }
     }
 
-    val summaryText = remember(localLibrary.tracks.size, localLibrary.albums.size, settings.localMusicDirectories.size) {
+    val summaryText = remember(localLibrary.tracks.size, localLibrary.albums.size, localLibrary.artists.size, settings.localMusicDirectories.size, strings) {
         when {
-            settings.localMusicDirectories.isEmpty() -> "No music folders configured"
-            localLibrary.tracks.isEmpty() -> "${settings.localMusicDirectories.size} folder(s) configured"
+            settings.localMusicDirectories.isEmpty() -> if (strings.isRussian) "\u041F\u0430\u043F\u043A\u0438 \u0441 \u043C\u0443\u0437\u044B\u043A\u043E\u0439 \u043D\u0435 \u0432\u044B\u0431\u0440\u0430\u043D\u044B" else "No music folders configured"
+            localLibrary.tracks.isEmpty() -> if (strings.isRussian) "\u041F\u0430\u043F\u043E\u043A: ${settings.localMusicDirectories.size}" else "${settings.localMusicDirectories.size} folder(s) configured"
+            strings.isRussian -> "${localLibrary.tracks.size} \u0442\u0440\u0435\u043A\u043E\u0432 · ${localLibrary.albums.size} \u0430\u043B\u044C\u0431\u043E\u043C\u043E\u0432 · ${localLibrary.artists.size} \u0438\u0441\u043F\u043E\u043B\u043D\u0438\u0442\u0435\u043B\u0435\u0439"
             else -> "${localLibrary.tracks.size} tracks · ${localLibrary.albums.size} albums · ${localLibrary.artists.size} artists"
         }
     }
@@ -136,8 +140,8 @@ fun DesktopLocalFilesPage(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(palette.page)
-            .padding(start = 24.dp, end = 18.dp, top = 20.dp),
+            .background(palette.pageFill)
+            .padding(start = 26.dp, end = 20.dp, top = 22.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(end = 12.dp),
@@ -148,14 +152,16 @@ fun DesktopLocalFilesPage(
                 Text(
                     text = strings.t("local.title"),
                     color = palette.textPrimary,
-                    fontSize = 24.sp,
+                    fontSize = 32.sp,
                     fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp,
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = summaryText,
                     color = palette.textSecondary,
                     fontSize = 13.sp,
+                    style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
                 )
             }
             Row(
@@ -199,11 +205,12 @@ fun DesktopLocalFilesPage(
                     scope.launch {
                         try {
                             services.library.removeLocalFolder(path)
-                            navigator.showStatus("Removed folder: ${File(path).name.ifBlank { path }}")
+                            val folderName = File(path).name.ifBlank { path }
+                            navigator.showStatus(if (strings.isRussian) "\u041F\u0430\u043F\u043A\u0430 \u0443\u0434\u0430\u043B\u0435\u043D\u0430: $folderName" else "Removed folder: $folderName")
                         } catch (e: CancellationException) {
                             throw e
-                        } catch (e: Exception) {
-                            navigator.showStatus(e.message ?: "Could not remove folder")
+                        } catch (_: Exception) {
+                            navigator.showStatus(if (strings.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0443\u0434\u0430\u043B\u0438\u0442\u044C \u043F\u0430\u043F\u043A\u0443" else "Could not remove folder")
                         }
                     }
                 },
@@ -255,7 +262,11 @@ fun DesktopLocalFilesPage(
                 settings.localMusicDirectories.isEmpty() -> {
                     DesktopEmptyState(
                         title = strings.t("local.empty"),
-                        detail = "Choose a folder on disk containing FLAC, MP3, OGG, Opus, WAV, M4A, or AAC audio files. Revera scans tags and embedded artwork locally.",
+                        detail = if (strings.isRussian) {
+                            "\u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043F\u0430\u043F\u043A\u0443 \u0441 \u0444\u0430\u0439\u043B\u0430\u043C\u0438 FLAC, MP3, OGG, Opus, WAV, M4A \u0438\u043B\u0438 AAC. Revera \u043F\u0440\u043E\u0441\u043A\u0430\u043D\u0438\u0440\u0443\u0435\u0442 \u0442\u0435\u0433\u0438 \u0438 \u043E\u0431\u043B\u043E\u0436\u043A\u0438 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u043E."
+                        } else {
+                            "Choose a folder on disk containing FLAC, MP3, OGG, Opus, WAV, M4A, or AAC audio files. Revera scans tags and embedded artwork locally."
+                        },
                         actionLabel = strings.t("local.add_folder"),
                         onAction = addFolderAction,
                         icon = Icons.Rounded.CreateNewFolder,
@@ -263,16 +274,17 @@ fun DesktopLocalFilesPage(
                 }
 
                 localLibrary.scanning && localLibrary.tracks.isEmpty() -> {
-                    DesktopLoadingState(
-                        label = "Scanning local music folders...",
-                        detail = "Reading audio tags and indexing tracks",
-                    )
+                    DesktopListSkeleton(rowCount = 8, modifier = Modifier.padding(end = 12.dp))
                 }
 
                 localLibrary.tracks.isEmpty() -> {
                     DesktopEmptyState(
-                        title = "No supported audio files found",
-                        detail = "No FLAC, MP3, OGG, Opus, WAV, M4A, or AAC files were found in your active folders. Check excluded subfolders or add another directory.",
+                        title = if (strings.isRussian) "\u0410\u0443\u0434\u0438\u043E\u0444\u0430\u0439\u043B\u044B \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u044B" else "No supported audio files found",
+                        detail = if (strings.isRussian) {
+                            "\u0412 \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u044B\u0445 \u043F\u0430\u043F\u043A\u0430\u0445 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u044B \u0444\u0430\u0439\u043B\u044B FLAC, MP3, OGG, Opus, WAV, M4A \u0438\u043B\u0438 AAC. \u041F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0438\u0441\u043A\u043B\u044E\u0447\u0451\u043D\u043D\u044B\u0435 \u043F\u043E\u0434\u043F\u0430\u043F\u043A\u0438 \u0438\u043B\u0438 \u0434\u043E\u0431\u0430\u0432\u044C\u0442\u0435 \u0434\u0440\u0443\u0433\u0443\u044E \u043F\u0430\u043F\u043A\u0443."
+                        } else {
+                            "No FLAC, MP3, OGG, Opus, WAV, M4A, or AAC files were found in your active folders. Check excluded subfolders or add another directory."
+                        },
                         actionLabel = strings.t("local.rescan"),
                         onAction = rescanAction,
                         secondaryActionLabel = strings.t("local.add_folder"),

@@ -99,13 +99,12 @@ internal fun resolveResponsiveTrackColumns(
     wantAddedAt: Boolean,
     wantSource: Boolean,
 ): ResponsiveTrackColumns {
-    var remaining = availableWidth - 470.dp
-    val useAlbum = wantAlbum && remaining >= 145.dp
-    if (useAlbum) remaining -= 150.dp
-    val useAddedAt = wantAddedAt && remaining >= 128.dp
-    if (useAddedAt) remaining -= 128.dp
-    val useSource = wantSource && remaining >= 148.dp
-    return ResponsiveTrackColumns(showAlbum = useAlbum, showAddedAt = useAddedAt, showSource = useSource)
+    // Keep track titles and artists generous on 3-pane layouts before revealing secondary columns.
+    var remaining = availableWidth - 436.dp
+    val useAlbum = wantAlbum && remaining >= 156.dp
+    if (useAlbum) remaining -= 160.dp
+    val useAddedAt = wantAddedAt && remaining >= 132.dp
+    return ResponsiveTrackColumns(showAlbum = useAlbum, showAddedAt = useAddedAt, showSource = wantSource)
 }
 
 internal fun hasMeaningfulAlbumColumn(tracks: List<DesktopAudioTrack>): Boolean =

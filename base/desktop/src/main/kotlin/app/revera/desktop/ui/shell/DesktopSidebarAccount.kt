@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,10 +52,12 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.ReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.ReveraEaseOut
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 
-private val FooterPillShape = RoundedCornerShape(6.dp)
+private val FooterHairlineColor = Color.White.copy(alpha = 0.07f)
 private val AvatarBorderColor = Color.White.copy(alpha = 0.10f)
 
 internal data class AccountSummaryUi(
@@ -87,24 +88,39 @@ internal fun SidebarAccountFooter(
     val avatarBitmap = rememberDesktopArtwork(coverUrl = summary.avatarUrl, services = services)
 
     if (collapsed) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            SidebarSettingsGearButton(selected = settingsSelected, onClick = onSettingsClick)
-            val interaction = remember { MutableInteractionSource() }
-            val hovered by interaction.collectIsHoveredAsState()
-            var focused by remember { mutableStateOf(false) }
+        Column(modifier = Modifier.fillMaxWidth()) {
             Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.size(40.dp).clip(FooterPillShape)
-                    .background(if (hovered) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.06f))
-                    .then(if (focused) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.45f), FooterPillShape) else Modifier)
-                    .hoverable(interaction).onFocusChanged { focused = it.isFocused }
-                    .semantics { contentDescription = accountA11y }.pointerHoverIcon(PointerIcon.Hand)
-                    .reveraPressable(pressedScale = 0.94f, liteGpuMode = palette.liteGpuMode, onClick = onAccountClick),
-            ) { AccountAvatarBadge(avatarBitmap, summary.initial, summary.statusColor, sizeDp = 28) }
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(FooterHairlineColor),
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SidebarSettingsGearButton(selected = settingsSelected, onClick = onSettingsClick)
+                val interaction = remember { MutableInteractionSource() }
+                val hovered by interaction.collectIsHoveredAsState()
+                var focused by remember { mutableStateOf(false) }
+                val showFocus = isKeyboardFocusVisible(focused)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(SidebarItemShape)
+                        .background(if (hovered) palette.surfaceHover else Color.Transparent)
+                        .then(if (showFocus) Modifier.border(2.dp, palette.accent, SidebarItemShape) else Modifier)
+                        .hoverable(interaction)
+                        .onFocusChanged { focused = it.isFocused }
+                        .semantics { contentDescription = accountA11y }
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .reveraPressable(pressedScale = 0.94f, liteGpuMode = palette.liteGpuMode, onClick = onAccountClick),
+                ) { AccountAvatarBadge(avatarBitmap, summary.initial, summary.statusColor, sizeDp = 28) }
+            }
         }
         return
     }
@@ -112,30 +128,58 @@ internal fun SidebarAccountFooter(
     val profileInteraction = remember { MutableInteractionSource() }
     val profileHovered by profileInteraction.collectIsHoveredAsState()
     var profileFocused by remember { mutableStateOf(false) }
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp).height(50.dp)
-            .clip(FooterPillShape).background(Color.White.copy(alpha = 0.06f)).padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
+    val showProfileFocus = isKeyboardFocusVisible(profileFocused)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(FooterHairlineColor),
+        )
         Row(
-            modifier = Modifier.weight(1f).height(38.dp).clip(SidebarItemShape)
-                .background(if (profileHovered) Color.White.copy(alpha = 0.08f) else Color.Transparent)
-                .then(if (profileFocused) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.45f), SidebarItemShape) else Modifier)
-                .hoverable(profileInteraction).onFocusChanged { profileFocused = it.isFocused }
-                .semantics { contentDescription = accountA11y }.pointerHoverIcon(PointerIcon.Hand)
-                .reveraPressable(pressedScale = 0.97f, liteGpuMode = palette.liteGpuMode, onClick = onAccountClick)
-                .padding(horizontal = 6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            AccountAvatarBadge(avatarBitmap, summary.initial, summary.statusColor, sizeDp = 28)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(summary.title, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(summary.subtitle, color = palette.textMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(SidebarItemShape)
+                    .background(if (profileHovered) palette.surfaceHover else Color.Transparent)
+                    .then(if (showProfileFocus) Modifier.border(2.dp, palette.accent, SidebarItemShape) else Modifier)
+                    .hoverable(profileInteraction)
+                    .onFocusChanged { profileFocused = it.isFocused }
+                    .semantics { contentDescription = accountA11y }
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .reveraPressable(pressedScale = 0.97f, liteGpuMode = palette.liteGpuMode, onClick = onAccountClick)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AccountAvatarBadge(avatarBitmap, summary.initial, summary.statusColor, sizeDp = 28)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = summary.title,
+                        color = palette.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = summary.subtitle,
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
+            SidebarSettingsGearButton(selected = settingsSelected, onClick = onSettingsClick)
         }
-        SidebarSettingsGearButton(selected = settingsSelected, onClick = onSettingsClick)
     }
 }
 
@@ -146,33 +190,48 @@ private fun SidebarSettingsGearButton(selected: Boolean, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
     val animDuration = if (palette.liteGpuMode) 0 else 140
     val bg by animateColorAsState(
         targetValue = when {
-            selected -> palette.accent.copy(alpha = 0.22f)
-            hovered -> Color.White.copy(alpha = 0.12f)
+            selected && hovered -> palette.surfaceHover
+            selected -> palette.surfaceRaised
+            hovered -> palette.surfaceHover.copy(alpha = 0.72f)
             else -> Color.Transparent
         },
-        animationSpec = tween(animDuration),
+        animationSpec = tween(animDuration, easing = ReveraEaseOut),
         label = "settingsGearBg",
     )
     val tint by animateColorAsState(
-        targetValue = when {
-            selected -> palette.accent
-            hovered -> palette.textPrimary
-            else -> palette.textSecondary
-        },
-        animationSpec = tween(animDuration),
+        targetValue = if (selected) palette.accent else if (hovered) palette.textPrimary else palette.textSecondary,
+        animationSpec = tween(animDuration, easing = ReveraEaseOut),
         label = "settingsGearTint",
     )
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier.size(34.dp).clip(CircleShape).background(bg)
-            .then(if (focused) Modifier.border(1.5.dp, palette.accent, CircleShape) else Modifier)
-            .hoverable(interaction).onFocusChanged { focused = it.isFocused }
-            .semantics { contentDescription = settingsLabel; this.selected = selected }.pointerHoverIcon(PointerIcon.Hand)
-            .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onClick),
-    ) { Icon(DesktopReveraIcons.Settings, null, tint = tint, modifier = Modifier.size(18.dp)) }
+    val borderMod = if (showFocus) {
+        Modifier.border(2.dp, palette.accent, SidebarIconButtonShape)
+    } else {
+        Modifier
+    }
+    TopBarTooltip(text = settingsLabel) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(36.dp)
+                .clip(SidebarIconButtonShape)
+                .background(bg)
+                .then(borderMod)
+                .hoverable(interaction)
+                .onFocusChanged { focused = it.isFocused }
+                .semantics {
+                    contentDescription = settingsLabel
+                    this.selected = selected
+                }
+                .pointerHoverIcon(PointerIcon.Hand)
+                .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onClick),
+        ) {
+            Icon(DesktopReveraIcons.Settings, null, tint = tint, modifier = Modifier.size(18.dp))
+        }
+    }
 }
 
 @Composable
@@ -209,7 +268,7 @@ internal fun resolveAccountSummary(
     is DesktopAuthState.LaunchingBrowser -> AccountSummaryUi(strings.t("nav.account_signing_in"), authState.browserName.ifBlank { providerLabel(authState.mode, strings) }, null, null, palette.warning)
     is DesktopAuthState.AwaitingLogin -> AccountSummaryUi(strings.t("nav.account_awaiting"), providerLabel(authState.mode, strings), null, null, palette.warning)
     is DesktopAuthState.AwaitingPassQr -> AccountSummaryUi(strings.t("nav.account_qr_title"), strings.t("nav.account_qr_sub"), null, "Q", palette.warning)
-    is DesktopAuthState.AwaitingSpotifyTvPair -> AccountSummaryUi("Spotify TV", "Code: ${authState.userCode}", null, "T", palette.warning)
+    is DesktopAuthState.AwaitingSpotifyTvPair -> AccountSummaryUi("Spotify TV", authState.userCode, null, "T", palette.warning)
     is DesktopAuthState.Error -> AccountSummaryUi(strings.t("nav.account_issue"), strings.t("nav.account_switch"), null, "!", palette.destructive)
     DesktopAuthState.SignedOut -> if (accountMode == DesktopAccountMode.NONE && onboardingCompleted) {
         AccountSummaryUi(strings.t("nav.account_local"), strings.t("nav.account_switch"), null, "L", palette.surfaceRaised)
@@ -239,66 +298,94 @@ internal fun SidebarNavItem(
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
 
     val bgColor by animateColorAsState(
         targetValue = when {
-            selected -> Color.White.copy(alpha = 0.14f)
-            hovered -> Color.White.copy(alpha = 0.07f)
+            selected && hovered -> palette.surfaceHover
+            selected -> palette.surfaceRaised
+            hovered -> if (palette.isImmersive) Color.White.copy(alpha = 0.08f) else palette.surfaceHover.copy(alpha = 0.72f)
             else -> Color.Transparent
         },
-        animationSpec = tween(if (palette.liteGpuMode) 0 else 140),
+        animationSpec = tween(if (palette.liteGpuMode) 0 else 140, easing = ReveraEaseOut),
         label = "sidebarNavBg",
     )
-    val tint = when {
-        selected || hovered -> palette.textPrimary
+    val iconTint = when {
+        selected -> palette.accent
+        hovered -> palette.textPrimary
         primary -> palette.textPrimary.copy(alpha = 0.86f)
         else -> palette.textSecondary
     }
-    val rowHeight = if (primary) 38.dp else 32.dp
+    val textColor = when {
+        selected || hovered -> palette.textPrimary
+        primary -> palette.textPrimary.copy(alpha = 0.90f)
+        else -> palette.textSecondary
+    }
+    val rowHeight = if (primary) 40.dp else 36.dp
+    val borderMod = if (showFocus) {
+        Modifier.border(2.dp, palette.accent, SidebarItemShape)
+    } else {
+        Modifier
+    }
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(rowHeight)
-            .clip(SidebarItemShape)
-            .background(bgColor)
-            .then(if (focused) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.45f), SidebarItemShape) else Modifier)
-            .hoverable(interactionSource)
-            .onFocusChanged { focused = it.isFocused }
-            .semantics {
-                contentDescription = accessibilityLabel
-                this.selected = selected
-            }
-            .pointerHoverIcon(PointerIcon.Hand)
-            .reveraPressable(pressedScale = 0.97f, liteGpuMode = palette.liteGpuMode, onClick = onClick),
-    ) {
-        if (collapsed) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = tint, modifier = Modifier.size(if (primary) 20.dp else 18.dp))
-                if (showUnreadDot) {
-                    Box(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 12.dp).size(6.dp).clip(CircleShape).background(palette.accent))
+    val rowContent: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(rowHeight)
+                .clip(SidebarItemShape)
+                .background(bgColor)
+                .then(borderMod)
+                .hoverable(interactionSource)
+                .onFocusChanged { focused = it.isFocused }
+                .semantics {
+                    contentDescription = accessibilityLabel
+                    this.selected = selected
                 }
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(11.dp),
-            ) {
-                Icon(icon, null, tint = tint, modifier = Modifier.size(if (primary) 19.dp else 17.dp))
-                Text(
-                    text = label,
-                    color = tint,
-                    fontSize = if (primary) 14.sp else 13.sp,
-                    fontWeight = if (selected) FontWeight.Bold else if (primary) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (showUnreadDot) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(palette.accent))
+                .pointerHoverIcon(PointerIcon.Hand)
+                .reveraPressable(pressedScale = 0.97f, liteGpuMode = palette.liteGpuMode, onClick = onClick),
+        ) {
+            if (collapsed) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(icon, null, tint = iconTint, modifier = Modifier.size(if (primary) 20.dp else 18.dp))
+                    if (showUnreadDot) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 7.dp, end = 12.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent),
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(icon, null, tint = iconTint, modifier = Modifier.size(if (primary) 19.dp else 17.dp))
+                    Text(
+                        text = label,
+                        color = textColor,
+                        fontSize = if (primary) 14.sp else 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (showUnreadDot) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(palette.accent))
+                    }
                 }
             }
         }
+    }
+
+    if (collapsed) {
+        TopBarTooltip(text = label, content = rowContent)
+    } else {
+        rowContent()
     }
 }

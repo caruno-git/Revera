@@ -6,9 +6,9 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.StartOffsetType
 import androidx.compose.animation.core.animateFloat
@@ -26,12 +26,15 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -46,59 +49,86 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.revera.desktop.ui.LocalReveraPalette
 
-private const val PAUSED_ARTWORK_SCALE = 0.93f
-private const val ARTWORK_FADE_MS = 280
+private const val PAUSED_ARTWORK_SCALE = 0.94f
+private const val ARTWORK_FADE_MS = 240
 
 val LocalDesktopWindowVisible = compositionLocalOf { true }
 
+/**
+ * Tracks whether the user is navigating via keyboard (Tab / arrow keys) versus pointer input.
+ * Focus rings bind to this state so mouse clicks never paint persistent focus outlines.
+ */
+val LocalDesktopKeyboardNavActive = compositionLocalOf { false }
+
+@Composable
+fun isKeyboardFocusVisible(focused: Boolean): Boolean =
+    focused && LocalDesktopKeyboardNavActive.current
+
+fun Modifier.desktopKeyboardFocusBorder(
+    focused: Boolean,
+    shape: Shape,
+    color: Color? = null,
+    width: Dp = 2.dp,
+): Modifier = composed {
+    if (focused && LocalDesktopKeyboardNavActive.current) {
+        val resolvedColor = color ?: LocalReveraPalette.current.accent
+        border(width, resolvedColor, shape)
+    } else {
+        this
+    }
+}
+
+val ReveraEaseOut = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+val ReveraStandardEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
 private val PressSpringSpec = spring<Float>(
-    dampingRatio = Spring.DampingRatioMediumBouncy,
-    stiffness = Spring.StiffnessMedium,
+    dampingRatio = 0.90f,
+    stiffness = 480f,
 )
 
 private val HoverSpringSpec = spring<Float>(
-    dampingRatio = 0.76f,
-    stiffness = Spring.StiffnessMediumLow,
+    dampingRatio = 0.92f,
+    stiffness = 380f,
 )
 
 private val PauseShrinkSpringSpec = spring<Float>(
-    dampingRatio = Spring.DampingRatioLowBouncy,
-    stiffness = Spring.StiffnessLow,
+    dampingRatio = 0.92f,
+    stiffness = 260f,
 )
 
 private val GlyphEnterSpec = scaleIn(
-    animationSpec = spring(
-        dampingRatio = 0.55f,
-        stiffness = Spring.StiffnessMediumLow,
-    ),
-    initialScale = 0.6f,
-) + fadeIn(tween(durationMillis = 120))
+    animationSpec = tween(durationMillis = 150, easing = ReveraEaseOut),
+    initialScale = 0.82f,
+) + fadeIn(tween(durationMillis = 130, easing = ReveraEaseOut))
 
 private val GlyphExitSpec = scaleOut(
-    animationSpec = tween(durationMillis = 120),
-    targetScale = 0.6f,
-) + fadeOut(tween(durationMillis = 90))
+    animationSpec = tween(durationMillis = 110, easing = ReveraStandardEasing),
+    targetScale = 0.86f,
+) + fadeOut(tween(durationMillis = 95, easing = ReveraStandardEasing))
 
-private val PageEnterSpec = fadeIn(tween(durationMillis = 220)) +
+private val PageEnterSpec = fadeIn(tween(durationMillis = 190, easing = ReveraEaseOut)) +
     slideInVertically(
-        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-        initialOffsetY = { fullHeight -> fullHeight / 28 },
+        animationSpec = tween(durationMillis = 210, easing = ReveraEaseOut),
+        initialOffsetY = { fullHeight -> fullHeight / 36 },
     )
 
-private val PageExitSpec = fadeOut(tween(durationMillis = 150))
+private val PageExitSpec = fadeOut(tween(durationMillis = 120, easing = ReveraStandardEasing))
 
-private val ArtworkEnterSpec = fadeIn(tween(durationMillis = ARTWORK_FADE_MS, easing = FastOutSlowInEasing))
-private val ArtworkExitSpec = fadeOut(tween(durationMillis = ARTWORK_FADE_MS, easing = FastOutSlowInEasing))
+private val ArtworkEnterSpec = fadeIn(tween(durationMillis = ARTWORK_FADE_MS, easing = ReveraEaseOut))
+private val ArtworkExitSpec = fadeOut(tween(durationMillis = ARTWORK_FADE_MS, easing = ReveraEaseOut))
 
-private val BarsActivitySpec = tween<Float>(durationMillis = 240, easing = FastOutSlowInEasing)
+private val BarsActivitySpec = tween<Float>(durationMillis = 220, easing = ReveraEaseOut)
 
 private val BarRestHeights = floatArrayOf(0.26f, 0.40f, 0.22f)
 private val BarStaticPlayingHeights = floatArrayOf(0.54f, 0.92f, 0.68f)
@@ -372,6 +402,51 @@ private data class ArtworkFrame(
     val key: Any?,
     val bitmap: ImageBitmap?,
 )
+
+@Composable
+fun ReveraLoadingSpinner(
+    color: Color,
+    size: Dp = 18.dp,
+    strokeWidth: Dp = 2.dp,
+    modifier: Modifier = Modifier,
+) {
+    val liteGpu = LocalReveraPalette.current.liteGpuMode
+    val windowVisible = LocalDesktopWindowVisible.current
+    if (!liteGpu && windowVisible) {
+        CircularProgressIndicator(
+            modifier = modifier.size(size),
+            strokeWidth = strokeWidth,
+            color = color,
+        )
+    } else {
+        Canvas(modifier = modifier.size(size)) {
+            val strokePx = strokeWidth.toPx()
+            val inset = strokePx / 2f
+            val arcSize = Size(
+                (this.size.width - strokePx).coerceAtLeast(1f),
+                (this.size.height - strokePx).coerceAtLeast(1f),
+            )
+            drawArc(
+                color = color.copy(alpha = 0.24f),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+            drawArc(
+                color = color,
+                startAngle = -90f,
+                sweepAngle = 210f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+        }
+    }
+}
 
 private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float =
     start + (stop - start) * fraction

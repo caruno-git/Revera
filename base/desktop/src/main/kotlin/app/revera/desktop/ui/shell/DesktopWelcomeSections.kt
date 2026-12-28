@@ -40,6 +40,7 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraBrandLogo
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.LocalDesktopWindowVisible
 
 @Composable
 internal fun AuthProgressBanner(
@@ -76,6 +77,12 @@ internal fun AuthProgressBanner(
         }
 
         is DesktopAuthState.Error -> {
+            val provider = providerLabel(authState.mode, strings)
+            val errTitle = if (strings.isRussian) {
+                "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0432\u043E\u0439\u0442\u0438 \u0432 $provider"
+            } else {
+                "Could not sign in to $provider"
+            }
             StatusCardContainer(borderColor = palette.destructive) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -90,13 +97,13 @@ internal fun AuthProgressBanner(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Could not sign in to ${providerLabel(authState.mode)}",
+                                text = errTitle,
                                 color = palette.textPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = authState.message,
+                                text = strings.t("welcome.signin_failed"),
                                 color = palette.textSecondary,
                                 fontSize = 12.sp,
                             )
@@ -114,6 +121,14 @@ internal fun AuthProgressBanner(
         }
 
         is DesktopAuthState.Connected -> {
+            val provider = providerLabel(authState.mode, strings)
+            val accountName = authState.accountName.ifBlank { provider }
+            val connectedLabel = if (strings.isRussian) {
+                "\u0412\u044B\u043F\u043E\u043B\u043D\u0435\u043D \u0432\u0445\u043E\u0434: $accountName"
+            } else {
+                "Connected as $accountName"
+            }
+            val continueLabel = if (strings.isRussian) "\u041F\u0440\u043E\u0434\u043E\u043B\u0436\u0438\u0442\u044C" else "Continue"
             StatusCardContainer(borderColor = palette.accent.copy(alpha = 0.7f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -127,7 +142,7 @@ internal fun AuthProgressBanner(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Connected as ${authState.accountName.ifBlank { providerLabel(authState.mode) }}",
+                            text = connectedLabel,
                             color = palette.textPrimary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -135,13 +150,13 @@ internal fun AuthProgressBanner(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = providerLabel(authState.mode),
+                            text = provider,
                             color = palette.textSecondary,
                             fontSize = 12.sp,
                         )
                     }
-                    CompactActionChip(label = "Continue", onClick = onContinue)
-                    CompactActionChip(label = "Sign Out", onClick = onSignOut)
+                    CompactActionChip(label = continueLabel, onClick = onContinue)
+                    CompactActionChip(label = strings.t("topbar.menu_sign_out"), onClick = onSignOut)
                 }
             }
         }
@@ -156,7 +171,9 @@ private fun WelcomeConnectingBanner(
 ) {
     val palette = LocalReveraPalette.current
     val strings = LocalReveraStrings.current
-    val pulse = if (palette.liteGpuMode) {
+    val windowVisible = LocalDesktopWindowVisible.current
+    val animate = !palette.liteGpuMode && windowVisible
+    val pulse = if (!animate) {
         1f
     } else {
         val transition = rememberInfiniteTransition(label = "welcomeConnectPulse")
@@ -245,9 +262,9 @@ private fun StatusCardContainer(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(WelcomeCardShape)
+            .clip(WelcomePanelShape)
             .background(palette.surface)
-            .border(1.dp, borderColor, WelcomeCardShape)
+            .border(1.dp, borderColor, WelcomePanelShape)
             .padding(14.dp),
     ) {
         content()

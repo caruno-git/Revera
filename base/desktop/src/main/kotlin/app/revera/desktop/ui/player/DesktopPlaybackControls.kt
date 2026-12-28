@@ -1,17 +1,23 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.player
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -26,10 +32,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.myspoti.api.Repeat
@@ -37,17 +51,19 @@ import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopPlaybackController
 import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.DesktopThinSlider
+import app.revera.desktop.ui.look.ReveraEaseOut
 import app.revera.desktop.ui.look.ReveraGlyphSwap
-import app.revera.desktop.ui.look.reveraHoverLift
-import app.revera.desktop.ui.look.reveraPressable
+import app.revera.desktop.ui.look.ReveraLoadingSpinner
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlin.math.abs
 
-private val PlayButtonDarkInk = Color(0xFF0A0A0D)
+private val PlayButtonFallbackInk = Color(0xFF0A0A0E)
 
 @Immutable
 internal data class PlayerUiPlaybackSlice(
@@ -106,20 +122,41 @@ internal fun DesktopPlaybackTransport(
     onNext: () -> Unit,
     onCycleRepeat: () -> Unit,
     modifier: Modifier = Modifier,
-    primarySize: Dp = 38.dp,
+    primarySize: Dp = 42.dp,
     spacing: Dp = 10.dp,
     secondaryTint: Color? = null,
     activeTint: Color? = null,
 ) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     val playInteraction = remember { MutableInteractionSource() }
     val playHovered by playInteraction.collectIsHoveredAsState()
+    val playPressed by playInteraction.collectIsPressedAsState()
+    var playFocused by remember { mutableStateOf(false) }
+    val showPlayFocus = isKeyboardFocusVisible(playFocused)
+    val playScale by animateFloatAsState(
+        targetValue = when {
+            !hasTrack -> 1f
+            playPressed -> 0.95f
+            playHovered -> 1.04f
+            else -> 1f
+        },
+        animationSpec = if (palette.liteGpuMode) snap() else spring(dampingRatio = 0.90f, stiffness = 480f),
+        label = "playFabScale",
+    )
 
-    val skipButtonSize = if (primarySize >= 50.dp) 42.dp else 34.dp
-    val skipIconSize = if (primarySize >= 50.dp) 26.dp else 20.dp
-    val auxButtonSize = if (primarySize >= 50.dp) 38.dp else 32.dp
-    val auxIconSize = if (primarySize >= 50.dp) 20.dp else 17.dp
-    val buttonElevation = if (primarySize >= 50.dp) 10.dp else 4.dp
+    val skipButtonSize = if (primarySize >= 50.dp) 40.dp else 36.dp
+    val skipIconSize = if (primarySize >= 50.dp) 24.dp else 20.dp
+    val auxButtonSize = if (primarySize >= 50.dp) 40.dp else 34.dp
+    val auxIconSize = if (primarySize >= 50.dp) 20.dp else 18.dp
+    val buttonElevation = if (palette.liteGpuMode) 0.dp else if (primarySize >= 50.dp) 8.dp else 2.dp
+    val playLabel = if (isPlaying) s.t("player.pause") else s.t("player.play")
+    val playInk = if (palette.page.alpha < 0.9f) PlayButtonFallbackInk else palette.page
+    val repeatDescription = when (repeat) {
+        Repeat.OFF -> s.t("player.repeat")
+        Repeat.CONTEXT -> if (s.isRussian) "\u041F\u043E\u0432\u0442\u043E\u0440 \u043E\u0434\u043D\u043E\u0433\u043E \u0442\u0440\u0435\u043A\u0430" else "Repeat current track"
+        Repeat.TRACK -> if (s.isRussian) "\u0412\u044B\u043A\u043B\u044E\u0447\u0438\u0442\u044C \u043F\u043E\u0432\u0442\u043E\u0440" else "Disable repeat"
+    }
 
     Row(
         modifier = modifier,
@@ -128,10 +165,11 @@ internal fun DesktopPlaybackTransport(
     ) {
         DesktopIconButton(
             icon = DesktopReveraIcons.Shuffle,
-            contentDescription = if (shuffle) "Disable shuffle" else "Enable shuffle",
+            contentDescription = s.t("player.shuffle"),
             onClick = onToggleShuffle,
             active = shuffle,
             showActiveDot = true,
+            activeFill = false,
             enabled = hasTrack,
             size = auxButtonSize,
             iconSize = auxIconSize,
@@ -140,7 +178,7 @@ internal fun DesktopPlaybackTransport(
         )
         DesktopIconButton(
             icon = DesktopReveraIcons.Previous,
-            contentDescription = "Previous track",
+            contentDescription = s.t("player.previous"),
             onClick = onPrevious,
             enabled = hasTrack,
             size = skipButtonSize,
@@ -150,46 +188,69 @@ internal fun DesktopPlaybackTransport(
         Box(
             modifier = Modifier
                 .size(primarySize)
-                .reveraHoverLift(hovered = playHovered && hasTrack, hoverScale = 1.05f, liteGpuMode = palette.liteGpuMode)
-                .reveraPressable(pressedScale = 0.93f, enabled = hasTrack, liteGpuMode = palette.liteGpuMode, onClick = onTogglePlayPause)
-                .shadow(
-                    elevation = if (hasTrack) buttonElevation else 0.dp,
-                    shape = CircleShape,
-                    clip = false,
+                .graphicsLayer {
+                    scaleX = playScale
+                    scaleY = playScale
+                }
+                .drawBehind {
+                    if (showPlayFocus && hasTrack) {
+                        drawCircle(
+                            color = palette.accent,
+                            radius = size.minDimension / 2f + 3.dp.toPx(),
+                            style = Stroke(width = 2.dp.toPx()),
+                        )
+                    }
+                }
+                .onFocusChanged { playFocused = it.isFocused }
+                .semantics {
+                    contentDescription = playLabel
+                    role = Role.Button
+                }
+                .then(
+                    if (hasTrack && buttonElevation > 0.dp) {
+                        Modifier.shadow(elevation = buttonElevation, shape = CircleShape, clip = false)
+                    } else {
+                        Modifier
+                    },
                 )
                 .clip(CircleShape)
                 .background(
                     when {
                         !hasTrack -> palette.surfaceHover
-                        playHovered -> Color.White.copy(alpha = 0.94f)
-                        else -> Color.White
+                        playHovered -> palette.textPrimary.copy(alpha = 0.92f)
+                        else -> palette.textPrimary
                     },
                 )
                 .hoverable(interactionSource = playInteraction, enabled = hasTrack)
+                .clickable(
+                    interactionSource = playInteraction,
+                    indication = null,
+                    enabled = hasTrack,
+                    role = Role.Button,
+                    onClick = onTogglePlayPause,
+                )
                 .let { if (hasTrack) it.pointerHoverIcon(PointerIcon.Hand) else it },
             contentAlignment = Alignment.Center,
         ) {
             if (isBuffering) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(primarySize - 4.dp),
+                ReveraLoadingSpinner(
                     color = palette.accent,
+                    size = primarySize - 4.dp,
                     strokeWidth = 2.5.dp,
-                    trackColor = PlayButtonDarkInk.copy(alpha = 0.16f),
-                    gapSize = 0.dp,
                 )
             }
             ReveraGlyphSwap(targetState = isPlaying, liteGpuMode = palette.liteGpuMode) { playing ->
                 Icon(
                     imageVector = if (playing) DesktopReveraIcons.Pause else DesktopReveraIcons.Play,
-                    contentDescription = if (playing) "Pause" else "Play",
-                    tint = if (hasTrack) PlayButtonDarkInk else palette.textMuted,
-                    modifier = Modifier.size((primarySize * 0.54f).coerceIn(19.dp, 32.dp)),
+                    contentDescription = null,
+                    tint = if (hasTrack) playInk else palette.textMuted,
+                    modifier = Modifier.size((primarySize * 0.52f).coerceIn(20.dp, 30.dp)),
                 )
             }
         }
         DesktopIconButton(
             icon = DesktopReveraIcons.Next,
-            contentDescription = "Next track",
+            contentDescription = s.t("player.next"),
             onClick = onNext,
             enabled = hasTrack,
             size = skipButtonSize,
@@ -198,14 +259,11 @@ internal fun DesktopPlaybackTransport(
         )
         DesktopIconButton(
             icon = if (repeat == Repeat.TRACK) DesktopReveraIcons.RepeatOne else DesktopReveraIcons.Repeat,
-            contentDescription = when (repeat) {
-                Repeat.OFF -> "Enable repeat all"
-                Repeat.CONTEXT -> "Enable repeat track"
-                Repeat.TRACK -> "Disable repeat"
-            },
+            contentDescription = repeatDescription,
             onClick = onCycleRepeat,
             active = repeat != Repeat.OFF,
             showActiveDot = true,
+            activeFill = false,
             enabled = hasTrack,
             size = auxButtonSize,
             iconSize = auxIconSize,
@@ -223,11 +281,13 @@ internal fun DesktopVolumeControl(
     onVolumeChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     sliderWidth: Dp = 88.dp,
+    buttonSize: Dp = 36.dp,
     activeColor: Color? = null,
     inactiveColor: Color? = null,
     iconTint: Color? = null,
 ) {
     val palette = LocalReveraPalette.current
+    val s = LocalReveraStrings.current
     var dragging by remember { mutableStateOf(false) }
     var localVolume by remember { mutableFloatStateOf(volume.coerceIn(0f, 1f)) }
     var pendingVolume by remember { mutableStateOf<Float?>(null) }
@@ -262,13 +322,19 @@ internal fun DesktopVolumeControl(
         else -> DesktopReveraIcons.VolumeHigh
     }
 
-    val resolvedActive = when {
-        muted -> palette.textMuted
-        activeColor != null -> activeColor
-        palette.isImmersive -> Color.White
-        else -> palette.accent
-    }
-    val resolvedInactive = inactiveColor ?: Color.White.copy(alpha = 0.20f)
+    val sliderInteraction = remember { MutableInteractionSource() }
+    val sliderHovered by sliderInteraction.collectIsHoveredAsState()
+    val resolvedActive by animateColorAsState(
+        targetValue = when {
+            muted -> palette.textMuted
+            activeColor != null -> activeColor
+            dragging || sliderHovered -> palette.accent
+            else -> Color.White
+        },
+        animationSpec = tween(if (palette.liteGpuMode) 0 else 140, easing = ReveraEaseOut),
+        label = "volumeActiveColor",
+    )
+    val resolvedInactive = inactiveColor ?: Color.White.copy(alpha = 0.18f)
 
     Row(
         modifier = modifier,
@@ -277,12 +343,13 @@ internal fun DesktopVolumeControl(
     ) {
         DesktopIconButton(
             icon = volumeIcon,
-            contentDescription = if (muted) "Unmute" else "Mute",
+            contentDescription = if (muted) s.t("player.unmute") else s.t("player.mute"),
             onClick = onToggleMute,
             active = muted,
-            activeTint = palette.warning,
+            activeTint = palette.textPrimary,
+            activeFill = false,
             tint = iconTint,
-            size = 30.dp,
+            size = buttonSize,
             iconSize = 18.dp,
         )
         DesktopThinSlider(
@@ -298,11 +365,13 @@ internal fun DesktopVolumeControl(
                 dragging = false
             },
             idleHeight = 4.dp,
-            activeHeight = 7.dp,
+            activeHeight = 6.dp,
             activeColor = resolvedActive,
             inactiveColor = resolvedInactive,
             showThumbOnHover = true,
-            modifier = Modifier.width(sliderWidth),
+            modifier = Modifier
+                .width(sliderWidth)
+                .hoverable(sliderInteraction),
         )
     }
 }

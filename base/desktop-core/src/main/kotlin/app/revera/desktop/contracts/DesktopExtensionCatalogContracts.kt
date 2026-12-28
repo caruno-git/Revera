@@ -40,13 +40,16 @@ data class DesktopExtensionCatalogEntry(
     val minAppVersion: String? = null,
 ) {
     val providesAudio: Boolean
-        get() = "audio.source" in actionNames
+        get() = "audio.source" in actionNames || "provider.api" in actionNames
 
     val providesDownloads: Boolean
         get() = "download.source" in actionNames
 
     val providesLyrics: Boolean
-        get() = "lyrics.provide" in actionNames || "lyrics.romanize" in actionNames
+        get() = "lyrics.provide" in actionNames || "lyrics.romanize" in actionNames || categoryKey == "lyrics"
+
+    val providesDiscovery: Boolean
+        get() = "home.sections" in actionNames || "search.provide" in actionNames || categoryKey == "discovery"
 }
 
 data class DesktopExtensionRepoStatus(
@@ -73,6 +76,8 @@ interface DesktopExtensionCatalogService : Closeable {
     val snapshot: StateFlow<DesktopExtensionCatalogSnapshot>
 
     suspend fun refresh(force: Boolean = false)
+
+    suspend fun searchRemote(query: String): List<DesktopExtensionCatalogEntry> = emptyList()
 
     suspend fun installEntry(entry: DesktopExtensionCatalogEntry): DesktopExtensionRecord
 

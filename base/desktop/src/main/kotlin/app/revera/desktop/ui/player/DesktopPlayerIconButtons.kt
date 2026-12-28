@@ -6,6 +6,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.TooltipArea
 import androidx.compose.foundation.TooltipPlacement
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -23,15 +24,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,9 +46,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.ReveraGlyphSwap
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.look.reveraPressable
 
 private const val TOOLTIP_DELAY_MS = 350
+private val IconButtonShape = RoundedCornerShape(8.dp)
 
 @Composable
 internal fun DesktopIconButton(
@@ -60,6 +67,8 @@ internal fun DesktopIconButton(
     activeTint: Color? = null,
     glassSurface: Boolean = false,
     label: String? = null,
+    activeFill: Boolean? = null,
+    forceActiveDot: Boolean = false,
 ) {
     DesktopIconButtonFrame(
         tooltipLabel = contentDescription,
@@ -73,6 +82,8 @@ internal fun DesktopIconButton(
         activeTint = activeTint,
         glassSurface = glassSurface,
         label = label,
+        activeFill = activeFill,
+        forceActiveDot = forceActiveDot,
     ) { resolvedTint ->
         Icon(icon, contentDescription = null, tint = resolvedTint, modifier = Modifier.size(iconSize))
     }
@@ -94,6 +105,7 @@ internal fun DesktopChromeIconButton(
     tint: Color? = null,
     activeTint: Color? = null,
     glassSurface: Boolean = false,
+    activeFill: Boolean? = null,
 ) {
     DesktopIconButton(
         icon = icon,
@@ -109,6 +121,7 @@ internal fun DesktopChromeIconButton(
         activeTint = activeTint,
         glassSurface = glassSurface,
         label = if (showLabel) label else null,
+        activeFill = activeFill,
     )
 }
 
@@ -129,6 +142,8 @@ internal fun <T> DesktopSwapIconButton(
     glassSurface: Boolean = false,
     liteGpuMode: Boolean? = null,
     label: String? = null,
+    activeFill: Boolean? = null,
+    forceActiveDot: Boolean = false,
 ) {
     val palette = LocalReveraPalette.current
     val effectiveLite = liteGpuMode ?: palette.liteGpuMode
@@ -146,6 +161,8 @@ internal fun <T> DesktopSwapIconButton(
         glassSurface = glassSurface,
         liteGpuOverride = effectiveLite,
         label = label,
+        activeFill = activeFill,
+        forceActiveDot = forceActiveDot,
     ) { resolvedTint ->
         ReveraGlyphSwap(targetState = targetState, liteGpuMode = effectiveLite) { current ->
             Icon(iconFor(current), contentDescription = null, tint = resolvedTint, modifier = Modifier.size(iconSize))
@@ -168,16 +185,25 @@ private fun DesktopIconButtonFrame(
     glassSurface: Boolean,
     liteGpuOverride: Boolean? = null,
     label: String? = null,
+    activeFill: Boolean? = null,
+    forceActiveDot: Boolean = false,
     glyph: @Composable (Color) -> Unit,
 ) {
     val palette = LocalReveraPalette.current
     val effectiveLite = liteGpuOverride ?: palette.liteGpuMode
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
     val cleanLabel = label?.trim().takeIf { !it.isNullOrEmpty() }
     val hasLabel = cleanLabel != null
     val showTooltip = tooltipLabel.isNotBlank() && tooltipLabel != cleanLabel
-    val resolvedActiveTint = activeTint ?: palette.accent
+    val dotColor = activeTint ?: palette.accent
+    val resolvedActiveTint = if (showActiveDot && activeTint == null) {
+        palette.textPrimary
+    } else {
+        activeTint ?: palette.accent
+    }
     val resolvedTint = when {
         !enabled -> palette.textMuted.copy(alpha = 0.42f)
         active -> resolvedActiveTint
@@ -190,36 +216,42 @@ private fun DesktopIconButtonFrame(
         hovered -> palette.textPrimary
         else -> tint ?: palette.textSecondary
     }
-    val shape = if (glassSurface && !hasLabel) CircleShape else RoundedCornerShape(4.dp)
-    val surfaceModifier = if (glassSurface) {
-        val bgColor = when {
+    val showNeutralActiveFill = activeFill ?: (!showActiveDot && activeTint == null)
+    val bgColor = if (glassSurface) {
+        when {
             !enabled -> Color.White.copy(alpha = 0.04f)
-            active -> resolvedActiveTint.copy(alpha = 0.24f)
-            hovered -> Color.White.copy(alpha = 0.16f)
-            else -> Color.White.copy(alpha = 0.10f)
+            active -> Color.White.copy(alpha = 0.16f)
+            hovered -> Color.White.copy(alpha = 0.12f)
+            else -> Color.White.copy(alpha = 0.08f)
         }
-        Modifier.clip(shape).background(bgColor)
     } else {
-        val bgColor = when {
+        when {
             !enabled -> Color.Transparent
-            active && !showActiveDot -> resolvedActiveTint.copy(alpha = 0.14f)
-            hovered -> palette.surfaceHover
+            active && showNeutralActiveFill && hovered -> Color.White.copy(alpha = 0.14f)
+            active && showNeutralActiveFill -> Color.White.copy(alpha = 0.10f)
+            hovered -> Color.White.copy(alpha = 0.07f)
             else -> Color.Transparent
         }
-        Modifier.clip(shape).background(bgColor)
     }
+    val renderDot = ((showActiveDot && active) || forceActiveDot) && enabled
 
     val buttonContent: @Composable (Modifier) -> Unit = { targetModifier ->
         val boundsModifier = if (hasLabel) targetModifier.height(size) else targetModifier.size(size)
         Box(
             modifier = boundsModifier
+                .onFocusChanged { focused = it.isFocused }
                 .semantics {
                     if (tooltipLabel.isNotBlank()) {
                         this.contentDescription = tooltipLabel
                     }
+                    if (active) {
+                        this.selected = true
+                    }
                 }
-                .reveraPressable(pressedScale = 0.92f, enabled = enabled, liteGpuMode = effectiveLite, onClick = onClick)
-                .then(surfaceModifier)
+                .reveraPressable(pressedScale = 0.94f, enabled = enabled, liteGpuMode = effectiveLite, onClick = onClick)
+                .clip(IconButtonShape)
+                .background(bgColor)
+                .then(if (showFocus && enabled) Modifier.border(2.dp, palette.accent, IconButtonShape) else Modifier)
                 .hoverable(interactionSource = interactionSource, enabled = enabled)
                 .let { if (enabled) it.pointerHoverIcon(PointerIcon.Hand) else it },
             contentAlignment = Alignment.Center,
@@ -244,8 +276,15 @@ private fun DesktopIconButtonFrame(
             } else {
                 glyph(resolvedTint)
             }
-            if (showActiveDot && active && enabled) {
-                Box(modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 2.dp).size(4.dp).clip(CircleShape).background(resolvedActiveTint))
+            if (renderDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 2.dp)
+                        .size(4.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
             }
         }
     }
@@ -270,12 +309,11 @@ private fun DesktopIconButtonFrame(
 @Composable
 private fun DesktopTooltipCard(text: String) {
     val palette = LocalReveraPalette.current
-    val shape = RoundedCornerShape(4.dp)
     Surface(
         color = palette.surfaceRaised,
-        shape = shape,
-        border = BorderStroke(1.dp, palette.border),
-        shadowElevation = if (palette.liteGpuMode) 0.dp else 6.dp,
+        shape = IconButtonShape,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+        shadowElevation = if (palette.liteGpuMode) 0.dp else 4.dp,
     ) {
         Text(
             text = text,

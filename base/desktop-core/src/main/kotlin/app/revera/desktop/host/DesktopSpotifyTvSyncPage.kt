@@ -66,6 +66,7 @@ internal class DesktopSpotifyTvSyncPage(
     scope: CoroutineScope,
     private val licenceLimited: () -> Boolean = { false },
     private val licenceRefused: (Long) -> Boolean = { false },
+    private val canMirror: () -> Boolean = { true },
     private val onDrmError: ((SpotifyTvDrmError) -> Unit)? = null,
 ) : SyncPage {
     private val _ready = MutableStateFlow(false)
@@ -138,6 +139,7 @@ internal class DesktopSpotifyTvSyncPage(
     override suspend fun pullHere() = Unit
 
     override suspend fun setMirroring(on: Boolean) {
+        if (on && (!canMirror() || licenceLimited())) return
         transportFlow.value?.setMirroring(on)
         if (!on) {
             _state.value = null
@@ -146,25 +148,33 @@ internal class DesktopSpotifyTvSyncPage(
     }
 
     override suspend fun setLocalMute(on: Boolean) {
+        if (on && (!canMirror() || licenceLimited())) return
         transportFlow.value?.setLocalMute(on)
     }
 
     override suspend fun play(contextUri: Uri, trackUri: Uri?, positionMs: Long) {
+        if (!canMirror() || licenceLimited()) return
         val tv = transportFlow.value ?: return
-        tv.playMirror(contextUri = contextUri, trackUri = trackUri, positionMs = positionMs)
+        val target = trackUri?.takeIf { it.startsWith("spotify:track:") }
+            ?: contextUri.takeIf { it.startsWith("spotify:track:") }
+            ?: return
+        tv.playMirror(contextUri = target, trackUri = target, positionMs = positionMs)
     }
 
     override suspend fun pause() {
+        if (!canMirror()) return
         val tv = transportFlow.value ?: return
         if (tv.mirroring || tv.localMute) tv.pause()
     }
 
     override suspend fun resume() {
+        if (!canMirror() || licenceLimited()) return
         val tv = transportFlow.value ?: return
         if (tv.mirroring) tv.resume()
     }
 
     override suspend fun seek(positionMs: Long) {
+        if (!canMirror() || licenceLimited()) return
         val tv = transportFlow.value ?: return
         if (tv.mirroring) tv.seek(positionMs)
     }

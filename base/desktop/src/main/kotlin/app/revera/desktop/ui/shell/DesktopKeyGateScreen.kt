@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.shell
 
 import androidx.compose.foundation.background
@@ -7,6 +8,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -75,8 +78,9 @@ import kotlinx.coroutines.withContext
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 
-private val KeyGateInputShape = RoundedCornerShape(6.dp)
-private val KeyGateButtonShape = RoundedCornerShape(4.dp)
+private val KeyGateInputShape = RoundedCornerShape(12.dp)
+private val KeyGateButtonShape = RoundedCornerShape(12.dp)
+private val KeyGatePillShape = RoundedCornerShape(10.dp)
 
 @Composable
 fun DesktopKeyGateScreen(
@@ -93,7 +97,8 @@ fun DesktopKeyGateScreen(
     var busy by remember { mutableStateOf(false) }
     var openingGetKey by remember { mutableStateOf(false) }
     var feedbackError by remember { mutableStateOf<String?>(null) }
-    val trackFocus = rememberDesktopTextInputFocusCallback()
+    var inputFocused by remember { mutableStateOf(false) }
+    val trackFocus = rememberDesktopTextInputFocusCallback { inputFocused = it }
 
     val lockedState = keyState as? DesktopAccessKeyState.Locked
     val stateReasonMessage = lockedState
@@ -120,197 +125,219 @@ fun DesktopKeyGateScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                feedbackError = e.message?.takeIf { it.isNotBlank() } ?: strings.t("keys.error_network")
+                services.logger.warn("DesktopKeyGate", "Key activation failed: ${e.message}", e)
+                feedbackError = strings.t("keys.error_network")
             } finally {
                 busy = false
             }
         }
     }
 
-    Row(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(palette.page),
     ) {
-        DesktopWelcomeCoverWall(
-            liteGpuMode = palette.liteGpuMode,
-            pageColor = palette.page,
-            services = services,
-            modifier = Modifier.weight(0.5f).fillMaxHeight(),
-        )
+        val showCoverWall = maxWidth >= 840.dp
+        val horizontalPadding = if (showCoverWall) 48.dp else 24.dp
 
-        Box(modifier = Modifier.weight(0.5f).fillMaxHeight().background(palette.page)) {
-            Column(
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (showCoverWall) {
+                DesktopWelcomeCoverWall(
+                    liteGpuMode = palette.liteGpuMode,
+                    pageColor = palette.page,
+                    services = services,
+                    modifier = Modifier.weight(0.5f).fillMaxHeight(),
+                )
+            }
+
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 48.dp, vertical = 32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+                    .weight(if (showCoverWall) 0.5f else 1f)
+                    .fillMaxHeight()
+                    .background(palette.page),
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = horizontalPadding, vertical = 32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    DesktopReveraBrandLogo(
-                        accent = palette.accent,
-                        modifier = Modifier.size(56.dp),
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = strings.t("keys.gate_title"),
-                        color = palette.textPrimary,
-                        fontSize = 26.sp,
-                        lineHeight = 32.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                    )
-                    Text(
-                        text = strings.t("keys.gate_subtitle"),
-                        color = palette.textSecondary,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
-                        textAlign = TextAlign.Center,
-                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        DesktopReveraBrandLogo(
+                            accent = palette.accent,
+                            modifier = Modifier.size(56.dp),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = strings.t("keys.gate_title"),
+                            color = palette.textPrimary,
+                            fontSize = 26.sp,
+                            lineHeight = 32.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = strings.t("keys.gate_subtitle"),
+                            color = palette.textSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            textAlign = TextAlign.Center,
+                        )
 
-                    if (!activeError.isNullOrBlank()) {
+                        if (!activeError.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(KeyGateInputShape)
+                                    .background(palette.destructive.copy(alpha = 0.14f))
+                                    .border(1.dp, palette.destructive.copy(alpha = 0.45f), KeyGateInputShape)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = palette.destructive,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = activeError,
+                                    color = palette.textPrimary,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                )
+                            }
+                        }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(KeyGateInputShape)
-                                .background(palette.destructive.copy(alpha = 0.14f))
-                                .border(1.dp, palette.destructive.copy(alpha = 0.45f), KeyGateInputShape)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .background(palette.surface)
+                                .then(
+                                    if (inputFocused) Modifier.border(2.dp, palette.accent, KeyGateInputShape)
+                                    else Modifier.border(1.dp, palette.border, KeyGateInputShape),
+                                )
+                                .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.ErrorOutline,
+                                imageVector = Icons.Rounded.Key,
                                 contentDescription = null,
-                                tint = palette.destructive,
+                                tint = if (inputFocused) palette.accent else palette.textMuted,
                                 modifier = Modifier.size(18.dp),
                             )
-                            Text(
-                                text = activeError,
-                                color = palette.textPrimary,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(KeyGateInputShape)
-                            .background(palette.surface)
-                            .border(1.dp, palette.border, KeyGateInputShape)
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Key,
-                            contentDescription = null,
-                            tint = palette.textMuted,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (keyInput.isEmpty()) {
-                                Text(
-                                    text = strings.t("keys.input_placeholder"),
-                                    color = palette.textMuted,
-                                    fontSize = 14.sp,
-                                    fontFamily = FontFamily.Monospace,
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (keyInput.isEmpty()) {
+                                    Text(
+                                        text = strings.t("keys.input_placeholder"),
+                                        color = palette.textMuted,
+                                        fontSize = 14.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = keyInput,
+                                    onValueChange = { next ->
+                                        keyInput = next.replace("\r", "").replace("\n", "").take(190)
+                                        if (feedbackError != null) feedbackError = null
+                                    },
+                                    singleLine = true,
+                                    enabled = !busy,
+                                    textStyle = TextStyle(
+                                        color = palette.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    cursorBrush = SolidColor(palette.accent),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onFocusChanged { trackFocus(it.isFocused) }
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type == KeyEventType.KeyDown &&
+                                                (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
+                                            ) {
+                                                submitActivation()
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        },
                                 )
                             }
-                            BasicTextField(
-                                value = keyInput,
-                                onValueChange = { next ->
-                                    keyInput = next.replace("\r", "").replace("\n", "").take(190)
-                                    if (feedbackError != null) feedbackError = null
-                                },
-                                singleLine = true,
+                            KeyGateIconPill(
+                                label = strings.t("keys.paste_btn"),
+                                icon = Icons.Rounded.ContentPaste,
                                 enabled = !busy,
-                                textStyle = TextStyle(
-                                    color = palette.textPrimary,
-                                    fontSize = 14.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Medium,
-                                ),
-                                cursorBrush = SolidColor(palette.accent),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .onFocusChanged { trackFocus(it.isFocused) }
-                                    .onPreviewKeyEvent { keyEvent ->
-                                        if (keyEvent.type == KeyEventType.KeyDown &&
-                                            (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
-                                        ) {
-                                            submitActivation()
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    },
+                                onClick = {
+                                    val pasted = readTextFromDesktopClipboard()?.trim().orEmpty()
+                                    if (pasted.isNotEmpty()) {
+                                        keyInput = pasted.replace("\r", "").replace("\n", "").take(190)
+                                        feedbackError = null
+                                    }
+                                },
                             )
                         }
-                        KeyGateIconPill(
-                            label = strings.t("keys.paste_btn"),
-                            icon = Icons.Rounded.ContentPaste,
-                            enabled = !busy,
-                            onClick = {
-                                val pasted = readTextFromDesktopClipboard()?.trim().orEmpty()
-                                if (pasted.isNotEmpty()) {
-                                    keyInput = pasted.replace("\r", "").replace("\n", "").take(190)
-                                    feedbackError = null
-                                }
-                            },
-                        )
-                    }
 
-                    KeyGateActionButton(
-                        label = if (busy) strings.t("keys.activating") else strings.t("keys.activate_btn"),
-                        icon = Icons.Rounded.Key,
-                        primary = true,
-                        busy = busy,
-                        enabled = !busy && keyInput.trim().isNotEmpty(),
-                        onClick = ::submitActivation,
-                    )
-
-                    if (config.hasGetKeyDestination()) {
                         KeyGateActionButton(
-                            label = strings.t("keys.get_key_btn"),
-                            icon = DesktopReveraIcons.External,
-                            primary = false,
-                            busy = openingGetKey,
-                            enabled = !busy && !openingGetKey,
-                            onClick = {
-                                if (openingGetKey || busy) return@KeyGateActionButton
-                                openingGetKey = true
-                                scope.launch {
-                                    try {
-                                        val targetUrl = services.accessKey.resolveGetKeyUrl()
-                                        if (!targetUrl.isNullOrBlank()) {
-                                            withContext(Dispatchers.IO) {
-                                                DesktopBrowserSessionHelper.openSystemBrowser(targetUrl, services.logger)
+                            label = if (busy) strings.t("keys.activating") else strings.t("keys.activate_btn"),
+                            icon = Icons.Rounded.Key,
+                            primary = true,
+                            busy = busy,
+                            enabled = !busy && keyInput.trim().isNotEmpty(),
+                            onClick = ::submitActivation,
+                        )
+
+                        if (config.hasGetKeyDestination()) {
+                            KeyGateActionButton(
+                                label = strings.t("keys.get_key_btn"),
+                                icon = DesktopReveraIcons.External,
+                                primary = false,
+                                busy = openingGetKey,
+                                enabled = !busy && !openingGetKey,
+                                onClick = {
+                                    if (openingGetKey || busy) return@KeyGateActionButton
+                                    openingGetKey = true
+                                    scope.launch {
+                                        try {
+                                            val targetUrl = services.accessKey.resolveGetKeyUrl()
+                                            if (!targetUrl.isNullOrBlank()) {
+                                                withContext(Dispatchers.IO) {
+                                                    DesktopBrowserSessionHelper.openSystemBrowser(targetUrl, services.logger)
+                                                }
                                             }
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            services.logger.warn("DesktopKeyGate", "Open get-key URL failed: ${e.message}", e)
+                                            feedbackError = strings.t("keys.error_network")
+                                        } finally {
+                                            openingGetKey = false
                                         }
-                                    } finally {
-                                        openingGetKey = false
                                     }
-                                }
-                            },
+                                },
+                            )
+                        }
+
+                        Text(
+                            text = strings.tf("keys.device_id_label", services.accessKey.deviceId.take(18)),
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = DesktopTabularNumsFeature),
+                            color = palette.textMuted,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            textAlign = TextAlign.Center,
                         )
                     }
-
-                    Text(
-                        text = strings.tf("keys.device_id_label", services.accessKey.deviceId.take(18)),
-                        color = palette.textMuted,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        textAlign = TextAlign.Center,
-                    )
                 }
             }
         }
@@ -341,22 +368,32 @@ private fun KeyGateActionButton(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showFocus = app.revera.desktop.ui.look.isKeyboardFocusVisible(focused)
+
     val alpha = if (enabled) 1f else 0.52f
     val bg = when {
         primary && hovered && enabled -> palette.accent.copy(alpha = 0.88f)
         primary -> palette.accent.copy(alpha = alpha)
-        hovered && enabled -> Color.White.copy(alpha = 0.08f)
-        else -> Color.Transparent
+        hovered && enabled -> palette.surfaceHover
+        else -> palette.surface
     }
     val fg = if (primary) palette.onAccent else palette.textPrimary.copy(alpha = alpha)
+    val borderMod = when {
+        showFocus && enabled -> Modifier.border(2.dp, if (primary) Color.White else palette.accent, KeyGateButtonShape)
+        !primary -> Modifier.border(1.dp, palette.border, KeyGateButtonShape)
+        else -> Modifier
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 50.dp)
             .clip(KeyGateButtonShape)
             .background(bg)
-            .then(if (primary) Modifier else Modifier.border(1.dp, Color.White.copy(alpha = 0.28f), KeyGateButtonShape))
+            .then(borderMod)
             .hoverable(interaction)
+            .onFocusChanged { focused = it.isFocused }
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
             .reveraPressable(
                 pressedScale = 0.98f,
@@ -387,14 +424,19 @@ private fun KeyGateIconPill(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showFocus = app.revera.desktop.ui.look.isKeyboardFocusVisible(focused)
+
     Row(
         modifier = Modifier
-            .clip(KeyGateButtonShape)
+            .clip(KeyGatePillShape)
             .background(if (hovered && enabled) palette.surfaceHover else palette.surfaceRaised)
+            .then(if (showFocus && enabled) Modifier.border(2.dp, palette.accent, KeyGatePillShape) else Modifier)
             .hoverable(interaction)
+            .onFocusChanged { focused = it.isFocused }
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
             .reveraPressable(pressedScale = 0.96f, liteGpuMode = palette.liteGpuMode, enabled = enabled, onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 5.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {

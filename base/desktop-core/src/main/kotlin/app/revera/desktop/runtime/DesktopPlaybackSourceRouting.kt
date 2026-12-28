@@ -294,18 +294,46 @@ internal fun buildSpotifyTvPlaybackState(
     effectiveQueue: Queue?,
     cur: DesktopPlaybackState,
     dsp: DesktopDspConfig,
+    seedTracks: List<DesktopAudioTrack> = emptyList(),
 ): DesktopPlaybackState {
     val spd = dsp.speed.coerceIn(0.5f, 2.0f)
+    val knownByUri = HashMap<String, DesktopAudioTrack>(seedTracks.size + cur.queue.size + 1)
+    for (t in seedTracks) {
+        if (t.title.isNotBlank() && t.title != "Unknown Track") knownByUri[t.uri] = t
+    }
+    for (t in cur.queue) {
+        if (t.title.isNotBlank() && t.title != "Unknown Track" && !knownByUri.containsKey(t.uri)) {
+            knownByUri[t.uri] = t
+        }
+    }
+    cur.currentTrack?.takeIf { it.title.isNotBlank() && it.title != "Unknown Track" }?.let {
+        knownByUri.putIfAbsent(it.uri, it)
+    }
+    fun enrichIfPlaceholder(track: DesktopAudioTrack): DesktopAudioTrack {
+        val missingMeta = (track.title.isBlank() || track.title == "Unknown Track") && track.artist.isBlank()
+        if (!missingMeta) return track
+        val known = knownByUri[track.uri] ?: return track
+        return track.copy(
+            title = known.title,
+            artist = known.artist,
+            artists = known.artists,
+            primaryArtistUri = track.primaryArtistUri ?: known.primaryArtistUri,
+            album = track.album.ifBlank { known.album },
+            albumUri = track.albumUri ?: known.albumUri,
+            durationMs = if (track.durationMs > 0L) track.durationMs else known.durationMs,
+            coverUrl = track.coverUrl ?: known.coverUrl,
+        )
+    }
     val base = mapRemoteSpotifyPlaybackState(remote, cur.volume, cur.muted)
     val stampedTrack = base.currentTrack?.copy(
         sourceExtensionId = DesktopSlimChromiumAudioHost.PROVIDER_ID,
         codec = "AAC",
         bitrateKbps = 128,
-    )
+    )?.let(::enrichIfPlaceholder)
     val queueCurrent = effectiveQueue?.current ?: remote.item
     val nextItems = effectiveQueue?.nextUp ?: listOfNotNull(remote.next)
     val mappedQueue = (listOfNotNull(queueCurrent) + nextItems).map {
-        it.toRemoteSpotifyAudioTrack(DesktopSlimChromiumAudioHost.PROVIDER_ID, "AAC", 128)
+        enrichIfPlaceholder(it.toRemoteSpotifyAudioTrack(DesktopSlimChromiumAudioHost.PROVIDER_ID, "AAC", 128))
     }
     return base.copy(
         currentTrack = stampedTrack,

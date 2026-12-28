@@ -2,9 +2,14 @@
 package app.revera.desktop.ui.player
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,15 +25,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -42,24 +44,34 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.contracts.DesktopAppServices
+import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.desktopScrollbarStyle
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+
+private data class QueuePlaybackSlice(
+    val currentTrack: DesktopAudioTrack?,
+    val queue: List<DesktopAudioTrack>,
+    val queueIndex: Int,
+    val isPlaying: Boolean,
+)
 
 @Composable
 fun DesktopQueuePanel(
@@ -73,16 +85,20 @@ fun DesktopQueuePanel(
     val scope = rememberCoroutineScope()
     val state by remember(services.playback) {
         services.playback.playback
-            .map { Triple(it.currentTrack, it.queue, it.queueIndex) }
+            .map { QueuePlaybackSlice(it.currentTrack, it.queue, it.queueIndex, it.isPlaying) }
             .distinctUntilChanged()
-    }.collectAsState(initial = services.playback.playback.value.let { Triple(it.currentTrack, it.queue, it.queueIndex) })
+    }.collectAsState(
+        initial = services.playback.playback.value.let {
+            QueuePlaybackSlice(it.currentTrack, it.queue, it.queueIndex, it.isPlaying)
+        },
+    )
     val listState = rememberLazyListState()
     val density = LocalDensity.current
     val slotStridePx = with(density) { (QUEUE_ROW_HEIGHT + QUEUE_ROW_SPACING).toPx() }
 
-    val queue = state.second
-    val currentIndex = state.third
-    val currentTrack = state.first
+    val queue = state.queue
+    val currentIndex = state.queueIndex
+    val currentTrack = state.currentTrack
     val upNextStart = if (currentIndex in queue.indices) currentIndex + 1 else 0
     val upNext = if (upNextStart in queue.indices) queue.subList(upNextStart, queue.size) else emptyList()
     val previousTracks = if (currentIndex > 0 && currentIndex in queue.indices) {
@@ -124,37 +140,29 @@ fun DesktopQueuePanel(
             .fillMaxSize()
             .background(Color.Transparent),
     ) {
-        DesktopDrawerHeader(
+        SidePanelHeader(
             title = s.t("panel.queue_title"),
             subtitle = subtitle,
-            showCloseButton = false,
+            showCloseButton = showCloseButton,
+            onClose = { navigator.closeRightPanel() },
             actions = {
-                TextButton(
-                    onClick = { scope.launch { services.playback.clearQueue() } },
+                SidePanelGhostTextButton(
+                    label = s.t("panel.queue_clear"),
                     enabled = queue.isNotEmpty(),
-                    modifier = if (queue.isNotEmpty()) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier,
-                ) {
-                    Text(
-                        text = s.t("panel.queue_clear"),
-                        color = if (queue.isNotEmpty()) palette.textSecondary else palette.textMuted.copy(alpha = 0.5f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-                if (showCloseButton) {
-                    DesktopIconButton(
-                        icon = Icons.Rounded.Close,
-                        contentDescription = s.t("panel.close"),
-                        onClick = { navigator.closeRightPanel() },
-                        size = 30.dp,
-                        iconSize = 18.dp,
-                    )
-                }
+                    onClick = { scope.launch { services.playback.clearQueue() } },
+                )
             },
         )
 
         if (queue.isEmpty() && currentTrack == null) {
-            QueueEmptyState(
+            SidePanelEmptyState(
+                title = s.t("panel.queue_empty"),
+                body = if (s.isRussian) {
+                    "\u0412\u043A\u043B\u044E\u0447\u0438\u0442\u0435 \u0442\u0440\u0435\u043A, \u0430\u043B\u044C\u0431\u043E\u043C \u0438\u043B\u0438 \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442, \u0447\u0442\u043E\u0431\u044B \u043D\u0430\u043F\u043E\u043B\u043D\u0438\u0442\u044C \u043E\u0447\u0435\u0440\u0435\u0434\u044C \u0432\u043E\u0441\u043F\u0440\u043E\u0438\u0437\u0432\u0435\u0434\u0435\u043D\u0438\u044F."
+                } else {
+                    "Play a track, album, or playlist to build your upcoming queue."
+                },
+                icon = Icons.AutoMirrored.Rounded.QueueMusic,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -167,35 +175,51 @@ fun DesktopQueuePanel(
             ) {
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(QUEUE_ROW_SPACING),
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     if (currentTrack != null) {
                         item(key = "header-now-playing") {
-                            QueueSectionLabel(label = s.t("panel.queue_now_playing"))
+                            SidePanelSectionHeader(
+                                label = s.t("panel.queue_now_playing"),
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                            )
                         }
                         item(key = "now-playing-${currentTrack.id}") {
-                            NowPlayingQueueCard(track = currentTrack, services = services)
+                            NowPlayingQueueCard(
+                                track = currentTrack,
+                                services = services,
+                                isPlaying = state.isPlaying,
+                            )
                         }
                     }
 
                     item(key = "header-up-next") {
-                        Spacer(Modifier.height(10.dp))
-                        val nextLabel = s.t("panel.queue_next_up")
-                        QueueSectionLabel(
-                            label = if (upNext.isEmpty()) nextLabel else "$nextLabel (${upNext.size})",
+                        if (currentTrack != null) {
+                            Spacer(Modifier.height(10.dp))
+                            SidePanelHairline(modifier = Modifier.padding(horizontal = 4.dp))
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        SidePanelSectionHeader(
+                            label = s.t("panel.queue_next_up"),
+                            trailing = if (upNext.isEmpty()) null else "${upNext.size}",
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                         )
                     }
 
                     if (upNext.isEmpty()) {
                         item(key = "up-next-empty") {
                             Text(
-                                text = "Nothing queued after the current track. Play an album, playlist, or enqueue tracks from search.",
+                                text = if (s.isRussian) {
+                                    "\u041F\u043E\u0441\u043B\u0435 \u0442\u0435\u043A\u0443\u0449\u0435\u0433\u043E \u0442\u0440\u0435\u043A\u0430 \u043E\u0447\u0435\u0440\u0435\u0434\u044C \u043F\u0443\u0441\u0442\u0430. \u0412\u043A\u043B\u044E\u0447\u0438\u0442\u0435 \u0430\u043B\u044C\u0431\u043E\u043C, \u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442 \u0438\u043B\u0438 \u0434\u043E\u0431\u0430\u0432\u044C\u0442\u0435 \u0442\u0440\u0435\u043A\u0438 \u0432 \u043E\u0447\u0435\u0440\u0435\u0434\u044C."
+                                } else {
+                                    "Nothing queued after the current track. Play an album, playlist, or add songs to the queue."
+                                },
                                 color = palette.textMuted,
                                 fontSize = 12.sp,
                                 lineHeight = 18.sp,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                             )
                         }
                     } else {
@@ -214,6 +238,7 @@ fun DesktopQueuePanel(
                             }
                             val animatedShiftPx by animateFloatAsState(
                                 targetValue = targetShiftPx,
+                                animationSpec = if (palette.liteGpuMode) snap() else tween(durationMillis = 140),
                                 label = "queueShift",
                             )
 
@@ -275,24 +300,13 @@ fun DesktopQueuePanel(
                     if (previousTracks.isNotEmpty()) {
                         item(key = "header-previous") {
                             Spacer(Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .pointerHoverIcon(PointerIcon.Hand)
-                                    .clickable(role = Role.Button) { showPrevious = !showPrevious }
-                                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                QueueSectionLabel(label = "Earlier in Queue (${previousTracks.size})")
-                                Icon(
-                                    imageVector = if (showPrevious) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                    contentDescription = if (showPrevious) "Hide earlier tracks" else "Show earlier tracks",
-                                    tint = palette.textMuted,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
+                            SidePanelHairline(modifier = Modifier.padding(horizontal = 4.dp))
+                            Spacer(Modifier.height(6.dp))
+                            QueuePreviousHeader(
+                                count = previousTracks.size,
+                                expanded = showPrevious,
+                                onToggle = { showPrevious = !showPrevious },
+                            )
                         }
                         if (showPrevious) {
                             items(
@@ -324,46 +338,67 @@ fun DesktopQueuePanel(
 }
 
 @Composable
-private fun QueueSectionLabel(label: String) {
-    val palette = LocalReveraPalette.current
-    Text(
-        text = label,
-        color = palette.textSecondary,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
-    )
-}
-
-@Composable
-private fun QueueEmptyState(modifier: Modifier = Modifier) {
+private fun QueuePreviousHeader(
+    count: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
     val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
-    Column(
-        modifier = modifier.padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(SidePanelRowShape)
+            .background(if (hovered || focused) sidePanelHoverFill() else Color.Transparent)
+            .sidePanelFocusRing(focused, SidePanelRowShape, palette.accent)
+            .hoverable(interactionSource)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onToggle,
+            )
+            .padding(horizontal = 6.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-            contentDescription = null,
-            tint = palette.textMuted,
-            modifier = Modifier.size(36.dp),
-        )
-        Spacer(Modifier.height(12.dp))
         Text(
-            text = s.t("panel.queue_empty"),
-            color = palette.textPrimary,
-            fontSize = 14.sp,
+            text = if (s.isRussian) "\u0420\u0430\u043D\u0435\u0435 \u0432 \u043E\u0447\u0435\u0440\u0435\u0434\u0438" else "Earlier in Queue",
+            color = palette.textSecondary,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
         )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = "Start playing a track, album, or playlist to build your upcoming queue.",
-            color = palette.textMuted,
-            fontSize = 12.sp,
-            textAlign = TextAlign.Center,
-            lineHeight = 18.sp,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = count.toString(),
+                color = palette.textMuted,
+                style = TextStyle(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = DesktopTabularNumsFeature,
+                ),
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) {
+                    if (s.isRussian) "\u0421\u043A\u0440\u044B\u0442\u044C \u043F\u0440\u043E\u0441\u043B\u0443\u0448\u0430\u043D\u043D\u044B\u0435 \u0442\u0440\u0435\u043A\u0438" else "Hide earlier tracks"
+                } else if (s.isRussian) {
+                    "\u041F\u043E\u043A\u0430\u0437\u0430\u0442\u044C \u043F\u0440\u043E\u0441\u043B\u0443\u0448\u0430\u043D\u043D\u044B\u0435 \u0442\u0440\u0435\u043A\u0438"
+                } else {
+                    "Show earlier tracks"
+                },
+                tint = palette.textMuted,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }

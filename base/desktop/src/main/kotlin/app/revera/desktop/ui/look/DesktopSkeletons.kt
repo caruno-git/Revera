@@ -44,9 +44,9 @@ import kotlinx.coroutines.launch
 private const val SHIMMER_PERIOD_MS = 1_350L
 private const val SHIMMER_STEP_MS = 32L
 
-private val SkeletonBlockShape = RoundedCornerShape(4.dp)
-private val SkeletonLineShape = RoundedCornerShape(4.dp)
-private val SkeletonCardShape = RoundedCornerShape(6.dp)
+private val SkeletonBlockShape = RoundedCornerShape(8.dp)
+private val SkeletonLineShape = RoundedCornerShape(6.dp)
+private val SkeletonCardShape = RoundedCornerShape(12.dp)
 private val TitleFractions = listOf(0.72f, 0.54f, 0.64f, 0.78f, 0.58f, 0.68f)
 private val SubtitleFractions = listOf(0.42f, 0.34f, 0.48f, 0.36f, 0.44f, 0.32f)
 
@@ -173,8 +173,8 @@ fun DesktopHomeFeedSkeleton(modifier: Modifier = Modifier) {
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 DesktopShimmerBox(
-                                    modifier = Modifier.size(58.dp),
-                                    shape = RoundedCornerShape(4.dp),
+                                    modifier = Modifier.size(60.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                 )
                                 SkeletonTextLine(
                                     widthFraction = TitleFractions[(row * cols + col) % TitleFractions.size],
@@ -284,7 +284,7 @@ fun DesktopContextDetailSkeleton(
         ) {
             DesktopShimmerBox(
                 modifier = Modifier.size(200.dp),
-                shape = if (circularArtwork) CircleShape else RoundedCornerShape(6.dp),
+                shape = if (circularArtwork) CircleShape else RoundedCornerShape(14.dp),
             )
             Column(
                 modifier = Modifier.weight(1f),
@@ -309,12 +309,122 @@ fun DesktopContextDetailSkeleton(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    DesktopShimmerBox(modifier = Modifier.size(42.dp), shape = RoundedCornerShape(4.dp))
+                    DesktopShimmerBox(modifier = Modifier.size(44.dp), shape = RoundedCornerShape(8.dp))
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         SkeletonTextLine(widthFraction = TitleFractions[idx % TitleFractions.size], height = 13.dp)
                         SkeletonTextLine(widthFraction = SubtitleFractions[idx % SubtitleFractions.size], height = 11.dp)
                     }
                     DesktopShimmerBox(modifier = Modifier.width(42.dp).height(12.dp), shape = SkeletonLineShape)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DesktopSearchSkeleton(modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(24.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(
+                modifier = Modifier.weight(0.42f),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                DesktopShimmerBox(modifier = Modifier.width(120.dp).height(18.dp), shape = SkeletonLineShape)
+                DesktopShimmerBox(modifier = Modifier.fillMaxWidth().height(208.dp), shape = SkeletonCardShape)
+            }
+            Column(
+                modifier = Modifier.weight(0.58f),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                DesktopShimmerBox(modifier = Modifier.width(100.dp).height(18.dp), shape = SkeletonLineShape)
+                repeat(4) { idx ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        DesktopShimmerBox(modifier = Modifier.size(42.dp), shape = RoundedCornerShape(8.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SkeletonTextLine(widthFraction = TitleFractions[idx % TitleFractions.size], height = 13.dp)
+                            SkeletonTextLine(widthFraction = SubtitleFractions[idx % SubtitleFractions.size], height = 11.dp)
+                        }
+                        DesktopShimmerBox(modifier = Modifier.width(38.dp).height(12.dp), shape = SkeletonLineShape)
+                    }
+                }
+            }
+        }
+        DesktopLibrarySkeleton()
+    }
+}
+
+@Composable
+fun DesktopListSkeleton(
+    rowCount: Int = 6,
+    showLeadingArtwork: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        repeat(rowCount.coerceIn(1, 12)) { idx ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (showLeadingArtwork) {
+                    DesktopShimmerBox(modifier = Modifier.size(44.dp), shape = RoundedCornerShape(8.dp))
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SkeletonTextLine(widthFraction = TitleFractions[idx % TitleFractions.size], height = 13.dp)
+                    SkeletonTextLine(widthFraction = SubtitleFractions[idx % SubtitleFractions.size], height = 11.dp)
+                }
+                DesktopShimmerBox(modifier = Modifier.width(44.dp).height(12.dp), shape = SkeletonLineShape)
+            }
+        }
+    }
+}
+
+@Composable
+fun DesktopCardGridSkeleton(
+    rows: Int = 2,
+    modifier: Modifier = Modifier,
+) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val cols = (maxWidth / 196.dp).toInt().coerceIn(2, 5)
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            repeat(rows.coerceIn(1, 4)) { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    repeat(cols) { col ->
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            DesktopShimmerBox(
+                                modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                                shape = SkeletonCardShape,
+                            )
+                            SkeletonTextLine(
+                                widthFraction = TitleFractions[(row * cols + col) % TitleFractions.size],
+                                height = 13.dp,
+                            )
+                            SkeletonTextLine(
+                                widthFraction = SubtitleFractions[(row * cols + col) % SubtitleFractions.size],
+                                height = 11.dp,
+                            )
+                        }
+                    }
                 }
             }
         }

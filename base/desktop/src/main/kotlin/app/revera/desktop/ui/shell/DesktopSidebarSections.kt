@@ -4,7 +4,6 @@ package app.revera.desktop.ui.shell
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -23,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
@@ -59,18 +58,19 @@ import app.revera.desktop.ui.DesktopRoute
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopDownloadsCover
+import app.revera.desktop.ui.look.DesktopListSkeleton
 import app.revera.desktop.ui.look.DesktopLocalFilesCover
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
 import kotlinx.coroutines.CoroutineScope
 
 private const val LIKED_SONGS_URI = "spotify:collection:tracks"
-private val PlaylistCoverShape = RoundedCornerShape(4.dp)
-private val PlaceholderTileColor = Color(0xFF28282E)
-private val NeutralTileBorderColor = Color.White.copy(alpha = 0.10f)
+private val PlaylistCoverShape = RoundedCornerShape(8.dp)
+private val PlaceholderTileColor = Color(0xFF24242A)
+private val LikedTileSurfaceColor = Color(0xFF202026)
 private val PlaceholderTextColor = Color(0xFFF4F4F8)
-private val LikedTileGradient = Brush.linearGradient(listOf(Color(0xFF450AF5), Color(0xFF8E8EE5)))
 
 @Composable
 internal fun SidebarLibraryMediaList(
@@ -85,6 +85,7 @@ internal fun SidebarLibraryMediaList(
     localTracksCount: Int,
     downloadsCount: Int,
     downloadBadge: SidebarBadge?,
+    libraryLoading: Boolean,
     collapsed: Boolean,
     isClassicCard: Boolean,
     currentRoute: DesktopRoute,
@@ -103,7 +104,7 @@ internal fun SidebarLibraryMediaList(
         (currentRoute is DesktopRoute.Library && currentRoute.tab == DesktopLibraryTab.LIKED)
     val likedSubtitle = buildString {
         append(strings.t("kind.playlist"))
-        append(" · ")
+        append(" \u00B7 ")
         append(if (likedCount == 1) strings.t("nav.song_one") else strings.tf("nav.song_many", likedCount))
     }
     val localSubtitle = when (localTracksCount) {
@@ -118,8 +119,8 @@ internal fun SidebarLibraryMediaList(
         else -> strings.t("nav.offline_library")
     }
     val coverSize = when {
-        collapsed -> 46.dp
-        isClassicCard -> 48.dp
+        collapsed -> 44.dp
+        isClassicCard -> 46.dp
         else -> 42.dp
     }
 
@@ -137,6 +138,14 @@ internal fun SidebarLibraryMediaList(
     val matchPinnedLocal = filter == SidebarLibraryFilter.ALL && (searchQuery.isEmpty() || localTitle.contains(searchQuery, true))
     val matchPinnedDownloads = filter == SidebarLibraryFilter.ALL && (searchQuery.isEmpty() || downloadsTitle.contains(searchQuery, true))
 
+    val userListEmpty = when (filter) {
+        SidebarLibraryFilter.ALL, SidebarLibraryFilter.PLAYLISTS -> filteredPlaylists.isEmpty()
+        SidebarLibraryFilter.ARTISTS -> filteredArtists.isEmpty()
+        SidebarLibraryFilter.ALBUMS -> filteredAlbums.isEmpty()
+        SidebarLibraryFilter.PODCASTS -> filteredPodcasts.isEmpty()
+    }
+    val showLoadingSkeleton = libraryLoading && userListEmpty && searchQuery.isEmpty() && !collapsed
+
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -144,17 +153,26 @@ internal fun SidebarLibraryMediaList(
     ) {
         if (collapsed && !isClassicCard) {
             item(key = "immersive-rail-create") {
+                val createLabel = strings.t("nav.create_playlist")
+                val createInteraction = remember { MutableInteractionSource() }
+                val createHovered by createInteraction.collectIsHoveredAsState()
+                var createFocused by remember { mutableStateOf(false) }
+                val showCreateFocus = isKeyboardFocusVisible(createFocused)
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp)) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(44.dp)
-                            .clip(PlaylistCoverShape)
-                            .background(Color.White.copy(alpha = 0.08f))
+                            .clip(SidebarIconButtonShape)
+                            .background(if (createHovered) palette.surfaceHover else palette.surfaceRaised)
+                            .then(if (showCreateFocus) Modifier.border(2.dp, palette.accent, SidebarIconButtonShape) else Modifier)
+                            .hoverable(createInteraction)
+                            .onFocusChanged { createFocused = it.isFocused }
+                            .semantics { contentDescription = createLabel }
                             .pointerHoverIcon(PointerIcon.Hand)
                             .reveraPressable(pressedScale = 0.93f, liteGpuMode = palette.liteGpuMode, onClick = onCreatePlaylist),
                     ) {
-                        Icon(DesktopReveraIcons.Add, strings.t("nav.create_playlist"), tint = palette.textPrimary, modifier = Modifier.size(20.dp))
+                        Icon(DesktopReveraIcons.Add, null, tint = palette.textPrimary, modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -175,9 +193,12 @@ internal fun SidebarLibraryMediaList(
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier.fillMaxSize().clip(PlaylistCoverShape).background(LikedTileGradient),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(PlaylistCoverShape)
+                            .background(LikedTileSurfaceColor),
                     ) {
-                        Icon(DesktopReveraIcons.FavoriteFilled, null, tint = Color.White, modifier = Modifier.size(if (collapsed) 20.dp else 21.dp))
+                        Icon(DesktopReveraIcons.FavoriteFilled, null, tint = palette.accent, modifier = Modifier.size(if (collapsed) 20.dp else 21.dp))
                     }
                 }
             }
@@ -214,6 +235,15 @@ internal fun SidebarLibraryMediaList(
             }
         }
 
+        if (showLoadingSkeleton) {
+            item(key = "sidebar-loading-skeleton") {
+                DesktopListSkeleton(
+                    rowCount = 5,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                )
+            }
+        }
+
         if (filter == SidebarLibraryFilter.ALL || filter == SidebarLibraryFilter.PLAYLISTS) {
             items(filteredPlaylists, key = { "pl:${it.uri}" }) { playlist ->
                 val isSelected = currentRoute is DesktopRoute.ContextDetail && currentRoute.uri == playlist.uri
@@ -231,7 +261,7 @@ internal fun SidebarLibraryMediaList(
                             playlist.trackCount > 1 -> strings.tf("nav.song_many", playlist.trackCount)
                             else -> ""
                         }
-                        if (tail.isNullOrBlank()) kind else "$kind · $tail"
+                        if (tail.isNullOrBlank()) kind else "$kind \u00B7 $tail"
                     }
                     SidebarMediaRow(
                         title = playlist.name,
@@ -251,60 +281,66 @@ internal fun SidebarLibraryMediaList(
         if (filter == SidebarLibraryFilter.ARTISTS) {
             items(filteredArtists, key = { "art:${it.uri}" }) { item ->
                 val isSelected = currentRoute is DesktopRoute.ContextDetail && currentRoute.uri == item.uri
-                val artwork = rememberDesktopArtwork(coverUrl = item.imageUrl, services = services, maxDimensionPx = 96)
-                SidebarMediaRow(
-                    title = item.title,
-                    subtitle = strings.t("kind.artist"),
-                    pinned = false,
-                    selected = isSelected,
-                    collapsed = collapsed,
-                    coverSize = coverSize,
-                    coverShape = CircleShape,
-                    accessibilityLabel = item.title,
-                    onClick = { navigator.navigate(DesktopRoute.ContextDetail(item.uri, MediaKind.ARTIST, item.title)) },
-                ) { SidebarArtworkThumb(name = item.title, artwork = artwork, shape = CircleShape) }
+                DesktopMediaContextMenu(item = item, services = services, navigator = navigator, scope = scope) {
+                    val artwork = rememberDesktopArtwork(coverUrl = item.imageUrl, services = services, maxDimensionPx = 96)
+                    SidebarMediaRow(
+                        title = item.title,
+                        subtitle = strings.t("kind.artist"),
+                        pinned = false,
+                        selected = isSelected,
+                        collapsed = collapsed,
+                        coverSize = coverSize,
+                        coverShape = CircleShape,
+                        accessibilityLabel = item.title,
+                        onClick = { navigator.navigate(DesktopRoute.ContextDetail(item.uri, MediaKind.ARTIST, item.title)) },
+                    ) { SidebarArtworkThumb(name = item.title, artwork = artwork, shape = CircleShape) }
+                }
             }
         }
 
         if (filter == SidebarLibraryFilter.ALBUMS) {
             items(filteredAlbums, key = { "alb:${it.uri}" }) { item ->
                 val isSelected = currentRoute is DesktopRoute.ContextDetail && currentRoute.uri == item.uri
-                val artwork = rememberDesktopArtwork(coverUrl = item.imageUrl, services = services, maxDimensionPx = 96)
-                val sub = item.subtitle?.takeIf { it.isNotBlank() }?.let { "${strings.t("kind.album")} · $it" } ?: strings.t("kind.album")
-                SidebarMediaRow(
-                    title = item.title,
-                    subtitle = sub,
-                    pinned = false,
-                    selected = isSelected,
-                    collapsed = collapsed,
-                    coverSize = coverSize,
-                    coverShape = PlaylistCoverShape,
-                    accessibilityLabel = item.title,
-                    onClick = { navigator.navigate(DesktopRoute.ContextDetail(item.uri, MediaKind.ALBUM, item.title)) },
-                ) { SidebarArtworkThumb(name = item.title, artwork = artwork, shape = PlaylistCoverShape) }
+                DesktopMediaContextMenu(item = item, services = services, navigator = navigator, scope = scope) {
+                    val artwork = rememberDesktopArtwork(coverUrl = item.imageUrl, services = services, maxDimensionPx = 96)
+                    val sub = item.subtitle?.takeIf { it.isNotBlank() }?.let { "${strings.t("kind.album")} \u00B7 $it" } ?: strings.t("kind.album")
+                    SidebarMediaRow(
+                        title = item.title,
+                        subtitle = sub,
+                        pinned = false,
+                        selected = isSelected,
+                        collapsed = collapsed,
+                        coverSize = coverSize,
+                        coverShape = PlaylistCoverShape,
+                        accessibilityLabel = item.title,
+                        onClick = { navigator.navigate(DesktopRoute.ContextDetail(item.uri, MediaKind.ALBUM, item.title)) },
+                    ) { SidebarArtworkThumb(name = item.title, artwork = artwork, shape = PlaylistCoverShape) }
+                }
             }
         }
 
         if (filter == SidebarLibraryFilter.PODCASTS) {
             items(filteredPodcasts, key = { "pod:${it.uri}" }) { item ->
                 val isSelected = currentRoute is DesktopRoute.ContextDetail && currentRoute.uri == item.uri
-                val artwork = rememberDesktopArtwork(coverUrl = item.imageUrl, services = services, maxDimensionPx = 96)
-                val sub = item.subtitle?.takeIf { it.isNotBlank() }?.let { "${strings.t("kind.show")} · $it" } ?: strings.t("kind.show")
-                SidebarMediaRow(
-                    title = item.title,
-                    subtitle = sub,
-                    pinned = false,
-                    selected = isSelected,
-                    collapsed = collapsed,
-                    coverSize = coverSize,
-                    coverShape = PlaylistCoverShape,
-                    accessibilityLabel = item.title,
-                    onClick = { navigator.navigate(DesktopRoute.ContextDetail(item.uri, MediaKind.SHOW, item.title)) },
-                ) { SidebarArtworkThumb(name = item.title, artwork = artwork, shape = PlaylistCoverShape) }
+                DesktopMediaContextMenu(item = item, services = services, navigator = navigator, scope = scope) {
+                    val artwork = rememberDesktopArtwork(coverUrl = item.imageUrl, services = services, maxDimensionPx = 96)
+                    val sub = item.subtitle?.takeIf { it.isNotBlank() }?.let { "${strings.t("kind.show")} \u00B7 $it" } ?: strings.t("kind.show")
+                    SidebarMediaRow(
+                        title = item.title,
+                        subtitle = sub,
+                        pinned = false,
+                        selected = isSelected,
+                        collapsed = collapsed,
+                        coverSize = coverSize,
+                        coverShape = PlaylistCoverShape,
+                        accessibilityLabel = item.title,
+                        onClick = { navigator.navigate(DesktopRoute.ContextDetail(item.uri, MediaKind.SHOW, item.title)) },
+                    ) { SidebarArtworkThumb(name = item.title, artwork = artwork, shape = PlaylistCoverShape) }
+                }
             }
         }
 
-        val noResults = when (filter) {
+        val noResults = !showLoadingSkeleton && when (filter) {
             SidebarLibraryFilter.ALL -> !matchPinnedLiked && !matchPinnedLocal && !matchPinnedDownloads && filteredPlaylists.isEmpty()
             SidebarLibraryFilter.PLAYLISTS -> !matchPinnedLiked && filteredPlaylists.isEmpty()
             SidebarLibraryFilter.ARTISTS -> filteredArtists.isEmpty()
@@ -315,7 +351,7 @@ internal fun SidebarLibraryMediaList(
             item(key = "sidebar-empty-filter") {
                 Text(
                     text = strings.t("sidebar.empty_filter"),
-                    color = palette.textMuted,
+                    color = palette.textSecondary,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 18.dp),
                 )
@@ -349,31 +385,50 @@ private fun SidebarMediaRow(
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
 
     if (collapsed) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth()) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(coverSize)
-                    .clip(coverShape)
-                    .background(palette.surfaceRaised)
-                    .then(
-                        when {
-                            focused || selected -> Modifier.border(2.dp, palette.accent, coverShape)
-                            hovered -> Modifier.border(1.dp, Color.White.copy(alpha = 0.35f), coverShape)
-                            else -> Modifier
-                        },
-                    )
-                    .hoverable(interactionSource)
-                    .onFocusChanged { focused = it.isFocused }
-                    .semantics { contentDescription = accessibilityLabel; this.selected = selected }
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .reveraPressable(pressedScale = 0.94f, liteGpuMode = palette.liteGpuMode, onClick = onClick),
-            ) {
-                cover()
-                if (badge != null) {
-                    Box(Modifier.align(Alignment.TopEnd).padding(3.dp).size(8.dp).clip(CircleShape).background(badge.background))
+        val railBg = when {
+            selected && hovered -> palette.surfaceHover
+            selected -> palette.surfaceRaised
+            hovered -> if (palette.isImmersive) Color.White.copy(alpha = 0.08f) else palette.surfaceHover.copy(alpha = 0.72f)
+            else -> Color.Transparent
+        }
+        val railBorder = if (showFocus) {
+            Modifier.border(2.dp, palette.accent, SidebarItemShape)
+        } else {
+            Modifier
+        }
+        TopBarTooltip(text = title) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(coverSize + 8.dp)
+                        .clip(SidebarItemShape)
+                        .background(railBg)
+                        .then(railBorder)
+                        .hoverable(interactionSource)
+                        .onFocusChanged { focused = it.isFocused }
+                        .semantics {
+                            contentDescription = accessibilityLabel
+                            this.selected = selected
+                        }
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .reveraPressable(pressedScale = 0.94f, liteGpuMode = palette.liteGpuMode, onClick = onClick),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(coverSize)
+                            .clip(coverShape)
+                            .background(palette.surfaceRaised),
+                    ) {
+                        cover()
+                        if (badge != null) {
+                            Box(Modifier.align(Alignment.TopEnd).padding(3.dp).size(7.dp).clip(CircleShape).background(badge.background))
+                        }
+                    }
                 }
             }
         }
@@ -381,22 +436,27 @@ private fun SidebarMediaRow(
     }
 
     val rowBg = when {
-        selected -> Color.White.copy(alpha = if (palette.isImmersive) 0.14f else 0.11f)
-        hovered -> Color.White.copy(alpha = 0.06f)
+        selected && hovered -> palette.surfaceHover
+        selected -> palette.surfaceRaised
+        hovered -> if (palette.isImmersive) Color.White.copy(alpha = 0.08f) else palette.surfaceHover.copy(alpha = 0.72f)
         else -> Color.Transparent
     }
+    val tabularStyle = LocalTextStyle.current.copy(fontFeatureSettings = DesktopTabularNumsFeature)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(coverSize + 12.dp)
             .clip(SidebarItemShape)
             .background(rowBg)
-            .then(if (focused) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.45f), SidebarItemShape) else Modifier)
+            .then(if (showFocus) Modifier.border(2.dp, palette.accent, SidebarItemShape) else Modifier)
             .hoverable(interactionSource)
             .onFocusChanged { focused = it.isFocused }
-            .semantics { contentDescription = accessibilityLabel; this.selected = selected }
+            .semantics {
+                contentDescription = accessibilityLabel
+                this.selected = selected
+            }
             .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .reveraPressable(pressedScale = 0.98f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -407,7 +467,7 @@ private fun SidebarMediaRow(
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
-                color = if (selected) palette.accent else if (hovered) palette.textPrimary else palette.textPrimary.copy(alpha = 0.94f),
+                color = if (selected) palette.textPrimary else if (hovered) palette.textPrimary else palette.textPrimary.copy(alpha = 0.92f),
                 fontSize = 14.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
@@ -416,10 +476,22 @@ private fun SidebarMediaRow(
             if (pinned || subtitle.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     if (pinned) {
-                        Icon(DesktopReveraIcons.Pin, null, tint = palette.accent, modifier = Modifier.size(11.dp))
+                        Icon(
+                            DesktopReveraIcons.Pin,
+                            null,
+                            tint = if (selected) palette.accent else palette.textSecondary,
+                            modifier = Modifier.size(11.dp),
+                        )
                     }
                     if (subtitle.isNotEmpty()) {
-                        Text(subtitle, color = palette.textMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = subtitle,
+                            style = tabularStyle,
+                            color = palette.textSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -429,7 +501,14 @@ private fun SidebarMediaRow(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.clip(SidebarBadgeShape).background(badge.background).padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
-                Text(badge.text, color = badge.content, fontSize = 10.sp, fontWeight = FontWeight.Bold, lineHeight = 13.sp)
+                Text(
+                    text = badge.text,
+                    style = tabularStyle,
+                    color = badge.content,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 13.sp,
+                )
             }
         }
     }
@@ -443,8 +522,7 @@ private fun SidebarArtworkThumb(name: String, artwork: ImageBitmap?, shape: Shap
         val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString()
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.fillMaxSize().clip(shape).background(PlaceholderTileColor)
-                .border(1.dp, NeutralTileBorderColor, shape),
+            modifier = Modifier.fillMaxSize().clip(shape).background(PlaceholderTileColor),
         ) {
             if (initial != null) {
                 Text(initial, color = PlaceholderTextColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)

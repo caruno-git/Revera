@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,9 +63,14 @@ import app.revera.desktop.contracts.DesktopMediaItem
 import app.revera.desktop.contracts.DesktopTrackSource
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.desktopScrollbarStyle
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlinx.coroutines.launch
 import java.io.File
+
+private val LocalPanelShape = RoundedCornerShape(12.dp)
+private val LocalChipShape = RoundedCornerShape(8.dp)
 
 @Composable
 internal fun ConfiguredFoldersBar(
@@ -78,6 +84,7 @@ internal fun ConfiguredFoldersBar(
     onToggleExcludedFolder: (String) -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val allSubfolders = remember(subfolders, excludedFolders) {
         val counts = subfolders.toMap()
         val combined = (subfolders.map { it.first } + excludedFolders).distinct().sorted()
@@ -88,10 +95,10 @@ internal fun ConfiguredFoldersBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(end = 12.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(LocalPanelShape)
             .background(palette.surface)
-            .border(1.dp, palette.border, RoundedCornerShape(6.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .then(if (palette.isAmoled) Modifier.border(1.dp, palette.border, LocalPanelShape) else Modifier)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         FlowRow(
@@ -101,46 +108,50 @@ internal fun ConfiguredFoldersBar(
         ) {
             directories.forEach { dirPath ->
                 val shortName = File(dirPath).name.ifBlank { dirPath }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(palette.surfaceRaised)
-                        .border(1.dp, palette.border, RoundedCornerShape(4.dp))
-                        .clickable { onRevealFolder(dirPath) }
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .padding(start = 9.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Folder,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Text(
-                        text = shortName,
-                        color = palette.textPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    DesktopIconButton(
-                        icon = Icons.Rounded.Close,
-                        contentDescription = "Remove folder $shortName",
-                        onClick = { onRemoveDirectory(dirPath) },
-                        size = 22.dp,
-                        iconSize = 14.dp,
-                    )
+                HeroTooltip(text = dirPath) {
+                    Row(
+                        modifier = Modifier
+                            .clip(LocalChipShape)
+                            .background(palette.surfaceRaised)
+                            .then(if (palette.isAmoled) Modifier.border(1.dp, palette.border, LocalChipShape) else Modifier)
+                            .clickable { onRevealFolder(dirPath) }
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Folder,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = shortName,
+                            color = palette.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        DesktopIconButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = if (strings.isRussian) "\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u043F\u0430\u043F\u043A\u0443 $shortName" else "Remove folder $shortName",
+                            onClick = { onRemoveDirectory(dirPath) },
+                            size = 28.dp,
+                            iconSize = 14.dp,
+                        )
+                    }
                 }
             }
 
             if (allSubfolders.isNotEmpty()) {
                 val excludedLabel = if (excludedFolders.isEmpty()) {
-                    "Subfolder Exclusions"
+                    if (strings.isRussian) "\u0418\u0441\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u044F \u043F\u043E\u0434\u043F\u0430\u043F\u043E\u043A" else "Subfolder Exclusions"
+                } else if (strings.isRussian) {
+                    "\u0418\u0441\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u044F (${excludedFolders.size})"
                 } else {
-                    "Subfolder Exclusions (${excludedFolders.size} excluded)"
+                    "Subfolder Exclusions (${excludedFolders.size})"
                 }
                 DesktopFilterChip(
                     label = excludedLabel,
@@ -160,16 +171,16 @@ internal fun ConfiguredFoldersBar(
                     val label = File(folderPath).name.ifBlank { folderPath }
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(if (excluded) palette.destructive.copy(alpha = 0.12f) else palette.surfaceRaised)
-                            .border(
-                                1.dp,
-                                if (excluded) palette.destructive.copy(alpha = 0.45f) else palette.border,
-                                RoundedCornerShape(4.dp),
+                            .clip(LocalChipShape)
+                            .background(if (excluded) palette.destructive.copy(alpha = 0.14f) else palette.surfaceRaised)
+                            .then(
+                                if (excluded) Modifier.border(1.dp, palette.destructive.copy(alpha = 0.40f), LocalChipShape)
+                                else if (palette.isAmoled) Modifier.border(1.dp, palette.border, LocalChipShape)
+                                else Modifier,
                             )
                             .clickable { onToggleExcludedFolder(folderPath) }
                             .pointerHoverIcon(PointerIcon.Hand)
-                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -180,9 +191,14 @@ internal fun ConfiguredFoldersBar(
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = if (excluded) "$label (Excluded)" else "$label ($count)",
+                            text = if (excluded) {
+                                if (strings.isRussian) "$label (\u0441\u043A\u0440\u044B\u0442\u0430)" else "$label (Excluded)"
+                            } else {
+                                "$label ($count)"
+                            },
                             color = if (excluded) palette.destructive else palette.textPrimary,
                             fontSize = 12.sp,
+                            style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
                             maxLines = 1,
                         )
                     }
@@ -248,6 +264,7 @@ internal fun LocalAlbumDetailDrawer(
     onBack: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val albumTracks = remember(album) { album.tracks.map { it.toAudioTrack() } }
 
@@ -261,13 +278,13 @@ internal fun LocalAlbumDetailDrawer(
                 localPath = album.coverTrackPath,
                 services = services,
                 fallbackLabel = album.name,
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.size(116.dp),
             )
             Spacer(Modifier.width(18.dp))
             Column(modifier = Modifier.weight(1f)) {
                 DesktopSecondaryButton(
-                    label = "All Local Albums",
+                    label = if (strings.isRussian) "\u0412\u0441\u0435 \u0430\u043B\u044C\u0431\u043E\u043C\u044B" else "All Local Albums",
                     icon = Icons.AutoMirrored.Rounded.ArrowBackIos,
                     onClick = onBack,
                 )
@@ -283,17 +300,18 @@ internal fun LocalAlbumDetailDrawer(
                 val meta = buildList {
                     if (album.artist.isNotBlank()) add(album.artist)
                     album.year?.let { add(it.toString()) }
-                    add("${albumTracks.size} tracks")
+                    add(if (albumTracks.size == 1) strings.t("hero.track_one") else strings.tf("hero.track_many", albumTracks.size))
                 }.joinToString(" · ")
                 Text(
                     text = meta,
                     color = palette.textSecondary,
                     fontSize = 13.sp,
+                    style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     DesktopPrimaryButton(
-                        label = "Play Album",
+                        label = strings.t("hero.play", "Play"),
                         icon = Icons.Rounded.PlayArrow,
                         enabled = albumTracks.isNotEmpty(),
                         onClick = {
@@ -306,7 +324,7 @@ internal fun LocalAlbumDetailDrawer(
                         },
                     )
                     DesktopSecondaryButton(
-                        label = "Shuffle",
+                        label = strings.t("hero.shuffle", "Shuffle"),
                         icon = Icons.Rounded.Shuffle,
                         enabled = albumTracks.isNotEmpty(),
                         onClick = {
@@ -341,6 +359,7 @@ internal fun LocalArtistsView(
     navigator: DesktopNavigator,
 ) {
     val palette = LocalReveraPalette.current
+    val strings = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val activeArtist = remember(artists, selectedArtistName) {
         artists.firstOrNull { it.name == selectedArtistName } ?: artists.firstOrNull()
@@ -358,9 +377,9 @@ internal fun LocalArtistsView(
             modifier = Modifier
                 .width(260.dp)
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(6.dp))
+                .clip(LocalPanelShape)
                 .background(palette.surface)
-                .border(1.dp, palette.border, RoundedCornerShape(6.dp)),
+                .then(if (palette.isAmoled) Modifier.border(1.dp, palette.border, LocalPanelShape) else Modifier),
         ) {
             LazyColumn(
                 state = listState,
@@ -375,7 +394,7 @@ internal fun LocalArtistsView(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(
                                 when {
                                     selected -> palette.accent.copy(alpha = 0.16f)
@@ -386,10 +405,10 @@ internal fun LocalArtistsView(
                             .hoverable(interaction)
                             .clickable { onSelectArtist(artist.name) }
                             .pointerHoverIcon(PointerIcon.Hand)
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                     ) {
                         Text(
-                            text = artist.name.ifBlank { "Unknown Artist" },
+                            text = artist.name.ifBlank { if (strings.isRussian) "\u041D\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043D\u044B\u0439 \u0438\u0441\u043F\u043E\u043B\u043D\u0438\u0442\u0435\u043B\u044C" else "Unknown Artist" },
                             color = if (selected) palette.accent else palette.textPrimary,
                             fontSize = 13.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
@@ -397,9 +416,14 @@ internal fun LocalArtistsView(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "${artist.albums.size} albums · ${artist.trackCount} tracks",
+                            text = if (strings.isRussian) {
+                                "${artist.albums.size} \u0430\u043B\u044C\u0431. · ${artist.trackCount} \u0442\u0440."
+                            } else {
+                                "${artist.albums.size} albums · ${artist.trackCount} tracks"
+                            },
                             color = palette.textSecondary,
                             fontSize = 11.sp,
+                            style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
                             maxLines = 1,
                         )
                     }
@@ -421,7 +445,7 @@ internal fun LocalArtistsView(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = activeArtist.name.ifBlank { "Unknown Artist" },
+                            text = activeArtist.name.ifBlank { if (strings.isRussian) "\u041D\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043D\u044B\u0439 \u0438\u0441\u043F\u043E\u043B\u043D\u0438\u0442\u0435\u043B\u044C" else "Unknown Artist" },
                             color = palette.textPrimary,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
@@ -429,14 +453,19 @@ internal fun LocalArtistsView(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "${activeArtist.albums.size} albums · ${artistTracks.size} tracks",
+                            text = if (strings.isRussian) {
+                                "${activeArtist.albums.size} \u0430\u043B\u044C\u0431. · ${artistTracks.size} \u0442\u0440."
+                            } else {
+                                "${activeArtist.albums.size} albums · ${artistTracks.size} tracks"
+                            },
                             color = palette.textSecondary,
                             fontSize = 13.sp,
+                            style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         DesktopPrimaryButton(
-                            label = "Play All",
+                            label = strings.t("library.play_all", "Play All"),
                             icon = Icons.Rounded.PlayArrow,
                             enabled = artistTracks.isNotEmpty(),
                             onClick = {
@@ -449,7 +478,7 @@ internal fun LocalArtistsView(
                             },
                         )
                         DesktopSecondaryButton(
-                            label = "Shuffle",
+                            label = strings.t("hero.shuffle", "Shuffle"),
                             icon = Icons.Rounded.Shuffle,
                             enabled = artistTracks.isNotEmpty(),
                             onClick = {

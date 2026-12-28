@@ -49,17 +49,37 @@ fun DesktopTrackContextMenu(
                 )
                 add(
                     ContextMenuItem(strings.t("row.play_next", "Play Next")) {
-                        launchMenuAction(scope, services, navigator, "Could not queue track next") {
+                        val failMsg = if (strings.isRussian) {
+                            "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u043E\u0441\u0442\u0430\u0432\u0438\u0442\u044C \u0442\u0440\u0435\u043A \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u043C"
+                        } else {
+                            "Could not queue track next"
+                        }
+                        launchMenuAction(scope, services, navigator, failMsg) {
                             services.playback.enqueue(track, playNext = true)
-                            navigator.showStatus("Queued \"${track.title}\" to play next")
+                            val okMsg = if (strings.isRussian) {
+                                "\u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u0432 \u043E\u0447\u0435\u0440\u0435\u0434\u0438: ${track.title}"
+                            } else {
+                                "Queued \"${track.title}\" to play next"
+                            }
+                            navigator.showStatus(okMsg)
                         }
                     },
                 )
                 add(
                     ContextMenuItem(strings.t("row.add_to_queue", "Add to Queue")) {
-                        launchMenuAction(scope, services, navigator, "Could not add track to queue") {
+                        val failMsg = if (strings.isRussian) {
+                            "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u0442\u0440\u0435\u043A \u0432 \u043E\u0447\u0435\u0440\u0435\u0434\u044C"
+                        } else {
+                            "Could not add track to queue"
+                        }
+                        launchMenuAction(scope, services, navigator, failMsg) {
                             services.playback.enqueue(track, playNext = false)
-                            navigator.showStatus("Added \"${track.title}\" to queue")
+                            val okMsg = if (strings.isRussian) {
+                                "\u0414\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u0432 \u043E\u0447\u0435\u0440\u0435\u0434\u044C: ${track.title}"
+                            } else {
+                                "Added \"${track.title}\" to queue"
+                            }
+                            navigator.showStatus(okMsg)
                         }
                     },
                 )
@@ -80,9 +100,14 @@ fun DesktopTrackContextMenu(
                                         titleHint = radioContext.title,
                                     ),
                                 )
-                                navigator.showStatus("Started radio from \"${track.title}\"")
+                                val okMsg = if (strings.isRussian) {
+                                    "\u0417\u0430\u043F\u0443\u0449\u0435\u043D\u043E \u0440\u0430\u0434\u0438\u043E \u043F\u043E \u0442\u0440\u0435\u043A\u0443 \u00AB${track.title}\u00BB"
+                                } else {
+                                    "Started radio from \"${track.title}\""
+                                }
+                                navigator.showStatus(okMsg)
                             } else {
-                                navigator.showStatus("Track radio is unavailable for \"${track.title}\"")
+                                navigator.showStatus(strings.t("context.radio_unavailable"))
                             }
                         }
                     },
@@ -94,18 +119,45 @@ fun DesktopTrackContextMenu(
                 )
                 add(
                     ContextMenuItem(if (isLiked) strings.t("menu.unlike", "Unlike") else strings.t("menu.like", "Like")) {
-                        launchMenuAction(scope, services, navigator, "Could not update liked status") {
+                        val failMsg = if (strings.isRussian) {
+                            "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0438\u0437\u0431\u0440\u0430\u043D\u043D\u043E\u0435"
+                        } else {
+                            "Could not update liked status"
+                        }
+                        launchMenuAction(scope, services, navigator, failMsg) {
                             val likedNow = services.library.toggleLike(track)
-                            val label = if (likedNow) "Saved to Liked Songs" else "Removed from Liked Songs"
+                            val label = if (likedNow) {
+                                if (strings.isRussian) {
+                                    "\u0421\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u043E \u0432 \u00AB\u041B\u044E\u0431\u0438\u043C\u044B\u0435 \u0442\u0440\u0435\u043A\u0438\u00BB"
+                                } else {
+                                    "Saved to Liked Songs"
+                                }
+                            } else {
+                                if (strings.isRussian) {
+                                    "\u0423\u0434\u0430\u043B\u0435\u043D\u043E \u0438\u0437 \u00AB\u041B\u044E\u0431\u0438\u043C\u044B\u0445 \u0442\u0440\u0435\u043A\u043E\u0432\u00BB"
+                                } else {
+                                    "Removed from Liked Songs"
+                                }
+                            }
                             navigator.showStatus("$label: ${track.title}")
                         }
                     },
                 )
                 add(
                     ContextMenuItem(strings.t("menu.download_offline", "Download Offline")) {
-                        launchMenuAction(scope, services, navigator, "Could not enqueue download") {
+                        val failMsg = if (strings.isRussian) {
+                            "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u0432 \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0438"
+                        } else {
+                            "Could not start download"
+                        }
+                        launchMenuAction(scope, services, navigator, failMsg) {
                             services.downloads.enqueue(track)
-                            navigator.showStatus("Download queued: ${track.title}")
+                            val okMsg = if (strings.isRussian) {
+                                "\u0414\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u0432 \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0438: ${track.title}"
+                            } else {
+                                "Download queued: ${track.title}"
+                            }
+                            navigator.showStatus(okMsg)
                         }
                     },
                 )
@@ -123,12 +175,22 @@ fun DesktopTrackContextMenu(
                 if (localPath != null) {
                     add(
                         ContextMenuItem(strings.t("row.reveal_file", "Reveal in File Manager")) {
-                            launchMenuAction(scope, services, navigator, "Could not open file manager") {
+                            val failMsg = if (strings.isRussian) {
+                                "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0442\u043A\u0440\u044B\u0442\u044C \u043F\u0430\u043F\u043A\u0443 \u0441 \u0444\u0430\u0439\u043B\u043E\u043C"
+                            } else {
+                                "Could not open file manager"
+                            }
+                            launchMenuAction(scope, services, navigator, failMsg) {
                                 val revealed = withContext(Dispatchers.IO) {
                                     services.os.revealInFileManager(File(localPath))
                                 }
                                 if (!revealed) {
-                                    navigator.showStatus("Could not locate file on disk")
+                                    val missingMsg = if (strings.isRussian) {
+                                        "\u0424\u0430\u0439\u043B \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D \u043D\u0430 \u0434\u0438\u0441\u043A\u0435"
+                                    } else {
+                                        "Could not locate file on disk"
+                                    }
+                                    navigator.showStatus(missingMsg)
                                 }
                             }
                         },
@@ -162,7 +224,7 @@ fun DesktopMediaContextMenu(
                 add(
                     ContextMenuItem(strings.t("menu.open", "Open")) {
                         if (item.kind == MediaKind.TRACK || item.kind == MediaKind.EPISODE) {
-                            launchMenuAction(scope, services, navigator, "Could not play item") {
+                            launchMenuAction(scope, services, navigator, strings.t("recents.playback_failed", "Could not start playback")) {
                                 services.playback.playContext(item.uri)
                             }
                         } else {
@@ -180,7 +242,12 @@ fun DesktopMediaContextMenu(
                     ContextMenuItem(strings.t("hero.play", "Play")) {
                         launchMenuAction(scope, services, navigator, strings.t("recents.playback_failed", "Could not start playback")) {
                             services.playback.playContext(item.uri)
-                            navigator.showStatus("Playing \"${item.title}\"")
+                            val okMsg = if (strings.isRussian) {
+                                "\u0412\u043E\u0441\u043F\u0440\u043E\u0438\u0437\u0432\u043E\u0434\u0438\u0442\u0441\u044F: ${item.title}"
+                            } else {
+                                "Playing \"${item.title}\""
+                            }
+                            navigator.showStatus(okMsg)
                         }
                     },
                 )
@@ -197,9 +264,14 @@ fun DesktopMediaContextMenu(
                                             titleHint = radioContext.title,
                                         ),
                                     )
-                                    navigator.showStatus("Started radio from \"${item.title}\"")
+                                    val okMsg = if (strings.isRussian) {
+                                        "\u0417\u0430\u043F\u0443\u0449\u0435\u043D\u043E \u0440\u0430\u0434\u0438\u043E: ${item.title}"
+                                    } else {
+                                        "Started radio from \"${item.title}\""
+                                    }
+                                    navigator.showStatus(okMsg)
                                 } else {
-                                    navigator.showStatus("Radio is unavailable for \"${item.title}\"")
+                                    navigator.showStatus(strings.t("context.radio_unavailable"))
                                 }
                             }
                         },
@@ -208,10 +280,19 @@ fun DesktopMediaContextMenu(
                 if (item.kind == MediaKind.PLAYLIST) {
                     add(
                         ContextMenuItem(if (isPinned) strings.t("hero.unpin", "Unpin Playlist") else strings.t("hero.pin", "Pin Playlist")) {
-                            launchMenuAction(scope, services, navigator, "Could not update playlist pin") {
+                            val failMsg = if (strings.isRussian) {
+                                "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0437\u0430\u043A\u0440\u0435\u043F\u043B\u0435\u043D\u0438\u0435"
+                            } else {
+                                "Could not update playlist pin"
+                            }
+                            launchMenuAction(scope, services, navigator, failMsg) {
                                 services.library.togglePinPlaylist(item.uri)
-                                val verb = if (isPinned) "Unpinned" else "Pinned"
-                                navigator.showStatus("$verb \"${item.title}\"")
+                                val okMsg = if (isPinned) {
+                                    if (strings.isRussian) "\u041E\u0442\u043A\u0440\u0435\u043F\u043B\u0435\u043D\u043E: ${item.title}" else "Unpinned \"${item.title}\""
+                                } else {
+                                    if (strings.isRussian) "\u0417\u0430\u043A\u0440\u0435\u043F\u043B\u0435\u043D\u043E: ${item.title}" else "Pinned \"${item.title}\""
+                                }
+                                navigator.showStatus(okMsg)
                             }
                         },
                     )
@@ -246,8 +327,7 @@ private fun launchMenuAction(
             throw e
         } catch (e: Exception) {
             services.logger.warn("DesktopContextMenus", "$failurePrefix: ${e.message}", e)
-            val detail = e.message?.takeIf { it.isNotBlank() }
-            navigator.showStatus(if (detail != null) "$failurePrefix: $detail" else failurePrefix)
+            navigator.showStatus(failurePrefix)
         }
     }
 }

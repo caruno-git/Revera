@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.ui.player
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,14 +36,16 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopThinSlider
 import app.revera.desktop.ui.look.LocalDesktopWindowVisible
+import app.revera.desktop.ui.look.ReveraEaseOut
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlin.math.abs
 
-private val LiveTimestampRed = Color(0xFFFF4557)
-private val SeekTimestampStyle = TextStyle(fontSize = 11.sp, fontFeatureSettings = "tnum")
-private val SeekLiveTimestampStyle = SeekTimestampStyle.copy(fontWeight = FontWeight.Bold)
+private val LiveTimestampRed = Color(0xFFFF6675)
+private val SeekTimestampStyle = TextStyle(fontSize = 11.sp, fontFeatureSettings = DesktopTabularNumsFeature)
+private val SeekLiveTimestampStyle = SeekTimestampStyle.copy(fontWeight = FontWeight.SemiBold)
 
 @Composable
 internal fun DesktopLiveSeekBar(
@@ -53,7 +60,7 @@ internal fun DesktopLiveSeekBar(
     isBuffering: Boolean = false,
     speedFactor: Float = 1.0f,
     idleHeight: Dp = 4.dp,
-    activeHeight: Dp = 8.dp,
+    activeHeight: Dp = 6.dp,
     activeColor: Color? = null,
     inactiveColor: Color? = null,
     showThumbOnHover: Boolean? = null,
@@ -98,7 +105,7 @@ internal fun DesktopSeekBar(
     isBuffering: Boolean = false,
     speedFactor: Float = 1.0f,
     idleHeight: Dp = 4.dp,
-    activeHeight: Dp = 8.dp,
+    activeHeight: Dp = 6.dp,
     activeColor: Color? = null,
     inactiveColor: Color? = null,
     showThumbOnHover: Boolean? = null,
@@ -172,9 +179,17 @@ internal fun DesktopSeekBar(
         0f
     }
 
-    val resolvedActiveColor = activeColor ?: if (palette.isImmersive) Color.White else palette.accent
-    val resolvedInactiveColor = inactiveColor ?: Color.White.copy(alpha = 0.20f)
-    val resolvedShowThumb = showThumbOnHover ?: !palette.isImmersive
+    val sliderInteraction = remember { MutableInteractionSource() }
+    val sliderHovered by sliderInteraction.collectIsHoveredAsState()
+    val isInteracting = (isDragging || sliderHovered) && canSeek
+    val resolvedActiveColor by animateColorAsState(
+        targetValue = activeColor ?: if (isInteracting) palette.accent else Color.White,
+        animationSpec = tween(if (palette.liteGpuMode) 0 else 140, easing = ReveraEaseOut),
+        label = "seekBarActiveColor",
+    )
+    val resolvedInactiveColor = inactiveColor ?: Color.White.copy(alpha = 0.18f)
+    val resolvedShowThumb = showThumbOnHover ?: true
+    val elapsedColor = if (isDragging) palette.textPrimary else palette.textSecondary
     val endTimeStyle = if (isLive) SeekLiveTimestampStyle else SeekTimestampStyle
 
     val sliderContent: @Composable (Modifier) -> Unit = { sliderModifier ->
@@ -199,7 +214,7 @@ internal fun DesktopSeekBar(
             activeColor = resolvedActiveColor,
             inactiveColor = resolvedInactiveColor,
             showThumbOnHover = resolvedShowThumb,
-            modifier = sliderModifier,
+            modifier = sliderModifier.hoverable(sliderInteraction, enabled = canSeek),
         )
     }
 
@@ -214,7 +229,7 @@ internal fun DesktopSeekBar(
             ) {
                 Text(
                     text = formatDurationMs(effectivePos),
-                    color = palette.textSecondary,
+                    color = elapsedColor,
                     style = SeekTimestampStyle,
                     maxLines = 1,
                 )
@@ -234,7 +249,7 @@ internal fun DesktopSeekBar(
         ) {
             Text(
                 text = formatDurationMs(effectivePos),
-                color = palette.textSecondary,
+                color = elapsedColor,
                 style = SeekTimestampStyle,
                 textAlign = TextAlign.End,
                 maxLines = 1,

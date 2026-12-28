@@ -9,8 +9,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.hoverable
@@ -26,7 +28,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,8 +51,11 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -57,6 +67,9 @@ import app.revera.desktop.ui.DesktopUiPalette
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.ReveraEaseOut
+import app.revera.desktop.ui.look.ReveraStandardEasing
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.look.reveraLiquidGlass
 import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.CancellationException
@@ -65,10 +78,39 @@ import kotlinx.coroutines.launch
 import java.awt.Cursor
 import kotlin.math.abs
 
-internal val FloatingPanelShape = RoundedCornerShape(10.dp)
-internal val ClassicCardShape = RoundedCornerShape(6.dp)
-private val ToastShape = RoundedCornerShape(6.dp)
+internal val FloatingPanelShape = RoundedCornerShape(16.dp)
+private val ToastShape = RoundedCornerShape(22.dp)
+private val ToastDarkSurface = Color(0xF017171E)
+private val ToastAmoledSurface = Color(0xF2121217)
+private val ToastDefaultBorder = Color.White.copy(alpha = 0.13f)
 private val HorizontalResizeCursor = PointerIcon(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR))
+
+private enum class StatusToastTone {
+    SUCCESS,
+    NEUTRAL,
+    ERROR,
+}
+
+private fun resolveStatusToastTone(message: String): StatusToastTone {
+    val lower = message.lowercase()
+    return when {
+        lower.contains("could not") ||
+            lower.contains("failed") ||
+            lower.contains("unavailable") ||
+            lower.contains("error") ||
+            lower.contains("\u043D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C") ||
+            lower.contains("\u043E\u0448\u0438\u0431\u043A") ||
+            lower.contains("\u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F") -> StatusToastTone.ERROR
+        lower.contains("removed") ||
+            lower.contains("unfollowed") ||
+            lower.contains("deleted") ||
+            lower.contains("unpinned") ||
+            lower.contains("\u0443\u0434\u0430\u043B\u0435\u043D") ||
+            lower.contains("\u043E\u0442\u043F\u0438\u0441\u0430\u043B") ||
+            lower.contains("\u043E\u0442\u043C\u0435\u043D\u0435\u043D") -> StatusToastTone.NEUTRAL
+        else -> StatusToastTone.SUCCESS
+    }
+}
 
 internal fun persistShellSetting(
     scope: CoroutineScope,
@@ -92,13 +134,28 @@ internal fun DesktopResizeHandle(
     enabled: Boolean,
     gutterWidth: Dp = 8.dp,
     subtle: Boolean = true,
+    restingLineColor: Color = Color.Transparent,
+    lineAlignment: Alignment = Alignment.Center,
     onDragDeltaDp: (Float) -> Unit,
     onDragEnd: () -> Unit,
     onReset: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val palette = LocalReveraPalette.current
+    val idleLineColor = when {
+        restingLineColor != Color.Transparent -> restingLineColor
+        subtle -> Color.Transparent
+        else -> palette.separator
+    }
     if (!enabled) {
-        Box(modifier = Modifier.width(gutterWidth).fillMaxHeight())
+        Box(
+            contentAlignment = lineAlignment,
+            modifier = modifier.width(gutterWidth).fillMaxHeight(),
+        ) {
+            if (idleLineColor != Color.Transparent) {
+                Box(Modifier.width(1.dp).fillMaxHeight().background(idleLineColor))
+            }
+        }
         return
     }
 
@@ -113,13 +170,12 @@ internal fun DesktopResizeHandle(
     val lineColor = when {
         dragging -> palette.accent.copy(alpha = 0.85f)
         hovered -> Color.White.copy(alpha = 0.36f)
-        subtle -> Color.Transparent
-        else -> palette.separator
+        else -> idleLineColor
     }
 
     Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
+        contentAlignment = lineAlignment,
+        modifier = modifier
             .width(gutterWidth)
             .fillMaxHeight()
             .hoverable(interaction)
@@ -167,11 +223,14 @@ internal fun DesktopResizeHandle(
                 }
             },
     ) {
+        if (idleLineColor != Color.Transparent && (hovered || dragging)) {
+            Box(Modifier.width(1.dp).fillMaxHeight().background(idleLineColor))
+        }
         Box(
             Modifier
                 .width(if (hovered || dragging) 2.dp else 1.dp)
                 .fillMaxHeight(if (hovered || dragging) 0.4f else 1f)
-                .clip(CircleShape)
+                .then(if (hovered || dragging) Modifier.clip(CircleShape) else Modifier)
                 .background(lineColor),
         )
     }
@@ -183,7 +242,7 @@ internal fun ClassicRightPanelContainer(
     panel: DesktopRightPanel,
     panelWidthDp: Dp,
     cardBg: Color,
-    cardBorder: Color,
+    hairlineColor: Color,
     palette: DesktopUiPalette,
     onDragDeltaDp: (Float) -> Unit,
     onDragEnd: () -> Unit,
@@ -191,25 +250,24 @@ internal fun ClassicRightPanelContainer(
     content: @Composable (DesktopRightPanel) -> Unit,
 ) {
     val railContent: @Composable () -> Unit = {
-        Row(modifier = Modifier.fillMaxHeight()) {
+        Box(
+            modifier = Modifier
+                .width(panelWidthDp)
+                .fillMaxHeight()
+                .background(cardBg),
+        ) {
+            content(panel)
             DesktopResizeHandle(
                 enabled = true,
-                gutterWidth = 8.dp,
-                subtle = true,
+                gutterWidth = 6.dp,
+                subtle = false,
+                restingLineColor = hairlineColor,
+                lineAlignment = Alignment.CenterStart,
                 onDragDeltaDp = onDragDeltaDp,
                 onDragEnd = onDragEnd,
                 onReset = onResetWidth,
+                modifier = Modifier.align(Alignment.CenterStart),
             )
-            Box(
-                modifier = Modifier
-                    .width(panelWidthDp)
-                    .fillMaxHeight()
-                    .clip(ClassicCardShape)
-                    .background(cardBg)
-                    .border(1.dp, cardBorder, ClassicCardShape),
-            ) {
-                content(panel)
-            }
         }
     }
     if (palette.liteGpuMode) {
@@ -218,8 +276,10 @@ internal fun ClassicRightPanelContainer(
     }
     AnimatedVisibility(
         visible = visible,
-        enter = expandHorizontally(tween(200), expandFrom = Alignment.End) + fadeIn(tween(160)),
-        exit = shrinkHorizontally(tween(170), shrinkTowards = Alignment.End) + fadeOut(tween(130)),
+        enter = expandHorizontally(tween(200, easing = ReveraEaseOut), expandFrom = Alignment.End) +
+            fadeIn(tween(160, easing = ReveraEaseOut)),
+        exit = shrinkHorizontally(tween(170, easing = ReveraStandardEasing), shrinkTowards = Alignment.End) +
+            fadeOut(tween(130, easing = ReveraStandardEasing)),
     ) { railContent() }
 }
 
@@ -239,7 +299,7 @@ internal fun ImmersiveRightPanelOverlay(
         Row(modifier = Modifier.fillMaxHeight()) {
             DesktopResizeHandle(
                 enabled = true,
-                gutterWidth = 8.dp,
+                gutterWidth = 12.dp,
                 subtle = true,
                 onDragDeltaDp = onDragDeltaDp,
                 onDragEnd = onDragEnd,
@@ -267,8 +327,10 @@ internal fun ImmersiveRightPanelOverlay(
     }
     AnimatedVisibility(
         visible = visible,
-        enter = slideInHorizontally(tween(210)) { it / 2 } + fadeIn(tween(180)),
-        exit = slideOutHorizontally(tween(170)) { it / 2 } + fadeOut(tween(140)),
+        enter = slideInHorizontally(tween(210, easing = ReveraEaseOut)) { it / 2 } +
+            fadeIn(tween(180, easing = ReveraEaseOut)),
+        exit = slideOutHorizontally(tween(170, easing = ReveraStandardEasing)) { it / 2 } +
+            fadeOut(tween(140, easing = ReveraStandardEasing)),
         modifier = modifier,
     ) { railContent() }
 }
@@ -277,39 +339,64 @@ internal fun ImmersiveRightPanelOverlay(
 internal fun StatusToastBanner(message: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     val palette = LocalReveraPalette.current
     val strings = LocalReveraStrings.current
-    val surfaceModifier = if (palette.isImmersive) {
-        Modifier.reveraLiquidGlass(
-            shape = ToastShape,
-            elevated = true,
-            refraction = true,
-            rim = true,
-            liteGpuMode = palette.liteGpuMode,
-        )
-    } else {
-        Modifier
-            .clip(ToastShape)
-            .background(palette.surfaceRaised)
-            .border(1.dp, palette.border, ToastShape)
+    val tone = remember(message) { resolveStatusToastTone(message) }
+    val surfaceColor = when {
+        palette.isAmoled -> ToastAmoledSurface
+        palette.isImmersive -> ToastDarkSurface
+        else -> palette.surfaceRaised.copy(alpha = 0.96f)
     }
-    Row(
+    val borderColor = when (tone) {
+        StatusToastTone.ERROR -> palette.destructive.copy(alpha = 0.34f)
+        StatusToastTone.NEUTRAL -> ToastDefaultBorder
+        StatusToastTone.SUCCESS -> ToastDefaultBorder
+    }
+    val statusIcon = when (tone) {
+        StatusToastTone.ERROR -> Icons.Rounded.ErrorOutline
+        StatusToastTone.NEUTRAL -> Icons.Rounded.Info
+        StatusToastTone.SUCCESS -> Icons.Rounded.CheckCircle
+    }
+    val iconTint = when (tone) {
+        StatusToastTone.ERROR -> palette.destructive
+        StatusToastTone.NEUTRAL -> palette.textSecondary
+        StatusToastTone.SUCCESS -> palette.accent
+    }
+    Surface(
+        color = surfaceColor,
+        shape = ToastShape,
+        border = BorderStroke(0.75.dp, borderColor),
+        shadowElevation = if (palette.liteGpuMode || palette.isAmoled) 0.dp else 10.dp,
         modifier = modifier
-            .widthIn(min = 200.dp, max = 420.dp)
-            .then(surfaceModifier)
-            .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .widthIn(min = 160.dp, max = 440.dp)
+            .clip(ToastShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            ),
     ) {
-        Box(Modifier.size(6.dp).clip(CircleShape).background(palette.accent))
-        Text(
-            text = message,
-            color = palette.textPrimary,
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        ShellCloseIconButton(label = strings.t("panel.close"), onClick = onDismiss)
+        Row(
+            modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Icon(
+                imageVector = statusIcon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = message,
+                color = palette.textPrimary,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            ShellCloseIconButton(label = strings.t("panel.close"), onClick = onDismiss)
+        }
     }
 }
 
@@ -319,6 +406,7 @@ private fun ShellCloseIconButton(label: String, onClick: () -> Unit) {
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
 
     Box(
         contentAlignment = Alignment.Center,
@@ -326,18 +414,21 @@ private fun ShellCloseIconButton(label: String, onClick: () -> Unit) {
             .size(26.dp)
             .clip(CircleShape)
             .background(if (hovered) Color.White.copy(alpha = 0.12f) else Color.Transparent)
-            .then(if (focused) Modifier.border(1.5.dp, palette.accent, CircleShape) else Modifier)
+            .then(if (showFocus) Modifier.border(2.dp, palette.accent, CircleShape) else Modifier)
             .hoverable(interactionSource)
             .onFocusChanged { focused = it.isFocused }
-            .semantics { contentDescription = label }
+            .semantics {
+                contentDescription = label
+                role = Role.Button
+            }
             .pointerHoverIcon(PointerIcon.Hand)
             .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onClick),
     ) {
         Icon(
             DesktopReveraIcons.Close,
             null,
-            tint = if (hovered) palette.textPrimary else palette.textSecondary,
-            modifier = Modifier.size(15.dp),
+            tint = if (hovered) palette.textPrimary else palette.textMuted,
+            modifier = Modifier.size(14.dp),
         )
     }
 }

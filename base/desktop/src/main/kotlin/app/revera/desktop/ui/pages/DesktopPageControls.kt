@@ -2,6 +2,7 @@
 package app.revera.desktop.ui.pages
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -60,12 +61,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.ReveraEaseOut
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 
-private val ButtonShape = RoundedCornerShape(6.dp)
-private val InputShape = RoundedCornerShape(6.dp)
-private val FilterChipShape = RoundedCornerShape(4.dp)
+private val ButtonShape = RoundedCornerShape(10.dp)
+private val InputShape = RoundedCornerShape(10.dp)
+private val FilterChipShape = RoundedCornerShape(8.dp)
+private val StatusTagShape = RoundedCornerShape(6.dp)
 
 @Composable
 internal fun DesktopPrimaryButton(
@@ -78,13 +83,14 @@ internal fun DesktopPrimaryButton(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
     val container by animateColorAsState(
         targetValue = when {
             !enabled -> palette.surfaceRaised
             hovered -> palette.accent.copy(alpha = 0.88f)
             else -> palette.accent
         },
-        animationSpec = tween(140),
+        animationSpec = tween(150, easing = ReveraEaseOut),
         label = "primaryBtnBg",
     )
     val content = if (enabled) palette.onAccent else palette.textMuted
@@ -94,19 +100,21 @@ internal fun DesktopPrimaryButton(
         color = container,
         contentColor = content,
         modifier = modifier
-            .height(38.dp)
+            .height(40.dp)
+            .then(if (isKeyboardFocusVisible(focused)) Modifier.border(2.dp, content.copy(alpha = 0.90f), ButtonShape) else Modifier)
+            .onFocusChanged { focused = it.isFocused }
             .reveraPressable(pressedScale = 0.96f, enabled = enabled, liteGpuMode = palette.liteGpuMode, onClick = onClick)
             .hoverable(interaction)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 18.dp),
+            modifier = Modifier.padding(horizontal = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
             if (icon != null) {
                 Icon(icon, contentDescription = null, tint = content, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(7.dp))
+                Spacer(Modifier.width(8.dp))
             }
             Text(label, color = content, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -125,6 +133,7 @@ internal fun DesktopSecondaryButton(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
     val textColor = when {
         !enabled -> palette.textMuted
         destructive -> palette.destructive
@@ -132,23 +141,29 @@ internal fun DesktopSecondaryButton(
     }
     val container by animateColorAsState(
         targetValue = when {
-            !enabled -> Color.White.copy(alpha = 0.04f)
-            destructive && hovered -> palette.destructive.copy(alpha = 0.24f)
-            destructive -> palette.destructive.copy(alpha = 0.14f)
-            hovered -> Color.White.copy(alpha = 0.16f)
-            else -> Color.White.copy(alpha = 0.09f)
+            !enabled -> palette.surface
+            destructive && hovered -> palette.destructive.copy(alpha = 0.22f)
+            destructive -> palette.destructive.copy(alpha = 0.13f)
+            hovered -> palette.surfaceHover
+            else -> palette.surfaceRaised
         },
-        animationSpec = tween(140),
+        animationSpec = tween(150, easing = ReveraEaseOut),
         label = "secondaryBtnBg",
     )
+    val borderMod = when {
+        isKeyboardFocusVisible(focused) -> Modifier.border(2.dp, palette.accent, ButtonShape)
+        palette.isAmoled -> Modifier.border(1.dp, palette.border, ButtonShape)
+        else -> Modifier
+    }
     val surfaceMod = Modifier
         .clip(ButtonShape)
         .background(container)
-        .border(1.dp, palette.border, ButtonShape)
+        .then(borderMod)
 
     Row(
         modifier = modifier
-            .height(38.dp)
+            .height(40.dp)
+            .onFocusChanged { focused = it.isFocused }
             .reveraPressable(pressedScale = 0.96f, enabled = enabled, liteGpuMode = palette.liteGpuMode, onClick = onClick)
             .then(surfaceMod)
             .hoverable(interaction)
@@ -159,7 +174,7 @@ internal fun DesktopSecondaryButton(
     ) {
         if (icon != null) {
             Icon(icon, contentDescription = null, tint = textColor, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(7.dp))
+            Spacer(Modifier.width(8.dp))
         }
         Text(label, color = textColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -178,27 +193,34 @@ internal fun DesktopFilterPill(
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val selectedInk = Color(0xFF0A0A0D)
+    var focused by remember { mutableStateOf(false) }
     val bg by animateColorAsState(
         targetValue = when {
-            selected && hovered -> Color(0xFFEBEBF0)
-            selected -> Color.White
-            hovered -> Color.White.copy(alpha = 0.16f)
-            else -> Color.White.copy(alpha = 0.09f)
+            selected && hovered -> palette.textPrimary.copy(alpha = 0.90f)
+            selected -> palette.textPrimary
+            hovered -> palette.surfaceHover
+            else -> palette.surfaceRaised
         },
-        animationSpec = tween(140),
+        animationSpec = if (palette.liteGpuMode) snap() else tween(150, easing = ReveraEaseOut),
         label = "filterPillBg",
     )
-    val textColor = if (selected) selectedInk else palette.textPrimary
-    val pillSurface = Modifier.clip(shape).background(bg)
+    val textColor = if (selected) palette.page else palette.textPrimary
+    val borderMod = when {
+        isKeyboardFocusVisible(focused) -> Modifier.border(2.dp, palette.accent, shape)
+        !selected && palette.isAmoled -> Modifier.border(1.dp, palette.border, shape)
+        else -> Modifier
+    }
+    val pillSurface = Modifier.clip(shape).background(bg).then(borderMod)
 
     Row(
         modifier = modifier
+            .height(36.dp)
+            .onFocusChanged { focused = it.isFocused }
             .reveraPressable(pressedScale = 0.96f, liteGpuMode = palette.liteGpuMode, onClick = onClick)
             .then(pillSurface)
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
-            .padding(start = 15.dp, end = if (onRemove != null) 8.dp else 15.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 14.dp, end = if (onRemove != null) 8.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -206,22 +228,23 @@ internal fun DesktopFilterPill(
             text = label,
             color = textColor,
             fontSize = 13.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         if (count != null) {
             Text(
                 text = count.toString(),
-                color = if (selected) selectedInk.copy(alpha = 0.78f) else palette.textSecondary,
+                color = if (selected) palette.page.copy(alpha = 0.78f) else palette.textSecondary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
+                style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
             )
         }
         if (onRemove != null) {
             Box(
                 modifier = Modifier
-                    .size(20.dp)
+                    .size(22.dp)
                     .reveraPressable(pressedScale = 0.90f, liteGpuMode = palette.liteGpuMode, onClick = onRemove)
                     .clip(CircleShape)
                     .pointerHoverIcon(PointerIcon.Hand),
@@ -230,7 +253,7 @@ internal fun DesktopFilterPill(
                 Icon(
                     imageVector = DesktopReveraIcons.Close,
                     contentDescription = "Remove $label",
-                    tint = if (selected) selectedInk else palette.textSecondary,
+                    tint = if (selected) palette.page else palette.textSecondary,
                     modifier = Modifier.size(13.dp),
                 )
             }
@@ -265,26 +288,30 @@ internal fun DesktopSearchInput(
     val displayPlaceholder = placeholder.replace("...", "\u2026")
     val accessibleLabel = displayPlaceholder.trimEnd('\u2026', '.', ' ').ifBlank { "Filter list" }
     val fillColor by animateColorAsState(
-        targetValue = if (focused) palette.surfaceHover else Color.White.copy(alpha = 0.09f),
-        animationSpec = tween(140),
+        targetValue = if (focused) palette.surfaceHover else palette.surfaceRaised,
+        animationSpec = tween(150, easing = ReveraEaseOut),
         label = "searchInputBg",
     )
     val baseModifier = if (focusRequester != null) modifier.focusRequester(focusRequester) else modifier
-    val inputSurface = Modifier.clip(InputShape).background(fillColor)
+    val borderMod = when {
+        focused -> Modifier.border(2.dp, palette.accent, InputShape)
+        palette.isAmoled -> Modifier.border(1.dp, palette.border, InputShape)
+        else -> Modifier
+    }
+    val inputSurface = Modifier.clip(InputShape).background(fillColor).then(borderMod)
 
     Row(
         modifier = baseModifier
-            .height(42.dp)
+            .height(40.dp)
             .then(inputSurface)
-            .then(if (focused) Modifier.border(1.5.dp, palette.accent.copy(alpha = 0.85f), InputShape) else Modifier)
-            .padding(horizontal = 15.dp),
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
             imageVector = DesktopReveraIcons.Search,
             contentDescription = null,
             tint = if (focused) palette.textPrimary else palette.textSecondary,
-            modifier = Modifier.size(19.dp),
+            modifier = Modifier.size(18.dp),
         )
         Spacer(Modifier.width(10.dp))
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -331,7 +358,7 @@ internal fun DesktopSearchInput(
         }
         if (value.isNotEmpty()) {
             Spacer(Modifier.width(6.dp))
-            DesktopIconButton(icon = DesktopReveraIcons.Close, contentDescription = "Clear search", onClick = onClear, size = 26.dp)
+            DesktopIconButton(icon = DesktopReveraIcons.Close, contentDescription = "Clear search", onClick = onClear, size = 32.dp)
         }
     }
 }
@@ -353,7 +380,7 @@ internal fun DesktopSectionHeader(
             Text(
                 text = title,
                 color = palette.textPrimary,
-                fontSize = 21.sp,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.3).sp,
                 maxLines = 1,
@@ -379,24 +406,32 @@ internal fun DesktopIconButton(
     modifier: Modifier = Modifier,
     tint: Color? = null,
     enabled: Boolean = true,
-    size: Dp = 34.dp,
+    size: Dp = 36.dp,
     iconSize: Dp = 18.dp,
 ) {
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
     val effectiveTint = when {
         !enabled -> palette.textMuted
         tint != null -> tint
         hovered -> palette.textPrimary
         else -> palette.textSecondary
     }
+    val bg by animateColorAsState(
+        targetValue = if (hovered && enabled) palette.surfaceHover else Color.Transparent,
+        animationSpec = tween(140, easing = ReveraEaseOut),
+        label = "iconBtnBg",
+    )
     Box(
         modifier = modifier
             .size(size)
-            .reveraPressable(pressedScale = 0.92f, enabled = enabled, liteGpuMode = palette.liteGpuMode, onClick = onClick)
-            .clip(CircleShape)
-            .background(if (hovered && enabled) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+            .onFocusChanged { focused = it.isFocused }
+            .reveraPressable(pressedScale = 0.94f, enabled = enabled, liteGpuMode = palette.liteGpuMode, onClick = onClick)
+            .clip(ButtonShape)
+            .background(bg)
+            .then(if (isKeyboardFocusVisible(focused)) Modifier.border(2.dp, palette.accent, ButtonShape) else Modifier)
             .hoverable(interaction)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default),
         contentAlignment = Alignment.Center,
@@ -413,10 +448,18 @@ internal fun DesktopStatusTag(
 ) {
     Box(
         modifier = modifier
-            .clip(CircleShape)
-            .background(color.copy(alpha = 0.16f))
-            .padding(horizontal = 9.dp, vertical = 3.dp),
+            .clip(StatusTagShape)
+            .background(color.copy(alpha = 0.14f))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
     ) {
-        Text(label, color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            text = label,
+            color = color,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            style = TextStyle(fontFeatureSettings = DesktopTabularNumsFeature),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

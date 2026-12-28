@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -43,6 +46,9 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,10 +60,15 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopArtwork
+import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+private val FollowButtonShape = RoundedCornerShape(6.dp)
+private val BioToggleFocusShape = RoundedCornerShape(4.dp)
 
 @Composable
 internal fun NowPlayingAboutArtistCard(
@@ -74,6 +85,7 @@ internal fun NowPlayingAboutArtistCard(
     val scope = rememberCoroutineScope()
     val cardFill = nowPlayingCardFill(palette)
     val cardBorder = nowPlayingCardHairline(palette)
+    val isLight = nowPlayingIsLightSurface(palette)
     val photoUrl = artistPage?.headerImageUrl?.takeIf { it.isNotBlank() } ?: artistPage?.imageUrl?.takeIf { it.isNotBlank() }
     val photoBitmap = rememberDesktopArtwork(photoUrl, null, services)
     var followed by remember(artistUri, artistPage?.saved) { mutableStateOf(artistPage?.saved == true) }
@@ -82,20 +94,21 @@ internal fun NowPlayingAboutArtistCard(
     Surface(
         color = cardFill,
         shape = NowPlayingCardShape,
-        border = BorderStroke(1.dp, cardBorder),
+        border = if (palette.isAmoled || palette.isImmersive) BorderStroke(0.5.dp, cardBorder) else null,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             ArtistBannerHeader(
                 artistName = artistName,
                 photoBitmap = photoBitmap,
+                cardFill = cardFill,
                 onOpenArtist = onOpenArtist,
             )
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = if (photoBitmap != null) 4.dp else 12.dp, bottom = 16.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = if (photoBitmap != null) 4.dp else 10.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
@@ -108,7 +121,7 @@ internal fun NowPlayingAboutArtistCard(
                             text = artistName,
                             color = palette.textPrimary,
                             hoverColor = palette.textPrimary,
-                            fontSize = 17.sp,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             accessibilityLabel = s.tf("player.open_artist", artistName),
                             onClick = onOpenArtist,
@@ -124,7 +137,10 @@ internal fun NowPlayingAboutArtistCard(
                             Text(
                                 text = statsText,
                                 color = palette.textSecondary,
-                                fontSize = 13.sp,
+                                style = TextStyle(
+                                    fontSize = 12.5.sp,
+                                    fontFeatureSettings = DesktopTabularNumsFeature,
+                                ),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -132,20 +148,46 @@ internal fun NowPlayingAboutArtistCard(
                     }
 
                     if (artistUri != null) {
-                        ArtistFollowPill(
+                        ArtistFollowButton(
                             followed = followed,
                             busy = followBusy,
+                            isLight = isLight,
                             onToggle = {
+                                val wasFollowed = followed
+                                val failMsg = if (s.isRussian) {
+                                    "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0438\u0437\u043C\u0435\u043D\u0438\u0442\u044C \u043F\u043E\u0434\u043F\u0438\u0441\u043A\u0443 \u043D\u0430 $artistName"
+                                } else {
+                                    "Could not update subscription for $artistName"
+                                }
                                 scope.launch {
                                     followBusy = true
                                     try {
                                         val nextSaved = services.library.toggleFollowContext(artistUri, MediaKind.ARTIST)
+                                        if (nextSaved == wasFollowed) {
+                                            navigator.showStatus(failMsg)
+                                            return@launch
+                                        }
                                         followed = nextSaved
                                         artistPage?.let { onUpdatedPage(it.copy(saved = nextSaved)) }
+                                        val statusText = if (nextSaved) {
+                                            if (s.isRussian) {
+                                                "\u0412\u044B \u043F\u043E\u0434\u043F\u0438\u0441\u0430\u043B\u0438\u0441\u044C \u043D\u0430 $artistName"
+                                            } else {
+                                                "Following $artistName"
+                                            }
+                                        } else {
+                                            if (s.isRussian) {
+                                                "\u0412\u044B \u043E\u0442\u043F\u0438\u0441\u0430\u043B\u0438\u0441\u044C \u043E\u0442 $artistName"
+                                            } else {
+                                                "Unfollowed $artistName"
+                                            }
+                                        }
+                                        navigator.showStatus(statusText)
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (e: Exception) {
-                                        navigator.showStatus(e.message ?: s.t("now_playing.follow"))
+                                        services.logger.warn("NowPlayingArtistCard", "Could not toggle follow: ${e.message}")
+                                        navigator.showStatus(failMsg)
                                     } finally {
                                         followBusy = false
                                     }
@@ -168,25 +210,28 @@ internal fun NowPlayingAboutArtistCard(
 private fun ArtistBannerHeader(
     artistName: String,
     photoBitmap: ImageBitmap?,
+    cardFill: Color,
     onOpenArtist: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
     if (photoBitmap != null) {
+        var bannerFocused by remember { mutableStateOf(false) }
+        val showBannerFocus = isKeyboardFocusVisible(bannerFocused)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(194.dp)
+                .height(188.dp)
+                .then(if (showBannerFocus) Modifier.border(2.dp, palette.accent, NowPlayingCardShape) else Modifier)
+                .onFocusChanged { bannerFocused = it.isFocused }
                 .clickable(role = Role.Button, onClick = onOpenArtist)
                 .pointerHoverIcon(PointerIcon.Hand),
         ) {
-            // Offscreen alpha mask dissolves the banner photo cleanly into any solid or glass card fill.
-            Image(
-                bitmap = photoBitmap,
-                contentDescription = artistName,
-                contentScale = ContentScale.Crop,
-                filterQuality = FilterQuality.Medium,
-                modifier = Modifier
+            val imageModifier = if (palette.liteGpuMode) {
+                Modifier.fillMaxSize()
+            } else {
+                // Dissolve banner photo into the card surface without a hard seam.
+                Modifier
                     .fillMaxSize()
                     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                     .drawWithContent {
@@ -194,29 +239,40 @@ private fun ArtistBannerHeader(
                         drawRect(
                             brush = Brush.verticalGradient(
                                 0.00f to Color.Black,
-                                0.52f to Color.Black,
-                                0.80f to Color.Black.copy(alpha = 0.35f),
+                                0.54f to Color.Black,
+                                0.82f to Color.Black.copy(alpha = 0.34f),
                                 1.00f to Color.Transparent,
                             ),
                             blendMode = BlendMode.DstIn,
                         )
-                    },
+                    }
+            }
+            Image(
+                bitmap = photoBitmap,
+                contentDescription = artistName,
+                contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.Medium,
+                modifier = imageModifier,
             )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.00f to Color.Black.copy(alpha = 0.50f),
-                            0.34f to Color.Transparent,
-                        ),
-                    ),
-            )
+            val scrimBrush = if (palette.liteGpuMode) {
+                Brush.verticalGradient(
+                    0.00f to Color.Black.copy(alpha = 0.64f),
+                    0.36f to Color.Transparent,
+                    0.68f to Color.Transparent,
+                    1.00f to cardFill,
+                )
+            } else {
+                Brush.verticalGradient(
+                    0.00f to Color.Black.copy(alpha = 0.64f),
+                    0.38f to Color.Transparent,
+                )
+            }
+            Box(modifier = Modifier.fillMaxSize().background(scrimBrush))
             Text(
                 text = s.t("now_playing.about_artist"),
                 color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.align(Alignment.TopStart).padding(horizontal = 16.dp, vertical = 14.dp),
             )
         }
@@ -224,60 +280,70 @@ private fun ArtistBannerHeader(
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                modifier = Modifier.size(38.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(DesktopReveraIcons.Artists, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp))
-            }
+            Icon(DesktopReveraIcons.Artists, null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
             Text(
                 text = s.t("now_playing.about_artist"),
                 color = palette.textSecondary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
             )
         }
     }
 }
 
 @Composable
-private fun ArtistFollowPill(
+private fun ArtistFollowButton(
     followed: Boolean,
     busy: Boolean,
+    isLight: Boolean,
     onToggle: () -> Unit,
 ) {
     val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val pillBg = when {
-        followed && hovered -> palette.accent.copy(alpha = 0.24f)
-        followed -> palette.accent.copy(alpha = 0.16f)
+    var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
+
+    val buttonBg = when {
+        isLight && followed && hovered -> Color.Black.copy(alpha = 0.14f)
+        isLight && followed -> Color.Black.copy(alpha = 0.10f)
+        isLight && hovered -> Color.Black.copy(alpha = 0.09f)
+        isLight -> Color.Black.copy(alpha = 0.05f)
+        followed && hovered -> Color.White.copy(alpha = 0.18f)
+        followed -> Color.White.copy(alpha = 0.12f)
         hovered -> Color.White.copy(alpha = 0.12f)
-        else -> Color.Transparent
+        else -> Color.White.copy(alpha = 0.07f)
     }
-    val pillStroke = when {
-        followed -> palette.accent.copy(alpha = 0.72f)
-        hovered -> Color.White.copy(alpha = 0.78f)
-        else -> Color.White.copy(alpha = 0.34f)
-    }
-    Box(
+    Row(
         modifier = Modifier
-            .clip(CircleShape)
-            .background(pillBg)
-            .border(1.dp, pillStroke, CircleShape)
+            .clip(FollowButtonShape)
+            .background(buttonBg)
+            .then(if (showFocus) Modifier.border(2.dp, palette.accent, FollowButtonShape) else Modifier)
+            .onFocusChanged { focused = it.isFocused }
             .hoverable(interaction)
-            .reveraPressable(pressedScale = 0.95f, enabled = !busy, liteGpuMode = palette.liteGpuMode, onClick = onToggle)
-            .padding(horizontal = 15.dp, vertical = 7.dp),
-        contentAlignment = Alignment.Center,
+            .reveraPressable(pressedScale = 0.96f, enabled = !busy, liteGpuMode = palette.liteGpuMode, onClick = onToggle)
+            .pointerHoverIcon(if (busy) PointerIcon.Default else PointerIcon.Hand)
+            .semantics { role = Role.Button }
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
+        if (followed) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(13.dp),
+            )
+        }
         Text(
             text = if (followed) s.t("now_playing.following") else s.t("now_playing.follow"),
-            color = if (followed) palette.accent else palette.textPrimary,
+            color = palette.textPrimary,
             fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
     }
@@ -292,6 +358,8 @@ private fun ArtistBioSection(
     val s = LocalReveraStrings.current
     var expanded by remember(artistUri) { mutableStateOf(false) }
     var hasOverflow by remember(artistUri, bio) { mutableStateOf(false) }
+    var toggleFocused by remember { mutableStateOf(false) }
+    val showToggleFocus = isKeyboardFocusVisible(toggleFocused)
 
     Text(
         text = bio,
@@ -307,8 +375,10 @@ private fun ArtistBioSection(
             text = if (expanded) s.t("now_playing.show_less") else s.t("now_playing.show_more"),
             color = palette.textPrimary,
             fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             modifier = Modifier
+                .then(if (showToggleFocus) Modifier.border(2.dp, palette.accent, BioToggleFocusShape).padding(horizontal = 3.dp, vertical = 1.dp) else Modifier)
+                .onFocusChanged { toggleFocused = it.isFocused }
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(role = Role.Button) { expanded = !expanded },
         )

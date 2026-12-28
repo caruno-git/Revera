@@ -35,11 +35,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.revera.desktop.contracts.DesktopAccountMode
 import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRoute
@@ -47,6 +45,7 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.ReveraStrings
 import app.revera.desktop.ui.desktopScrollbarStyle
+import app.revera.desktop.ui.look.DesktopSearchSkeleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -63,7 +62,7 @@ private enum class DesktopSearchFilter {
 }
 
 private fun searchFilterLabel(filter: DesktopSearchFilter, strings: ReveraStrings): String = when (filter) {
-    DesktopSearchFilter.ALL -> "All"
+    DesktopSearchFilter.ALL -> strings.t("sidebar.all_items", "All")
     DesktopSearchFilter.TRACKS -> strings.t("search.tracks")
     DesktopSearchFilter.ARTISTS -> strings.t("search.artists")
     DesktopSearchFilter.ALBUMS -> strings.t("search.albums")
@@ -96,14 +95,12 @@ fun DesktopSearchPage(
     val likedTracks by services.library.likedTracks.collectAsState()
     val downloadItems by services.downloads.items.collectAsState()
     val extensions by services.extensions.extensions.collectAsState()
-    val focusSignal by navigator.searchFocusSignal.collectAsState()
 
     val liveQuery by navigator.searchQuery.collectAsState()
     val query = liveQuery
     val setQuery: (String) -> Unit = { navigator.updateSearchQuery(it) }
     var activeFilter by remember { mutableStateOf(DesktopSearchFilter.ALL) }
     var immediateNonce by remember { mutableIntStateOf(0) }
-    val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(accountMode, authState) {
         if (categories.isEmpty()) {
@@ -123,14 +120,9 @@ fun DesktopSearchPage(
             // Local recentSearches pills remain available offline.
         }
     }
-    LaunchedEffect(focusSignal) {
-        if (focusSignal > 0) runCatching { focusRequester.requestFocus() }
-    }
     LaunchedEffect(route.initialQuery) {
         if (route.initialQuery.isNotBlank() && route.initialQuery != navigator.searchQuery.value) {
             navigator.updateSearchQuery(route.initialQuery)
-        } else if (navigator.searchQuery.value.isBlank()) {
-            runCatching { focusRequester.requestFocus() }
         }
     }
     // Live results while typing: each keystroke cancels the previous in-flight request.
@@ -142,8 +134,8 @@ fun DesktopSearchPage(
             services.library.search(trimmed)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            navigator.showStatus(e.message ?: "Search request failed")
+        } catch (_: Exception) {
+            navigator.showStatus(if (strings.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0432\u044B\u043F\u043E\u043B\u043D\u0438\u0442\u044C \u043F\u043E\u0438\u0441\u043A" else "Search request failed")
         }
     }
     LaunchedEffect(query) {
@@ -200,22 +192,6 @@ fun DesktopSearchPage(
     ) {
         Text(strings.t("search.title"), color = palette.textPrimary, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
         Spacer(Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            DesktopSearchInput(
-                value = query,
-                onValueChange = setQuery,
-                placeholder = if (accountMode == DesktopAccountMode.NONE) strings.t("topbar.search_placeholder") else strings.t("search.placeholder"),
-                focusRequester = focusRequester,
-                onSubmit = { if (query.isNotBlank()) triggerQuery(query) },
-                onClear = { setQuery("") },
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Spacer(Modifier.height(14.dp))
 
         if (query.isNotBlank()) {
             FlowRow(
@@ -267,13 +243,12 @@ fun DesktopSearchPage(
                     },
                 )
 
-                searchState.loading && !hasVisibleResults -> DesktopLoadingState(
-                    label = "Searching for \"${query.trim()}\"…",
-                    detail = if (accountMode == DesktopAccountMode.NONE) "Checking local music library" else "Checking ${accountModeLabel(accountMode)} and local files",
+                searchState.loading && !hasVisibleResults -> DesktopSearchSkeleton(
+                    modifier = Modifier.padding(end = 14.dp),
                 )
 
                 searchState.error != null && !hasVisibleResults -> DesktopErrorState(
-                    title = "Search failed",
+                    title = if (strings.isRussian) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0432\u044B\u043F\u043E\u043B\u043D\u0438\u0442\u044C \u043F\u043E\u0438\u0441\u043A" else "Search failed",
                     message = searchState.error.orEmpty(),
                     onRetry = { triggerQuery(query) },
                 )
@@ -281,11 +256,23 @@ fun DesktopSearchPage(
                 !searchState.loading && !hasVisibleResults -> DesktopEmptyState(
                     title = strings.tf("settings.no_matches", query.trim()),
                     detail = if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) {
-                        "No matches in ${searchFilterLabel(activeFilter, strings)}. Switch to All to view $totalCount matches."
+                        if (strings.isRussian) {
+                            "\u041D\u0435\u0442 \u0441\u043E\u0432\u043F\u0430\u0434\u0435\u043D\u0438\u0439 \u0432 \u0440\u0430\u0437\u0434\u0435\u043B\u0435 «${searchFilterLabel(activeFilter, strings)}». \u041F\u0435\u0440\u0435\u043A\u043B\u044E\u0447\u0438\u0442\u0435\u0441\u044C \u043D\u0430 «\u0412\u0441\u0435», \u0447\u0442\u043E\u0431\u044B \u0443\u0432\u0438\u0434\u0435\u0442\u044C $totalCount \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u043E\u0432."
+                        } else {
+                            "No matches in ${searchFilterLabel(activeFilter, strings)}. Switch to All to view $totalCount matches."
+                        }
                     } else {
-                        "Check spelling or try a shorter artist, album, or track name."
+                        if (strings.isRussian) {
+                            "\u041F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u043D\u0430\u043F\u0438\u0441\u0430\u043D\u0438\u0435 \u0438\u043B\u0438 \u043F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0431\u043E\u043B\u0435\u0435 \u043A\u043E\u0440\u043E\u0442\u043A\u0438\u0439 \u0437\u0430\u043F\u0440\u043E\u0441."
+                        } else {
+                            "Check spelling or try a shorter artist, album, or track name."
+                        }
                     },
-                    actionLabel = if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) "Show All" else strings.t("settings.clear_search"),
+                    actionLabel = if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) {
+                        if (strings.isRussian) "\u041F\u043E\u043A\u0430\u0437\u0430\u0442\u044C \u0432\u0441\u0435" else "Show All"
+                    } else {
+                        strings.t("settings.clear_search")
+                    },
                     onAction = { if (activeFilter != DesktopSearchFilter.ALL && totalCount > 0) activeFilter = DesktopSearchFilter.ALL else setQuery("") },
                     icon = Icons.Rounded.Search,
                 )
@@ -332,7 +319,7 @@ fun DesktopSearchPage(
                                 Column {
                                     DesktopSectionHeader(strings.t("search.tracks"), subtitle = "${searchState.tracks.size}")
                                     Spacer(Modifier.height(6.dp))
-                                    DesktopTrackTableHeader(showAlbum = showTrackAlbum, showSource = showTrackSource)
+                                    DesktopTrackTableHeader(showAlbum = showTrackAlbum)
                                     HorizontalDivider(color = palette.separator)
                                 }
                             }
@@ -397,7 +384,7 @@ fun DesktopSearchPage(
                                 Column {
                                     DesktopSectionHeader(strings.t("search.local"), subtitle = "${localAudioTracks.size}")
                                     Spacer(Modifier.height(6.dp))
-                                    DesktopTrackTableHeader(showAlbum = showLocalAlbum, showSource = showLocalSource)
+                                    DesktopTrackTableHeader(showAlbum = showLocalAlbum)
                                     HorizontalDivider(color = palette.separator)
                                 }
                             }

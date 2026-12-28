@@ -23,10 +23,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +52,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -63,12 +67,15 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopReveraBrandLogo
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
 
-private val TopBarSearchShape = RoundedCornerShape(8.dp)
-private val TopBarTooltipShape = RoundedCornerShape(4.dp)
-private val TopBarKeycapShape = RoundedCornerShape(3.dp)
+private val TopBarSearchShape = RoundedCornerShape(10.dp)
+private val TopBarButtonShape = RoundedCornerShape(10.dp)
+private val TopBarInnerIconShape = RoundedCornerShape(8.dp)
+private val TopBarTooltipShape = RoundedCornerShape(8.dp)
+private val TopBarKeycapShape = RoundedCornerShape(6.dp)
 
 @Composable
 internal fun TopBarBrandButton(onClick: () -> Unit) {
@@ -76,21 +83,22 @@ internal fun TopBarBrandButton(onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(36.dp)
-            .clip(CircleShape)
-            .background(if (hovered) Color.White.copy(alpha = 0.08f) else Color.Transparent)
-            .then(if (focused) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.55f), CircleShape) else Modifier)
+            .clip(TopBarButtonShape)
+            .background(if (hovered) palette.surfaceHover else Color.Transparent)
+            .then(if (showFocus) Modifier.border(2.dp, palette.accent, TopBarButtonShape) else Modifier)
             .hoverable(interaction)
             .onFocusChanged { focused = it.isFocused }
             .semantics { contentDescription = "Revera" }
             .pointerHoverIcon(PointerIcon.Hand)
             .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onClick),
     ) {
-        DesktopReveraBrandLogo(accent = palette.accent, modifier = Modifier.size(28.dp))
+        DesktopReveraBrandLogo(accent = palette.accent, modifier = Modifier.size(26.dp))
     }
 }
 
@@ -104,20 +112,28 @@ internal fun TopBarHomePillButton(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
+    val buttonSize = if (palette.isImmersive) 36.dp else 38.dp
     val bg = when {
-        hovered -> Color(0xFF2A2A2A)
-        palette.isAmoled -> Color(0xFF141418)
-        else -> Color(0xFF1F1F1F)
+        active && hovered -> palette.surfaceHover
+        active -> palette.surfaceRaised
+        hovered -> palette.surfaceHover.copy(alpha = 0.72f)
+        else -> palette.surface
+    }
+    val borderMod = if (showFocus) {
+        Modifier.border(2.dp, palette.accent, TopBarButtonShape)
+    } else {
+        Modifier
     }
 
     TopBarTooltip(text = tooltip) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
+                .size(buttonSize)
+                .clip(TopBarButtonShape)
                 .background(bg)
-                .then(if (focused) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.65f), CircleShape) else Modifier)
+                .then(borderMod)
                 .hoverable(interaction)
                 .onFocusChanged { focused = it.isFocused }
                 .semantics {
@@ -130,8 +146,8 @@ internal fun TopBarHomePillButton(
             Icon(
                 imageVector = if (active) DesktopReveraIcons.HomeFilled else DesktopReveraIcons.Home,
                 contentDescription = null,
-                tint = if (active || hovered) palette.textPrimary else palette.textSecondary,
-                modifier = Modifier.size(21.dp),
+                tint = if (active) palette.accent else if (hovered) palette.textPrimary else palette.textSecondary,
+                modifier = Modifier.size(20.dp),
             )
         }
     }
@@ -149,15 +165,16 @@ internal fun TopBarAccountAvatarButton(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
 
     TopBarTooltip(text = tooltip) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(36.dp)
-                .clip(CircleShape)
-                .background(if (hovered) Color(0xFF2A2A2A) else Color(0xFF1F1F1F))
-                .then(if (focused) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.65f), CircleShape) else Modifier)
+                .clip(TopBarButtonShape)
+                .background(if (hovered) palette.surfaceHover else Color.Transparent)
+                .then(if (showFocus) Modifier.border(2.dp, palette.accent, TopBarButtonShape) else Modifier)
                 .hoverable(interaction)
                 .onFocusChanged { focused = it.isFocused }
                 .semantics { contentDescription = tooltip }
@@ -180,10 +197,10 @@ internal fun TopBarTooltip(
         tooltip = {
             Box(
                 modifier = Modifier
-                    .shadow(elevation = 4.dp, shape = TopBarTooltipShape)
+                    .then(if (palette.liteGpuMode) Modifier else Modifier.shadow(elevation = 4.dp, shape = TopBarTooltipShape))
                     .clip(TopBarTooltipShape)
                     .background(palette.surfaceRaised)
-                    .border(1.dp, palette.border, TopBarTooltipShape)
+                    .border(1.dp, Color.White.copy(alpha = 0.10f), TopBarTooltipShape)
                     .padding(horizontal = 8.dp, vertical = 5.dp),
             ) {
                 Text(
@@ -216,6 +233,7 @@ internal fun TopBarHistoryButton(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
 
     val tint = when {
         !enabled -> palette.textMuted.copy(alpha = 0.36f)
@@ -224,8 +242,8 @@ internal fun TopBarHistoryButton(
     }
     val bg = when {
         !enabled -> Color.Transparent
-        hovered -> Color.White.copy(alpha = 0.12f)
-        palette.isImmersive -> Color.White.copy(alpha = 0.06f)
+        hovered -> palette.surfaceHover
+        palette.isImmersive -> Color.White.copy(alpha = 0.05f)
         else -> Color.Transparent
     }
 
@@ -233,10 +251,10 @@ internal fun TopBarHistoryButton(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(32.dp)
-                .clip(CircleShape)
+                .size(36.dp)
+                .clip(TopBarButtonShape)
                 .background(bg)
-                .then(if (focused && enabled) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.55f), CircleShape) else Modifier)
+                .then(if (showFocus && enabled) Modifier.border(2.dp, palette.accent, TopBarButtonShape) else Modifier)
                 .hoverable(interaction)
                 .onFocusChanged { focused = it.isFocused }
                 .semantics { contentDescription = label }
@@ -259,36 +277,45 @@ internal fun TopBarSearchInput(
     classicPill: Boolean,
     onBrowseClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    focusSignal: Int = 0,
 ) {
     val palette = LocalReveraPalette.current
     val strings = LocalReveraStrings.current
+    val focusManager = LocalFocusManager.current
     val searchPlaceholder = strings.t("topbar.search_placeholder")
     val clearSearchLabel = strings.t("topbar.clear_search")
+    val browseLabel = strings.t("search.browse_categories")
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val focusRequester = remember { FocusRequester() }
     val trackFocus = rememberDesktopTextInputFocusCallback(onFocusedChange)
 
-    val bgColor = when {
-        classicPill -> when {
-            focused -> Color(0xFF282828)
-            hovered -> Color(0xFF262626)
-            palette.isAmoled -> Color(0xFF141418)
-            else -> Color(0xFF1F1F1F)
+    LaunchedEffect(focusSignal) {
+        if (focusSignal > 0) {
+            runCatching { focusRequester.requestFocus() }
         }
-        focused || hovered -> Color.White.copy(alpha = 0.14f)
-        else -> Color.White.copy(alpha = 0.08f)
+    }
+
+    val useTranslucent = palette.isImmersive || !classicPill
+    val bgColor = when {
+        useTranslucent -> when {
+            focused -> Color.White.copy(alpha = 0.12f)
+            hovered -> Color.White.copy(alpha = 0.09f)
+            else -> Color.White.copy(alpha = 0.07f)
+        }
+        focused -> palette.surfaceRaised
+        hovered -> palette.surfaceHover
+        else -> palette.surface
     }
     val borderModifier = when {
-        focused -> Modifier.border(1.5.dp, Color.White.copy(alpha = 0.78f), TopBarSearchShape)
-        hovered && classicPill -> Modifier.border(1.dp, Color.White.copy(alpha = 0.16f), TopBarSearchShape)
-        classicPill -> Modifier.border(1.dp, Color.White.copy(alpha = 0.06f), TopBarSearchShape)
-        else -> Modifier.border(1.dp, palette.border, TopBarSearchShape)
+        focused -> Modifier.border(2.dp, palette.accent, TopBarSearchShape)
+        hovered -> Modifier.border(1.dp, palette.border, TopBarSearchShape)
+        else -> Modifier
     }
 
     Row(
         modifier = modifier
-            .height(if (classicPill) 40.dp else 34.dp)
+            .height(if (palette.isImmersive) 38.dp else 40.dp)
             .clip(TopBarSearchShape)
             .background(bgColor)
             .then(borderModifier)
@@ -296,21 +323,21 @@ internal fun TopBarSearchInput(
             .clickable(interactionSource = interaction, indication = null) {
                 runCatching { focusRequester.requestFocus() }
             }
-            .padding(horizontal = 14.dp),
+            .padding(start = 12.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
             imageVector = DesktopReveraIcons.Search,
             contentDescription = null,
             tint = if (focused || hovered || query.isNotEmpty()) palette.textPrimary else palette.textSecondary,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(17.dp),
         )
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (query.isEmpty()) {
                 Text(
                     text = searchPlaceholder,
-                    color = palette.textMuted,
+                    color = palette.textSecondary,
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -344,11 +371,13 @@ internal fun TopBarSearchInput(
                                     true
                                 }
 
-                                Key.Escape -> if (query.isNotEmpty()) {
-                                    onClear()
+                                Key.Escape -> {
+                                    if (query.isNotEmpty()) {
+                                        onClear()
+                                    } else {
+                                        focusManager.clearFocus()
+                                    }
                                     true
-                                } else {
-                                    false
                                 }
 
                                 else -> false
@@ -360,53 +389,62 @@ internal fun TopBarSearchInput(
         if (query.isNotEmpty()) {
             val clearInteraction = remember { MutableInteractionSource() }
             val clearHovered by clearInteraction.collectIsHoveredAsState()
+            var clearFocused by remember { mutableStateOf(false) }
+            val showClearFocus = isKeyboardFocusVisible(clearFocused)
             TopBarTooltip(text = clearSearchLabel) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(if (clearHovered) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+                        .size(30.dp)
+                        .clip(TopBarInnerIconShape)
+                        .background(if (clearHovered) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+                        .then(if (showClearFocus) Modifier.border(2.dp, palette.accent, TopBarInnerIconShape) else Modifier)
                         .hoverable(clearInteraction)
+                        .onFocusChanged { clearFocused = it.isFocused }
                         .semantics { contentDescription = clearSearchLabel }
                         .pointerHoverIcon(PointerIcon.Hand)
                         .reveraPressable(pressedScale = 0.90f, liteGpuMode = palette.liteGpuMode, onClick = onClear),
                 ) {
-                    Icon(DesktopReveraIcons.Close, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+                    Icon(DesktopReveraIcons.Close, null, tint = palette.textSecondary, modifier = Modifier.size(15.dp))
                 }
             }
         } else if (!focused) {
             Text(
                 text = "Ctrl+K",
-                color = palette.textMuted,
+                color = palette.textSecondary,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
                     .clip(TopBarKeycapShape)
-                    .background(Color.White.copy(alpha = 0.06f))
-                    .border(1.dp, Color.White.copy(alpha = 0.10f), TopBarKeycapShape)
+                    .background(Color.White.copy(alpha = 0.07f))
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             )
         }
-        if (classicPill && onBrowseClick != null) {
-            Box(Modifier.width(1.dp).height(18.dp).background(Color.White.copy(alpha = 0.14f)))
+        if (onBrowseClick != null) {
+            Box(Modifier.width(1.dp).height(18.dp).background(palette.separator))
             val browseInteraction = remember { MutableInteractionSource() }
             val browseHovered by browseInteraction.collectIsHoveredAsState()
-            TopBarTooltip(text = strings.t("search.browse_categories")) {
+            var browseFocused by remember { mutableStateOf(false) }
+            val showBrowseFocus = isKeyboardFocusVisible(browseFocused)
+            TopBarTooltip(text = browseLabel) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
+                        .size(32.dp)
+                        .clip(TopBarInnerIconShape)
+                        .background(if (browseHovered) Color.White.copy(alpha = 0.08f) else Color.Transparent)
+                        .then(if (showBrowseFocus) Modifier.border(2.dp, palette.accent, TopBarInnerIconShape) else Modifier)
                         .hoverable(browseInteraction)
+                        .onFocusChanged { browseFocused = it.isFocused }
+                        .semantics { contentDescription = browseLabel }
                         .pointerHoverIcon(PointerIcon.Hand)
                         .reveraPressable(pressedScale = 0.92f, liteGpuMode = palette.liteGpuMode, onClick = onBrowseClick),
                 ) {
                     Icon(
-                        imageVector = DesktopReveraIcons.Library,
-                        contentDescription = strings.t("search.browse_categories"),
+                        imageVector = Icons.Rounded.Explore,
+                        contentDescription = null,
                         tint = if (browseHovered) palette.textPrimary else palette.textSecondary,
-                        modifier = Modifier.size(17.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -426,25 +464,31 @@ internal fun TopBarActionButton(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     var focused by remember { mutableStateOf(false) }
+    val showFocus = isKeyboardFocusVisible(focused)
 
-    val contentTint = if (active || hovered) palette.textPrimary else palette.textSecondary
+    val contentTint = when {
+        active -> palette.accent
+        hovered -> palette.textPrimary
+        else -> palette.textSecondary
+    }
     val bg = when {
-        active -> Color.White.copy(alpha = 0.14f)
-        hovered -> Color.White.copy(alpha = 0.10f)
+        active && hovered -> palette.surfaceHover
+        active -> palette.surfaceRaised
+        hovered -> palette.surfaceHover.copy(alpha = 0.72f)
         else -> Color.Transparent
     }
-    val borderModifier = when {
-        focused -> Modifier.border(1.5.dp, Color.White.copy(alpha = 0.65f), CircleShape)
-        active -> Modifier.border(1.dp, palette.accent.copy(alpha = 0.65f), CircleShape)
-        else -> Modifier
+    val borderModifier = if (showFocus) {
+        Modifier.border(2.dp, palette.accent, TopBarButtonShape)
+    } else {
+        Modifier
     }
 
     TopBarTooltip(text = tooltip) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
+                .size(36.dp)
+                .clip(TopBarButtonShape)
                 .background(bg)
                 .then(borderModifier)
                 .hoverable(interaction)
@@ -461,7 +505,7 @@ internal fun TopBarActionButton(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 6.dp, end = 6.dp)
+                        .padding(top = 7.dp, end = 7.dp)
                         .size(6.dp)
                         .clip(CircleShape)
                         .background(palette.accent),
