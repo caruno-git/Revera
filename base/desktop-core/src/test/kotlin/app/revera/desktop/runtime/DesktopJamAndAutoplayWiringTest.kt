@@ -35,6 +35,7 @@ import app.revera.desktop.runtime.DesktopSpotifyTvAutoplayTest.StubLibraryStore
 import app.revera.desktop.runtime.DesktopSpotifyTvAutoplayTest.StubLyricsResolver
 import app.revera.desktop.runtime.DesktopSpotifyTvAutoplayTest.StubOsIntegration
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -169,17 +170,16 @@ class DesktopJamAndAutoplayWiringTest {
             sinkFactory = { sr, ch -> SilentSink(sr, ch) },
             librespotOpener = { FakePcmDecoder(durationMs = 120_000L, totalFrames = 44_100 * 120, onSeek = lastDecoderSeek::set) },
         )
-        val collector = scope.launch {
+        val t1 = librespotTrack("pos0001", "Track One")
+        val t2 = librespotTrack("pos0002", "Track Two")
+        val collector = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             engine.state.collect { st ->
-                if (st.currentTrack != null) observedPositions += st.positionMs
+                if (st.currentTrack?.id == t1.id) observedPositions += st.positionMs
             }
         }
         try {
-            val t1 = librespotTrack("pos0001", "Track One")
-            val t2 = librespotTrack("pos0002", "Track Two")
             engine.setQueue(listOf(t1, t2), startIndex = 0, play = true, initialPositionMs = 45_000L)
-            assertTrue(awaitCondition { lastDecoderSeek.get() == 45_000L && !engine.state.value.isBuffering })
-            assertTrue(observedPositions.isNotEmpty())
+            assertTrue(awaitCondition { lastDecoderSeek.get() == 45_000L && observedPositions.isNotEmpty() && !engine.state.value.isBuffering })
             assertTrue(observedPositions.all { it >= 45_000L }, "Must never flash 0ms; saw $observedPositions")
 
             val recEngine = RecordingAudioEngine()

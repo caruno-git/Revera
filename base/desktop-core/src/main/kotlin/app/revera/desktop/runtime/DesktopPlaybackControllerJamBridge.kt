@@ -46,10 +46,22 @@ internal class DesktopDirectPlaybackTransport(
         local = { audioEngine.togglePlayPause() },
     )
 
-    suspend fun pause() = routePlayer(
-        remote = { if (it.state.value?.item != null) it.pause() },
-        local = { audioEngine.pause() },
-    )
+    suspend fun pause() {
+        val remotePlayer = slimBridge.readyRemotePlayer()
+        if (remotePlayer != null) {
+            try {
+                remotePlayer.pause()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.debug(TAG, "Slim Chromium pause failed: ${e.message}")
+            }
+        }
+        val localState = audioEngine.state.value
+        if (remotePlayer == null || localState.isPlaying || localState.isBuffering) {
+            audioEngine.pause()
+        }
+    }
 
     suspend fun resume() = routePlayer(
         remote = { p ->
@@ -219,7 +231,7 @@ private class SerializedDesktopJamPlaybackBridge(
                     return@enqueueCommand
                 }
             }
-            slimBridge.deactivateAndPause()
+            slimBridge.deactivateAndPause(force = true)
             val enrichedQueue = baseQueue.map(enrichTrack)
             val startIndex = enrichedQueue.indexOfFirst { it.uri == enriched.uri && it.id == enriched.id }
                 .takeIf { it >= 0 } ?: 0

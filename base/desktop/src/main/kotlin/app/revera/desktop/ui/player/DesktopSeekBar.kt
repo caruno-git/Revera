@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +35,7 @@ import app.revera.desktop.contracts.DesktopPlaybackController
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopThinSlider
+import app.revera.desktop.ui.look.LocalDesktopWindowFocused
 import app.revera.desktop.ui.look.LocalDesktopWindowVisible
 import app.revera.desktop.ui.look.ReveraEaseOut
 import app.revera.desktop.ui.shell.DesktopTabularNumsFeature
@@ -66,15 +67,34 @@ internal fun DesktopLiveSeekBar(
     showThumbOnHover: Boolean? = null,
     stackedTimestamps: Boolean = false,
 ) {
-    val positionMs by remember(playbackController) {
+    val palette = LocalReveraPalette.current
+    val windowFocused = LocalDesktopWindowFocused.current
+    val minEmitGapMs = when {
+        !windowFocused -> 1_000L
+        palette.liteGpuMode -> 500L
+        else -> 250L
+    }
+    var throttledPosMs by remember(playbackController, trackKey) {
+        mutableLongStateOf(playbackController.playback.value.positionMs)
+    }
+    LaunchedEffect(playbackController, trackKey, isPlaying, minEmitGapMs) {
+        var lastEmitWallMs = 0L
         playbackController.playback
             .map { it.positionMs }
             .distinctUntilChanged()
-    }.collectAsState(initial = playbackController.playback.value.positionMs)
+            .collect { pos ->
+                val nowWallMs = System.nanoTime() / 1_000_000L
+                val jumped = abs(pos - throttledPosMs) >= 1_000L
+                if (!isPlaying || jumped || lastEmitWallMs == 0L || (nowWallMs - lastEmitWallMs) >= minEmitGapMs) {
+                    throttledPosMs = pos
+                    lastEmitWallMs = nowWallMs
+                }
+            }
+    }
 
     DesktopSeekBar(
         trackKey = trackKey,
-        positionMs = positionMs,
+        positionMs = throttledPosMs,
         durationMs = durationMs,
         enabled = enabled,
         isLive = isLive,
@@ -91,6 +111,11 @@ internal fun DesktopLiveSeekBar(
         stackedTimestamps = stackedTimestamps,
     )
 }
+
+private class SeekPositionAnchor(
+    var posMs: Long,
+    var wallMs: Long,
+)
 
 @Composable
 internal fun DesktopSeekBar(
@@ -118,8 +143,17 @@ internal fun DesktopSeekBar(
     var pendingSeekMs by remember(trackKey) { mutableStateOf<Long?>(null) }
     var displayPosMs by remember(trackKey) { mutableLongStateOf(positionMs) }
 
-    // Hold the released seek target briefly until playback state catches up.
-    LaunchedEffect(positionMs) {
+    val anchor = remember(trackKey) {
+        SeekPositionAnchor(posMs = positionMs, wallMs = System.nanoTime() / 1_000_000L)
+    }
+
+    // Sync anchor and clear settled seeks without cancelling/relaunching coroutines every 200ms.
+    SideEffect {
+        if (anchor.posMs != positionMs) {
+            anchor.posMs = positionMs
+            anchor.wallMs = System.nanoTime() / 1_000_000L
+            displayPosMs = positionMs
+        }
         val pending = pendingSeekMs
         if (pending != null && abs(positionMs - pending) < 1_500L) {
             pendingSeekMs = null
@@ -132,34 +166,40 @@ internal fun DesktopSeekBar(
         }
     }
 
-    // Smoothly interpolate playback position between controller ticks so the bar and timer stay fluid.
+    // Interpolate playback position at a calm cadence so idle/background windows don't churn Direct3D swaps.
     val windowVisible = LocalDesktopWindowVisible.current
+    val windowFocused = LocalDesktopWindowFocused.current
     val safeSpeed = speedFactor.takeIf { it.isFinite() && it > 0.05f } ?: 1.0f
-    val tickStepMs = if (palette.liteGpuMode) 100L else 50L
+    val tickStepMs = when {
+        !windowFocused -> 1_000L
+        palette.liteGpuMode -> 500L
+        else -> 250L
+    }
+    val hasPendingSeek = pendingSeekMs != null
     LaunchedEffect(
         trackKey,
-        positionMs,
         safeDuration,
         isPlaying,
         isBuffering,
         isLive,
         isDragging,
-        pendingSeekMs,
+        hasPendingSeek,
         safeSpeed,
         tickStepMs,
         windowVisible,
+        windowFocused,
     ) {
-        displayPosMs = positionMs
-        if (!windowVisible || !isPlaying || isBuffering || isLive || isDragging || pendingSeekMs != null || safeDuration <= 0L) {
+        displayPosMs = anchor.posMs
+        if (!windowVisible || !isPlaying || isBuffering || isLive || isDragging || hasPendingSeek || safeDuration <= 0L) {
             return@LaunchedEffect
         }
-        val anchorWallMs = System.nanoTime() / 1_000_000L
-        val anchorPosMs = positionMs
         while (true) {
             delay(tickStepMs)
-            val elapsedMs = ((System.nanoTime() / 1_000_000L) - anchorWallMs).coerceAtLeast(0L)
-            val estimated = anchorPosMs + (elapsedMs * safeSpeed).toLong()
-            displayPosMs = estimated.coerceIn(0L, safeDuration)
+            val elapsedMs = ((System.nanoTime() / 1_000_000L) - anchor.wallMs).coerceAtLeast(0L)
+            val estimated = (anchor.posMs + (elapsedMs * safeSpeed).toLong()).coerceIn(0L, safeDuration)
+            if (estimated != displayPosMs) {
+                displayPosMs = estimated
+            }
             if (estimated >= safeDuration) break
         }
     }

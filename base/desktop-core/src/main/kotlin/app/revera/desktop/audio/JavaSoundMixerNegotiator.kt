@@ -16,6 +16,7 @@ import javax.sound.sampled.SourceDataLine
  */
 internal object JavaSoundMixerNegotiator {
     const val DEFAULT_PCM_FRAMES: Int = 2048
+    const val TARGET_BUFFER_MS: Long = 350L
 
     private val LINUX_CAPTURE_HINTS = listOf("capture", "microphone", "input")
     private val LINUX_HARDWARE_HINTS = listOf("hda intel", "hda nvidia", "hda ati", "hdmi", "spdif", "iec958", "loopback")
@@ -173,8 +174,9 @@ internal object JavaSoundMixerNegotiator {
     }
 
     private fun computeBufferBytes(rate: Int, frameSize: Int): Int {
-        // ~120 ms buffer keeps latency snappy while resisting scheduling jitter.
-        val frames = ((rate * 120L) / 1000L).toInt().coerceAtLeast(DEFAULT_PCM_FRAMES)
+        // ~350 ms output buffer absorbs OS scheduling jitter, GC pauses, and network hiccups
+        // while pause() and flush() still take effect immediately.
+        val frames = ((rate * TARGET_BUFFER_MS) / 1000L).toInt().coerceAtLeast(DEFAULT_PCM_FRAMES)
         return frames * frameSize
     }
 }

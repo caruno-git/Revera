@@ -4,10 +4,40 @@ package app.revera.desktop.audio
 import app.revera.desktop.contracts.DesktopAudioStats
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopDspConfig
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+internal class PendingDeckOpen {
+    private val jobRef = AtomicReference<Job?>(null)
+    private val readyDeck = AtomicReference<OpenPlaybackDeck?>(null)
+    private val discarded = AtomicBoolean(false)
+
+    val isCompleted: Boolean
+        get() = jobRef.get()?.isCompleted == true
+
+    fun attach(job: Job) {
+        jobRef.set(job)
+        if (discarded.get()) job.cancel()
+    }
+
+    fun publish(deck: OpenPlaybackDeck) {
+        if (discarded.get() || !readyDeck.compareAndSet(null, deck)) {
+            runCatching { deck.decoder.close() }
+        }
+    }
+
+    fun takeIfReady(): OpenPlaybackDeck? = readyDeck.getAndSet(null)
+
+    fun cancelAndDiscard() {
+        discarded.set(true)
+        jobRef.get()?.cancel()
+        readyDeck.getAndSet(null)?.let { runCatching { it.decoder.close() } }
+    }
+}
 
 internal class QueuedTrackTarget(
     val queueIndex: Int,
@@ -36,9 +66,15 @@ internal interface PlaybackLoopHost {
 
     fun isMuted(): Boolean
 
+    fun isGenerationActive(generation: Long): Boolean
+
     fun onActiveSinkChanged(sink: AudioOutputSink?)
 
+    fun onActiveDecodersChanged(primary: PcmAudioDecoder?, secondary: PcmAudioDecoder?)
+
     suspend fun openDeck(queueIndex: Int, track: DesktopAudioTrack): OpenPlaybackDeck
+
+    fun openDeckAsync(generation: Long, queueIndex: Int, track: DesktopAudioTrack): PendingDeckOpen
 
     fun createSink(sampleRateHz: Int, channels: Int): AudioOutputSink
 

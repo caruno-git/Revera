@@ -31,6 +31,7 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.copyToDesktopClipboard
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.LocalDesktopWindowFocused
 import app.revera.desktop.ui.look.LocalDesktopWindowVisible
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -95,7 +96,7 @@ fun DesktopLyricsContent(
     val s = LocalReveraStrings.current
     val scope = rememberCoroutineScope()
     val lyricsState by services.playback.lyrics.collectAsState()
-    val playbackState by services.playback.playback.collectAsState()
+    val playbackSlice by rememberPlayerUiPlaybackSlice(services.playback)
     val settings by services.settings.settings.collectAsState()
 
     val loadedState = lyricsState as? DesktopLyricsState.Loaded
@@ -141,36 +142,62 @@ fun DesktopLyricsContent(
         }
     }
 
-    // Interpolate playback position between engine ticks for the karaoke wavefront.
+    // Interpolate playback position only when synced lyrics are actually displayed, without
+    // recomposing DesktopLyricsContent or cancelling coroutines on every 200ms position tick.
     val windowVisible = LocalDesktopWindowVisible.current
-    var displayPositionMs by remember { mutableLongStateOf(playbackState.positionMs) }
-    val speedFactor = playbackState.stats.speedFactor.takeIf { it > 0.05f } ?: 1.0f
-    val tickMs = if (palette.liteGpuMode || settings.liteGpuMode) 60L else 16L
+    val windowFocused = LocalDesktopWindowFocused.current
+    val lyricsSynced = loadedLyrics?.synced == true
+    val wordSyncActive = lyricsSynced && loadedLyrics.wordSynced && settings.wordSyncedLyrics
+    var displayPositionMs by remember { mutableLongStateOf(services.playback.playback.value.positionMs) }
+    val posAnchor = remember {
+        longArrayOf(services.playback.playback.value.positionMs, System.nanoTime() / 1_000_000L)
+    }
+    val speedFactor = playbackSlice.speedFactor.takeIf { it > 0.05f } ?: 1.0f
+    val tickMs = when {
+        !windowFocused -> 500L
+        wordSyncActive -> if (palette.liteGpuMode || settings.liteGpuMode) 60L else 33L
+        else -> 250L
+    }
+    LaunchedEffect(services.playback, lyricsSynced, playbackSlice.isPlaying, tickMs) {
+        if (!lyricsSynced) return@LaunchedEffect
+        var lastEmitWallMs = 0L
+        services.playback.playback
+            .map { it.positionMs }
+            .distinctUntilChanged()
+            .collect { pos ->
+                val nowWallMs = System.nanoTime() / 1_000_000L
+                posAnchor[0] = pos
+                posAnchor[1] = nowWallMs
+                val jumped = kotlin.math.abs(pos - displayPositionMs) >= 1_000L
+                if (!playbackSlice.isPlaying || jumped || lastEmitWallMs == 0L || (nowWallMs - lastEmitWallMs) >= tickMs) {
+                    displayPositionMs = pos
+                    lastEmitWallMs = nowWallMs
+                }
+            }
+    }
+    val maxDurationMs = playbackSlice.durationMs.takeIf { it > 0L }
+        ?: playbackSlice.currentTrack?.durationMs?.takeIf { it > 0L }
+        ?: 0L
     LaunchedEffect(
-        playbackState.currentTrack?.id,
-        playbackState.positionMs,
-        playbackState.isPlaying,
-        playbackState.isBuffering,
+        playbackSlice.currentTrack?.id,
+        playbackSlice.isPlaying,
+        playbackSlice.isBuffering,
+        lyricsSynced,
         speedFactor,
         tickMs,
+        maxDurationMs,
         windowVisible,
+        windowFocused,
     ) {
-        displayPositionMs = playbackState.positionMs
-        if (!windowVisible || !playbackState.isPlaying || playbackState.isBuffering) return@LaunchedEffect
-        val anchorWallMs = System.nanoTime() / 1_000_000L
-        val anchorPosMs = playbackState.positionMs
-        val maxDurationMs = playbackState.durationMs.takeIf { it > 0L }
-            ?: playbackState.currentTrack?.durationMs?.takeIf { it > 0L }
-            ?: 0L
+        displayPositionMs = posAnchor[0]
+        if (!lyricsSynced || !windowVisible || !playbackSlice.isPlaying || playbackSlice.isBuffering) {
+            return@LaunchedEffect
+        }
         while (true) {
             delay(tickMs)
-            val elapsedWallMs = (System.nanoTime() / 1_000_000L) - anchorWallMs
-            val estimated = anchorPosMs + (elapsedWallMs * speedFactor).toLong()
-            displayPositionMs = if (maxDurationMs > 0L) {
-                estimated.coerceAtMost(maxDurationMs)
-            } else {
-                estimated
-            }
+            val elapsedWallMs = ((System.nanoTime() / 1_000_000L) - posAnchor[1]).coerceAtLeast(0L)
+            val estimated = posAnchor[0] + (elapsedWallMs * speedFactor).toLong()
+            displayPositionMs = if (maxDurationMs > 0L) estimated.coerceAtMost(maxDurationMs) else estimated
         }
     }
 
@@ -187,7 +214,7 @@ fun DesktopLyricsContent(
         scope.launch { services.settings.update { cur -> cur.copy(showLyricsRomanization = !cur.showLyricsRomanization) } }
     }
     val onShareAction: () -> Unit = {
-        val track = playbackState.currentTrack
+        val track = playbackSlice.currentTrack
         val body = loadedLyrics?.lines?.mapNotNull { it.text.takeIf(String::isNotBlank) }?.joinToString("\n").orEmpty()
         val header = listOfNotNull(
             track?.title?.takeIf(String::isNotBlank),
@@ -207,7 +234,7 @@ fun DesktopLyricsContent(
         scope.launch { services.playback.refreshLyrics(preferredProvider = selectedProvider, force = true) }
     }
     val canShareLyrics = loadedLyrics != null && loadedLyrics.lines.isNotEmpty()
-    val canRefreshLyrics = playbackState.currentTrack != null && lyricsState !is DesktopLyricsState.Loading
+    val canRefreshLyrics = playbackSlice.currentTrack != null && lyricsState !is DesktopLyricsState.Loading
     val wordSyncAvailable = loadedLyrics?.wordSynced == true
 
     Box(modifier = modifier) {
@@ -283,17 +310,17 @@ fun DesktopLyricsContent(
                         title = s.t("panel.lyrics_empty"),
                         message = unavailableMessage,
                         loading = false,
-                        onRetry = if (playbackState.currentTrack != null) {
+                        onRetry = if (playbackSlice.currentTrack != null) {
                             { scope.launch { services.playback.refreshLyrics(preferredProvider = pinned, force = true) } }
                         } else {
                             null
                         },
-                        secondaryActionLabel = if (pinned != null && playbackState.currentTrack != null) {
+                        secondaryActionLabel = if (pinned != null && playbackSlice.currentTrack != null) {
                             s.t("panel.lyrics_try_auto")
                         } else {
                             null
                         },
-                        onSecondaryAction = if (pinned != null && playbackState.currentTrack != null) {
+                        onSecondaryAction = if (pinned != null && playbackSlice.currentTrack != null) {
                             { scope.launch { services.playback.refreshLyrics(preferredProvider = null, force = true) } }
                         } else {
                             null

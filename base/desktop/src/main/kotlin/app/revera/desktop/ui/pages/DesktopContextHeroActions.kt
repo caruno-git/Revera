@@ -75,6 +75,7 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.look.DesktopReveraIcons
 import app.revera.desktop.ui.look.ReveraEaseOut
 import app.revera.desktop.ui.look.ReveraGlyphSwap
+import app.revera.desktop.ui.look.ReveraLoadingSpinner
 import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.look.reveraPressable
 import app.revera.desktop.ui.rememberDesktopTextInputFocusCallback
@@ -108,6 +109,7 @@ internal fun ContextDetailTrackItem(
     navigator: DesktopNavigator,
     onLikeChanged: (Boolean) -> Unit,
     onRemoved: () -> Unit,
+    playbackBuffering: Boolean = false,
     horizontalStart: Dp = 28.dp,
     horizontalEnd: Dp = 32.dp,
 ) {
@@ -134,6 +136,7 @@ internal fun ContextDetailTrackItem(
             navigator = navigator,
             isCurrentTrack = isCurrent,
             isPlaying = isCurrent && playbackPlaying,
+            isBuffering = isCurrent && playbackBuffering,
             isLiked = isLiked,
             downloadItem = downloadItem,
             audioSources = audioSources,
@@ -145,7 +148,12 @@ internal fun ContextDetailTrackItem(
                     if (isCurrent) {
                         services.playback.togglePlayPause()
                     } else if (contextUri.startsWith("spotify:") && !contextUri.startsWith("spotify:user:")) {
-                        services.playback.playContext(contextUri, track.uri, if (customOrder) allTracks.map { it.uri } else null)
+                        services.playback.playContext(
+                            uri = contextUri,
+                            startTrackUri = track.uri,
+                            order = if (customOrder) allTracks.map { it.uri } else null,
+                            preloadedTracks = allTracks,
+                        )
                     } else {
                         services.playback.play(track, allTracks)
                     }
@@ -235,7 +243,12 @@ internal fun HeroMenuItem(
 }
 
 @Composable
-internal fun HeroPlayButton(isPlaying: Boolean, tooltip: String, onClick: () -> Unit) {
+internal fun HeroPlayButton(
+    isPlaying: Boolean,
+    tooltip: String,
+    onClick: () -> Unit,
+    isBuffering: Boolean = false,
+) {
     val palette = LocalReveraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -262,13 +275,17 @@ internal fun HeroPlayButton(isPlaying: Boolean, tooltip: String, onClick: () -> 
                 .pointerHoverIcon(PointerIcon.Hand),
         ) {
             Box(contentAlignment = Alignment.Center) {
-                ReveraGlyphSwap(targetState = isPlaying, liteGpuMode = palette.liteGpuMode) { playing ->
-                    Icon(
-                        imageVector = if (playing) DesktopReveraIcons.Pause else DesktopReveraIcons.Play,
-                        contentDescription = tooltip,
-                        tint = inkColor,
-                        modifier = Modifier.size(24.dp),
-                    )
+                if (isBuffering) {
+                    ReveraLoadingSpinner(color = inkColor, size = 22.dp, strokeWidth = 2.5.dp)
+                } else {
+                    ReveraGlyphSwap(targetState = isPlaying, liteGpuMode = palette.liteGpuMode) { playing ->
+                        Icon(
+                            imageVector = if (playing) DesktopReveraIcons.Pause else DesktopReveraIcons.Play,
+                            contentDescription = tooltip,
+                            tint = inkColor,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
                 }
             }
         }

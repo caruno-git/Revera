@@ -191,7 +191,12 @@ interface DesktopPlaybackController {
 
     suspend fun play(track: DesktopAudioTrack, contextTracks: List<DesktopAudioTrack> = emptyList())
 
-    suspend fun playContext(uri: Uri, startTrackUri: Uri? = null, order: List<Uri>? = null)
+    suspend fun playContext(
+        uri: Uri,
+        startTrackUri: Uri? = null,
+        order: List<Uri>? = null,
+        preloadedTracks: List<DesktopAudioTrack> = emptyList(),
+    )
 
     suspend fun playWithSource(track: DesktopAudioTrack, sourceExtensionId: String?)
 

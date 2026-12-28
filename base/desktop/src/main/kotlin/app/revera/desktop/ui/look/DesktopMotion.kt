@@ -64,6 +64,7 @@ private const val PAUSED_ARTWORK_SCALE = 0.94f
 private const val ARTWORK_FADE_MS = 240
 
 val LocalDesktopWindowVisible = compositionLocalOf { true }
+val LocalDesktopWindowFocused = compositionLocalOf { true }
 
 /**
  * Tracks whether the user is navigating via keyboard (Tab / arrow keys) versus pointer input.
@@ -251,16 +252,18 @@ fun ReveraNowPlayingBars(
 ) {
     val liteGpu = LocalReveraPalette.current.liteGpuMode
     val windowVisible = LocalDesktopWindowVisible.current
+    val windowFocused = LocalDesktopWindowFocused.current
+    val animateBars = playing && !liteGpu && windowVisible && windowFocused
     // Keep the last live heights so pausing eases smoothly back down without holding an infinite loop open.
     val lastLiveHeights = remember { BarRestHeights.copyOf() }
-    val activitySpec: AnimationSpec<Float> = if (liteGpu || !windowVisible) snap() else BarsActivitySpec
+    val activitySpec: AnimationSpec<Float> = if (liteGpu || !windowVisible || !windowFocused) snap() else BarsActivitySpec
     val activity = animateFloatAsState(
         targetValue = if (playing) 1f else 0f,
         animationSpec = activitySpec,
         label = "reveraNowPlayingActivity",
     )
 
-    val liveBars = if (playing && !liteGpu && windowVisible) {
+    val liveBars = if (animateBars) {
         val transition = rememberInfiniteTransition(label = "reveraNowPlayingBars")
         List(3) { index ->
             transition.animateFloat(
@@ -303,7 +306,7 @@ fun ReveraNowPlayingBars(
                     lerpFloat(BarRestHeights[index], live, activeWeight)
                 }
 
-                liteGpu || !windowVisible -> if (playing) BarStaticPlayingHeights[index] else BarRestHeights[index]
+                liteGpu || !windowVisible || !windowFocused -> if (playing) BarStaticPlayingHeights[index] else BarRestHeights[index]
 
                 else -> lerpFloat(BarRestHeights[index], lastLiveHeights[index], activeWeight)
             }.coerceIn(0.12f, 1f)

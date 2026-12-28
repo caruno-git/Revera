@@ -89,6 +89,8 @@ internal suspend fun executePlayWithSource(
     slimBridge: DesktopSlimChromiumPlaybackBridge,
     resolveStream: suspend (DesktopAudioTrack, Boolean) -> DesktopAudioTrack,
     onExplicitTrackStarting: (DesktopAudioTrack) -> Unit,
+    commandGen: Long = 0L,
+    isCurrentCommand: () -> Boolean = { true },
 ) {
     val resumePos = if (currentPlayback.currentTrack?.id == track.id) {
         currentPlayback.positionMs.coerceAtLeast(0L)
@@ -105,8 +107,10 @@ internal suspend fun executePlayWithSource(
             settingsStore = settingsStore,
             slimChromiumHost = slimChromiumHost,
             slimBridge = slimBridge,
+            commandGen = commandGen,
+            isCurrentCommand = isCurrentCommand,
         )
-        onExplicitTrackStarting(track)
+        if (isCurrentCommand()) onExplicitTrackStarting(track)
         return
     }
 
@@ -115,7 +119,7 @@ internal suspend fun executePlayWithSource(
             current.copy(perTrackSourceOverrides = current.perTrackSourceOverrides - track.id)
         }
         val clearedTrack = track.copy(sourceExtensionId = null)
-        if (slimBridge.shouldRouteTrack(clearedTrack) &&
+        if (isCurrentCommand() && slimBridge.shouldRouteTrack(clearedTrack) &&
             slimBridge.tryPlay(
                 uri = track.uri,
                 startTrackUri = null,
@@ -123,11 +127,14 @@ internal suspend fun executePlayWithSource(
                 positionMs = resumePos,
                 seedTracks = listOf(clearedTrack),
                 resetAutoplayContext = currentPlayback.currentTrack?.uri != track.uri,
+                commandGen = commandGen,
+                isCurrentCommand = isCurrentCommand,
             )
         ) {
-            onExplicitTrackStarting(clearedTrack)
+            if (isCurrentCommand()) onExplicitTrackStarting(clearedTrack)
             return
         }
+        if (!isCurrentCommand()) return
     }
 
     val overridden = track.copy(
@@ -143,6 +150,7 @@ internal suspend fun executePlayWithSource(
     )
     val trackToPlay = if (normalizedSourceId != null && builtinAudioResolver != null) {
         val resolved = resolveStream(overridden, false)
+        if (!isCurrentCommand()) return
         val hasMedia = !resolved.localPath.isNullOrBlank() ||
             !resolved.streamUrl.isNullOrBlank() ||
             !resolved.dashManifest.isNullOrBlank()
@@ -156,7 +164,9 @@ internal suspend fun executePlayWithSource(
         overridden
     }
 
-    slimBridge.deactivateAndPause()
+    if (!isCurrentCommand()) return
+    slimBridge.deactivateAndPause(force = true)
+    if (!isCurrentCommand()) return
     settingsStore.update { current ->
         val updated = if (normalizedSourceId == null) {
             current.perTrackSourceOverrides - track.id
@@ -165,6 +175,7 @@ internal suspend fun executePlayWithSource(
         }
         current.copy(perTrackSourceOverrides = updated)
     }
+    if (!isCurrentCommand()) return
     onExplicitTrackStarting(trackToPlay)
     audioEngine.playTrack(trackToPlay, positionMs = resumePos)
 }
@@ -202,6 +213,8 @@ internal suspend fun playWithSpotifyTvSource(
     settingsStore: DesktopSettingsStore,
     slimChromiumHost: DesktopSlimChromiumAudioHost?,
     slimBridge: DesktopSlimChromiumPlaybackBridge,
+    commandGen: Long = 0L,
+    isCurrentCommand: () -> Boolean = { true },
 ) {
     if (!track.uri.startsWith("spotify:")) {
         throw IllegalStateException("Spotify TV only supports Spotify tracks")
@@ -210,6 +223,7 @@ internal suspend fun playWithSpotifyTvSource(
         settingsStore.update { it.copy(slimChromiumSpotifyAudio = true) }
     }
     slimChromiumHost?.awaitReady(timeoutMs = 20_000L)
+    if (!isCurrentCommand()) return
     val played = slimBridge.tryPlay(
         uri = track.uri,
         startTrackUri = null,
@@ -218,7 +232,10 @@ internal suspend fun playWithSpotifyTvSource(
         waitTimeoutMs = 20_000L,
         seedTracks = listOf(track),
         resetAutoplayContext = currentTrackUri != track.uri,
+        commandGen = commandGen,
+        isCurrentCommand = isCurrentCommand,
     )
+    if (!isCurrentCommand()) return
     if (!played) {
         val st = slimChromiumHost?.status?.value
         val reason = st?.lastError?.takeIf { it.isNotBlank() }
@@ -450,6 +467,80 @@ internal fun resolveDrmFallbackResumePosMs(
     val raw = resolveSpotifyTvFallbackPositionMs(err.positionMs, cur, fallbackTrack)
     val earlyLicense = err.reason.contains("license_") || err.reason == "eme_key_timeout"
     return if (earlyLicense && raw < earlyResetThresholdMs) 0L else raw
+}
+
+internal fun orderContextTracks(tracks: List<DesktopAudioTrack>, order: List<Uri>?): List<DesktopAudioTrack> {
+    if (tracks.isEmpty() || order.isNullOrEmpty()) return tracks
+    val byUri = tracks.associateBy { it.uri }
+    return order.mapNotNull { byUri[it] }.ifEmpty { tracks }
+}
+
+internal fun buildOptimisticBufferingState(
+    current: DesktopPlaybackState,
+    track: DesktopAudioTrack?,
+    queue: List<DesktopAudioTrack> = emptyList(),
+    startIndex: Int = -1,
+): DesktopPlaybackState {
+    if (track == null) {
+        return current.copy(isPlaying = false, isBuffering = true, error = null)
+    }
+    val nextQueue = if (queue.isNotEmpty()) queue else listOf(track)
+    val safeIndex = if (startIndex in nextQueue.indices) startIndex else 0
+    return current.copy(
+        currentTrack = track,
+        isPlaying = false,
+        isBuffering = true,
+        positionMs = 0L,
+        durationMs = track.durationMs.coerceAtLeast(0L),
+        queue = nextQueue,
+        queueIndex = safeIndex,
+        error = null,
+    )
+}
+
+internal fun buildPlaybackErrorState(current: DesktopPlaybackState, message: String): DesktopPlaybackState =
+    current.copy(isPlaying = false, isBuffering = false, error = message.ifBlank { "Playback failed" })
+
+internal suspend fun loadContextWithError(
+    library: DesktopLibraryStore,
+    uri: Uri,
+): Pair<List<DesktopAudioTrack>, String?> = try {
+    val page = library.loadContext(uri)
+    page.tracks to page.error?.takeIf { it.isNotBlank() }
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    emptyList<DesktopAudioTrack>() to (e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+}
+
+internal suspend fun silenceRemoteSpotifyTvPlayer(player: Player) {
+    if (player is DesktopSpotifyTvPlayer) {
+        runCatching { player.abortOnDrmError() }
+    }
+    runCatching { player.pause() }
+}
+
+internal fun buildCleanNativeFallbackQueue(
+    track: DesktopAudioTrack,
+    upcomingQueue: List<DesktopAudioTrack>,
+    enrichTrack: (DesktopAudioTrack) -> DesktopAudioTrack,
+): List<DesktopAudioTrack> {
+    fun cleanTrack(item: DesktopAudioTrack): DesktopAudioTrack = enrichTrack(
+        item.copy(
+            sourceExtensionId = null,
+            streamUrl = null,
+            streamHeaders = emptyMap(),
+            dashManifest = null,
+            mimeType = null,
+            codec = null,
+            bitrateKbps = null,
+        ),
+    )
+    val cleanCurrent = cleanTrack(track)
+    val cleanUpcoming = upcomingQueue
+        .filter { it.uri != cleanCurrent.uri && !it.uri.startsWith("spotify:ad:") }
+        .map(::cleanTrack)
+    return listOf(cleanCurrent) + cleanUpcoming
 }
 
 internal fun formatDesktopAudioSourceLabel(sourceId: String, extensions: DesktopExtensionHost): String = when (sourceId) {

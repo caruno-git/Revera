@@ -181,16 +181,21 @@ fun DesktopSnowfallOverlay(
     if (!enabled) return
     val density = LocalDensity.current.density
     val windowVisible = LocalDesktopWindowVisible.current
+    val windowFocused = LocalDesktopWindowFocused.current
     val shakeFeed = LocalDesktopWindowShakeFeed.current
     val grainShaderBrush = remember { buildSnowGrainShaderBrush() }
     var frameTick by remember { mutableLongStateOf(0L) }
     val frontPath = remember { Path() }
     val crestPath = remember { Path() }
 
-    LaunchedEffect(enabled, liteGpuMode, shakeFeed, windowVisible) {
+    LaunchedEffect(enabled, liteGpuMode, shakeFeed, windowVisible, windowFocused) {
         if (!windowVisible || liteGpuMode) return@LaunchedEffect
         var lastNanos = 0L
-        val minStepNanos = if (liteGpuMode) 33_333_333L else 16_000_000L
+        val minStepNanos = when {
+            !windowFocused -> 66_666_666L
+            liteGpuMode -> 33_333_333L
+            else -> 16_000_000L
+        }
         while (true) {
             withFrameNanos { frameNanos ->
                 shakeFeed?.drain()?.let { impulse ->

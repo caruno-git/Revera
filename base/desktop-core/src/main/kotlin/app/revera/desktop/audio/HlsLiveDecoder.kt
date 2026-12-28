@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.audio
 
+import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -8,6 +9,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.ArrayDeque
 import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -22,17 +24,25 @@ class HlsLiveDecoder(
     private val headers: Map<String, String>,
     private val httpClient: OkHttpClient,
 ) : PcmAudioDecoder {
+    private sealed interface SegmentSlot {
+        class Ready(val decoder: PcmAudioDecoder) : SegmentSlot
+        data object End : SegmentSlot
+    }
+
     private val closed = AtomicBoolean(false)
     private val closeLatch = CountDownLatch(1)
     private val pendingUrls = ArrayDeque<String>()
     private val seenUrls = ArrayDeque<String>()
     private val seenSet = HashSet<String>()
+    private val prefetched = ArrayBlockingQueue<SegmentSlot>(PREFETCH_SEGMENTS)
 
+    @Volatile private var activeCall: Call? = null
     private var mediaPlaylistUrl: String = playlistUrl
     private var initSegmentBytes: ByteArray? = null
     private var isEndList: Boolean = false
     private var targetDurationMs: Long = 4_000L
     private var currentDecoder: PcmAudioDecoder? = null
+    private val prefetchThread: Thread
 
     override val info: AudioStreamInfo
 
@@ -46,6 +56,10 @@ class HlsLiveDecoder(
             container = "hls",
             decoderBackend = "${first.info.decoderBackend} (HLS)",
         )
+        prefetchThread = Thread(::runPrefetchLoop, "revera-hls-prefetch").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     override fun readFrames(outInterleavedFloat: FloatArray, maxFrames: Int): Int {
@@ -58,29 +72,21 @@ class HlsLiveDecoder(
                 active.close()
                 currentDecoder = null
             }
-            val next = openNextSegmentDecoder()
-            if (next != null) {
-                currentDecoder = next
-                continue
-            }
-            if (isEndList || closed.get()) {
+            val slot = try {
+                prefetched.take()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
                 return 0
             }
-            val waitMs = (targetDurationMs / 2L).coerceIn(500L, 4_000L)
-            if (!closed.get()) {
-                try {
-                    closeLatch.await(waitMs, TimeUnit.MILLISECONDS)
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return 0
+            when (slot) {
+                is SegmentSlot.Ready -> {
+                    if (closed.get()) {
+                        runCatching { slot.decoder.close() }
+                        return 0
+                    }
+                    currentDecoder = slot.decoder
                 }
-            }
-            if (!closed.get()) {
-                try {
-                    refreshMediaPlaylist()
-                } catch (_: IOException) {
-                    return 0
-                }
+                SegmentSlot.End -> return 0
             }
         }
         return 0
@@ -91,12 +97,62 @@ class HlsLiveDecoder(
     override fun close() {
         if (closed.compareAndSet(false, true)) {
             closeLatch.countDown()
+            activeCall?.cancel()
+            activeCall = null
+            prefetchThread.interrupt()
+            val drained = ArrayList<SegmentSlot>(PREFETCH_SEGMENTS + 1)
+            prefetched.drainTo(drained)
+            for (slot in drained) {
+                if (slot is SegmentSlot.Ready) {
+                    runCatching { slot.decoder.close() }
+                }
+            }
+            prefetched.offer(SegmentSlot.End)
             try {
                 currentDecoder?.close()
             } catch (_: IOException) {
                 // Ignore close error on teardown.
             }
             currentDecoder = null
+        }
+    }
+
+    private fun runPrefetchLoop() {
+        try {
+            while (!closed.get()) {
+                val next = openNextSegmentDecoder()
+                if (next != null) {
+                    try {
+                        prefetched.put(SegmentSlot.Ready(next))
+                    } catch (_: InterruptedException) {
+                        runCatching { next.close() }
+                        return
+                    }
+                    if (closed.get()) return
+                    continue
+                }
+                if (isEndList || closed.get()) return
+                val waitMs = (targetDurationMs / 2L).coerceIn(500L, 4_000L)
+                try {
+                    closeLatch.await(waitMs, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    return
+                }
+                if (closed.get()) return
+                try {
+                    refreshMediaPlaylist()
+                } catch (_: IOException) {
+                    return
+                }
+            }
+        } finally {
+            while (!prefetched.offer(SegmentSlot.End)) {
+                val dropped = prefetched.poll()
+                if (dropped is SegmentSlot.Ready) {
+                    runCatching { dropped.decoder.close() }
+                }
+                if (closed.get()) break
+            }
         }
     }
 
@@ -208,20 +264,32 @@ class HlsLiveDecoder(
     private fun fetchText(url: String): String = String(fetchBytes(url), Charsets.UTF_8)
 
     private fun fetchBytes(url: String): ByteArray {
+        if (closed.get()) throw IOException("HLS decoder closed")
         val reqBuilder = Request.Builder().url(url)
         for ((k, v) in headers) {
             reqBuilder.header(k, v)
         }
-        httpClient.newCall(reqBuilder.build()).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("HLS HTTP ${response.code}")
+        val call = httpClient.newCall(reqBuilder.build())
+        activeCall = call
+        if (closed.get()) {
+            call.cancel()
+            throw IOException("HLS decoder closed")
+        }
+        return try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("HLS HTTP ${response.code}")
+                }
+                response.body.bytes()
             }
-            return response.body.bytes()
+        } finally {
+            if (activeCall === call) activeCall = null
         }
     }
 
     companion object {
         private const val MAX_SEEN_SEGMENTS = 128
+        private const val PREFETCH_SEGMENTS = 2
 
         fun isHlsUrl(url: String, mimeType: String? = null): Boolean {
             val cleanUrl = url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)

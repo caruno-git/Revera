@@ -28,7 +28,7 @@ internal object DesktopSlimChromiumProcess {
     private const val PROCESS_GRACE_MS = 1_500L
     private const val DISK_CACHE_BYTES = 8_388_608
     private const val MEDIA_CACHE_BYTES = 16_777_216
-    private const val V8_MAX_OLD_SPACE_MB = 96
+    private const val V8_MAX_OLD_SPACE_MB = 160
 
     private const val DISABLED_FEATURES =
         "SpareRendererForSitePerProcess,BackForwardCache,OptimizationGuideModelDownloading," +
@@ -73,7 +73,6 @@ internal object DesktopSlimChromiumProcess {
         args += "--no-default-browser-check"
         args += "--disable-gpu"
         args += "--disable-gpu-shader-disk-cache"
-        args += "--aggressive-cache-discard"
         args += "--wm-window-animations-disabled"
         args += "--animation-duration-scale=0"
         args += "--disable-extensions"

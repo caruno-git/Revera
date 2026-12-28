@@ -17,12 +17,17 @@ import app.revera.desktop.contracts.DesktopDspConfig
 import app.revera.desktop.contracts.DesktopDspSettings
 import app.revera.desktop.contracts.DesktopExtensionHost
 import app.revera.desktop.contracts.DesktopLogger
+import app.revera.desktop.contracts.DesktopMediaCommand
 import app.revera.desktop.contracts.DesktopMediaMetadata
+import app.revera.desktop.contracts.DesktopOsIntegration
+import app.revera.desktop.contracts.DesktopPlaybackController
 import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.contracts.DesktopSettingsStore
 import app.revera.desktop.contracts.DesktopTrackSource
 import app.revera.desktop.host.DesktopSlimChromiumAudioHost
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -201,6 +206,44 @@ internal object DesktopPlaybackAdapters {
             coverUrl = track.coverUrl?.takeIf { it.isNotBlank() } ?: offline.coverUrl?.takeIf { it.isNotBlank() },
         )
     }
+
+    fun observeOsMediaCommands(
+        scope: CoroutineScope,
+        os: DesktopOsIntegration,
+        controller: DesktopPlaybackController,
+        logger: DesktopLogger,
+        tag: String,
+    ): List<Job> = listOf(
+        scope.launch {
+            os.commands.collect { cmd ->
+                try {
+                    when (cmd) {
+                        DesktopMediaCommand.PLAY -> controller.resume()
+                        DesktopMediaCommand.PAUSE, DesktopMediaCommand.STOP -> controller.pause()
+                        DesktopMediaCommand.TOGGLE_PLAY_PAUSE -> controller.togglePlayPause()
+                        DesktopMediaCommand.NEXT -> controller.next()
+                        DesktopMediaCommand.PREVIOUS -> controller.previous()
+                        DesktopMediaCommand.SHOW_WINDOW, DesktopMediaCommand.QUIT -> Unit
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logger.warn(tag, "OS media command $cmd failed: ${e.message}", e)
+                }
+            }
+        },
+        scope.launch {
+            os.seekCommands.collect { posMs ->
+                try {
+                    controller.seekTo(posMs)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logger.warn(tag, "OS media seek failed: ${e.message}", e)
+                }
+            }
+        },
+    )
 
     suspend fun resolveStreamForEngine(
         track: DesktopAudioTrack,

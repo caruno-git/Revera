@@ -25,21 +25,28 @@ internal class DesktopPlaybackLoop(
     private val dspOut = MutableDspOutput()
 
     suspend fun run(
+        generation: Long,
         startIndex: Int,
         startTrack: DesktopAudioTrack,
         initialPositionMs: Long,
     ) {
-        val state = LoopState()
+        val state = LoopState(generation)
         try {
+            if (!host.isGenerationActive(generation)) return
             val initialDeck = host.openDeck(startIndex, startTrack)
+            if (!host.isGenerationActive(generation)) {
+                closeQuietly(initialDeck.decoder)
+                return
+            }
             state.deckA = initialDeck
+            host.onActiveDecodersChanged(initialDeck.decoder, null)
             if (initialPositionMs > 0L) {
                 initialDeck.decoder.seekMs(initialPositionMs)
             }
             state.initializeFromDeck(initialDeck, initialPositionMs)
             publishSnapshot(state, initialDeck, initialPositionMs, automixActive = false, automixNote = null)
 
-            while (!host.isClosed) {
+            while (!host.isClosed && host.isGenerationActive(generation)) {
                 val currentDeckA = state.deckA ?: break
                 syncDspAndRate(state, currentDeckA)
                 handlePendingSeek(state, currentDeckA)
@@ -58,8 +65,10 @@ internal class DesktopPlaybackLoop(
                 }
 
                 maybeStartCrossfade(state, currentDeckA)
+                pollPendingCrossfade(state, currentDeckA)
 
                 val framesA = currentDeckA.decoder.readFrames(state.readBufA, CHUNK_FRAMES)
+                if (!host.isGenerationActive(generation)) break
                 val currentDeckB = state.deckB
                 if (currentDeckB != null) {
                     if (stepCrossfade(state, currentDeckA, currentDeckB, framesA)) {
@@ -82,10 +91,13 @@ internal class DesktopPlaybackLoop(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (!host.isGenerationActive(generation)) return
             logger.error(TAG, "Playback error on '${startTrack.title}': ${e.message}", e)
             host.isPlayingWanted.set(false)
             host.publishError(e.message ?: "Audio playback failed")
         } finally {
+            state.cancelPendingCrossfade()
+            host.onActiveDecodersChanged(null, null)
             closeQuietly(state.deckA?.decoder)
             closeQuietly(state.deckB?.decoder)
             closeQuietly(state.sink)
@@ -93,9 +105,10 @@ internal class DesktopPlaybackLoop(
         }
     }
 
-    private inner class LoopState {
+    private inner class LoopState(val generation: Long) {
         var deckA: OpenPlaybackDeck? = null
         var deckB: OpenPlaybackDeck? = null
+        var pendingCrossfadeOpen: PendingDeckOpen? = null
         var sink: AudioOutputSink? = null
         var sampleRate: Int = 0
         var channels: Int = 0
@@ -137,7 +150,14 @@ internal class DesktopPlaybackLoop(
             mixBuf = FloatArray(CHUNK_FRAMES * channelCount)
         }
 
+        fun cancelPendingCrossfade() {
+            val pending = pendingCrossfadeOpen ?: return
+            pendingCrossfadeOpen = null
+            pending.cancelAndDiscard()
+        }
+
         fun resetCrossfadeState() {
+            cancelPendingCrossfade()
             activeMixPlan = null
             crossfadeFramesElapsed = 0L
             crossfadeTotalFrames = 0L
@@ -165,6 +185,7 @@ internal class DesktopPlaybackLoop(
         if (requestedSeek < 0L) return
         closeQuietly(state.deckB?.decoder)
         state.deckB = null
+        host.onActiveDecodersChanged(currentDeckA.decoder, null)
         state.resetCrossfadeState()
         currentDeckA.decoder.seekMs(requestedSeek)
         dspChain.flush()
@@ -174,7 +195,7 @@ internal class DesktopPlaybackLoop(
     }
 
     private suspend fun maybeStartCrossfade(state: LoopState, currentDeckA: OpenPlaybackDeck) {
-        if (state.deckB != null || state.crossfadeTried || currentDeckA.track.isLive) return
+        if (state.deckB != null || state.pendingCrossfadeOpen != null || state.crossfadeTried || currentDeckA.track.isLive) return
         val dspCfg = host.currentDspConfig()
         if (dspCfg.crossfadeSeconds <= 0 && !dspCfg.autoMixEnabled) return
         val currentPosMs = (state.sourceFramesA * 1000L) / state.sampleRate
@@ -191,8 +212,27 @@ internal class DesktopPlaybackLoop(
         state.crossfadeTried = true
         val target = host.peekCrossfadeTarget() ?: return
         if (target.track.isLive) return
-        val opened = tryOpenCrossfadeDeck(target.queueIndex, target.track, state.sampleRate, state.channels) ?: return
+        // Open crossfade deck asynchronously on IO so network resolution never stalls Deck A audio writes.
+        state.pendingCrossfadeOpen = host.openDeckAsync(state.generation, target.queueIndex, target.track)
+    }
+
+    private fun pollPendingCrossfade(state: LoopState, currentDeckA: OpenPlaybackDeck) {
+        val pending = state.pendingCrossfadeOpen ?: return
+        if (!pending.isCompleted) return
+        state.pendingCrossfadeOpen = null
+        val opened = pending.takeIfReady() ?: return
+        if (!host.isGenerationActive(state.generation) ||
+            opened.decoder.info.sampleRateHz != state.sampleRate ||
+            opened.decoder.info.channels != state.channels
+        ) {
+            closeQuietly(opened.decoder)
+            return
+        }
+        val dspCfg = host.currentDspConfig()
+        val currentPosMs = (state.sourceFramesA * 1000L) / state.sampleRate
+        val totalDurationMs = currentDeckA.track.durationMs
         state.deckB = opened
+        host.onActiveDecodersChanged(currentDeckA.decoder, opened.decoder)
         state.activeMixPlan = if (dspCfg.autoMixEnabled) {
             DesktopCrossfadeMixer.planTransition(
                 analysisA = null,
@@ -247,6 +287,7 @@ internal class DesktopPlaybackLoop(
             closeQuietly(currentDeckA.decoder)
             state.deckA = currentDeckB
             state.deckB = null
+            host.onActiveDecodersChanged(currentDeckB.decoder, null)
             state.sourceFramesA = state.crossfadeFramesElapsed
             state.resetCrossfadeState()
             host.onCrossfadePromoted(currentDeckB)
@@ -265,17 +306,26 @@ internal class DesktopPlaybackLoop(
 
     private suspend fun advanceToNextDeck(state: LoopState, endedDeck: OpenPlaybackDeck): Boolean {
         val totalDurationMs = endedDeck.track.durationMs
+        state.cancelPendingCrossfade()
         closeQuietly(endedDeck.decoder)
         state.deckA = null
+        host.onActiveDecodersChanged(null, null)
         val nextTarget = host.advanceToNextTrack()
-        if (nextTarget == null) {
-            host.isPlayingWanted.set(false)
-            state.sink?.pause()
-            host.publishTrackEnded(totalDurationMs)
+        if (nextTarget == null || !host.isGenerationActive(state.generation)) {
+            if (host.isGenerationActive(state.generation)) {
+                host.isPlayingWanted.set(false)
+                state.sink?.pause()
+                host.publishTrackEnded(totalDurationMs)
+            }
             return false
         }
         val nextDeck = host.openDeck(nextTarget.queueIndex, nextTarget.track)
+        if (!host.isGenerationActive(state.generation)) {
+            closeQuietly(nextDeck.decoder)
+            return false
+        }
         state.deckA = nextDeck
+        host.onActiveDecodersChanged(nextDeck.decoder, null)
         host.onCrossfadePromoted(nextDeck)
         val nextRate = nextDeck.decoder.info.sampleRateHz
         val nextCh = nextDeck.decoder.info.channels
@@ -317,28 +367,6 @@ internal class DesktopPlaybackLoop(
                 automixNote = state.activeMixPlan?.note,
             )
         }
-    }
-
-    private suspend fun tryOpenCrossfadeDeck(
-        nextIdx: Int,
-        nextTrack: DesktopAudioTrack,
-        expectedRate: Int,
-        expectedChannels: Int,
-    ): OpenPlaybackDeck? = try {
-        val opened = host.openDeck(nextIdx, nextTrack)
-        if (opened.decoder.info.sampleRateHz == expectedRate &&
-            opened.decoder.info.channels == expectedChannels
-        ) {
-            opened
-        } else {
-            closeQuietly(opened.decoder)
-            null
-        }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        logger.warn(TAG, "Crossfade deck open failed: ${e.message}")
-        null
     }
 
     private fun openConfiguredSink(sampleRateHz: Int, channels: Int): AudioOutputSink {
@@ -394,7 +422,7 @@ internal class DesktopPlaybackLoop(
     companion object {
         private const val TAG = "DesktopPlaybackLoop"
         const val NO_SEEK: Long = -1L
-        private const val CHUNK_FRAMES: Int = 1024
+        private const val CHUNK_FRAMES: Int = 2048
         private const val UI_STATS_INTERVAL_MS: Long = 200L
         private const val MIN_SYNC_MULTIPLIER: Float = 0.95f
         private const val MAX_SYNC_MULTIPLIER: Float = 1.05f

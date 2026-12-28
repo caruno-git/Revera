@@ -48,13 +48,15 @@ import app.revera.desktop.contracts.DesktopAppServices
 import app.revera.desktop.contracts.DesktopLyricsState
 import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
+import app.revera.desktop.ui.look.LocalDesktopWindowFocused
 import app.revera.desktop.ui.look.LocalDesktopWindowVisible
 import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.look.reveraPressable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
-private const val LYRICS_PREVIEW_POLL_MS = 350L
+private const val LYRICS_PREVIEW_POLL_MS = 500L
+private const val LYRICS_PREVIEW_UNFOCUSED_POLL_MS = 1_000L
 private const val LYRICS_PREVIEW_MAX_LINES = 4
 private const val MAX_LYRICS_TOP_LUMINANCE = 0.085f
 private val ShowLyricsButtonShape = RoundedCornerShape(6.dp)
@@ -69,6 +71,7 @@ internal fun NowPlayingLyricsPreviewCard(
     val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
     val windowVisible = LocalDesktopWindowVisible.current
+    val windowFocused = LocalDesktopWindowFocused.current
     val lyricsState by services.playback.lyrics.collectAsState()
     val lyrics = (lyricsState as? DesktopLyricsState.Loaded)?.lyrics ?: return
     val nonBlankLines = remember(lyrics) {
@@ -77,7 +80,8 @@ internal fun NowPlayingLyricsPreviewCard(
     if (nonBlankLines.isEmpty()) return
 
     var activeIdx by remember(lyrics.trackKey) { mutableIntStateOf(0) }
-    LaunchedEffect(lyrics.trackKey, lyrics.synced, isPlaying, windowVisible) {
+    val pollMs = if (windowFocused) LYRICS_PREVIEW_POLL_MS else LYRICS_PREVIEW_UNFOCUSED_POLL_MS
+    LaunchedEffect(lyrics.trackKey, lyrics.synced, isPlaying, windowVisible, pollMs) {
         if (!lyrics.synced) {
             activeIdx = 0
             return@LaunchedEffect
@@ -89,7 +93,7 @@ internal fun NowPlayingLyricsPreviewCard(
         activeIdx = computeIdx()
         if (!isPlaying || !windowVisible) return@LaunchedEffect
         while (isActive) {
-            delay(LYRICS_PREVIEW_POLL_MS)
+            delay(pollMs)
             val next = computeIdx()
             if (next != activeIdx) activeIdx = next
         }

@@ -424,3 +424,42 @@ internal fun BoxScope.ShellStatusToastOverlay(
         StatusToastBanner(message = message, onDismiss = onDismiss)
     }
 }
+
+internal fun formatUserFriendlyPlaybackError(rawError: String, isRussian: Boolean): String {
+    val lower = rawError.lowercase()
+    val isNetwork = listOf(
+        "timed out", "timeout", "unknownhost", "unable to resolve", "connectexception",
+        "failed to connect", "socketexception", "connection reset", "connection refused",
+        "noroutetohost", "sslexception", "broken pipe", "network", "net_error", "offline", "eof",
+    ).any { it in lower }
+    val isAuth = listOf("401", "unauthorized", "session", "sign in", "token").any { it in lower }
+    val isRateLimited = listOf("429", "rate limit", "too many requests").any { it in lower }
+    val isUnavailable = listOf("403", "404", "unplayable", "no stream", "unavailable", "no audio").any { it in lower }
+    return when {
+        isNetwork -> if (isRussian) {
+            "\u041D\u0435\u0442 \u0441\u0432\u044F\u0437\u0438 \u0441 \u0441\u0435\u0440\u0432\u0435\u0440\u043E\u043C \u2014 \u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0438\u043D\u0442\u0435\u0440\u043D\u0435\u0442 \u0438 \u043F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0441\u043D\u043E\u0432\u0430"
+        } else {
+            "Connection problem \u2014 check your internet and try again"
+        }
+        isAuth -> if (isRussian) {
+            "\u0421\u0435\u0441\u0441\u0438\u044F \u0443\u0441\u0442\u0430\u0440\u0435\u043B\u0430 \u2014 \u0432\u043E\u0439\u0434\u0438\u0442\u0435 \u0432 \u0430\u043A\u043A\u0430\u0443\u043D\u0442 \u0437\u0430\u043D\u043E\u0432\u043E"
+        } else {
+            "Session expired \u2014 please sign in again"
+        }
+        isRateLimited -> if (isRussian) {
+            "\u0421\u0435\u0440\u0432\u0435\u0440 \u0432\u0440\u0435\u043C\u0435\u043D\u043D\u043E \u043E\u0433\u0440\u0430\u043D\u0438\u0447\u0438\u043B \u0437\u0430\u043F\u0440\u043E\u0441\u044B \u2014 \u043F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0447\u0435\u0440\u0435\u0437 \u043F\u0430\u0440\u0443 \u0441\u0435\u043A\u0443\u043D\u0434"
+        } else {
+            "Temporarily rate-limited \u2014 try again in a few seconds"
+        }
+        isUnavailable -> if (isRussian) {
+            "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u044D\u0442\u043E\u0442 \u0442\u0440\u0435\u043A \u2014 \u043F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0434\u0440\u0443\u0433\u043E\u0439 \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A \u0438\u043B\u0438 \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435"
+        } else {
+            "Could not load this track \u2014 try another source or retry"
+        }
+        else -> if (isRussian) {
+            "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u044C \u0432\u043E\u0441\u043F\u0440\u043E\u0438\u0437\u0432\u0435\u0434\u0435\u043D\u0438\u0435 \u2014 \u043F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u0435\u0449\u0451 \u0440\u0430\u0437"
+        } else {
+            "Could not start playback \u2014 try again"
+        }
+    }
+}

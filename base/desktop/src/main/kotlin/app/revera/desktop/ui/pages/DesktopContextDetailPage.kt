@@ -66,6 +66,7 @@ import kotlinx.coroutines.launch
 private data class ContextPlaybackSlice(
     val currentTrack: DesktopAudioTrack?,
     val isPlaying: Boolean,
+    val isBuffering: Boolean,
     val shuffle: Boolean,
 )
 
@@ -84,11 +85,11 @@ fun DesktopContextDetailPage(
     val playlists by services.library.playlists.collectAsState()
     val playbackFlow = remember(services.playback) {
         services.playback.playback
-            .map { ContextPlaybackSlice(it.currentTrack, it.isPlaying, it.shuffle) }
+            .map { ContextPlaybackSlice(it.currentTrack, it.isPlaying, it.isBuffering, it.shuffle) }
             .distinctUntilChanged()
     }
     val playback by playbackFlow.collectAsState(
-        initial = services.playback.playback.value.let { ContextPlaybackSlice(it.currentTrack, it.isPlaying, it.shuffle) },
+        initial = services.playback.playback.value.let { ContextPlaybackSlice(it.currentTrack, it.isPlaying, it.isBuffering, it.shuffle) },
     )
     val likedTracks by services.library.likedTracks.collectAsState()
     val downloadItems by services.downloads.items.collectAsState()
@@ -184,6 +185,10 @@ fun DesktopContextDetailPage(
     val isPlayingThisContext = remember(playback.currentTrack, playback.isPlaying, rawTracks) {
         playback.isPlaying && rawTracks.any { playback.currentTrack.matchesTrack(it) }
     }
+    var playClickPending by remember(route.uri) { mutableStateOf(false) }
+    val isBufferingThisContext = remember(playback.currentTrack, playback.isBuffering, rawTracks, playClickPending) {
+        playClickPending || (playback.isBuffering && rawTracks.any { playback.currentTrack.matchesTrack(it) })
+    }
     val listState = rememberLazyListState()
     val pageInteraction = remember { MutableInteractionSource() }
     val pageHovered by pageInteraction.collectIsHoveredAsState()
@@ -251,6 +256,7 @@ fun DesktopContextDetailPage(
                             page = currentPage,
                             services = services,
                             isPlayingContext = isPlayingThisContext,
+                            isBufferingContext = isBufferingThisContext,
                             shuffleActive = playback.shuffle,
                             savedState = savedOverride ?: currentPage.saved,
                             isPinned = isPinned,
@@ -259,7 +265,12 @@ fun DesktopContextDetailPage(
                             onToggleDescription = { descriptionExpanded = !descriptionExpanded },
                             onPlay = {
                                 scope.launch {
-                                    playContextPage(currentPage, displayedTracks, trimmedFilter, sortState, isPlayingThisContext, playback.shuffle, services)
+                                    playClickPending = true
+                                    try {
+                                        playContextPage(currentPage, displayedTracks, trimmedFilter, sortState, isPlayingThisContext, playback.shuffle, services)
+                                    } finally {
+                                        playClickPending = false
+                                    }
                                 }
                             },
                             onToggleShuffle = { scope.launch { services.playback.setShuffle(!playback.shuffle) } },
@@ -464,6 +475,7 @@ fun DesktopContextDetailPage(
                                     trackUid = uidByTrackUri[track.uri],
                                     playbackCurrent = playback.currentTrack,
                                     playbackPlaying = playback.isPlaying,
+                                    playbackBuffering = playback.isBuffering,
                                     isLiked = likedOverrides[track.uri] ?: (track.uri in likedBase),
                                     downloadItem = downloadsByKey[track.id] ?: downloadsByKey[track.uri],
                                     audioSources = audioSources,

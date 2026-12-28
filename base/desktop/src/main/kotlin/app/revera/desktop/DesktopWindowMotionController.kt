@@ -15,6 +15,28 @@ import javax.swing.Timer
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+internal interface MotionWindowHandle {
+    val x: Int
+    val y: Int
+    val width: Int
+    val height: Int
+    val isShowing: Boolean
+    val isDisplayable: Boolean
+    fun usableBounds(): WindowBounceBounds
+    fun setLocation(x: Int, y: Int)
+}
+
+private class AwtMotionWindowHandle(private val window: Window) : MotionWindowHandle {
+    override val x: Int get() = window.x
+    override val y: Int get() = window.y
+    override val width: Int get() = window.width
+    override val height: Int get() = window.height
+    override val isShowing: Boolean get() = window.isShowing
+    override val isDisplayable: Boolean get() = window.isDisplayable
+    override fun usableBounds(): WindowBounceBounds = readUsableBounceBounds(window)
+    override fun setLocation(x: Int, y: Int) = window.setLocation(x, y)
+}
+
 @Composable
 internal fun DesktopWindowMotionEffect(
     window: Window,
@@ -26,16 +48,33 @@ internal fun DesktopWindowMotionEffect(
         if (!activelyVisible) {
             onDispose {}
         } else {
-            val tracker = DesktopWindowMotionTracker(window, windowState, windowShakeFeed)
+            var timer: Timer? = null
+            val tracker = DesktopWindowMotionTracker(
+                window = AwtMotionWindowHandle(window),
+                windowState = windowState,
+                windowShakeFeed = windowShakeFeed,
+                onEnsureTicking = {
+                    val activeTimer = timer
+                    if (activeTimer != null && !activeTimer.isRunning) {
+                        activeTimer.start()
+                    }
+                },
+                onStopTicking = {
+                    val activeTimer = timer
+                    if (activeTimer != null && activeTimer.isRunning) {
+                        activeTimer.stop()
+                    }
+                },
+            )
+            // Demand-driven 60 Hz timer: stays stopped when stationary so idle CPU is 0%.
+            timer = Timer(16) { tracker.onFrameTick() }.apply {
+                isRepeats = true
+            }
             val moveListener = object : ComponentAdapter() {
                 override fun componentMoved(e: ComponentEvent) = tracker.onComponentMoved()
                 override fun componentResized(e: ComponentEvent) = tracker.resetMotion()
             }
             window.addComponentListener(moveListener)
-            val timer = Timer(16) { tracker.onFrameTick() }.apply {
-                isRepeats = true
-                start()
-            }
             onDispose {
                 timer.stop()
                 window.removeComponentListener(moveListener)
@@ -61,22 +100,32 @@ internal fun readUsableBounceBounds(window: Window): WindowBounceBounds {
     return WindowBounceBounds(minX = minX, minY = minY, maxX = maxX, maxY = maxY)
 }
 
-private class DesktopWindowMotionTracker(
-    private val window: Window,
+internal class DesktopWindowMotionTracker(
+    private val window: MotionWindowHandle,
     private val windowState: WindowState,
     private val windowShakeFeed: DesktopWindowShakeFeed,
+    private val onEnsureTicking: () -> Unit = {},
+    private val onStopTicking: () -> Unit = {},
+    private val clockNanos: () -> Long = System::nanoTime,
+    startupGraceNanos: Long = 450_000_000L,
 ) {
     private val dragSamples = ArrayDeque<WindowDragSample>()
     private val recentProgrammatic = ArrayDeque<Triple<Int, Int, Long>>()
-    private val ignoreUntilNanos = System.nanoTime() + 450_000_000L
+    private val ignoreUntilNanos = clockNanos() + startupGraceNanos
 
     private var flingState: WindowBounceState? = null
-    private var lastTickNanos = System.nanoTime()
+    private var lastTickNanos = clockNanos()
     private var lastMotionX = window.x
     private var lastMotionY = window.y
     private var lastMotionNanos = 0L
     private var lastMotionVx = 0f
     private var lastMotionVy = 0f
+
+    internal fun hasActiveMotion(): Boolean =
+        flingState != null ||
+            dragSamples.isNotEmpty() ||
+            abs(lastMotionVx) > 40f ||
+            abs(lastMotionVy) > 40f
 
     fun resetMotion() {
         dragSamples.clear()
@@ -84,10 +133,11 @@ private class DesktopWindowMotionTracker(
         lastMotionNanos = 0L
         lastMotionVx = 0f
         lastMotionVy = 0f
+        onStopTicking()
     }
 
     fun onComponentMoved() {
-        val now = System.nanoTime()
+        val now = clockNanos()
         if (now < ignoreUntilNanos) return
         if (windowState.placement != WindowPlacement.Floating) {
             resetMotion()
@@ -108,23 +158,28 @@ private class DesktopWindowMotionTracker(
         while (dragSamples.size > 24) {
             dragSamples.removeFirst()
         }
+        onEnsureTicking()
     }
 
     fun onFrameTick() {
-        if (!window.isShowing || !window.isDisplayable) return
+        if (!window.isShowing || !window.isDisplayable) {
+            onStopTicking()
+            return
+        }
         if (windowState.placement != WindowPlacement.Floating) {
             resetMotion()
             return
         }
-        val now = System.nanoTime()
+        val now = clockNanos()
         val active = flingState
         if (active == null) {
             handleIdleMotion(now)
+            if (!hasActiveMotion()) onStopTicking()
             return
         }
         val dtSec = (now - lastTickNanos) / 1_000_000_000.0
         lastTickNanos = now
-        val bounds = readUsableBounceBounds(window)
+        val bounds = window.usableBounds()
         val next = DesktopWindowBouncePhysics.step(active, bounds, dtSec)
         val dvx = (next.vx - active.vx).toFloat()
         val dvy = (next.vy - active.vy).toFloat()
@@ -142,6 +197,9 @@ private class DesktopWindowMotionTracker(
         }
         window.setLocation(nx, ny)
         flingState = if (next.settled) null else next
+        if (next.settled && !hasActiveMotion()) {
+            onStopTicking()
+        }
     }
 
     private fun handleIdleMotion(now: Long) {
@@ -160,7 +218,7 @@ private class DesktopWindowMotionTracker(
         ) {
             val candidate = DesktopWindowBouncePhysics.evaluateThrow(
                 samples = dragSamples.toList(),
-                bounds = readUsableBounceBounds(window),
+                bounds = window.usableBounds(),
             )
             dragSamples.clear()
             if (candidate != null) {

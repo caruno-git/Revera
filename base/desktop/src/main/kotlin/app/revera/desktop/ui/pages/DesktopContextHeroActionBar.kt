@@ -63,6 +63,7 @@ internal fun ContextHeroActionBar(
     isOwnEditablePlaylist: Boolean,
     canEditCover: Boolean,
     isPlayingContext: Boolean,
+    isBufferingContext: Boolean = false,
     shuffleActive: Boolean,
     savedState: Boolean,
     isPinned: Boolean,
@@ -120,6 +121,7 @@ internal fun ContextHeroActionBar(
                 if (!isUserProfile || page.tracks.isNotEmpty()) {
                     HeroPlayButton(
                         isPlaying = isPlayingContext,
+                        isBuffering = isBufferingContext,
                         tooltip = if (isPlayingContext) strings.t("hero.pause") else strings.t("hero.play"),
                         onClick = onPlay,
                     )

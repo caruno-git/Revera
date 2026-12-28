@@ -86,6 +86,7 @@ internal fun PlayerBarTrackInfoSection(
     navigator: DesktopNavigator,
     onToggleLike: () -> Unit,
     modifier: Modifier = Modifier,
+    isBuffering: Boolean = false,
 ) {
     val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
@@ -206,9 +207,14 @@ internal fun PlayerBarTrackInfoSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                val idleTitle = when {
+                    track != null -> track.title
+                    isBuffering -> if (s.isRussian) "\u0417\u0430\u0433\u0440\u0443\u0437\u043A\u0430..." else "Loading..."
+                    else -> s.t("player.nothing_playing")
+                }
                 Text(
-                    text = track?.title ?: s.t("player.nothing_playing"),
-                    color = if (track != null) palette.textPrimary else palette.textSecondary,
+                    text = idleTitle,
+                    color = if (track != null || isBuffering) palette.textPrimary else palette.textSecondary,
                     fontSize = if (isCompact) 13.sp else 14.sp,
                     lineHeight = 18.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -239,8 +245,13 @@ internal fun PlayerBarTrackInfoSection(
                     fallbackText = track.album.ifBlank { s.t("player.choose_track") },
                 )
             } else {
+                val idleSub = if (isBuffering) {
+                    if (s.isRussian) "\u041F\u043E\u0434\u0433\u043E\u0442\u043E\u0432\u043A\u0430 \u0432\u043E\u0441\u043F\u0440\u043E\u0438\u0437\u0432\u0435\u0434\u0435\u043D\u0438\u044F..." else "Starting playback..."
+                } else {
+                    s.t("player.choose_track")
+                }
                 Text(
-                    text = s.t("player.choose_track"),
+                    text = idleSub,
                     color = palette.textSecondary,
                     fontSize = 12.sp,
                     lineHeight = 15.sp,

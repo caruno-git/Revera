@@ -122,6 +122,7 @@ fun DesktopPlayerBar(
                     coverBitmap = coverBitmap,
                     coverKey = coverKey,
                     isPlaying = state.isPlaying,
+                    isBuffering = state.isBuffering,
                     isLiked = isLiked,
                     immersiveOpen = immersiveOpen,
                     activePanel = activePanel,

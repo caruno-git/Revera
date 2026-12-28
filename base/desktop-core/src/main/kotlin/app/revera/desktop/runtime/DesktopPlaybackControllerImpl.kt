@@ -19,7 +19,6 @@ import app.revera.desktop.contracts.DesktopLibraryStore
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.contracts.DesktopLyricsResolver
 import app.revera.desktop.contracts.DesktopLyricsState
-import app.revera.desktop.contracts.DesktopMediaCommand
 import app.revera.desktop.contracts.DesktopOsIntegration
 import app.revera.desktop.contracts.DesktopPlaybackController
 import app.revera.desktop.contracts.DesktopPlaybackState
@@ -40,6 +39,7 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -100,6 +100,8 @@ class DesktopPlaybackControllerImpl internal constructor(
     private val localPlayTracker = DesktopLocalPlayTracker()
 
     private val routingToExtension = AtomicBoolean(false)
+    private val playbackCommandGen = AtomicLong(0L)
+    private val pendingPlayGen = AtomicLong(0L)
     private val activeContextUri = AtomicReference<String?>(null)
     private val jamControllerHolder = AtomicReference<DesktopJamController?>(null)
     private val observerJobs = ArrayList<Job>(4)
@@ -183,15 +185,22 @@ class DesktopPlaybackControllerImpl internal constructor(
         observeAudioEngine()
         slimBridge.startObserving()
         observeSpotifyDevices()
-        observeOsCommands()
+        observerJobs += DesktopPlaybackAdapters.observeOsMediaCommands(scope, os, this, logger, TAG)
         jamCoordinator.startObserving()
     }
 
     override suspend fun play(track: DesktopAudioTrack, contextTracks: List<DesktopAudioTrack>) {
         if (jamCoordinator.trySendGuestCommand(ReveraJamMessageTypes.CMD_PLAY, track = track)) return
+        playInternal(track, contextTracks, playbackCommandGen.incrementAndGet())
+    }
+
+    private suspend fun playInternal(track: DesktopAudioTrack, contextTracks: List<DesktopAudioTrack>, gen: Long) {
         if (contextTracks.size <= 1) activeContextUri.set(null)
         val enriched = enrichTrackWithDownload(track)
         val anchorTracks = if (contextTracks.isNotEmpty()) contextTracks else listOf(enriched)
+        val optimisticIdx = anchorTracks.indexOfFirst { it.uri == enriched.uri && it.id == enriched.id }.takeIf { it >= 0 } ?: 0
+        pendingPlayGen.set(gen)
+        _playback.value = buildOptimisticBufferingState(_playback.value, enriched, anchorTracks, optimisticIdx)
         val ctxUri = activeContextUri.get()
         onExplicitTrackStarting(enriched)
         if (slimBridge.shouldRouteTrack(enriched)) {
@@ -202,44 +211,57 @@ class DesktopPlaybackControllerImpl internal constructor(
                     startTrackUri = enriched.uri.takeIf { spotifyCtx != null },
                     order = remoteOrder,
                     seedTracks = anchorTracks,
+                    commandGen = gen,
+                    isCurrentCommand = { playbackCommandGen.get() == gen },
                 )
             ) {
+                pendingPlayGen.compareAndSet(gen, 0L)
                 return
             }
+            if (playbackCommandGen.get() != gen) return
         }
-        slimBridge.deactivateAndPause()
+        slimBridge.deactivateAndPause(force = true)
+        if (playbackCommandGen.get() != gen) return
         val queueList = if (contextTracks.isNotEmpty()) contextTracks.map(::enrichTrackWithDownload) else listOf(enriched)
         val startIndex = queueList.indexOfFirst { it.uri == enriched.uri && it.id == enriched.id }.takeIf { it >= 0 } ?: 0
         autoplaySession?.resetForContext(ctxUri, queueList, startIndex)
+        pendingPlayGen.compareAndSet(gen, 0L)
         audioEngine.setQueue(queueList, startIndex = startIndex, play = true)
     }
 
-    override suspend fun playContext(uri: Uri, startTrackUri: Uri?, order: List<Uri>?) {
+    override suspend fun playContext(
+        uri: Uri,
+        startTrackUri: Uri?,
+        order: List<Uri>?,
+        preloadedTracks: List<DesktopAudioTrack>,
+    ) {
+        val gen = playbackCommandGen.incrementAndGet()
         activeContextUri.set(uri)
+        pendingPlayGen.set(gen)
+        val initialTracks = orderContextTracks(preloadedTracks, order)
+        val initialIdx = startTrackUri?.let { target -> initialTracks.indexOfFirst { it.uri == target } }?.takeIf { it >= 0 } ?: 0
+        _playback.value = buildOptimisticBufferingState(_playback.value, initialTracks.getOrNull(initialIdx), initialTracks, initialIdx)
+
         val isSingleItemUri = uri.startsWith("spotify:track:") || uri.startsWith("spotify:episode:")
-        val preloadedContext = if (!isSingleItemUri && !uri.startsWith("spotify:station:")) {
-            runCatching { library.loadContext(uri) }.getOrNull()
-        } else {
-            null
-        }
-        val orderedTracks = if (preloadedContext != null && preloadedContext.tracks.isNotEmpty()) {
-            if (!order.isNullOrEmpty()) {
-                val byUri = preloadedContext.tracks.associateBy { it.uri }
-                order.mapNotNull { byUri[it] }.ifEmpty { preloadedContext.tracks }
-            } else {
-                preloadedContext.tracks
-            }
+        var loadFailure: String? = null
+        val orderedTracks = if (initialTracks.isNotEmpty()) {
+            initialTracks
+        } else if (!isSingleItemUri && !uri.startsWith("spotify:station:")) {
+            val (fetched, err) = loadContextWithError(library, uri)
+            loadFailure = err
+            orderContextTracks(fetched, order)
         } else {
             emptyList()
         }
+        if (playbackCommandGen.get() != gen) return
         val startIdx = if (orderedTracks.isNotEmpty()) {
             startTrackUri?.let { target -> orderedTracks.indexOfFirst { it.uri == target } }?.takeIf { it >= 0 } ?: 0
-        } else {
-            0
+        } else 0
+        if (initialTracks.isEmpty() && orderedTracks.isNotEmpty()) {
+            _playback.value = buildOptimisticBufferingState(_playback.value, orderedTracks[startIdx], orderedTracks, startIdx)
         }
         val resolvedStartUri = orderedTracks.getOrNull(startIdx)?.uri ?: startTrackUri
-        val resolvedOrder = orderedTracks.map { it.uri }.filter { it.startsWith("spotify:") }
-            .takeIf { it.isNotEmpty() } ?: order
+        val resolvedOrder = orderedTracks.map { it.uri }.filter { it.startsWith("spotify:") }.takeIf { it.isNotEmpty() } ?: order
 
         if (!jamCoordinator.isGuestSyncActive() && !uri.startsWith("spotify:station:") &&
             slimBridge.shouldRouteContext(uri, resolvedStartUri) &&
@@ -248,29 +270,36 @@ class DesktopPlaybackControllerImpl internal constructor(
                 startTrackUri = resolvedStartUri,
                 order = resolvedOrder,
                 seedTracks = orderedTracks,
+                commandGen = gen,
+                isCurrentCommand = { playbackCommandGen.get() == gen },
             )
         ) {
-            if (orderedTracks.isEmpty()) {
+            pendingPlayGen.compareAndSet(gen, 0L)
+            if (orderedTracks.isEmpty() && playbackCommandGen.get() == gen) {
                 seedSpotifyTvContextAsync(scope, library, autoplaySession, logger, uri, resolvedStartUri) { activeContextUri.get() }
             }
             return
         }
-        slimBridge.deactivateAndPause()
+        if (playbackCommandGen.get() != gen) return
+        slimBridge.deactivateAndPause(force = true)
+        if (playbackCommandGen.get() != gen) return
         val finalTracks = orderedTracks.ifEmpty {
-            val loaded = library.loadContext(uri).tracks
-            if (loaded.isEmpty()) return
-            if (!order.isNullOrEmpty()) {
-                val byUri = loaded.associateBy { it.uri }
-                order.mapNotNull { byUri[it] }.ifEmpty { loaded }
-            } else {
-                loaded
-            }
+            val (loaded, err) = loadContextWithError(library, uri)
+            if (err != null) loadFailure = err
+            if (playbackCommandGen.get() != gen) return
+            orderContextTracks(loaded, order)
+        }
+        if (finalTracks.isEmpty()) {
+            pendingPlayGen.compareAndSet(gen, 0L)
+            _playback.value = buildPlaybackErrorState(_playback.value, loadFailure ?: "Could not load tracks for $uri")
+            return
         }
         val nativeIdx = resolvedStartUri?.let { target -> finalTracks.indexOfFirst { it.uri == target } }?.takeIf { it >= 0 } ?: 0
-        play(finalTracks[nativeIdx], finalTracks)
+        playInternal(finalTracks[nativeIdx], finalTracks, gen)
     }
 
     override suspend fun playWithSource(track: DesktopAudioTrack, sourceExtensionId: String?) {
+        val gen = playbackCommandGen.incrementAndGet()
         executePlayWithSource(
             track = track,
             sourceExtensionId = sourceExtensionId,
@@ -283,32 +312,45 @@ class DesktopPlaybackControllerImpl internal constructor(
             slimBridge = slimBridge,
             resolveStream = ::resolveStreamForEngine,
             onExplicitTrackStarting = ::onExplicitTrackStarting,
+            commandGen = gen,
+            isCurrentCommand = { playbackCommandGen.get() == gen },
         )
     }
 
     override suspend fun playRadioStation(station: DesktopRadioStation) {
+        val gen = playbackCommandGen.incrementAndGet()
         activeContextUri.set(null)
-        slimBridge.deactivateAndPause()
+        pendingPlayGen.set(gen)
+        val baseTrack = station.toAudioTrack()
+        val track = if (station.hls && baseTrack.mimeType.isNullOrBlank()) baseTrack.copy(mimeType = HLS_MIME_TYPE) else baseTrack
+        _playback.value = buildOptimisticBufferingState(_playback.value, track, listOf(track), 0)
+        slimBridge.deactivateAndPause(force = true)
+        if (playbackCommandGen.get() != gen) return
         lyricsController.clearToIdle()
         abLoopController.clear()
-        val baseTrack = station.toAudioTrack()
-        val track = if (station.hls && baseTrack.mimeType.isNullOrBlank()) {
-            baseTrack.copy(mimeType = HLS_MIME_TYPE)
-        } else {
-            baseTrack
-        }
         localPlayTracker.onExplicitPlayStarting(track)?.let(::recordLocalPlayAsync)
+        pendingPlayGen.compareAndSet(gen, 0L)
         audioEngine.setQueue(listOf(track), startIndex = 0, play = true)
     }
 
     override suspend fun togglePlayPause() {
         val action = if (_playback.value.isPlaying) ReveraJamMessageTypes.CMD_PAUSE else ReveraJamMessageTypes.CMD_RESUME
         if (jamCoordinator.trySendGuestCommand(action)) return
+        if (_playback.value.isPlaying || _playback.value.isBuffering) {
+            playbackCommandGen.incrementAndGet()
+            pendingPlayGen.set(0L)
+            if (_playback.value.isBuffering) _playback.value = _playback.value.copy(isPlaying = false, isBuffering = false)
+        }
         directTransport.togglePlayPause()
     }
 
     override suspend fun pause() {
-        if (!jamCoordinator.trySendGuestCommand(ReveraJamMessageTypes.CMD_PAUSE)) directTransport.pause()
+        if (!jamCoordinator.trySendGuestCommand(ReveraJamMessageTypes.CMD_PAUSE)) {
+            playbackCommandGen.incrementAndGet()
+            pendingPlayGen.set(0L)
+            if (_playback.value.isBuffering) _playback.value = _playback.value.copy(isPlaying = false, isBuffering = false)
+            directTransport.pause()
+        }
     }
 
     override suspend fun resume() {
@@ -322,11 +364,19 @@ class DesktopPlaybackControllerImpl internal constructor(
     }
 
     override suspend fun next() {
-        if (!jamCoordinator.trySendGuestCommand(ReveraJamMessageTypes.CMD_NEXT)) directTransport.next()
+        if (!jamCoordinator.trySendGuestCommand(ReveraJamMessageTypes.CMD_NEXT)) {
+            playbackCommandGen.incrementAndGet()
+            pendingPlayGen.set(0L)
+            directTransport.next()
+        }
     }
 
     override suspend fun previous() {
-        if (!jamCoordinator.trySendGuestCommand(ReveraJamMessageTypes.CMD_PREVIOUS)) directTransport.previous()
+        if (!jamCoordinator.trySendGuestCommand(ReveraJamMessageTypes.CMD_PREVIOUS)) {
+            playbackCommandGen.incrementAndGet()
+            pendingPlayGen.set(0L)
+            directTransport.previous()
+        }
     }
 
     override suspend fun setVolume(volume: Float) {
@@ -353,33 +403,23 @@ class DesktopPlaybackControllerImpl internal constructor(
         }
     }
 
-    override suspend fun skipToQueueIndex(index: Int) = audioEngine.skipToIndex(index)
+    override suspend fun skipToQueueIndex(index: Int) { playbackCommandGen.incrementAndGet(); pendingPlayGen.set(0L); audioEngine.skipToIndex(index) }
     override suspend fun moveQueueItem(fromIndex: Int, toIndex: Int) = audioEngine.moveInQueue(fromIndex, toIndex)
     override suspend fun removeQueueItem(index: Int) = audioEngine.removeFromQueue(index)
-    override suspend fun clearQueue() = audioEngine.clearQueue()
+    override suspend fun clearQueue() { playbackCommandGen.incrementAndGet(); pendingPlayGen.set(0L); audioEngine.clearQueue() }
 
     override suspend fun refreshDevices() {
         val sp = auth.spotifyApi.value ?: return
-        try {
-            sp.devices.refresh()
-            _devices.value = sp.devices.devices.value
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger.debug(TAG, "Device refresh failed: ${e.message}")
-        }
+        try { sp.devices.refresh(); _devices.value = sp.devices.devices.value }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { logger.debug(TAG, "Device refresh failed: ${e.message}") }
     }
 
     override suspend fun transferToDevice(deviceId: String) {
         val sp = auth.spotifyApi.value ?: return
-        try {
-            sp.devices.transfer(deviceId, play = true)
-            _devices.value = sp.devices.devices.value
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            logger.debug(TAG, "Device transfer failed: ${e.message}")
-        }
+        try { sp.devices.transfer(deviceId, play = true); _devices.value = sp.devices.devices.value }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { logger.debug(TAG, "Device transfer failed: ${e.message}") }
     }
 
     override suspend fun updateDsp(transform: (DesktopDspConfig) -> DesktopDspConfig) {
@@ -435,7 +475,9 @@ class DesktopPlaybackControllerImpl internal constructor(
     private fun observeAudioEngine() {
         observerJobs += scope.launch {
             audioEngine.state.collect { localState ->
-                if (!slimBridge.isUsingRemote) {
+                val curGen = playbackCommandGen.get()
+                val waitingForPlayStart = curGen > 0L && pendingPlayGen.get() == curGen
+                if (!slimBridge.isUsingRemote && !waitingForPlayStart) {
                     publishPlaybackState(localState, usingRemote = false)
                     notifyListenSync(localState)
                 }
@@ -460,6 +502,7 @@ class DesktopPlaybackControllerImpl internal constructor(
         usingRemote: Boolean = false,
         updateOs: Boolean = true,
     ) {
+        if (usingRemote) pendingPlayGen.set(0L)
         _playback.value = state
         jamCoordinator.onPlaybackObserved(state)
         autoplaySession?.onPlaybackObserved(state)
@@ -492,38 +535,6 @@ class DesktopPlaybackControllerImpl internal constructor(
         }
     }
 
-    private fun observeOsCommands() {
-        observerJobs += scope.launch {
-            os.commands.collect { cmd ->
-                try {
-                    when (cmd) {
-                        DesktopMediaCommand.PLAY -> resume()
-                        DesktopMediaCommand.PAUSE, DesktopMediaCommand.STOP -> pause()
-                        DesktopMediaCommand.TOGGLE_PLAY_PAUSE -> togglePlayPause()
-                        DesktopMediaCommand.NEXT -> next()
-                        DesktopMediaCommand.PREVIOUS -> previous()
-                        DesktopMediaCommand.SHOW_WINDOW, DesktopMediaCommand.QUIT -> Unit
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logger.warn(TAG, "OS media command $cmd failed: ${e.message}", e)
-                }
-            }
-        }
-        observerJobs += scope.launch {
-            os.seekCommands.collect { posMs ->
-                try {
-                    seekTo(posMs)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logger.warn(TAG, "OS media seek failed: ${e.message}", e)
-                }
-            }
-        }
-    }
-
     private fun attachListenSyncHost() {
         val manager = auth as? DesktopAuthSessionManager ?: return
         manager.listenSyncBridge.attachHost(
@@ -546,25 +557,13 @@ class DesktopPlaybackControllerImpl internal constructor(
         track: DesktopAudioTrack,
         resumePositionMs: Long,
         upcomingQueue: List<DesktopAudioTrack>,
+        expectedCommandGen: Long,
     ) {
-        fun cleanTrack(item: DesktopAudioTrack): DesktopAudioTrack = enrichTrackWithDownload(
-            item.copy(
-                sourceExtensionId = null,
-                streamUrl = null,
-                streamHeaders = emptyMap(),
-                dashManifest = null,
-                mimeType = null,
-                codec = null,
-                bitrateKbps = null,
-            ),
-        )
-        val cleanCurrent = cleanTrack(track)
-        val cleanUpcoming = upcomingQueue
-            .filter { it.uri != cleanCurrent.uri && !it.uri.startsWith("spotify:ad:") }
-            .map(::cleanTrack)
-        val cleanQueue = listOf(cleanCurrent) + cleanUpcoming
+        if (playbackCommandGen.get() != expectedCommandGen) return
+        val cleanQueue = buildCleanNativeFallbackQueue(track, upcomingQueue, ::enrichTrackWithDownload)
         val clampedPos = resumePositionMs.coerceAtLeast(0L)
         autoplaySession?.resetForContext(activeContextUri.get(), cleanQueue, 0)
+        if (playbackCommandGen.get() != expectedCommandGen) return
         audioEngine.setQueue(cleanQueue, startIndex = 0, play = true, initialPositionMs = clampedPos)
     }
 

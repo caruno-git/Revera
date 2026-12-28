@@ -20,20 +20,16 @@ internal object DesktopSpotifyTvBridgeScript {
   window.__reveraTvBridgeInstalled = true;
 
   const post = payload => {
-    try {
-      if (typeof window.__mspHostPost === 'function') {
-        window.__mspHostPost(JSON.stringify(payload));
-      }
-    } catch (e) { void e; }
+    try { if (typeof window.__mspHostPost === 'function') window.__mspHostPost(JSON.stringify(payload)); } catch (e) { void e; }
   };
 
-  let tvStore = null;
-  let tvPlatform = null;
-  let activePlayer = null;
-  let stateSub = null;
-  let desiredVolume = 1.0;
-  let tokenReqSeq = 0;
+  let tvStore = null, tvPlatform = null, activePlayer = null, stateSub = null, desiredVolume = 1.0, tokenReqSeq = 0, bridgePlaySeq = 0;
   const pendingTokenReqs = new Map();
+
+  const pauseAllMedia = () => {
+    try { if (window.__mspMedia) window.__mspMedia.forEach(el => { try { el.pause(); } catch (e) { void e; } }); } catch (e) { void e; }
+    try { document.querySelectorAll('audio,video').forEach(el => { try { el.pause(); } catch (e) { void e; } }); } catch (e) { void e; }
+  };
 
   const applyElementVolume = level => {
     const clamped = Math.max(0, Math.min(1, Number(level)));
@@ -43,21 +39,12 @@ internal object DesktopSpotifyTvBridgeScript {
     const applyOne = el => {
       if (!el || window.__reveraAdMuted || el.__reveraAdFastForward) return;
       try {
-        if (mirrorMuted) {
-          el.muted = true;
-          el.volume = 0;
-        } else {
-          el.muted = clamped <= 0.0005;
-          el.volume = clamped;
-        }
+        el.muted = mirrorMuted ? true : clamped <= 0.0005;
+        el.volume = mirrorMuted ? 0 : clamped;
       } catch (e) { void e; }
     };
-    if (window.__mspMedia && typeof window.__mspMedia.forEach === 'function') {
-      window.__mspMedia.forEach(applyOne);
-    }
-    try {
-      document.querySelectorAll('audio,video').forEach(applyOne);
-    } catch (e) { void e; }
+    if (window.__mspMedia && typeof window.__mspMedia.forEach === 'function') window.__mspMedia.forEach(applyOne);
+    try { document.querySelectorAll('audio,video').forEach(applyOne); } catch (e) { void e; }
   };
 
   const directEngine = typeof window.__reveraTvCreateDirectEngine === 'function'
@@ -120,6 +107,10 @@ internal object DesktopSpotifyTvBridgeScript {
   try {
     const origMediaPlay = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function() {
+      if (window.__reveraHostPaused) {
+        try { this.pause(); } catch (e) { void e; }
+        return Promise.resolve();
+      }
       if (window.__reveraMirrorMuted) {
         try { this.muted = true; this.volume = 0; } catch (e) { void e; }
       } else if (!window.__reveraAdMuted && !this.__reveraAdFastForward) {
@@ -316,12 +307,12 @@ internal object DesktopSpotifyTvBridgeScript {
       return false;
     },
     abortOnDrmError: () => {
+      bridgePlaySeq++;
+      window.__reveraHostPaused = true;
       if (directEngine && typeof directEngine.abortOnDrmError === 'function') {
         directEngine.abortOnDrmError();
       }
-      try {
-        document.querySelectorAll('audio,video').forEach(el => { try { el.pause(); } catch (e) { void e; } });
-      } catch (e) { void e; }
+      pauseAllMedia();
       if (activePlayer && activePlayer.harmony && typeof activePlayer.harmony.pause === 'function') {
         try { Promise.resolve(activePlayer.harmony.pause()).catch(() => {}); } catch (e) { void e; }
       }
@@ -337,10 +328,13 @@ internal object DesktopSpotifyTvBridgeScript {
       return window.__reveraMirrorActive;
     },
     playMirror: async (uri, trackUri, positionMs) => {
+      const seq = ++bridgePlaySeq;
+      window.__reveraHostPaused = false;
       window.__reveraMirrorMuted = true;
       window.__reveraMirrorActive = true;
       applyElementVolume(desiredVolume);
       const h = await ensureHarmony();
+      if (seq !== bridgePlaySeq || window.__reveraHostPaused) return false;
       const target = (typeof trackUri === 'string' && trackUri.startsWith('spotify:track:'))
         ? trackUri
         : (typeof uri === 'string' && uri.startsWith('spotify:track:') ? uri : null);
@@ -350,9 +344,8 @@ internal object DesktopSpotifyTvBridgeScript {
         return directEngine.playMirror(uri || target, target, pos);
       }
       if (directEngine) directEngine.deactivate();
-      const runMirrorPlay = async () => {
-        await h.playTracks([target], '@local', {});
-      };
+      window.__reveraHostPaused = false;
+      const runMirrorPlay = async () => { await h.playTracks([target], '@local', {}); };
       try {
         await runMirrorPlay();
       } catch (err) {
@@ -366,10 +359,13 @@ internal object DesktopSpotifyTvBridgeScript {
           throw fallbackErr;
         }
       }
-      applyElementVolume(desiredVolume);
-      if (pos > 1500) {
-        try { await h.seek(pos); } catch (e) { void e; }
+      if (seq !== bridgePlaySeq || window.__reveraHostPaused) {
+        try { Promise.resolve(h.pause()).catch(() => {}); } catch (e) { void e; }
+        pauseAllMedia();
+        return false;
       }
+      applyElementVolume(desiredVolume);
+      if (pos > 1500) { try { await h.seek(pos); } catch (e) { void e; } }
       return true;
     },
     loginWithTokens: async (accessToken, expiresInSec, refreshToken) => {
@@ -419,12 +415,21 @@ internal object DesktopSpotifyTvBridgeScript {
       return norm;
     },
     play: async (uri, trackUri, order) => {
+      const seq = ++bridgePlaySeq;
+      window.__reveraHostPaused = false;
       window.__reveraMirrorMuted = false;
       window.__reveraMirrorActive = false;
+      pauseAllMedia();
       await ensureHarmony();
+      if (seq !== bridgePlaySeq || window.__reveraHostPaused) return false;
       if (directEngine && directEngine.canHandlePlay(uri, trackUri, order)) {
         const handled = await directEngine.play(uri, trackUri, order);
         if (handled) {
+          if (seq !== bridgePlaySeq || window.__reveraHostPaused) {
+            directEngine.pause().catch(() => {});
+            pauseAllMedia();
+            return false;
+          }
           window.__reveraMirrorMuted = false;
           window.__reveraMirrorActive = false;
           applyElementVolume(desiredVolume);
@@ -432,32 +437,33 @@ internal object DesktopSpotifyTvBridgeScript {
         }
       }
       if (directEngine) directEngine.deactivate();
+      window.__reveraHostPaused = false;
       const h = await ensureHarmony();
+      if (seq !== bridgePlaySeq || window.__reveraHostPaused) return false;
       const list = Array.isArray(order) ? order.filter(u => typeof u === 'string' && u.startsWith('spotify:')) : [];
       const opts = {};
       if (trackUri && typeof trackUri === 'string') opts.trackURI = trackUri;
       const isTrackUri = typeof uri === 'string' && (uri.startsWith('spotify:track:') || uri.startsWith('spotify:episode:'));
       const runPlay = async () => {
-        if (list.length > 1 && isTrackUri) {
-          await h.playTracks(list, '@local', { trackURI: trackUri || uri });
-        } else if (isTrackUri) {
-          await h.playTracks([uri], '@local', {});
-        } else {
-          await h.playURI(uri, '@local', opts);
-        }
+        if (list.length > 1 && isTrackUri) await h.playTracks(list, '@local', { trackURI: trackUri || uri });
+        else if (isTrackUri) await h.playTracks([uri], '@local', {});
+        else await h.playURI(uri, '@local', opts);
       };
       try {
         await runPlay();
       } catch (err) {
         const msg = String((err && err.message) || err || '');
         if (msg.includes('NO_DEVICE') || msg.includes('DEVICE') || msg.includes('404')) {
-          try {
-            if (typeof h.transfer === 'function') await h.transfer('@local', { paused: false });
-          } catch (e) { void e; }
+          try { if (typeof h.transfer === 'function') await h.transfer('@local', { paused: false }); } catch (e) { void e; }
           await runPlay();
         } else {
           throw err;
         }
+      }
+      if (seq !== bridgePlaySeq || window.__reveraHostPaused) {
+        try { Promise.resolve(h.pause()).catch(() => {}); } catch (e) { void e; }
+        pauseAllMedia();
+        return false;
       }
       window.__reveraMirrorMuted = false;
       window.__reveraMirrorActive = false;
@@ -465,12 +471,16 @@ internal object DesktopSpotifyTvBridgeScript {
       return true;
     },
     pause: async () => {
+      bridgePlaySeq++;
+      window.__reveraHostPaused = true;
+      pauseAllMedia();
       if (directEngine && directEngine.isActive()) return directEngine.pause();
-      const h = await ensureHarmony();
-      await h.pause();
+      try { const h = await ensureHarmony(); await h.pause(); } catch (e) { void e; }
+      pauseAllMedia();
       return true;
     },
     resume: async () => {
+      window.__reveraHostPaused = false;
       if (directEngine && directEngine.isActive()) return directEngine.resume();
       const h = await ensureHarmony();
       await h.resume();
@@ -486,43 +496,33 @@ internal object DesktopSpotifyTvBridgeScript {
       return true;
     },
     next: async () => {
+      window.__reveraHostPaused = false;
       if (directEngine && directEngine.isActive()) return directEngine.next();
-      const h = await ensureHarmony();
-      await h.nextTrack();
-      return true;
+      const h = await ensureHarmony(); await h.nextTrack(); return true;
     },
     previous: async () => {
+      window.__reveraHostPaused = false;
       if (directEngine && directEngine.isActive()) return directEngine.previous();
       const h = await ensureHarmony();
-      if (typeof h.smartPreviousTrack === 'function') await h.smartPreviousTrack();
-      else await h.previousTrack();
+      if (typeof h.smartPreviousTrack === 'function') await h.smartPreviousTrack(); else await h.previousTrack();
       return true;
     },
     setShuffle: async on => {
       if (directEngine && directEngine.isActive()) return directEngine.setShuffle(on);
-      const h = await ensureHarmony();
-      await h.setShuffle(Boolean(on));
-      return true;
+      const h = await ensureHarmony(); await h.setShuffle(Boolean(on)); return true;
     },
     setRepeat: async mode => {
       if (directEngine && directEngine.isActive()) return directEngine.setRepeat(mode);
-      const h = await ensureHarmony();
-      const num = mode === 'TRACK' ? 2 : (mode === 'CONTEXT' ? 1 : 0);
-      await h.setRepeatMode(num);
-      return true;
+      const h = await ensureHarmony(); await h.setRepeatMode(mode === 'TRACK' ? 2 : (mode === 'CONTEXT' ? 1 : 0)); return true;
     },
     addToQueue: async uris => {
       if (directEngine && directEngine.isActive()) return directEngine.addToQueue(uris);
       const h = await ensureHarmony();
       const clean = Array.isArray(uris) ? uris.filter(Boolean) : [];
       if (clean.length === 0) return true;
-      try {
-        await h.addToQueue(clean);
-      } catch (err) {
+      try { await h.addToQueue(clean); } catch (err) {
         if (clean.length <= 1) throw err;
-        for (const u of clean) {
-          await h.addToQueue([u]);
-        }
+        for (const u of clean) await h.addToQueue([u]);
       }
       return true;
     },
@@ -531,11 +531,7 @@ internal object DesktopSpotifyTvBridgeScript {
       const clamped = Math.max(0, Math.min(1, Number(level)));
       applyElementVolume(clamped);
       if (!window.__reveraMirrorMuted) {
-        ensureHarmony().then(h => {
-          if (h && typeof h.setVolume === 'function') {
-            Promise.resolve(h.setVolume(clamped)).catch(() => {});
-          }
-        }).catch(() => {});
+        ensureHarmony().then(h => { if (h && typeof h.setVolume === 'function') Promise.resolve(h.setVolume(clamped)).catch(() => {}); }).catch(() => {});
       }
       return clamped;
     },
@@ -543,10 +539,7 @@ internal object DesktopSpotifyTvBridgeScript {
       const clamped = Math.max(0.5, Math.min(2.0, Number(speed || 1.0)));
       if (directEngine && directEngine.isActive()) return directEngine.setSpeed(clamped);
       if (window.__reveraSetPlaybackRate) window.__reveraSetPlaybackRate(clamped, true);
-      try {
-        const h = await ensureHarmony();
-        if (typeof h.setPlaybackSpeed === 'function') await h.setPlaybackSpeed(clamped);
-      } catch (e) { void e; }
+      try { const h = await ensureHarmony(); if (typeof h.setPlaybackSpeed === 'function') await h.setPlaybackSpeed(clamped); } catch (e) { void e; }
       return clamped;
     },
   };

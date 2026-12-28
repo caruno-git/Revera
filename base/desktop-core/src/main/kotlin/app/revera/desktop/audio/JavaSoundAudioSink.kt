@@ -44,7 +44,9 @@ class JavaSoundAudioSink(
     private var targetGain: Float = 0.85f
 
     private var currentGain: Float = 0.85f
+    @Volatile
     private var playing: Boolean = false
+    @Volatile
     private var hasWrittenSinceStart: Boolean = false
     private var pcmBuffer: ByteArray
 
@@ -74,19 +76,37 @@ class JavaSoundAudioSink(
         if (closed.get()) return
         playing = true
         hasWrittenSinceStart = false
-        line.start()
+        try {
+            line.start()
+        } catch (_: IllegalStateException) {
+            // Line may have closed concurrently during rapid skip.
+        } catch (_: SecurityException) {
+            // Best-effort start.
+        }
     }
 
     override fun pause() {
         if (closed.get()) return
         playing = false
-        line.stop()
+        try {
+            line.stop()
+        } catch (_: IllegalStateException) {
+            // Line may have closed concurrently during rapid skip.
+        } catch (_: SecurityException) {
+            // Best-effort pause.
+        }
     }
 
     override fun flush() {
         if (closed.get()) return
         hasWrittenSinceStart = false
-        line.flush()
+        try {
+            line.flush()
+        } catch (_: IllegalStateException) {
+            // Line may have closed concurrently during rapid skip.
+        } catch (_: SecurityException) {
+            // Best-effort flush.
+        }
     }
 
     override fun setVolume(volume: Float, muted: Boolean) {
@@ -136,6 +156,8 @@ class JavaSoundAudioSink(
                 line.stop()
                 line.flush()
                 line.close()
+            } catch (_: IllegalStateException) {
+                // Best-effort close.
             } catch (_: SecurityException) {
                 // Best-effort close.
             }

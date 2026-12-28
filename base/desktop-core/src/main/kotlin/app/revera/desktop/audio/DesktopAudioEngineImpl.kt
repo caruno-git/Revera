@@ -12,7 +12,9 @@ import app.revera.desktop.contracts.DesktopPlaybackState
 import app.revera.desktop.contracts.DesktopSettingsStore
 import app.revera.desktop.runtime.DesktopAutoplaySessionState
 import app.revera.desktop.runtime.DesktopDebugMonitorImpl
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -72,6 +74,7 @@ class DesktopAudioEngineImpl(
     private val crossfadeMixer = DesktopCrossfadeMixer()
     private val queueState = DesktopQueueState()
     private val controlMutex = Mutex()
+    private val playbackLoopMutex = Mutex()
 
     private val audioExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "revera-audio-engine").apply {
@@ -91,9 +94,12 @@ class DesktopAudioEngineImpl(
     private val isPlayingWanted = AtomicBoolean(false)
     private val pendingSeekMs = AtomicLong(DesktopPlaybackLoop.NO_SEEK)
     private val dspConfigVersion = AtomicLong(0L)
+    private val playbackGeneration = AtomicLong(0L)
     private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
 
     @Volatile private var activeSink: AudioOutputSink? = null
+    @Volatile private var activePrimaryDecoder: PcmAudioDecoder? = null
+    @Volatile private var activeSecondaryDecoder: PcmAudioDecoder? = null
     @Volatile private var volumeLevel: Float = 0.85f
     @Volatile private var mutedFlag: Boolean = false
     @Volatile private var syncRateMultiplier: Float = 1.0f
@@ -126,10 +132,42 @@ class DesktopAudioEngineImpl(
         override fun currentDspConfig(): DesktopDspConfig = _dspConfig.value
         override fun currentVolume(): Float = volumeLevel
         override fun isMuted(): Boolean = mutedFlag
+        override fun isGenerationActive(generation: Long): Boolean =
+            !closed.get() && playbackGeneration.get() == generation
         override fun onActiveSinkChanged(sink: AudioOutputSink?) { activeSink = sink }
+        override fun onActiveDecodersChanged(primary: PcmAudioDecoder?, secondary: PcmAudioDecoder?) {
+            activePrimaryDecoder = primary
+            activeSecondaryDecoder = secondary
+        }
 
         override suspend fun openDeck(queueIndex: Int, track: DesktopAudioTrack): OpenPlaybackDeck =
             deckOpener.openDeck(queueIndex, track)
+
+        override fun openDeckAsync(
+            generation: Long,
+            queueIndex: Int,
+            track: DesktopAudioTrack,
+        ): PendingDeckOpen {
+            val handle = PendingDeckOpen()
+            handle.attach(
+                engineScope.launch(Dispatchers.IO) {
+                    if (!isGenerationActive(generation)) return@launch
+                    try {
+                        val deck = deckOpener.openDeck(queueIndex, track)
+                        if (!isGenerationActive(generation)) {
+                            runCatching { deck.decoder.close() }
+                        } else {
+                            handle.publish(deck)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        logger.warn(TAG, "Crossfade deck open failed: ${e.message}")
+                    }
+                },
+            )
+            return handle
+        }
 
         override fun createSink(sampleRateHz: Int, channels: Int): AudioOutputSink =
             sinkFactory(sampleRateHz, channels)
@@ -298,9 +336,20 @@ class DesktopAudioEngineImpl(
         if (closed.get()) return
         controlMutex.withLock {
             isPlayingWanted.set(false)
-            activeSink?.pause()
-            _state.update { it.copy(isPlaying = false) }
-            wakeSignal.trySend(Unit)
+            val sink = activeSink
+            if (sink != null) {
+                runCatching { sink.pause() }
+                _state.update { it.copy(isPlaying = false) }
+                wakeSignal.trySend(Unit)
+            } else {
+                // Cancel in-flight network openDeck immediately so slow buffering cannot start audio later.
+                playbackGeneration.incrementAndGet()
+                playbackJob?.cancel()
+                playbackJob = null
+                silenceAndInterruptActivePlayback()
+                _state.update { it.copy(isPlaying = false, isBuffering = false) }
+                wakeSignal.trySend(Unit)
+            }
         }
     }
 
@@ -427,11 +476,13 @@ class DesktopAudioEngineImpl(
     override fun close() {
         if (closed.compareAndSet(false, true)) {
             isPlayingWanted.set(false)
+            playbackGeneration.incrementAndGet()
             playbackJob?.cancel()
             playbackJob = null
             wakeSignal.close()
             autoplayBridge.close()
             prefetcher.close()
+            silenceAndInterruptActivePlayback(asyncCloseDecoders = false)
             engineJob.cancel()
             try {
                 activeSink?.close()
@@ -447,9 +498,11 @@ class DesktopAudioEngineImpl(
 
     private fun clearStateLocked() {
         isPlayingWanted.set(false)
+        playbackGeneration.incrementAndGet()
         pendingSeekMs.set(DesktopPlaybackLoop.NO_SEEK)
         playbackJob?.cancel()
         playbackJob = null
+        silenceAndInterruptActivePlayback()
         wakeSignal.trySend(Unit)
         queueState.clear()
         autoplayBridge.onQueueChanged()
@@ -466,10 +519,34 @@ class DesktopAudioEngineImpl(
     private fun triggerPrefetchLocked() =
         prefetcher.prefetchUpcoming(queueState.queue, queueState.currentIndex, queueState.shuffleOrder)
 
+    private fun silenceAndInterruptActivePlayback(asyncCloseDecoders: Boolean = true) {
+        activeSink?.let { sink ->
+            runCatching { sink.pause() }
+            runCatching { sink.flush() }
+        }
+        val decA = activePrimaryDecoder
+        val decB = activeSecondaryDecoder
+        activePrimaryDecoder = null
+        activeSecondaryDecoder = null
+        if (decA != null || decB != null) {
+            if (asyncCloseDecoders) {
+                engineScope.launch(Dispatchers.IO) {
+                    runCatching { decA?.close() }
+                    runCatching { decB?.close() }
+                }
+            } else {
+                runCatching { decA?.close() }
+                runCatching { decB?.close() }
+            }
+        }
+    }
+
     private fun startAtIndexLocked(index: Int, initialPositionMs: Long, autoPlay: Boolean) {
         val track = queueState.queue.getOrNull(index) ?: return
+        val generation = playbackGeneration.incrementAndGet()
         val previousJob = playbackJob
         previousJob?.cancel()
+        silenceAndInterruptActivePlayback()
         pendingSeekMs.set(DesktopPlaybackLoop.NO_SEEK)
         isPlayingWanted.set(autoPlay)
         wakeSignal.trySend(Unit)
@@ -483,12 +560,15 @@ class DesktopAudioEngineImpl(
         triggerPrefetchLocked()
         autoplayBridge.triggerPrefillLocked()
         playbackJob = engineScope.launch(audioDispatcher) {
-            previousJob?.join()
-            playbackLoop.run(index, track, initialPositionMs)
+            playbackLoopMutex.withLock {
+                if (!loopHost.isGenerationActive(generation)) return@withLock
+                playbackLoop.run(generation, index, track, initialPositionMs)
+            }
         }
     }
 
     companion object {
+        private const val TAG = "DesktopAudioEngine"
         private const val PREVIOUS_RESTART_THRESHOLD_MS: Long = 3_000L
     }
 }

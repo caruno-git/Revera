@@ -77,7 +77,7 @@ object CdpEmeAudioSync {
       try { fn(); } catch (e) { void e; }
     }
     media.forEach(el => {
-      if (el.__mspKeyHold && !el.__mspUserPaused) {
+      if (el.__mspKeyHold && !el.__mspUserPaused && !window.__reveraHostPaused) {
         el.__mspKeyHold = false;
         try {
           if (el.currentTime > 0.05 && el.currentTime < 1.5) el.currentTime = 0;
@@ -167,7 +167,7 @@ object CdpEmeAudioSync {
       const args = arguments;
       return new Promise((resolve, reject) => {
         keyWaiters.push(() => {
-          if (self.__mspUserPaused) {
+          if (self.__mspUserPaused || window.__reveraHostPaused) {
             self.__mspKeyHold = false;
             resolve();
             return;

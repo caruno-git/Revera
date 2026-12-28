@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.look.LocalDesktopWindowFocused
 import app.revera.desktop.ui.look.LocalDesktopWindowVisible
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +35,7 @@ import kotlin.math.abs
 import kotlin.math.sin
 
 private const val PLACEHOLDER_PULSE_PERIOD_MS = 1_800L
-private const val PLACEHOLDER_PULSE_STEP_MS = 40L
+private const val PLACEHOLDER_PULSE_STEP_MS = 80L
 private val PlaceholderBarShape = RoundedCornerShape(4.dp)
 private val TitleBarFractions = floatArrayOf(0.68f, 0.56f, 0.74f, 0.62f, 0.52f, 0.70f)
 private val ArtistBarFractions = floatArrayOf(0.42f, 0.34f, 0.48f, 0.38f, 0.32f, 0.44f)
@@ -104,7 +105,8 @@ internal fun queueTrackAccessibleName(track: DesktopAudioTrack): String =
 internal fun rememberQueuePlaceholderAlpha(): Float {
     val palette = LocalReveraPalette.current
     val windowVisible = LocalDesktopWindowVisible.current
-    val animate = !palette.liteGpuMode && windowVisible
+    val windowFocused = LocalDesktopWindowFocused.current
+    val animate = !palette.liteGpuMode && windowVisible && windowFocused
     if (animate) {
         DisposableEffect(Unit) {
             QueuePlaceholderPulseClock.subscribe()

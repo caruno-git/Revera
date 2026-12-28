@@ -59,6 +59,7 @@ import app.revera.desktop.ui.LocalReveraPalette
 import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.formatDurationMs
 import app.revera.desktop.ui.look.DesktopReveraIcons
+import app.revera.desktop.ui.look.ReveraLoadingSpinner
 import app.revera.desktop.ui.look.ReveraNowPlayingBars
 import app.revera.desktop.ui.look.isKeyboardFocusVisible
 import app.revera.desktop.ui.openDesktopTrackArtist
@@ -89,6 +90,7 @@ fun DesktopTrackRow(
     onPlay: () -> Unit,
     onToggleLike: () -> Unit,
     modifier: Modifier = Modifier,
+    isBuffering: Boolean = false,
     showAlbum: Boolean = true,
     showAddedAt: Boolean = false,
     showSource: Boolean = true,
@@ -273,6 +275,11 @@ fun DesktopTrackRow(
         ) {
             Box(modifier = Modifier.width(36.dp), contentAlignment = Alignment.Center) {
                 when {
+                    isCurrentTrack && isBuffering -> ReveraLoadingSpinner(
+                        color = palette.accent,
+                        size = 16.dp,
+                        strokeWidth = 2.dp,
+                    )
                     hovered && isPlaying -> Icon(
                         imageVector = DesktopReveraIcons.Pause,
                         contentDescription = strings.t("hero.pause"),

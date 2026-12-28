@@ -2,6 +2,7 @@
 package app.revera.desktop
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -34,6 +35,7 @@ import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.look.DesktopSnowfallSimulation
 import app.revera.desktop.ui.look.DesktopWindowShakeFeed
 import app.revera.desktop.ui.look.LocalDesktopSnowfallSimulation
+import app.revera.desktop.ui.look.LocalDesktopWindowFocused
 import app.revera.desktop.ui.look.LocalDesktopWindowShakeFeed
 import app.revera.desktop.ui.look.LocalDesktopWindowVisible
 import app.revera.desktop.ui.shell.handleDesktopKeyEvent
@@ -46,6 +48,8 @@ import kotlinx.coroutines.withContext
 import java.awt.Color as AwtColor
 import java.awt.Dimension
 import java.awt.Window as AwtWindow
+import java.awt.event.WindowEvent
+import java.awt.event.WindowFocusListener
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.SwingUtilities
@@ -219,12 +223,24 @@ fun main() {
                     DesktopSkikoMemory.applyWindowResourceCaps(window)
                 }
 
+                var windowFocused by remember(window) { mutableStateOf(window.isFocused) }
+                DisposableEffect(window) {
+                    windowFocused = window.isFocused
+                    val focusListener = object : WindowFocusListener {
+                        override fun windowGainedFocus(e: WindowEvent) { windowFocused = true }
+                        override fun windowLostFocus(e: WindowEvent) { windowFocused = false }
+                    }
+                    window.addWindowFocusListener(focusListener)
+                    onDispose { window.removeWindowFocusListener(focusListener) }
+                }
+
                 DesktopWindowMotionEffect(window, windowState, activelyVisible, windowShakeFeed)
                 DesktopDarkTitleBarEffect(window, windowVisible, settings.themeMode, settings.accentArgb, services)
 
                 if (windowVisible) {
                     CompositionLocalProvider(
                         LocalDesktopWindowVisible provides activelyVisible,
+                        LocalDesktopWindowFocused provides (activelyVisible && windowFocused),
                         LocalDesktopWindowShakeFeed provides windowShakeFeed,
                         LocalDesktopSnowfallSimulation provides snowSimulation,
                     ) {

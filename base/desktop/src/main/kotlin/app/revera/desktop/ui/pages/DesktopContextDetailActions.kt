@@ -29,7 +29,12 @@ internal suspend fun playContextPage(
                 sortState.column != DesktopTrackSortColumn.INDEX ||
                 !sortState.ascending
             val uris = displayedTracks.map { it.uri }
-            services.playback.playContext(page.uri, if (shuffleActive) null else uris.first(), if (customOrder) uris else null)
+            services.playback.playContext(
+                uri = page.uri,
+                startTrackUri = if (shuffleActive) null else uris.first(),
+                order = if (customOrder) uris else null,
+                preloadedTracks = displayedTracks,
+            )
         }
         displayedTracks.isNotEmpty() -> {
             val queue = if (shuffleActive) displayedTracks.shuffled() else displayedTracks

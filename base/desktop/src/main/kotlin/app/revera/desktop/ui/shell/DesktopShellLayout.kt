@@ -40,6 +40,7 @@ import app.revera.desktop.ui.DesktopArtworkLoader
 import app.revera.desktop.ui.DesktopNavigator
 import app.revera.desktop.ui.DesktopRightPanel
 import app.revera.desktop.ui.LocalReveraPalette
+import app.revera.desktop.ui.LocalReveraStrings
 import app.revera.desktop.ui.look.DesktopSnowLedgeRegistry
 import app.revera.desktop.ui.look.DesktopSnowfallOverlay
 import app.revera.desktop.ui.look.DesktopSnowfallProvider
@@ -61,7 +62,7 @@ import kotlin.math.roundToInt
 
 private const val STARTUP_SPLASH_MAX_MS = 20_000L
 private const val STARTUP_FEED_WAIT_MS = 3_500L
-private const val STATUS_BANNER_TIMEOUT_MS = 3_000L
+private const val STATUS_BANNER_TIMEOUT_MS = 4_200L
 private const val SCALE_PERSIST_DEBOUNCE_MS = 250L
 private const val UI_SCALE_MIN = 0.75f
 private const val UI_SCALE_MAX = 1.50f
@@ -102,6 +103,10 @@ fun DesktopAppShell(
     val currentTrack by remember(services.playback) {
         services.playback.playback.map { it.currentTrack }.distinctUntilChanged()
     }.collectAsState(initial = services.playback.playback.value.currentTrack)
+    val playbackError by remember(services.playback) {
+        services.playback.playback.map { it.error }.distinctUntilChanged()
+    }.collectAsState(initial = null)
+    val strings = LocalReveraStrings.current
     val currentRoute by navigator.currentRoute.collectAsState()
     val rightPanel by navigator.rightPanel.collectAsState()
     val immersiveFullscreen by navigator.immersiveFullscreen.collectAsState()
@@ -177,6 +182,12 @@ fun DesktopAppShell(
             DesktopArtworkLoader.extractAccentColor(currentTrack?.uri, currentArtwork)
         } else {
             null
+        }
+    }
+    LaunchedEffect(playbackError) {
+        val raw = playbackError?.trim().orEmpty()
+        if (raw.isNotEmpty()) {
+            navigator.showStatus(formatUserFriendlyPlaybackError(raw, strings.isRussian))
         }
     }
     LaunchedEffect(statusBanner) {
