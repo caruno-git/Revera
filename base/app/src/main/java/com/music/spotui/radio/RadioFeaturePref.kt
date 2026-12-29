@@ -2,6 +2,7 @@ package com.music.spotui.radio
 
 import android.content.Context
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 /**
@@ -19,7 +20,7 @@ object RadioFeaturePref {
 
     private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
-    var on by androidx.compose.runtime.mutableStateOf(false)
+    var on by mutableStateOf(false)
         private set
 
     fun init(context: Context) {

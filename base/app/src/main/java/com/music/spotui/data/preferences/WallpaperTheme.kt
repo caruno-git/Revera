@@ -94,12 +94,17 @@ object WallpaperTheme {
     private fun sample(c: Context, w: WallpaperPref.Chosen): IntArray? {
         val frames = if (w.video) videoFrames(c, w) else listOfNotNull(picture(c, w))
         if (frames.isEmpty()) return null
-        val out = ArrayList<Int>()
+        val out = ArrayList<Int>(frames.size * 48 * 48)
         for (bmp in frames) {
             val small = Bitmap.createScaledBitmap(bmp, 48, 48, true)
-            val px = IntArray(48 * 48)
-            small.getPixels(px, 0, 48, 0, 0, 48, 48)
-            px.forEach { out.add(it) }
+            try {
+                val px = IntArray(48 * 48)
+                small.getPixels(px, 0, 48, 0, 0, 48, 48)
+                px.forEach { out.add(it) }
+            } finally {
+                if (small !== bmp) small.recycle()
+                bmp.recycle()
+            }
         }
         return out.toIntArray()
     }
@@ -122,7 +127,7 @@ object WallpaperTheme {
             listOf(0.1, 0.4, 0.7).mapNotNull { f ->
                 r.getFrameAtTime((ms * f * 1000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             emptyList()
         } finally {
             runCatching { r.release() }

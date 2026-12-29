@@ -5,21 +5,14 @@ import org.junit.Assert.*
 import org.junit.Test
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import java.util.concurrent.ConcurrentHashMap
 import com.music.spotui.data.entity.Lyrics
 
-/** Invokes the real private parser, without changing application visibility. */
+/** Unit tests for LRC parsing, match plausibility, and shared in-flight cancellation handling. */
 class LyricsApiAuditTest {
-    @Suppress("UNCHECKED_CAST")
-    private fun parse(text: String): List<LyricLine> =
-        LyricsApi::class.java.getDeclaredMethod("parseLrc", String::class.java).let {
-            it.isAccessible = true
-            it.invoke(LyricsApi, text) as List<LyricLine>
-        }
+    private fun parse(text: String): List<LyricLine> = LyricsApi.parseLrc(text)
 
     @Test fun fractionalSecondsOneTwoThreeDigits() {
         assertEquals(listOf(1200L, 1230L, 1234L, 2000L),
@@ -73,21 +66,20 @@ class LyricsApiAuditTest {
 
     /** Uses a controlled real Deferred; never contacts a lyrics provider. */
     @Test fun cancellingOneWaiterMustNotEvictStillRunningSharedRequest() = runBlocking {
-        @Suppress("UNCHECKED_CAST")
-        val requests = LyricsApi::class.java.getDeclaredField("inFlight").let {
-            it.isAccessible = true
-            it.get(LyricsApi) as ConcurrentHashMap<String, Deferred<Lyrics?>>
-        }
         val track = LyricsApi.Track("audit-controlled-cancellation", "test", "artist", "", 200_000)
         val deferred = CompletableDeferred<Lyrics?>()
-        val previous = requests.put(track.key, deferred)
+        val previous = LyricsApi.putInFlightForTest(track.key, deferred)
         try {
             val waiter = launch(start = CoroutineStart.UNDISPATCHED) { LyricsApi.fetch(track) }
             waiter.cancelAndJoin()
-            assertSame("A cancelled UI waiter must not remove an unfinished shared provider request", deferred, requests[track.key])
+            assertSame(
+                "A cancelled UI waiter must not remove an unfinished shared provider request",
+                deferred,
+                LyricsApi.inFlightForTest(track.key),
+            )
         } finally {
             deferred.cancel()
-            if (previous == null) requests.remove(track.key) else requests[track.key] = previous
+            LyricsApi.clearInFlightForTest(track.key, previous)
         }
     }
 }

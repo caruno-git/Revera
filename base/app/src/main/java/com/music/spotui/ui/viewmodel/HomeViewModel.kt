@@ -1,34 +1,39 @@
 package com.music.spotui.ui.viewmodel
 
-import com.music.spotui.di.Graph
+import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.myspoti.host.android.MyspotiRuntime
+import com.music.spotui.data.NetworkStatus
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.HomeFeedModel
+import com.music.spotui.data.entity.HomeSubChips
+import com.music.spotui.data.entity.appendPage
+import com.music.spotui.di.Graph
 import com.music.spotui.ui.repository.AppRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.drop
-import com.music.spotui.data.entity.appendPage
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
-class HomeViewModel constructor(private val repository: AppRepository = Graph.repository)  : ViewModel() {
+class HomeViewModel(private val repository: AppRepository = Graph.repository) : ViewModel() {
 
-    private val _home : MutableStateFlow<Response<HomeFeedModel>> = MutableStateFlow(Response.Loading())
-    val home : StateFlow<Response<HomeFeedModel>> = _home
+    private val _home: MutableStateFlow<Response<HomeFeedModel>> = MutableStateFlow(Response.Loading())
+    val home: StateFlow<Response<HomeFeedModel>> = _home
 
     /** Selected home chip ("" = All). */
-    val facet = androidx.compose.runtime.mutableStateOf("")
-    private var homeJob: kotlinx.coroutines.Job? = null
+    val facet = mutableStateOf("")
+    private var homeJob: Job? = null
     /** When the feed was last asked for. */
     private var fetchedAt = 0L
-    private var moreJob: kotlinx.coroutines.Job? = null
-    private var changesJob: kotlinx.coroutines.Job? = null
+    private var moreJob: Job? = null
+    private var changesJob: Job? = null
     @Volatile private var requestVersion = 0L
-    private val consumed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val consumed = ConcurrentHashMap.newKeySet<String>()
     private val _refreshing = MutableStateFlow(false)
     val refreshing: StateFlow<Boolean> = _refreshing
     private val _loadingMore = MutableStateFlow(false)
@@ -39,30 +44,24 @@ class HomeViewModel constructor(private val repository: AppRepository = Graph.re
     init {
         viewModelScope.launch {
             var first = true
-            androidx.compose.runtime.snapshotFlow {
-                Triple(com.music.spotui.data.preferences.AccountProviderPref.id, com.music.spotui.di.YtmRuntime.signedIn, com.music.spotui.extensions.ProviderExtensions.signedInState.value)
-            }.collect {
+            providerSessionKeyFlow().collect {
                 facet.value = ""
                 if (!first && _home.value !is Response.Loading) _home.value = Response.Loading()
                 first = false
                 fetchHome()
                 changesJob?.cancel()
-                changesJob = if (com.music.spotui.extensions.ProviderExtensions.active() != null) viewModelScope.launch {
-                    com.music.spotui.extensions.ProviderExtensions.contentVersion.drop(1).conflate().collect { refresh() }
-                } else if (com.music.spotui.di.YtmRuntime.chosen) viewModelScope.launch {
-                    com.music.spotui.di.YtmRuntime.account.home.version.drop(1).conflate().collect { refresh() }
-                } else null
+                changesJob = viewModelScope.launchProviderContentObserver { refresh() }
             }
         }
         viewModelScope.launch {
-            com.music.spotui.data.NetworkStatus.available.collect { online ->
+            NetworkStatus.available.collect { online ->
                 if (online == true && _home.value is Response.Error) fetchHome()
             }
         }
         // A Home that failed (player still signing in, network back) loads again by itself:
         // when the player is ready again, then a few times with growing pauses.
         viewModelScope.launch {
-            app.myspoti.host.android.MyspotiRuntime.api.ready.collect { ready ->
+            MyspotiRuntime.api.ready.collect { ready ->
                 if (ready && _home.value is Response.Error) fetchHome()
             }
         }
@@ -71,7 +70,7 @@ class HomeViewModel constructor(private val repository: AppRepository = Graph.re
             _home.collectLatest { state ->
                 if (state is Response.Success) tries = 0
                 if (state is Response.Error && tries < RETRY_DELAYS_MS.size) {
-                    kotlinx.coroutines.delay(RETRY_DELAYS_MS[tries++])
+                    delay(RETRY_DELAYS_MS[tries++])
                     if (_home.value is Response.Error) fetchHome()
                 }
             }
@@ -99,7 +98,7 @@ class HomeViewModel constructor(private val repository: AppRepository = Graph.re
      */
     fun selectFacet(f: String) {
         facet.value = if (facet.value != f) f
-            else com.music.spotui.data.entity.HomeSubChips.parentOf(f)?.takeIf { it != f } ?: ""
+        else HomeSubChips.parentOf(f)?.takeIf { it != f } ?: ""
         fetchHome()
     }
 
@@ -128,7 +127,7 @@ class HomeViewModel constructor(private val repository: AppRepository = Graph.re
                             _home.value = Response.Success(current.appendPage(response.data, consumed))
                         }
                         is Response.Error -> _moreError.value = true
-                        else -> {}
+                        is Response.Loading -> Unit
                     }
                 }
             } finally { if (version == requestVersion) _loadingMore.value = false }

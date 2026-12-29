@@ -161,7 +161,7 @@ object Discovery {
      * builds the archive, the app keeps the hash of what it installed.
      */
     fun entry(found: Found, manifest: Manifest): Catalog.Entry {
-        val repo = found.repo!!
+        val repo = requireNotNull(found.repo) { "discovered repository has invalid slug: ${found.fullName}" }
         return Catalog.Entry(
             id = manifest.id, name = manifest.name, version = manifest.version, versionCode = manifest.versionCode,
             apiVersion = manifest.apiVersion, author = manifest.author, description = manifest.description.ifBlank { found.description.orEmpty() },

@@ -48,14 +48,18 @@ data class PassInvite(val host: String, val port: Int, val key: ByteArray, val t
             val q = query.split('&').associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('=', ""), "UTF-8") }
             // A later version of the link that this app does not know: not guessed at.
             if (q["v"] != null && q["v"] != "1") return null
-            val a = q["a"]!!
-            val host = a.substringBeforeLast(':')
+            val a = q["a"] ?: return null
+            val sep = a.lastIndexOf(':')
+            if (sep <= 0) return null
+            val host = a.substring(0, sep)
             // Only an address of a local network: a QR code cannot send the user's session elsewhere.
             require(isPrivate(host)) { "not a local address" }
-            val port = a.substringAfterLast(':').toInt()
+            val port = a.substring(sep + 1).toIntOrNull() ?: return null
             require(port in 1..65535) { "no port" }
-            val key = unb64(q["k"]!!)
-            val token = unb64(q["t"]!!)
+            val keyEncoded = q["k"] ?: return null
+            val tokenEncoded = q["t"] ?: return null
+            val key = unb64(keyEncoded)
+            val token = unb64(tokenEncoded)
             // The receiver's key must be one (a P-256 public key) and the token whole.
             PassCrypto.publicKey(key)
             require(token.size == 16) { "token of ${token.size} bytes" }
@@ -73,11 +77,12 @@ data class PassInvite(val host: String, val port: Int, val key: ByteArray, val t
 
         /** This device's address on its local network (Wi-Fi or Ethernet), or null without one. */
         fun localAddress(): String? = runCatching {
-            NetworkInterface.getNetworkInterfaces().toList()
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching null
+            interfaces.toList()
                 .filter { it.isUp && !it.isLoopback && !it.isVirtual && !it.name.startsWith("docker") && !it.name.startsWith("veth") && !it.name.startsWith("br-") }
                 .flatMap { it.inetAddresses.toList() }
                 .filterIsInstance<Inet4Address>()
-                .map { it.hostAddress }
+                .mapNotNull { it.hostAddress }
                 .filter(::isPrivate)
                 .sortedBy { if (it.startsWith("192.168.")) 0 else if (it.startsWith("10.")) 1 else 2 }
                 .firstOrNull()

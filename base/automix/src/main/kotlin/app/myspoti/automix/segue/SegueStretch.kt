@@ -33,12 +33,6 @@ internal class Stretch(
 }
 
 internal object Stretches {
-    private fun lowerBound(x: DoubleArray, value: Double): Int {
-        var lo = 0; var hi = x.size
-        while (lo < hi) { val m = (lo + hi) ushr 1; if (x[m] < value) lo = m + 1 else hi = m }
-        return lo
-    }
-
     /**
      * The stretch of [bars] bars from [bar], or null when its beats cannot be relied on. [metre] stands
      * in for the downbeats' confidence on an analysis that has none; [beatsGiven] replaces the song's
@@ -51,7 +45,7 @@ internal object Stretches {
         val rough = (to - from) / beatCount
         if (rough <= 0 || 60 / rough !in BeatTracker.MIN_BPM..BeatTracker.MAX_BPM) return null
         val source = beatsGiven ?: if (s.modelBeats.isNotEmpty()) s.modelBeats else s.beats
-        val i0 = lowerBound(source, from - rough / 4); val i1 = lowerBound(source, to - rough / 4)
+        val i0 = SegueMath.lowerBound(source, from - rough / 4); val i1 = SegueMath.lowerBound(source, to - rough / 4)
         val n = i1 - i0
         if (n < t.stretchMinBeatShare * beatCount || n > beatCount + 1 || n < 2) return null
         val beats = source.copyOfRange(i0, i1)
@@ -91,7 +85,7 @@ internal object Stretches {
         if (bar < 0 || bar + bars >= s.bars) return 0
         val from = s.barStarts[bar]; val to = s.barStarts[bar + bars]
         val rough = (to - from) / (4 * bars)
-        return lowerBound(beats, to - rough / 4) - lowerBound(beats, from - rough / 4)
+        return SegueMath.lowerBound(beats, to - rough / 4) - SegueMath.lowerBound(beats, from - rough / 4)
     }
 
     /** [beats] with a beat halfway between each two: the model's beats at the bars' level when it tracked half of them. */
@@ -110,7 +104,7 @@ internal object Stretches {
         if (bar < 0 || bar + bars >= s.bars) return DoubleArray(0)
         val from = s.barStarts[bar]; val to = s.barStarts[bar + bars]
         val rough = (to - from) / (8 * bars)
-        val i0 = lowerBound(beats, from - rough); val i1 = lowerBound(beats, to + rough)
+        val i0 = SegueMath.lowerBound(beats, from - rough); val i1 = SegueMath.lowerBound(beats, to + rough)
         if (i1 - i0 < 2) return DoubleArray(0)
         val start = if (abs(beats[i0] - from) <= abs(beats[i0 + 1] - from)) i0 else i0 + 1
         return (start until i1 step 2).map { beats[it] }.toDoubleArray()
@@ -149,7 +143,7 @@ internal object Stretches {
         val (sparse, dense) = if (xa.size <= xb.size) xa to xb else xb to xa
         if (sparse.size < 2) return null
         val gaps = DoubleArray(sparse.size) { i ->
-            val at = lowerBound(dense, sparse[i])
+            val at = SegueMath.lowerBound(dense, sparse[i])
             min(if (at < dense.size) dense[at] - sparse[i] else Double.MAX_VALUE, if (at > 0) sparse[i] - dense[at - 1] else Double.MAX_VALUE)
         }.also { it.sort() }
         return (gaps[gaps.size / 2] * 1e6).roundToLong() to (gaps[((gaps.size - 1) * 0.95).toInt()] * 1e6).roundToLong()

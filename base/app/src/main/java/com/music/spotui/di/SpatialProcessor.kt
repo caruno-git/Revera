@@ -7,10 +7,8 @@ import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /** The stereo width the local player's spatial stage follows; null: off (see EqualizerPref). Read on the audio thread. */
 object Spatial {
@@ -22,15 +20,8 @@ object Spatial {
 }
 
 /**
- * Spatial audio for the local player (extensions' streams, downloads, the phone's files): the
- * stereo image widened by mid/side processing, after the equalizer in ExoPlayer's chain. Each
- * player has its own (the fading-out copy of a crossfade too), all following [source].
- *
- * The mid (L+R)/2 stays as it is, the side (L-R)/2 is raised by the width, and the whole is turned
- * down a little so a wider song does not sound louder. A peak the wider image would push past
- * full scale is caught by a limiter at -0.1 dBFS rather than clipped. Off, or once a change back to
- * width 1 has glided there, it copies its input as it came, bit for bit. Stereo 16-bit and float
- * PCM only: mono and multichannel pass untouched (the processor is then inactive).
+ * Mid/side stereo widener for ExoPlayer's audio chain (stereo 16-bit and float PCM).
+ * Off or settled at width 1 performs exact zero-DSP copy; peaks are limited at -0.1 dBFS.
  */
 @UnstableApi
 class SpatialProcessor(private val source: () -> Float? = { Spatial.current }) : BaseAudioProcessor() {
@@ -43,11 +34,12 @@ class SpatialProcessor(private val source: () -> Float? = { Spatial.current }) :
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val enc = inputAudioFormat.encoding
-        if ((enc != C.ENCODING_PCM_16BIT && enc != C.ENCODING_PCM_FLOAT) || inputAudioFormat.channelCount != 2 || inputAudioFormat.sampleRate <= 0)
+        if (!AudioProcessorSupport.isSupportedPcmEncoding(enc) || inputAudioFormat.channelCount != 2 || inputAudioFormat.sampleRate <= 0) {
             return AudioProcessor.AudioFormat.NOT_SET
+        }
         float = enc == C.ENCODING_PCM_FLOAT
         // Back up in about 200 ms once a peak has passed.
-        release = 1f - exp(-1f / (0.2f * inputAudioFormat.sampleRate))
+        release = AudioProcessorSupport.expSmoothingFactorF(0.2f, inputAudioFormat.sampleRate)
         return inputAudioFormat
     }
 
@@ -67,14 +59,14 @@ class SpatialProcessor(private val source: () -> Float? = { Spatial.current }) :
         if (!inputBuffer.hasRemaining()) return
         val target = target()
         if (target == 1f && abs(width - 1f) < SETTLED && limiterGain > 1f - SETTLED) {
-            // The exact copy: nothing heard is changed, nothing computed.
+            // Exact copy: nothing heard is changed, nothing computed.
             width = 1f; limiterGain = 1f
             val out = replaceOutputBuffer(inputBuffer.remaining())
             out.put(inputBuffer)
             out.flip()
             return
         }
-        val frameBytes = if (float) 8 else 4
+        val frameBytes = AudioProcessorSupport.bytesPerSample(float) * 2
         val frames = inputBuffer.remaining() / frameBytes
         if (frames == 0) return
         val out = replaceOutputBuffer(frames * frameBytes)
@@ -103,39 +95,34 @@ class SpatialProcessor(private val source: () -> Float? = { Spatial.current }) :
                 for (f in 0 until block) {
                     val l = inputBuffer.float
                     val r = inputBuffer.float
-                    var outL = l * cSame + r * cCross
-                    var outR = r * cSame + l * cCross
-                    if (!unwinding) {
-                        val peak = max(abs(outL), abs(outR))
-                        lim += (1f - lim) * rel
-                        if (peak * lim > CEILING) lim = CEILING / peak
-                    }
-                    outL *= lim
-                    outR *= lim
-                    out.putFloat(outL)
-                    out.putFloat(outR)
+                    val outL = l * cSame + r * cCross
+                    val outR = r * cSame + l * cCross
+                    if (!unwinding) lim = updateLimiter(outL, outR, lim, rel)
+                    out.putFloat(outL * lim)
+                    out.putFloat(outR * lim)
                 }
             } else {
                 for (f in 0 until block) {
-                    val l = inputBuffer.short * (1f / 32768f)
-                    val r = inputBuffer.short * (1f / 32768f)
-                    var outL = l * cSame + r * cCross
-                    var outR = r * cSame + l * cCross
-                    if (!unwinding) {
-                        val peak = max(abs(outL), abs(outR))
-                        lim += (1f - lim) * rel
-                        if (peak * lim > CEILING) lim = CEILING / peak
-                    }
-                    outL *= lim
-                    outR *= lim
-                    out.putShort((outL * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
-                    out.putShort((outR * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
+                    val l = inputBuffer.short * AudioProcessorSupport.PCM_16_INV_SCALE_F
+                    val r = inputBuffer.short * AudioProcessorSupport.PCM_16_INV_SCALE_F
+                    val outL = l * cSame + r * cCross
+                    val outR = r * cSame + l * cCross
+                    if (!unwinding) lim = updateLimiter(outL, outR, lim, rel)
+                    out.putShort(AudioProcessorSupport.floatToPcm16(outL * lim))
+                    out.putShort(AudioProcessorSupport.floatToPcm16(outR * lim))
                 }
             }
             limiterGain = lim
             left -= block
         }
         out.flip()
+    }
+
+    private fun updateLimiter(outL: Float, outR: Float, currentLim: Float, rel: Float): Float {
+        val peak = max(abs(outL), abs(outR))
+        var lim = currentLim + (1f - currentLim) * rel
+        if (peak * lim > AudioProcessorSupport.LIMITER_CEILING_F) lim = AudioProcessorSupport.LIMITER_CEILING_F / peak
+        return lim
     }
 
     companion object {
@@ -146,12 +133,8 @@ class SpatialProcessor(private val source: () -> Float? = { Spatial.current }) :
          */
         internal fun makeup(width: Float): Float = 1f / (1f + (width - 1f) * 0.25f)
 
-        /** Frames between two steps of a glide (about 1.5 ms at 44.1 kHz). */
         private const val GLIDE_FRAMES = 64
-        /** The part of what is left of a change made at each step (about 18 ms to get most of the way). */
         private const val GLIDE_RATE = 0.08f
         private const val SETTLED = 0.001f
-        /** -0.1 dBFS. */
-        private const val CEILING = 0.9886f
     }
 }

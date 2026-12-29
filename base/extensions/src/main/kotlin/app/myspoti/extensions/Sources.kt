@@ -2,7 +2,6 @@ package app.myspoti.extensions
 
 import kotlinx.serialization.Serializable
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import java.util.zip.ZipInputStream
 
@@ -246,16 +245,4 @@ object Archive {
             false
         }
     }.getOrDefault(false)
-
-    private fun ZipInputStream.readUpTo(limit: Int, buf: ByteArray, sizeHint: Long): ByteArray {
-        val initial = if (sizeHint > 0L) sizeHint.coerceAtMost(limit.toLong()).toInt() else 4096
-        val out = ByteArrayOutputStream(initial)
-        while (true) {
-            val n = read(buf)
-            if (n < 0) break
-            out.write(buf, 0, n)
-            if (out.size() > limit) break
-        }
-        return out.toByteArray()
-    }
 }

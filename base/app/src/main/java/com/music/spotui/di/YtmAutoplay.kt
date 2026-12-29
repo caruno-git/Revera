@@ -1,7 +1,13 @@
 package com.music.spotui.di
 
 import com.music.spotui.data.entity.SongsModel
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 internal enum class YtmQueueEnd { STOP, NEXT, REPEAT_TRACK, REPEAT_ONCE, REPEAT_QUEUE, RADIO }
 
@@ -31,8 +37,13 @@ internal class YtmAutoplayRequest(
     private var version = 0L
     val pending: Boolean get() = job?.isActive == true
 
-    fun start(seed: String, current: () -> Boolean, completed: (List<SongsModel>) -> Unit,
-        stopped: () -> Unit, failed: (Exception) -> Unit): Boolean {
+    fun start(
+        seed: String,
+        current: () -> Boolean,
+        completed: (List<SongsModel>) -> Unit,
+        stopped: () -> Unit,
+        failed: (Exception) -> Unit,
+    ): Boolean {
         if (pending || !allowed()) return false
         val mine = ++version
         val request = scope.launch(start = CoroutineStart.LAZY) {
@@ -42,8 +53,9 @@ internal class YtmAutoplayRequest(
                 if (valid()) { if (allowed()) completed(songs) else stopped() }
             } catch (e: TimeoutCancellationException) {
                 if (valid()) { if (allowed()) failed(e) else stopped() }
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 if (valid()) { if (allowed()) failed(e) else stopped() }
             } finally { if (mine == version) job = null }
         }

@@ -57,16 +57,7 @@ object ScreenCache {
     fun albumPage(id: String) = Entry("album_page_${safeKey(id)}", com.music.spotui.data.entity.ContextPageModel.serializer())
 
     /** Keeps the [keep] most recent album pages on storage and deletes the others. */
-    fun pruneAlbumPages(keep: Int) {
-        io.launch {
-            val files = dir.listFiles { f -> f.name.startsWith("album_page_") && f.name.endsWith(".json") } ?: return@launch
-            if (files.size <= keep) return@launch
-            files.map { it to it.lastModified() }
-                .sortedByDescending { it.second }
-                .drop(keep)
-                .forEach { (f, _) -> f.delete() }
-        }
-    }
+    fun pruneAlbumPages(keep: Int) = prunePrefixed("album_page_", keep)
 
     /** A playlist page fetched ahead (see PagePrefetch), one file per playlist. */
     fun page(id: String) = Entry("page_${safeKey(id)}", com.music.spotui.data.entity.ContextPageModel.serializer())
@@ -83,9 +74,11 @@ object ScreenCache {
     fun pageSavedAt(id: String): Long? = File(dir, "page_${safeKey(id)}.json").takeIf { it.exists() }?.lastModified()
 
     /** Keeps the [keep] most recent pages on storage and deletes the others. */
-    fun prunePages(keep: Int) {
+    fun prunePages(keep: Int) = prunePrefixed("page_", keep)
+
+    private fun prunePrefixed(prefix: String, keep: Int) {
         io.launch {
-            val files = dir.listFiles { f -> f.name.startsWith("page_") && f.name.endsWith(".json") } ?: return@launch
+            val files = dir.listFiles { f -> f.name.startsWith(prefix) && f.name.endsWith(".json") } ?: return@launch
             if (files.size <= keep) return@launch
             files.map { it to it.lastModified() }
                 .sortedByDescending { it.second }
@@ -108,10 +101,14 @@ object ScreenCache {
                 runCatching {
                     val f = file
                     val out = f.startWrite()
+                    var written = false
                     try {
                         out.write(json.encodeToString(serializer, value).encodeToByteArray())
                         f.finishWrite(out)
-                    } catch (t: Throwable) { f.failWrite(out); throw t }
+                        written = true
+                    } finally {
+                        if (!written) f.failWrite(out)
+                    }
                 }.onFailure { Log.w(TAG, "could not save $name: ${it.javaClass.simpleName}") }
             }
         }

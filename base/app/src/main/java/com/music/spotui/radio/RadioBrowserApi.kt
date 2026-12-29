@@ -1,18 +1,23 @@
 package com.music.spotui.radio
 
+import app.myspoti.catalog.shared.SharedRadioBrowser
+import app.myspoti.catalog.shared.SharedRadioStation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * One station, as the public radio-browser.info directory (https://www.radio-browser.info,
@@ -49,37 +54,28 @@ data class RadioResults(val stations: List<RadioStation>, val unplayable: Int)
 
 /**
  * A thin client for the radio-browser.info directory: a free, community-run index of public
- * internet radio streams (no account, no key). This module is the only place in the app that
- * talks to it, so it stays easy to replace or remove.
- *
- * The directory has no single server: a pool of community-hosted mirrors answers under
- * `all.api.radio-browser.info` (round-robin DNS). Resolving a hostname needs no extra
- * permission the app doesn't already have (INTERNET is granted), so the mirror list is read
- * once, shuffled, and tried in order; the first one that answers is kept for the session.
+ * internet radio streams (no account, no key). Delegates mirror discovery, URL path building,
+ * playability checks, and JSON parsing to [SharedRadioBrowser].
  */
 object RadioBrowserApi {
-    private const val DISCOVERY_HOST = "all.api.radio-browser.info"
-    private const val MIRROR_SUFFIX = ".api.radio-browser.info"
-    /** Used only if the DNS discovery above fails (a captive portal, a DNS block, …). */
-    private val FALLBACK_HOSTS = listOf(
-        "https://de1.api.radio-browser.info",
-        "https://nl1.api.radio-browser.info",
-        "https://at1.api.radio-browser.info",
-    )
-    /** Stations saved before the curated picks were dropped still carry this id: the directory does not know them. */
-    private const val CURATED_PREFIX = "curated-"
-    private const val RANDOM_OFFSET_MAX = 3000
-    private const val SHUFFLE_ATTEMPTS = 5
-    private const val SHUFFLE_DRAWS = 2
-    private const val SHUFFLE_POOL = 30
-    private const val SHUFFLE_MIN_VOTES = 5
     private const val USER_AGENT = "Revera/1.0 (Live Radio module; +https://github.com/caruno-git/Revera)"
-    private val UUID = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
-    private val json = Json { ignoreUnknownKeys = true }
-    private val http by lazy { OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).build() }
+    private val http by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .build()
+    }
     /** For asking a stream whether it answers: a station that takes longer than this to is not worth waiting for. */
-    private val probe by lazy { http.newBuilder().callTimeout(6, TimeUnit.SECONDS).build() }
+    private val probe by lazy {
+        http.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(6, TimeUnit.SECONDS)
+            .build()
+    }
 
     @Volatile private var resolvedHost: String? = null
     private val hostLock = Any()
@@ -89,20 +85,7 @@ object RadioBrowserApi {
         return withContext(Dispatchers.IO) {
             synchronized(hostLock) {
                 resolvedHost?.let { return@withContext it }
-                // DISCOVERY_HOST's round-robin DNS hands out bare IPs. A mirror's TLS cert is
-                // issued for its real hostname (e.g. "de1.api.radio-browser.info"), not for that
-                // IP, so calling "https://<ip>" directly fails hostname verification on every
-                // request. A reverse (PTR) lookup on each IP recovers the real hostname first.
-                // Only a name of the directory itself is kept: a reverse lookup answers whatever
-                // its DNS says, and the app is not to be sent to some other https host by it.
-                val found = runCatching { java.net.InetAddress.getAllByName(DISCOVERY_HOST) }
-                    .getOrNull()
-                    ?.mapNotNull { addr ->
-                        val canonical = addr.canonicalHostName.trimEnd('.')
-                        if (canonical.endsWith(MIRROR_SUFFIX) && canonical != addr.hostAddress) "https://$canonical" else null
-                    }
-                    ?.distinct()?.shuffled()
-                val chosen = found?.firstOrNull() ?: FALLBACK_HOSTS.random()
+                val chosen = SharedRadioBrowser.discoverMirrorHost()
                 resolvedHost = chosen
                 chosen
             }
@@ -124,14 +107,7 @@ object RadioBrowserApi {
         limit: Int = 40,
         order: String = "votes",
     ): RadioResults = withContext(Dispatchers.IO) {
-        // Not is_https=true: the stations the app cannot play are counted (see RadioResults), so
-        // twice as many are asked for to still fill the list with the ones it can.
-        val params = buildString {
-            append("hidebroken=true&limit=${limit * 2}&order=${enc(order)}&reverse=true")
-            if (query.isNotBlank()) append("&name=${enc(query)}")
-            if (tag.isNotBlank()) append("&tag=${enc(tag)}")
-        }
-        results(getArray("/json/stations/search?$params"), limit)
+        results(getArray(SharedRadioBrowser.searchPath(query = query, tag = tag, limit = limit, order = order)), limit)
     }
 
     /**
@@ -141,13 +117,13 @@ object RadioBrowserApi {
      */
     suspend fun randomStations(limit: Int = 20): List<RadioStation> = withContext(Dispatchers.IO) {
         // is_https: only what plays is asked for, a few more than shown to make up for the duplicates dropped.
-        val array = getArray(randomPath(limit + 15))
+        val array = getArray(SharedRadioBrowser.randomDrawPath(limit + 15))
         val out = ArrayList<RadioStation>(limit)
         val seenIds = HashSet<String>(limit * 2)
         val seenNames = HashSet<String>(limit * 2)
         for (el in array) {
             val st = station(el) ?: continue
-            if (seenIds.add(st.stationUuid) && seenNames.add(st.name.trim().lowercase())) {
+            if (seenIds.add(st.stationUuid) && seenNames.add(st.name.trim().lowercase(Locale.ROOT))) {
                 out.add(st)
                 if (out.size >= limit) break
             }
@@ -156,25 +132,21 @@ object RadioBrowserApi {
     }
 
     /**
-     * The address of one random draw. The directory's servers answer the same address with the same
-     * (cached) draw for a while, so every draw asks with another `offset` - a different address, hence a new draw.
-     */
-    private fun randomPath(limit: Int): String =
-        "/json/stations/search?hidebroken=true&is_https=true&order=random&limit=$limit&offset=${kotlin.random.Random.nextInt(0, RANDOM_OFFSET_MAX)}"
-
-    /**
      * A random working station of the whole directory that answers right now, or null when none does
      * within [attempts] streams tried (so a bad run ends instead of looping). Stations in [tried] are not
      * picked again, and each one tried is added to it. Directory errors are thrown as [java.io.IOException].
      */
-    suspend fun randomReachable(tried: MutableSet<String> = HashSet(), attempts: Int = SHUFFLE_ATTEMPTS): RadioStation? {
+    suspend fun randomReachable(
+        tried: MutableSet<String> = HashSet(),
+        attempts: Int = SharedRadioBrowser.SHUFFLE_ATTEMPTS,
+    ): RadioStation? {
         var left = attempts
-        repeat(SHUFFLE_DRAWS) {
+        repeat(SharedRadioBrowser.SHUFFLE_DRAWS) {
             // A station with a few votes at least has been listened to by someone; the unvoted only when nothing else is left.
             val drawn = withContext(Dispatchers.IO) {
-                stations(getArray(randomPath(SHUFFLE_POOL)))
+                stations(getArray(SharedRadioBrowser.randomDrawPath(SharedRadioBrowser.SHUFFLE_POOL)))
             }.filter { it.stationUuid !in tried }.shuffled()
-            for (station in drawn.sortedByDescending { it.votes >= SHUFFLE_MIN_VOTES }) {
+            for (station in drawn.sortedByDescending { it.votes >= SharedRadioBrowser.SHUFFLE_MIN_VOTES }) {
                 if (left <= 0) return null
                 left--
                 tried += station.stationUuid
@@ -192,35 +164,30 @@ object RadioBrowserApi {
         if (!playable(streamUrl)) return@withContext false
         try {
             val req = Request.Builder().url(streamUrl.trim()).header("User-Agent", USER_AGENT).header("Icy-MetaData", "0").build()
-            probe.newCall(req).execute().use { r -> r.isSuccessful && audioContentType(r.header("Content-Type")) }
-        } catch (e: java.io.IOException) {
+            probe.executeCancellable(req) { r -> r.isSuccessful && audioContentType(r.header("Content-Type")) }
+        } catch (_: IOException) {
             false
-        } catch (e: IllegalArgumentException) {
+        } catch (_: IllegalArgumentException) {
             false
         }
     }
 
     /** Whether a Content-Type names something a radio player plays (a missing one is not trusted). */
-    internal fun audioContentType(contentType: String?): Boolean {
-        val type = contentType?.substringBefore(';')?.trim()?.lowercase() ?: return false
-        return type.startsWith("audio/") || type == "application/ogg" || type == "application/vnd.apple.mpegurl" ||
-            type == "application/x-mpegurl" || type == "application/octet-stream" || type == "binary/octet-stream"
-    }
+    internal fun audioContentType(contentType: String?): Boolean =
+        SharedRadioBrowser.isAudioContentType(contentType)
 
     /** The station [uuid] names (the id the directory's site shows); none if it has no such station. */
     suspend fun byUuid(uuid: String): RadioResults = withContext(Dispatchers.IO) {
-        results(getArray("/json/stations/byuuid?uuids=${enc(uuid)}"), limit = 1)
+        results(getArray(SharedRadioBrowser.byUuidPath(uuid)), limit = 1)
     }
 
     /** [query], trimmed, when it is a station's uuid, pasted from the directory's site. */
-    fun asStationUuid(query: String): String? = query.trim().takeIf { UUID.matches(it) }
+    fun asStationUuid(query: String): String? = SharedRadioBrowser.asStationUuid(query)
 
     /** Every tag (genre, mood, format…) the directory knows, most used first. */
     suspend fun tags(limit: Int = 60): List<RadioTag> = withContext(Dispatchers.IO) {
-        getArray("/json/tags?order=stationcount&reverse=true&limit=$limit").map {
-            val o = it.jsonObject
-            RadioTag(o.str("name").orEmpty(), o.int("stationcount") ?: 0)
-        }.filter { it.name.isNotBlank() }
+        SharedRadioBrowser.parseTagArray(getArray(SharedRadioBrowser.tagsPath(limit)))
+            .map { RadioTag(it.name, it.stationCount) }
     }
 
     /**
@@ -229,60 +196,60 @@ object RadioBrowserApi {
      * single call fails, so errors are swallowed. The curated stations are not in the directory.
      */
     suspend fun reportClick(stationUuid: String) {
-        if (stationUuid.isBlank() || stationUuid.startsWith(CURATED_PREFIX)) return
-        withContext(Dispatchers.IO) { runCatching { get("/json/url/${enc(stationUuid)}") } }
+        if (stationUuid.isBlank() || stationUuid.startsWith(SharedRadioBrowser.CURATED_PREFIX)) return
+        withContext<Unit>(Dispatchers.IO) {
+            try {
+                get(SharedRadioBrowser.clickPath(stationUuid))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: IOException) {
+                return@withContext
+            }
+        }
     }
 
     /**
      * Whether this app can play [streamUrl]: https only (the app allows no cleartext traffic,
      * and a station is no reason to relax that). HLS plays too (media3-exoplayer-hls).
      */
-    internal fun playable(streamUrl: String): Boolean {
-        val uri = runCatching { java.net.URI(streamUrl.trim()) }.getOrNull() ?: return false
-        return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
-    }
+    internal fun playable(streamUrl: String): Boolean = SharedRadioBrowser.isPlayableUrl(streamUrl)
 
     /** Whether [streamUrl] is an HLS playlist by its address alone (.m3u8, any case, query left aside). */
-    internal fun looksHls(streamUrl: String): Boolean =
-        runCatching { java.net.URI(streamUrl.trim()).path.orEmpty() }.getOrDefault("").endsWith(".m3u8", ignoreCase = true)
+    internal fun looksHls(streamUrl: String): Boolean = SharedRadioBrowser.looksHls(streamUrl)
 
     /** The directory's station list, without the ones [playable] turns down. */
-    internal fun stations(array: JsonArray): List<RadioStation> = array.mapNotNull(::station)
+    internal fun stations(array: JsonArray): List<RadioStation> =
+        SharedRadioBrowser.parseStationArray(array).stations.map(::toRadioStation)
 
     /** [array]'s first [limit] playable stations, and how many it holds that the app cannot play. */
     internal fun results(array: JsonArray, limit: Int): RadioResults {
-        val kept = stations(array)
-        return RadioResults(kept.take(limit), unplayable = array.count { it is JsonObject } - kept.size)
+        val page = SharedRadioBrowser.parseStationArray(array, limit = limit)
+        return RadioResults(page.stations.map(::toRadioStation), unplayable = page.unplayable)
     }
 
-    private fun station(e: JsonElement): RadioStation? {
-        val o = e as? JsonObject ?: return null
-        // url_resolved follows redirects already; url is the directory's raw entry.
-        val streamUrl = o.str("url_resolved")?.takeIf { it.isNotBlank() } ?: o.str("url").orEmpty()
-        if (!playable(streamUrl)) return null
-        return RadioStation(
-            stationUuid = o.str("stationuuid").orEmpty(),
-            name = o.str("name").orEmpty().ifBlank { "?" },
-            streamUrl = streamUrl,
-            homepage = o.str("homepage").orEmpty(),
-            favicon = o.str("favicon").orEmpty(),
-            tags = o.str("tags").orEmpty().let { raw ->
-                if (raw.isBlank()) emptyList() else raw.split(',').mapNotNull { it.trim().takeIf(String::isNotEmpty) }
-            },
-            country = o.str("country").orEmpty(),
-            countryCode = o.str("countrycode").orEmpty(),
-            language = o.str("language").orEmpty(),
-            codec = o.str("codec").orEmpty(),
-            bitrateKbps = o.int("bitrate") ?: 0,
-            votes = o.int("votes") ?: 0,
-            clickCount = o.int("clickcount") ?: 0,
-            lastCheckOk = o.bool("lastcheckok") ?: true,
-            hls = o.bool("hls") == true || looksHls(streamUrl),
-        )
-    }
+    private fun station(e: JsonElement): RadioStation? =
+        SharedRadioBrowser.parseStationElement(e)?.let(::toRadioStation)
+
+    private fun toRadioStation(s: SharedRadioStation): RadioStation = RadioStation(
+        stationUuid = s.stationUuid,
+        name = s.name,
+        streamUrl = s.streamUrl,
+        homepage = s.homepage,
+        favicon = s.favicon,
+        tags = s.tags,
+        country = s.country,
+        countryCode = s.countryCode,
+        language = s.language,
+        codec = s.codec,
+        bitrateKbps = s.bitrateKbps,
+        votes = s.votes,
+        clickCount = s.clickCount,
+        lastCheckOk = s.lastCheckOk,
+        hls = s.hls,
+    )
 
     private suspend fun getArray(path: String): JsonArray =
-        get(path) as? JsonArray ?: throw java.io.IOException("radio-browser.info: $path is not a list")
+        get(path) as? JsonArray ?: throw IOException("radio-browser.info: $path is not a list")
 
     /**
      * One GET, tried once more against a freshly resolved mirror if the first one fails; throws
@@ -290,18 +257,18 @@ object RadioBrowserApi {
      */
     private suspend fun get(path: String): JsonElement {
         var failure: Exception? = null
-        repeat(2) {
+        repeat(SharedRadioBrowser.MIRROR_ATTEMPTS) {
             val base = host()
             val req = Request.Builder().url(base + path)
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", "application/json")
                 .build()
             try {
-                http.newCall(req).execute().use { r ->
-                    if (!r.isSuccessful) throw java.io.IOException("HTTP ${r.code}")
-                    return json.parseToJsonElement(r.body.string())
+                return http.executeCancellable(req) { r ->
+                    if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
+                    SharedRadioBrowser.parseJsonElement(r.body.string())
                 }
-            } catch (e: java.io.IOException) {
+            } catch (e: IOException) {
                 failure = e
             } catch (e: IllegalArgumentException) {
                 // Not JSON (a captive portal's page): kotlinx' SerializationException is one.
@@ -309,15 +276,28 @@ object RadioBrowserApi {
             }
             forgetHost()
         }
-        throw java.io.IOException("radio-browser.info did not answer", failure)
+        throw IOException("radio-browser.info did not answer", failure)
     }
 
-    private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8")
-    private fun JsonObject.str(name: String): String? = (this[name] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-    private fun JsonObject.int(name: String): Int? = (this[name] as? kotlinx.serialization.json.JsonPrimitive)?.let {
-        it.intOrNull ?: it.contentOrNull?.toIntOrNull()
-    }
-    private fun JsonObject.bool(name: String): Boolean? = (this[name] as? kotlinx.serialization.json.JsonPrimitive)?.let {
-        it.booleanOrNull ?: it.contentOrNull?.let { s -> s == "true" || s == "1" }
+    private suspend fun <T> OkHttpClient.executeCancellable(
+        request: Request,
+        handle: (Response) -> T,
+    ): T = suspendCancellableCoroutine { cont ->
+        val call = newCall(request)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val value = response.use(handle)
+                    if (cont.isActive) cont.resume(value)
+                } catch (e: Exception) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+            }
+        })
     }
 }

@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import app.myspoti.extensions.PackWallpaper
 import app.myspoti.extensions.WallpaperPick
 import com.music.spotui.extensions.ExtensionLook
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -191,7 +192,10 @@ object WallpaperPref {
                     BitmapFactory.decodeFile(target.path, bounds)
                     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) result = Import.UNSUPPORTED
                 }
-            } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                runCatching { target.delete() }
+                throw e
+            } catch (_: Exception) {
                 result = Import.FAILED
             }
             if (result != Import.OK) runCatching { target.delete() }

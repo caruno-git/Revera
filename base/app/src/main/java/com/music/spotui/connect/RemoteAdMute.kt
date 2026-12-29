@@ -1,12 +1,17 @@
 package com.music.spotui.connect
-import app.myspoti.host.android.AppLog
 
+import android.content.Context
+import androidx.compose.runtime.snapshotFlow
+import app.myspoti.api.MyspotiApi
+import app.myspoti.host.android.AppLog
 import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.spotify.AccountPlan
 import app.myspoti.spotify.bridge.AdBlock
-import androidx.compose.runtime.snapshotFlow
+import app.myspoti.spotify.bridge.LogMask
+import com.music.spotui.data.preferences.AudioOutputProfileWatcher
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SongPlayer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -17,6 +22,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Collections
 
 /**
  * The app's side of the ad blocker for Spotify Connect devices ([AdBlock]: the blocker acts only
@@ -87,18 +93,18 @@ object RemoteAdMute {
     @Volatile private var restoring: Muted? = null
     /** A device muted for a break it left before the end: its level waits for it. */
     @Volatile private var owed: Muted? = null
-    private val setAside = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val setAside = Collections.synchronizedSet(mutableSetOf<String>())
 
     /** A device is muted for an ad: the volume it reports is not the user's (see SongPlayer.refreshDevice). */
     val muting: Boolean get() = muted != null
 
-    private val prefs get() = Graph.app.getSharedPreferences("remote_ad_mute", android.content.Context.MODE_PRIVATE)
+    private val prefs get() = Graph.app.getSharedPreferences("remote_ad_mute", Context.MODE_PRIVATE)
 
     /** Follows the player's ad flag (once, when the player is attached). */
     fun start() {
         if (started) return
         started = true
-        com.music.spotui.data.preferences.AudioOutputProfileWatcher.start(Graph.app)
+        AudioOutputProfileWatcher.start(Graph.app)
         // The app went away during a muted break: the level is still owed.
         runCatching {
             val p = prefs
@@ -120,7 +126,15 @@ object RemoteAdMute {
                 }
             }
             combine(player.adPlaying, player.playsElsewhere) { ad, elsewhere -> ad to elsewhere }
-                .collectLatest { (ad, elsewhere) -> runCatching { onChange(ad, elsewhere) } }
+                .collectLatest { (ad, elsewhere) ->
+                    try {
+                        onChange(ad, elsewhere)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        log("ad state update failed: ${e.javaClass.simpleName}")
+                    }
+                }
         }
     }
 
@@ -149,31 +163,59 @@ object RemoteAdMute {
         }
         owed?.let { o ->
             if (!elsewhere || ad) return@let
-            runCatching { api.devices.refresh() }
+            refreshDevicesSafely(api)
             val activeId = api.devices.devices.value.firstOrNull { it.active }?.id
             if (Rules.restoresOwed(o.deviceId, o.at, activeId, ad, System.currentTimeMillis())) {
-                runCatching { api.player.setVolume(o.level) }
-                    .onSuccess { if (owed === o) owed = null; forget(); log("level put back on a device muted for an earlier ad") }
+                try {
+                    api.player.setVolume(o.level)
+                    if (owed === o) owed = null
+                    forget()
+                    log("level put back on a device muted for an earlier ad")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log("owed level restore failed: ${e.javaClass.simpleName}")
+                }
             } else if (System.currentTimeMillis() - o.at >= OWED_MAX_AGE_MS) { owed = null; forget() }
         }
         if (!ad || !elsewhere) return
-        runCatching { api.devices.refresh() }
+        refreshDevicesSafely(api)
         val active = api.devices.devices.value.firstOrNull { it.active && !it.local } ?: return
         val level = Rules.levelOf(active.volume, SongPlayer.knownRemoteVolume(active.id))
         val jamMember = api.jam.session.value?.isHost == false
         if (!Rules.mutes(ad, elsewhere, active.id, SongPlayer.chosenRemoteId, level, jamMember, setAside)) return
-        val m = Muted(active.id, level!!, System.currentTimeMillis())
+        val muteLevel = level ?: return
+        val m = Muted(active.id, muteLevel, System.currentTimeMillis())
         muted = m
         remember(m)
-        val sent = runCatching { api.player.setVolume(0.0) }
-        if (sent.isFailure) {
+        val muteError = try {
+            api.player.setVolume(0.0)
+            null
+        } catch (e: CancellationException) {
             muted = null
             forget()
-            log("ad on a ${active.type.lowercase()}: volume not set (${sent.exceptionOrNull()?.message?.take(80)})")
+            throw e
+        } catch (e: Exception) {
+            e
+        }
+        if (muteError != null) {
+            muted = null
+            forget()
+            log("ad on a ${active.type.lowercase()}: volume not set (${LogMask.shown(muteError.message.orEmpty(), 80)})")
             return
         }
         log("ad on a ${active.type.lowercase()}: muted for the break")
         holdUntilTooLong(m)
+    }
+
+    private suspend fun refreshDevicesSafely(api: MyspotiApi) {
+        try {
+            api.devices.refresh()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("device refresh failed: ${e.javaClass.simpleName}")
+        }
     }
 
     /** Returns only when the break is cut short by the next change; past [MAX_MUTE_MS] the sound comes back. */
@@ -213,7 +255,7 @@ object RemoteAdMute {
                     log("$why: level put back")
                     return@withContext
                 }
-                log("$why: level not put back (${sent.exceptionOrNull()?.message?.take(80)}), retrying")
+                log("$why: level not put back (${LogMask.shown(sent.exceptionOrNull()?.message.orEmpty(), 80)}), retrying")
             }
             if (restoring === m) {
                 owed = m
@@ -230,5 +272,5 @@ object RemoteAdMute {
 
     private fun forget() = runCatching { prefs.edit().clear().apply() }
 
-    private fun log(line: String) { AppLog.d("connect: ad blocker: $line") }
+    private fun log(line: String) { AppLog.d("connect: ad blocker: ${LogMask.redact(line)}") }
 }

@@ -70,28 +70,42 @@ object DataSaver {
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    val hadWifi = wifi
-                    wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
-                    val was = metered
-                    metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-                    if (was && !metered) com.music.spotui.data.offline.OfflineCollections.onUnmetered(app)
-                    // Wi-Fi and mobile data each have their own streaming level.
-                    if (was != metered) { com.music.spotui.data.preferences.applyStreamingQuality(app); com.music.spotui.extensions.Extensions.networkChanged(); com.music.spotui.di.LocalPlayer.networkPolicyChanged() }
-                    changed()
-                    if (hadWifi != wifi) com.music.spotui.data.preferences.LosslessWifiPref.networkChanged()
+                    updateNetworkState(
+                        app = app,
+                        nextWifi = isWifiOnly(caps),
+                        nextMetered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+                    )
                 }
+
                 override fun onLost(network: Network) {
-                    val hadWifi = wifi
                     val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-                    wifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true && !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
-                    val was = metered
-                    metered = cm.isActiveNetworkMetered
-                    if (was != metered) { com.music.spotui.data.preferences.applyStreamingQuality(app); com.music.spotui.extensions.Extensions.networkChanged(); com.music.spotui.di.LocalPlayer.networkPolicyChanged() }
-                    changed()
-                    if (hadWifi != wifi) com.music.spotui.data.preferences.LosslessWifiPref.networkChanged()
+                    updateNetworkState(
+                        app = app,
+                        nextWifi = caps != null && isWifiOnly(caps),
+                        nextMetered = cm.isActiveNetworkMetered,
+                    )
                 }
             })
         }
+    }
+
+    private fun isWifiOnly(caps: NetworkCapabilities): Boolean =
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+
+    private fun updateNetworkState(app: Context, nextWifi: Boolean, nextMetered: Boolean) {
+        val hadWifi = wifi
+        val wasMetered = metered
+        wifi = nextWifi
+        metered = nextMetered
+        if (wasMetered && !nextMetered) com.music.spotui.data.offline.OfflineCollections.onUnmetered(app)
+        // Wi-Fi and mobile data each have their own streaming level.
+        if (wasMetered != nextMetered) {
+            com.music.spotui.data.preferences.applyStreamingQuality(app)
+            com.music.spotui.extensions.Extensions.networkChanged()
+            com.music.spotui.di.LocalPlayer.networkPolicyChanged()
+        }
+        changed()
+        if (hadWifi != nextWifi) com.music.spotui.data.preferences.LosslessWifiPref.networkChanged()
     }
 
     fun set(on: Boolean) {

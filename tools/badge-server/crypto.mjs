@@ -1,6 +1,16 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import {
+  canonicalKeyLeasePayload,
+  canonicalPayload,
+  normalizeBadge,
+  prepareAssertion,
+  prepareKeyLease,
+  sanitizeField,
+} from "../badge-core/canonical.mjs";
+
+export { canonicalKeyLeasePayload, canonicalPayload, normalizeBadge, sanitizeField };
 
 function parseEnvFile(text) {
   const result = {};
@@ -28,6 +38,8 @@ function serializeEnv(cfg) {
     `BADGE_ADMIN_TOKEN=${cfg.adminToken}`,
     `BADGE_PRIVATE_KEY_B64=${cfg.privateKeyB64}`,
     `BADGE_PUBLIC_KEY_B64=${cfg.publicKeyB64}`,
+    `YOTO_KEY_DELIVERY_SECRET=${cfg.yotoSecret}`,
+    `YOTO_KEY_MAX_DEVICES=${cfg.yotoMaxDevices}`,
     "",
   ].join("\n");
 }
@@ -63,40 +75,17 @@ export function ensureEnv(envPath) {
     dirty = true;
   }
 
-  const cfg = { host, port, serverUrl, ttlSeconds, adminToken, privateKeyB64, publicKeyB64 };
+  const yotoSecret = (existing.YOTO_KEY_DELIVERY_SECRET ?? process.env.YOTO_KEY_DELIVERY_SECRET ?? "").trim();
+  const maxDevicesNum = Number.parseInt(existing.YOTO_KEY_MAX_DEVICES || process.env.YOTO_KEY_MAX_DEVICES || "1", 10);
+  const yotoMaxDevices = Number.isFinite(maxDevicesNum) && maxDevicesNum >= 1 ? maxDevicesNum : 1;
+
+  const cfg = { host, port, serverUrl, ttlSeconds, adminToken, privateKeyB64, publicKeyB64, yotoSecret, yotoMaxDevices };
   if (dirty) {
     const tmp = `${envPath}.tmp.${process.pid}.${Date.now()}`;
     fs.writeFileSync(tmp, serializeEnv(cfg), { encoding: "utf8", mode: 0o600 });
     fs.renameSync(tmp, envPath);
   }
   return cfg;
-}
-
-export function sanitizeField(str, maxLen = 64) {
-  return String(str ?? "")
-    .replace(/[\r\n\t]+/g, " ")
-    .trim()
-    .slice(0, maxLen);
-}
-
-export function normalizeBadge(input, fallbackId = "supporter") {
-  const id = sanitizeField(input?.id || fallbackId, 32).toLowerCase().replace(/[^a-z0-9_-]/g, "") || fallbackId;
-  const label = sanitizeField(input?.label || "Supporter", 32) || "Supporter";
-  const rawColor = sanitizeField(input?.color || "#1ED760", 16);
-  const color = /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(rawColor) ? rawColor.toUpperCase() : "#1ED760";
-  return { id, label, color };
-}
-
-export function canonicalPayload({ userId, perks, issuedAt, expiresAt, badges }) {
-  const list = Array.isArray(badges) ? badges : [];
-  return [
-    "v1",
-    String(userId),
-    perks ? "1" : "0",
-    String(issuedAt),
-    String(expiresAt),
-    ...list.map((b) => `${b.id}\t${b.label}\t${b.color}`),
-  ].join("\n");
 }
 
 export function importPrivateKey(privateKeyB64) {
@@ -108,25 +97,11 @@ export function importPrivateKey(privateKeyB64) {
 }
 
 export function signAssertion({ userId, perks, badges, ttlSeconds, privateKeyB64, privateKeyObj, publicKeyB64, now = Date.now() }) {
-  const cleanBadges = (Array.isArray(badges) ? badges : []).map((b) => normalizeBadge(b, b?.id || "badge"));
-  const cleanPerks = Boolean(perks);
-  const issuedAt = Math.trunc(now);
-  const expiresAt = issuedAt + Math.trunc(ttlSeconds) * 1000;
-  const payload = canonicalPayload({
-    userId,
-    perks: cleanPerks,
-    issuedAt,
-    expiresAt,
-    badges: cleanBadges,
-  });
+  const { payload, ...fields } = prepareAssertion({ userId, perks, badges, ttlSeconds, now });
   const keyObj = privateKeyObj || importPrivateKey(privateKeyB64);
   const signature = crypto.sign("sha256", Buffer.from(payload, "utf8"), keyObj).toString("base64");
   return {
-    userId: String(userId),
-    perks: cleanPerks,
-    badges: cleanBadges,
-    issuedAt,
-    expiresAt,
+    ...fields,
     publicKey: publicKeyB64,
     signature,
   };
@@ -153,8 +128,61 @@ export function verifyAssertion(assertion, expectedPublicKeyB64 = assertion?.pub
   }
 }
 
+export function signKeyLease({
+  keyId,
+  deviceId,
+  telegramUserId,
+  issuedAt,
+  activatedAt,
+  expiresAt,
+  privateKeyB64,
+  privateKeyObj,
+  publicKeyB64,
+  now = Date.now(),
+}) {
+  const { payload, ...fields } = prepareKeyLease({
+    keyId,
+    deviceId,
+    telegramUserId,
+    issuedAt,
+    activatedAt,
+    expiresAt,
+    now,
+  });
+  const keyObj = privateKeyObj || importPrivateKey(privateKeyB64);
+  const signature = crypto.sign("sha256", Buffer.from(payload, "utf8"), keyObj).toString("base64");
+  return {
+    ...fields,
+    publicKey: publicKeyB64,
+    signature,
+  };
+}
+
+export function verifyKeyLease(lease, expectedPublicKeyB64 = lease?.publicKey) {
+  if (!lease || typeof lease !== "object") return false;
+  if (lease.version !== 1 || !expectedPublicKeyB64 || !lease.signature || !lease.keyId || !lease.deviceId) {
+    return false;
+  }
+  try {
+    const payload = canonicalKeyLeasePayload(lease);
+    const keyObj = crypto.createPublicKey({
+      key: Buffer.from(expectedPublicKeyB64, "base64"),
+      format: "der",
+      type: "spki",
+    });
+    return crypto.verify(
+      "sha256",
+      Buffer.from(payload, "utf8"),
+      keyObj,
+      Buffer.from(lease.signature, "base64"),
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function timingSafeTokenEqual(provided, expected) {
-  if (typeof provided !== "string" || typeof expected !== "string") return false;
+  if (typeof provided !== "string" || typeof expected !== "string" || !provided || !expected) return false;
   const a = crypto.createHash("sha256").update(provided, "utf8").digest();
   const b = crypto.createHash("sha256").update(expected, "utf8").digest();
   return crypto.timingSafeEqual(a, b);

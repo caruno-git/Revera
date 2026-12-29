@@ -172,9 +172,7 @@ class RepeatOneTest {
         host.post(state(track("A")))
         waitFor("element read", ms = 10_000) { called("media.state") > 0 }
         // The ordinary loop occurs long after the 20 s restore window and the 5 s set hold.
-        for (name in listOf("repeatRestoreUntil", "repeatHeldUntil")) {
-            SpotifyPlayer::class.java.getDeclaredField(name).apply { isAccessible = true }.setLong(player, 0L)
-        }
+        player.clearRepeatTimersForTest()
         host.post(state(track("A"), positionMs = 199_000))
         waitFor("A at its end") { player.state.value?.positionMs == 199_000L }
         host.post("""{"type":"state","state":null}""")

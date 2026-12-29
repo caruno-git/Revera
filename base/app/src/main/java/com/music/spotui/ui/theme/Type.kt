@@ -1,12 +1,15 @@
 package com.music.spotui.ui.theme
 
 import androidx.compose.material3.Typography
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import app.myspoti.engine.R
+import com.music.spotui.data.preferences.AppFontPref
 
 /**
  * UI typeface: Manrope (SIL Open Font License 1.1, licenses/Manrope-OFL.txt), a free
@@ -16,19 +19,16 @@ import app.myspoti.engine.R
  * drew those letters with the system font and a Russian or Ukrainian interface jumped between
  * two typefaces (issue #62).
  */
-@OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+@OptIn(ExperimentalTextApi::class)
 private fun sans(weight: Int) = Font(
-    R.font.app_sans,
-    weight = FontWeight(weight),
-    variationSettings = androidx.compose.ui.text.font.FontVariation.Settings(
-        androidx.compose.ui.text.font.FontVariation.weight(weight),
-    ),
+    R.font.app_sans, weight = FontWeight(weight),
+    variationSettings = FontVariation.Settings(FontVariation.weight(weight)),
 )
 
 private val ownSans = FontFamily(sans(400), sans(500), sans(600), sans(700), sans(800), sans(900))
 
 /** The app's font: Manrope, or the phone's system font when chosen in the settings (AppFontPref). */
-val AppSans: FontFamily get() = if (com.music.spotui.data.preferences.AppFontPref.system) FontFamily.Default else ownSans
+val AppSans: FontFamily get() = if (AppFontPref.system) FontFamily.Default else ownSans
 
 // Kept as an alias so existing references (Theme.kt etc.) don't break.
 val Montserrat: FontFamily get() = AppSans
@@ -51,4 +51,4 @@ private fun typography(family: FontFamily): Typography {
 private val ownTypography by lazy { typography(ownSans) }
 private val systemTypography by lazy { typography(FontFamily.Default) }
 
-val Typography: Typography get() = if (com.music.spotui.data.preferences.AppFontPref.system) systemTypography else ownTypography
+val Typography: Typography get() = if (AppFontPref.system) systemTypography else ownTypography

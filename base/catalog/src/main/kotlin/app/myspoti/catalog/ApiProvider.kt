@@ -39,14 +39,26 @@ class ApiProvider(
             if (kept != null) false to kept else true to Shared(now(), CompletableDeferred<SearchResults>()).also { shared[key] = it }
         }
         if (mine) {
+            var completed = false
             try {
                 entry.answer.complete(search.all(query, limit))
-            } catch (e: Throwable) {
+                completed = true
+            } catch (e: CancellationException) {
                 // A failure is not shared beyond the callers already waiting: the next one asks again.
                 synchronized(shared) { if (shared[key] === entry) shared.remove(key) }
                 // The caller asking stopped waiting: the others are told the platform did not answer, not cancelled.
-                entry.answer.completeExceptionally(if (e is CancellationException) ProviderDown(id, "search stopped") else e)
-                if (e is CancellationException) throw e
+                entry.answer.completeExceptionally(ProviderDown(id, "search stopped"))
+                completed = true
+                throw e
+            } catch (e: Exception) {
+                synchronized(shared) { if (shared[key] === entry) shared.remove(key) }
+                entry.answer.completeExceptionally(e)
+                completed = true
+            } finally {
+                if (!completed) {
+                    synchronized(shared) { if (shared[key] === entry) shared.remove(key) }
+                    entry.answer.completeExceptionally(ProviderDown(id, "search aborted"))
+                }
             }
         }
         return entry.answer.await()
@@ -74,7 +86,7 @@ class ApiProvider(
     override suspend fun byIsrc(isrc: String): List<Hit> {
         val code = Match.isrc(isrc) ?: return emptyList()
         return search.tracks("isrc:$code", 0, 3).items.take(3).mapNotNull { t ->
-            val own = runCatching { catalog.isrc(t.uri) }.getOrNull()
+            val own = catchNonCancel { catalog.isrc(t.uri) }.getOrNull()
             if (Match.isrc(own) == code) Hit(t, code) else null
         }
     }

@@ -26,7 +26,7 @@ class GeniusPrefTest {
     private val track = LyricsApi.Track("0000000000000000000000", "Song", "Artist", "Album", 200_000L)
     private val meaning = GeniusMeaning.Meaning("https://example.com/song", "Song", "Artist", "What it is about", emptyList())
 
-    @Before fun setUp() { Graph::class.java.getDeclaredField("app").apply { isAccessible = true }.set(null, app) }
+    @Before fun setUp() { Graph.setAppForTest(app) }
     @After fun tearDown() { GeniusPref.set(app, true); GeniusMeaning.current.value = null }
 
     @Test fun `on by default, Genius among the lyrics sources`() {

@@ -97,10 +97,10 @@ object AppVersion {
 
     /** Whether [app] is [min] or newer; no minimum, or an app version that cannot be read: yes. */
     fun atLeast(app: String, min: String?): Boolean {
-        if (min.isNullOrBlank() || parse(app) == null) return true
+        if (min.isNullOrBlank()) return true
+        val parsedApp = parse(app) ?: return true
         val m = parse(min) ?: return compare(app, min) >= 0
-        val orpheon = parse(app)!!.core[0] < 2
-        if (orpheon && m.core[0] >= 2) return compare(MYSPOTI_LAST, min) >= 0
+        if (parsedApp.core[0] < 2 && m.core[0] >= 2) return compare(MYSPOTI_LAST, min) >= 0
         return compare(app, min) >= 0
     }
 }

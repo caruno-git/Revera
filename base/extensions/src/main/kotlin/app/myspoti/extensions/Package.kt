@@ -40,7 +40,7 @@ class ExtensionPackage(val manifest: Manifest, val script: String, val icon: Byt
                     val name = e.name
                     if (name.contains("..") || name.startsWith("/") || name.contains('\\')) throw ExtensionException("package path not allowed: $name")
                     if (files.containsKey(name)) throw ExtensionException("duplicate package entry: $name")
-                    val entryBytes = z.readLimited(MAX_ZIP + 1, buf, e.size)
+                    val entryBytes = z.readUpTo(MAX_ZIP + 1, buf, e.size)
                     files[name] = entryBytes
                     total += entryBytes.size
                     if (total > MAX_ZIP) throw ExtensionException("package entry too large")
@@ -102,29 +102,18 @@ class ExtensionPackage(val manifest: Manifest, val script: String, val icon: Byt
             return out.toByteArray()
         }
 
-        private val HEX_CHARS = "0123456789abcdef".toCharArray()
-
-        fun sha256(bytes: ByteArray): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-            val out = CharArray(digest.size * 2)
-            for (i in digest.indices) {
-                val v = digest[i].toInt() and 0xff
-                out[i * 2] = HEX_CHARS[v ushr 4]
-                out[i * 2 + 1] = HEX_CHARS[v and 0x0f]
-            }
-            return String(out)
-        }
-
-        private fun ZipInputStream.readLimited(limit: Int, buf: ByteArray, sizeHint: Long): ByteArray {
-            val initial = if (sizeHint > 0L) sizeHint.coerceAtMost(limit.toLong()).toInt() else 4096
-            val out = ByteArrayOutputStream(initial)
-            while (true) {
-                val n = read(buf)
-                if (n < 0) break
-                out.write(buf, 0, n)
-                if (out.size() > limit) break
-            }
-            return out.toByteArray()
-        }
+        fun sha256(bytes: ByteArray): String = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
     }
+}
+
+internal fun ZipInputStream.readUpTo(limit: Int, buf: ByteArray, sizeHint: Long): ByteArray {
+    val initial = if (sizeHint > 0L) sizeHint.coerceAtMost(limit.toLong()).toInt() else 4096
+    val out = ByteArrayOutputStream(initial)
+    while (true) {
+        val n = read(buf)
+        if (n < 0) break
+        out.write(buf, 0, n)
+        if (out.size() > limit) break
+    }
+    return out.toByteArray()
 }

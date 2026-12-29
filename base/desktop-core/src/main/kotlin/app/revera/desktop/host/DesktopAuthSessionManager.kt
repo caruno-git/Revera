@@ -1,0 +1,508 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+package app.revera.desktop.host
+
+import app.myspoti.pass.PassCookie
+import app.myspoti.pass.PassInvite
+import app.myspoti.spotify.SpotifyApi
+import app.myspoti.ytmusic.YtmAccount
+import app.revera.desktop.audio.DesktopLibrespotService
+import app.revera.desktop.contracts.DesktopAccountMode
+import app.revera.desktop.contracts.DesktopAuthSession
+import app.revera.desktop.contracts.DesktopAuthState
+import app.revera.desktop.contracts.DesktopBrowserInfo
+import app.revera.desktop.contracts.DesktopLibrespotStatus
+import app.revera.desktop.contracts.DesktopListenSyncSnapshot
+import app.revera.desktop.contracts.DesktopLogger
+import app.revera.desktop.contracts.DesktopPaths
+import app.revera.desktop.contracts.DesktopSettingsStore
+import app.revera.desktop.contracts.DesktopSlimChromiumStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Pure-HTTP authentication and session manager for Spotify and YouTube Music.
+ *
+ * Connects directly over OkHttp using vaulted session cookies (`sp_dc` / `SAPISID`) — zero
+ * Chromium, Chrome, Edge, or CDP subprocesses are ever required or spawned.
+ */
+class DesktopAuthSessionManager internal constructor(
+    private val paths: DesktopPaths,
+    private val settingsStore: DesktopSettingsStore,
+    private val logger: DesktopLogger,
+    scope: CoroutineScope,
+    httpClient: OkHttpClient,
+    onPassExtension: suspend (String, ByteArray) -> Unit,
+    sessionConnector: DesktopDirectSessionConnector,
+    passHostAddressProvider: () -> String?,
+    private val openBrowserUrl: (String) -> Boolean = { url -> DesktopBrowserSessionHelper.openSystemBrowser(url, logger) },
+    private val cookieVault: DesktopSessionCookieVault = DesktopSessionCookieVault(paths, logger),
+    private val librespotService: DesktopLibrespotService? = null,
+    private val slimChromiumHost: DesktopSlimChromiumAudioHost? = null,
+) : DesktopAuthSession {
+
+    constructor(
+        paths: DesktopPaths,
+        settingsStore: DesktopSettingsStore,
+        logger: DesktopLogger,
+        scope: CoroutineScope,
+        httpClient: OkHttpClient = createDefaultHttpClient(),
+        onPassExtension: suspend (String, ByteArray) -> Unit = { _, _ -> },
+        librespotService: DesktopLibrespotService? = null,
+    ) : this(
+        paths = paths,
+        settingsStore = settingsStore,
+        logger = logger,
+        scope = scope,
+        httpClient = httpClient,
+        onPassExtension = onPassExtension,
+        sessionConnector = DefaultDesktopDirectSessionConnector(paths, logger),
+        passHostAddressProvider = { PassInvite.localAddress() },
+        librespotService = librespotService,
+        slimChromiumHost = null,
+    )
+
+    private val sessionJob = SupervisorJob(scope.coroutineContext[Job])
+    private val sessionScope = CoroutineScope(scope.coroutineContext + sessionJob)
+    private val sessionLock = Mutex()
+    private val closed = AtomicBoolean(false)
+
+    private val _state = MutableStateFlow<DesktopAuthState>(DesktopAuthState.SignedOut)
+    override val state: StateFlow<DesktopAuthState> = _state.asStateFlow()
+
+    private val _accountMode = MutableStateFlow(settingsStore.current().accountMode)
+    override val accountMode: StateFlow<DesktopAccountMode> = _accountMode.asStateFlow()
+
+    private val _spotifyApi = MutableStateFlow<SpotifyApi?>(null)
+    override val spotifyApi: StateFlow<SpotifyApi?> = _spotifyApi.asStateFlow()
+
+    private val _ytmAccount = MutableStateFlow<YtmAccount?>(null)
+    override val ytmAccount: StateFlow<YtmAccount?> = _ytmAccount.asStateFlow()
+
+    private val _detectedBrowsers = MutableStateFlow<List<DesktopBrowserInfo>>(emptyList())
+    override val detectedBrowsers: StateFlow<List<DesktopBrowserInfo>> = _detectedBrowsers.asStateFlow()
+
+    override val librespotStatus: StateFlow<DesktopLibrespotStatus> =
+        librespotService?.status ?: MutableStateFlow(DesktopLibrespotStatus())
+
+    override val slimChromiumStatus: StateFlow<DesktopSlimChromiumStatus> =
+        slimChromiumHost?.status ?: MutableStateFlow(DesktopSlimChromiumStatus())
+
+    val listenSyncBridge = DesktopListenSyncBridge(
+        scope = sessionScope,
+        logger = logger,
+        slimChromiumHost = slimChromiumHost,
+    )
+    override val listenSyncStatus: StateFlow<DesktopListenSyncSnapshot> = listenSyncBridge.status
+
+    @Volatile private var activeSpotify: DesktopSpotifySession? = null
+    @Volatile private var activeYtm: DesktopYtmSession? = null
+    private var activeSignInJob: Deferred<DesktopAuthState>? = null
+    private var stateBeforePassQr: DesktopAuthState? = null
+
+    internal val passReceiver = DesktopPassReceiver(
+        logger = logger,
+        onCookiesReceived = { cookies -> handleReceivedCookies(DesktopAccountMode.SPOTIFY, cookies) },
+        onExtensionZip = { id, zipBytes -> onPassExtension(id, zipBytes) },
+        hostAddressProvider = passHostAddressProvider,
+    )
+    private val spotifyTvAuth = DesktopSpotifyTvAuth(httpClient, paths, logger)
+    private val browserLoginServer = DesktopBrowserLoginServer(logger) { mode, cookies ->
+        handleReceivedCookies(mode, cookies)
+    }
+    private val providerFlows = DesktopAuthProviderFlows(
+        settingsStore = settingsStore,
+        logger = logger,
+        sessionScope = sessionScope,
+        httpClient = httpClient,
+        sessionConnector = sessionConnector,
+        openBrowserUrl = openBrowserUrl,
+        cookieVault = cookieVault,
+        spotifyTvAuth = spotifyTvAuth,
+        browserLoginServer = browserLoginServer,
+        listenSyncBridge = listenSyncBridge,
+        librespotService = librespotService,
+        slimChromiumHost = slimChromiumHost,
+    )
+
+    init {
+        listenSyncBridge.setEnabled(settingsStore.current().listenSyncEnabled)
+        sessionScope.launch {
+            settingsStore.settings.collect { current -> listenSyncBridge.setEnabled(current.listenSyncEnabled) }
+        }
+        sessionScope.launch {
+            passReceiver.status.collect { passStatus -> handlePassStatusChange(passStatus) }
+        }
+        if (slimChromiumHost != null) {
+            launchSlimChromiumLifecycleObserver(sessionScope, settingsStore, _state, cookieVault, slimChromiumHost)
+        }
+    }
+
+    override suspend fun discoverBrowsers(): List<DesktopBrowserInfo> = withContext(Dispatchers.IO) {
+        DesktopSlimBrowserDiscovery.discoverAll().also { _detectedBrowsers.value = it }
+    }
+
+    override suspend fun applySpotifyPlaybackRate(speed: Float, preservesPitch: Boolean) {
+        slimChromiumHost?.setPlaybackRate(speed, preservesPitch)
+    }
+
+    override suspend fun signInSpotify(interactive: Boolean, freshLogin: Boolean): DesktopAuthState {
+        val fresh = interactive && freshLogin
+        val creds = providerFlows.prepareSpotifyCredentials(fresh)
+        if (!creds.hasCredentials) {
+            return awaitBrowserCookieLogin(
+                mode = DesktopAccountMode.SPOTIFY,
+                interactive = interactive,
+                clearActive = fresh,
+                fallbackUrl = DesktopBrowserSessionHelper.SPOTIFY_WEB_URL,
+            )
+        }
+        return runDirectConnect(DesktopAccountMode.SPOTIFY, "Spotify") {
+            providerFlows.connectAndProbeSpotify(
+                cookies = creds.cookies,
+                interactive = interactive,
+                onSessionCreated = { activeSpotify = it },
+                onCompleteConnected = { completeSpotifyConnectedLocked(it) },
+                onExpiredTeardown = { teardownActiveSessionLocked(it) },
+                onState = { _state.value = it },
+            )
+        }
+    }
+
+    override suspend fun signInSpotifyTv(freshLogin: Boolean, enableTvPlayback: Boolean): DesktopAuthState {
+        passReceiver.cancel()
+        browserLoginServer.stop()
+        cancelSignIn()
+        val job = sessionScope.async {
+            sessionLock.withLock {
+                if (freshLogin) providerFlows.clearSpotifyCredentials(pruneOverrides = true)
+                teardownActiveSessionLocked("starting Spotify TV pairing sign-in")
+                settingsStore.update { it.copy(slimChromiumSpotifyAudio = enableTvPlayback) }
+                providerFlows.executeSpotifyTvSignIn(
+                    enableTvPlayback = enableTvPlayback,
+                    currentState = { _state.value },
+                    onState = { _state.value = it },
+                    onSessionCreated = { activeSpotify = it },
+                    onCompleteConnected = { completeSpotifyConnectedLocked(it) },
+                )
+            }
+        }
+        activeSignInJob = job
+        return job.await()
+    }
+
+    override suspend fun cancelSpotifyTvSignIn() {
+        cancelSignIn()
+        if (_state.value is DesktopAuthState.AwaitingSpotifyTvPair) _state.value = DesktopAuthState.SignedOut
+    }
+
+    override suspend fun signInYouTubeMusic(interactive: Boolean, freshLogin: Boolean): DesktopAuthState {
+        val fresh = interactive && freshLogin
+        val savedCookies = providerFlows.prepareYtmCredentials(fresh)
+        if (!providerFlows.hasYtmAuthCookie(savedCookies)) {
+            return awaitBrowserCookieLogin(
+                mode = DesktopAccountMode.YTMUSIC,
+                interactive = interactive,
+                clearActive = fresh,
+                fallbackUrl = DesktopBrowserSessionHelper.YTM_WEB_URL,
+            )
+        }
+        return runDirectConnect(DesktopAccountMode.YTMUSIC, "YouTube Music") {
+            providerFlows.connectAndProbeYtm(
+                cookies = savedCookies,
+                interactive = interactive,
+                onSessionCreated = { activeYtm = it },
+                onCompleteConnected = { completeYtmConnectedLocked(it) },
+                onExpiredTeardown = { teardownActiveSessionLocked(it) },
+                onState = { _state.value = it },
+            )
+        }
+    }
+
+    override suspend fun useNoAccountMode(): DesktopAuthState {
+        passReceiver.cancel()
+        browserLoginServer.stop()
+        cancelSignIn()
+        return sessionLock.withLock {
+            teardownActiveSessionLocked("switching to no-account mode")
+            settingsStore.update { it.copy(accountMode = DesktopAccountMode.NONE) }
+            _accountMode.value = DesktopAccountMode.NONE
+            noAccountConnectedState().also { _state.value = it }
+        }
+    }
+
+    override suspend fun startPassQrReceive(deviceName: String): String {
+        val listening = withContext(Dispatchers.IO) { passReceiver.start(deviceName) }
+        val current = _state.value
+        if (current !is DesktopAuthState.AwaitingPassQr) stateBeforePassQr = current
+        _state.value = DesktopAuthState.AwaitingPassQr(listening.inviteUri, listening.deviceName, listening.hostAddress)
+        return listening.inviteUri
+    }
+
+    override suspend fun cancelPassQrReceive() {
+        passReceiver.cancel()
+        if (_state.value is DesktopAuthState.AwaitingPassQr) _state.value = stateBeforePassQr ?: DesktopAuthState.SignedOut
+        stateBeforePassQr = null
+    }
+
+    override fun openSystemBrowserSpotifyLogin(): Boolean =
+        openBrowserUrl(DesktopBrowserSessionHelper.SPOTIFY_WEB_URL)
+
+    override fun openSystemBrowserYtmLogin(): Boolean =
+        openBrowserUrl(DesktopBrowserSessionHelper.YTM_WEB_URL)
+
+    override suspend fun startBrowserSessionHelper(): String =
+        startBrowserSessionHelper(DesktopAccountMode.SPOTIFY)
+
+    override suspend fun startBrowserSessionHelper(mode: DesktopAccountMode): String = withContext(Dispatchers.IO) {
+        browserLoginServer.start(mode).also { openBrowserUrl(it) }
+    }
+
+    override suspend fun stopBrowserSessionHelper() {
+        browserLoginServer.stop()
+    }
+
+    override suspend fun importSpotifySessionCookies(rawInput: String): DesktopAuthState = importSessionCookies(
+        mode = DesktopAccountMode.SPOTIFY,
+        cookies = DesktopBrowserSessionHelper.parseSpotifyCookieInput(rawInput),
+        emptyError = "No valid Spotify sp_dc cookie found.",
+        saveCookies = cookieVault::mergeAndSaveSpotifyCookies,
+        reconnectAccount = { signInSpotify(interactive = false) },
+    )
+
+    override suspend fun importYouTubeMusicSessionCookies(rawInput: String): DesktopAuthState = importSessionCookies(
+        mode = DesktopAccountMode.YTMUSIC,
+        cookies = DesktopBrowserSessionHelper.parseYtmCookieInput(rawInput),
+        emptyError = "No valid YouTube Music SAPISID / __Secure-3PAPISID cookies found.",
+        saveCookies = cookieVault::mergeAndSaveYtmCookies,
+        reconnectAccount = { signInYouTubeMusic(interactive = false) },
+    )
+
+    override suspend fun authorizeLibrespot(): DesktopLibrespotStatus {
+        val service = librespotService ?: return librespotStatus.value
+        return service.authorizeInteractive(openBrowserUrl)
+    }
+
+    override suspend fun cancelLibrespotAuth() {
+        librespotService?.cancelAuth()
+    }
+
+    override suspend fun disconnectLibrespot(clearSaved: Boolean) {
+        librespotService?.disconnect(clearSaved = clearSaved)
+    }
+
+    override suspend fun startSpotifyTvPairing(): DesktopSlimChromiumStatus {
+        val host = slimChromiumHost ?: return slimChromiumStatus.value
+        val cfg = settingsStore.current()
+        val cookies = withContext(Dispatchers.IO) { cookieVault.loadSpotifyCookies() }
+        val isPremium = (_state.value as? DesktopAuthState.Connected)?.isPremium == true
+        return host.startPairing(
+            openBrowserUrl = openBrowserUrl,
+            cookies = cookies,
+            browserOverride = cfg.browserExecutableOverride,
+            adBlockEnabled = cfg.adBlockEnabled,
+            isPremiumAccount = isPremium,
+        )
+    }
+
+    override suspend fun retrySpotifyTvAudio(): DesktopSlimChromiumStatus {
+        val host = slimChromiumHost ?: return slimChromiumStatus.value
+        val cfg = settingsStore.current()
+        val cookies = withContext(Dispatchers.IO) { cookieVault.loadSpotifyCookies() }
+        val isPremium = (_state.value as? DesktopAuthState.Connected)?.isPremium == true
+        host.start(
+            cookies = cookies,
+            browserOverride = cfg.browserExecutableOverride,
+            adBlockEnabled = cfg.adBlockEnabled,
+            isPremiumAccount = isPremium,
+        )
+        return host.status.value
+    }
+
+    override suspend fun cancelSpotifyTvPairing() {
+        slimChromiumHost?.cancelPairing()
+    }
+
+    override suspend fun reconnect(): DesktopAuthState = when (settingsStore.current().accountMode) {
+        DesktopAccountMode.SPOTIFY -> signInSpotify(interactive = false)
+        DesktopAccountMode.YTMUSIC -> signInYouTubeMusic(interactive = false)
+        DesktopAccountMode.NONE -> useNoAccountMode()
+    }
+
+    override suspend fun signOut() {
+        passReceiver.cancel()
+        browserLoginServer.stop()
+        cancelSignIn()
+        sessionLock.withLock {
+            providerFlows.clearAllCredentialsAndSignOutSessions(activeYtm, activeSpotify)
+            teardownActiveSessionLocked("signed out")
+            pruneSpotifySourceOverrides(settingsStore, includeSpotifyTv = true, resetAccountMode = true)
+            _accountMode.value = DesktopAccountMode.NONE
+            _state.value = DesktopAuthState.SignedOut
+            stateBeforePassQr = null
+        }
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        passReceiver.close()
+        browserLoginServer.close()
+        cancelSignIn()
+        listenSyncBridge.close()
+        runCatching { slimChromiumHost?.close() }
+        activeSpotify?.close()
+        activeSpotify = null
+        activeYtm?.close()
+        activeYtm = null
+        sessionJob.cancel()
+    }
+
+    private suspend fun importSessionCookies(
+        mode: DesktopAccountMode,
+        cookies: List<PassCookie>,
+        emptyError: String,
+        saveCookies: (List<PassCookie>) -> Unit,
+        reconnectAccount: suspend () -> DesktopAuthState,
+    ): DesktopAuthState {
+        if (cookies.isEmpty()) {
+            return DesktopAuthState.Error(mode, emptyError, recoverable = true).also { _state.value = it }
+        }
+        browserLoginServer.stop()
+        cancelSignIn()
+        withContext(Dispatchers.IO) { saveCookies(cookies) }
+        return reconnectAccount()
+    }
+
+    private suspend fun awaitBrowserCookieLogin(
+        mode: DesktopAccountMode,
+        interactive: Boolean,
+        clearActive: Boolean,
+        fallbackUrl: String,
+    ): DesktopAuthState {
+        passReceiver.cancel()
+        cancelSignIn()
+        return sessionLock.withLock {
+            if (clearActive) teardownActiveSessionLocked("starting fresh $mode sign-in")
+            val loginUrl = if (interactive) {
+                withContext(Dispatchers.IO) { browserLoginServer.start(mode) }.also { openBrowserUrl(it) }
+            } else {
+                fallbackUrl
+            }
+            DesktopAuthState.AwaitingLogin(mode, DIRECT_HTTP_LABEL, loginUrl).also { _state.value = it }
+        }
+    }
+
+    private suspend fun runDirectConnect(
+        mode: DesktopAccountMode,
+        providerLabel: String,
+        connect: suspend () -> DesktopAuthState,
+    ): DesktopAuthState {
+        passReceiver.cancel()
+        cancelSignIn()
+        val signIn = sessionScope.async {
+            sessionLock.withLock {
+                teardownActiveSessionLocked("connecting $providerLabel over HTTPS")
+                withContext(Dispatchers.IO) { paths.ensureDirectories() }
+                _state.value = DesktopAuthState.LaunchingBrowser(
+                    mode = mode,
+                    browserName = DIRECT_HTTP_LABEL,
+                    message = "Connecting to $providerLabel directly over HTTPS...",
+                )
+                try {
+                    connect()
+                } catch (e: CancellationException) {
+                    teardownActiveSessionLocked("$providerLabel connect cancelled")
+                    throw e
+                } catch (e: Exception) {
+                    logger.error(TAG, "$providerLabel direct connect failed: ${e.message}", e)
+                    teardownActiveSessionLocked("$providerLabel connect failed")
+                    DesktopAuthState.Error(
+                        mode = mode,
+                        message = e.message?.takeIf { it.isNotBlank() } ?: "Failed to connect $providerLabel session",
+                        recoverable = true,
+                    ).also { _state.value = it }
+                }
+            }
+        }
+        activeSignInJob = signIn
+        return signIn.await()
+    }
+
+    private suspend fun completeSpotifyConnectedLocked(session: DesktopSpotifySession): DesktopAuthState.Connected {
+        val connected = providerFlows.fetchSpotifyConnectedProfile(session)
+        return publishConnectedState(DesktopAccountMode.SPOTIFY, connected, spotify = session.api, ytm = null)
+    }
+
+    private suspend fun completeYtmConnectedLocked(session: DesktopYtmSession): DesktopAuthState.Connected {
+        val connected = providerFlows.bindYtmConnected(session)
+        return publishConnectedState(DesktopAccountMode.YTMUSIC, connected, spotify = null, ytm = session.account)
+    }
+
+    private suspend fun publishConnectedState(
+        mode: DesktopAccountMode,
+        connected: DesktopAuthState.Connected,
+        spotify: SpotifyApi?,
+        ytm: YtmAccount?,
+    ): DesktopAuthState.Connected {
+        settingsStore.update { it.copy(accountMode = mode) }
+        _spotifyApi.value = spotify
+        _ytmAccount.value = ytm
+        _accountMode.value = mode
+        stateBeforePassQr = null
+        _state.value = connected
+        return connected
+    }
+
+    private fun handlePassStatusChange(passStatus: PassReceiveStatus) {
+        val transition = resolvePassStatusTransition(_state.value, stateBeforePassQr, passStatus) ?: return
+        _state.value = transition.first
+        if (transition.second) stateBeforePassQr = null
+    }
+
+    private fun handleReceivedCookies(mode: DesktopAccountMode, cookies: List<PassCookie>) {
+        if (cookies.isEmpty() || closed.get()) return
+        sessionScope.launch {
+            if (mode == DesktopAccountMode.YTMUSIC) {
+                withContext(Dispatchers.IO) { cookieVault.mergeAndSaveYtmCookies(cookies) }
+                signInYouTubeMusic(interactive = false)
+            } else {
+                withContext(Dispatchers.IO) { cookieVault.mergeAndSaveSpotifyCookies(cookies) }
+                signInSpotify(interactive = false)
+            }
+        }
+    }
+
+    private fun teardownActiveSessionLocked(reason: String) {
+        listenSyncBridge.unbind(reason)
+        _spotifyApi.value = null
+        _ytmAccount.value = null
+        activeSpotify?.close()
+        activeSpotify = null
+        activeYtm?.close()
+        activeYtm = null
+    }
+
+    private fun cancelSignIn() {
+        activeSignInJob?.cancel()
+        activeSignInJob = null
+    }
+
+    companion object {
+        private const val TAG = "AuthSessionManager"
+        internal const val DIRECT_HTTP_LABEL = "Direct HTTPS"
+        fun createDefaultHttpClient(): OkHttpClient = buildDefaultAuthHttpClient()
+    }
+}

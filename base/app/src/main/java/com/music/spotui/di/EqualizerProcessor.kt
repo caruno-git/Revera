@@ -20,7 +20,6 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.pow
-import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlin.math.tan
 
@@ -38,6 +37,7 @@ object EqBands {
 /** A curve: the gain of each band and the preamp, in dB. Swapped whole, never changed in place. */
 class EqTuning(gainsDb: FloatArray, val preampDb: Float, val fixedBands: Boolean = false) {
     val gainsDb: FloatArray = FloatArray(EqBands.COUNT) { gainsDb.getOrElse(it) { 0f }.coerceIn(EqBands.MIN_DB, EqBands.MAX_DB) }
+
     /** Nothing to hear: the audio passes as it came, bit for bit. */
     val flat: Boolean = abs(preampDb) < SETTLED_DB && this.gainsDb.all { abs(it) < SETTLED_DB }
 
@@ -52,15 +52,8 @@ object Equalizer {
 }
 
 /**
- * The equalizer of the local player (extensions' streams, downloads, the phone's files): a
- * media3 audio processor in ExoPlayer's chain, ahead of the silence skipping and the speed. Each
- * player has its own (the fading-out copy of a crossfade too), all following [source].
- *
- * Off, or on with a flat curve (every band and the preamp at 0 dB), it copies its input as it
- * came: a lossless stream stays bit for bit what the extension gave. A change glides over a few
- * milliseconds rather than stepping (no click); a curve that would push a peak past full scale is
- * caught by a peak limiter at -0.1 dBFS rather than clipped. 16-bit and float PCM; anything else
- * passes untouched (the processor is then inactive).
+ * 10-band trapezoidal SVF equalizer for ExoPlayer's audio chain (16-bit and float PCM).
+ * Off or flat performs exact zero-DSP copy; curve changes glide smoothly; peaks are limited at -0.1 dBFS.
  */
 @UnstableApi
 class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.current }) : BaseAudioProcessor() {
@@ -86,6 +79,7 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
     private val m2 = DoubleArray(slots)
     private val active = IntArray(slots)
     private val running = BooleanArray(slots)
+
     /** Double precision keeps the integrator's feedback accurate for bass bands at high sample rates. */
     private var state = DoubleArray(0)
     private var frame = DoubleArray(0)
@@ -96,8 +90,9 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val enc = inputAudioFormat.encoding
-        if ((enc != C.ENCODING_PCM_16BIT && enc != C.ENCODING_PCM_FLOAT) || inputAudioFormat.channelCount < 1 || inputAudioFormat.sampleRate <= 0)
+        if (!AudioProcessorSupport.isSupportedPcmEncoding(enc) || inputAudioFormat.channelCount < 1 || inputAudioFormat.sampleRate <= 0) {
             return AudioProcessor.AudioFormat.NOT_SET
+        }
         return inputAudioFormat
     }
 
@@ -111,8 +106,8 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
         if (frame.size != channels) frame = DoubleArray(channels)
         // Held 50 ms after a peak (longer than a period of the lowest band), then back up in about 200 ms.
         holdFrames = sampleRate / 20
-        release = 1.0 - kotlin.math.exp(-1.0 / (0.2 * sampleRate))
-        state.fill(0.0); running.fill(false); limiterGain = 1.0; holdLeft = 0
+        release = AudioProcessorSupport.expSmoothingFactor(0.2, sampleRate)
+        resetFilterState()
         coefficientGain.fill(Float.NaN)
         for (i in 0 until slots) {
             warpedFrequency[i] = tan(Math.PI * EqBands.FREQUENCIES[i] / sampleRate)
@@ -132,6 +127,10 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
         channels = 0; sampleRate = 0; state = DoubleArray(0); frame = DoubleArray(0)
     }
 
+    private fun resetFilterState() {
+        state.fill(0.0); running.fill(false); limiterGain = 1.0; holdLeft = 0
+    }
+
     override fun queueInput(inputBuffer: ByteBuffer) {
         if (!inputBuffer.hasRemaining()) return
         val target = source()?.takeUnless { it.flat }
@@ -140,14 +139,13 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
             remainingGlide = glideFrames
         }
         if (target == null && remainingGlide == 0) {
-            // The exact copy: nothing heard is changed, nothing computed.
+            // Exact copy: nothing heard is changed, nothing computed.
             val out = replaceOutputBuffer(inputBuffer.remaining())
             out.put(inputBuffer)
             out.flip()
             return
         }
-        val bytes = if (float) 4 else 2
-        val frameBytes = bytes * channels
+        val frameBytes = AudioProcessorSupport.bytesPerSample(float) * channels
         val frames = inputBuffer.remaining() / frameBytes
         if (frames == 0) return
         val out = replaceOutputBuffer(frames * frameBytes)
@@ -157,67 +155,13 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
         var left = frames
         while (left > 0) {
             if (target == null && remainingGlide == 0) {
-                val originalLimit = inputBuffer.limit()
-                inputBuffer.limit(inputBuffer.position() + left * frameBytes)
-                out.put(inputBuffer)
-                inputBuffer.limit(originalLimit)
+                AudioProcessorSupport.copySlice(inputBuffer, out, left * frameBytes)
                 break
             }
             val block = min(left, GLIDE_FRAMES)
             val framesToProcess = if (remainingGlide > 0) min(block, remainingGlide) else block
             val n = prepare(target?.fixedBands ?: coefficientMode)
-            val ch = channels
-            val isFloat = float
-            val pScale = preampScale
-            val rel = release
-            val hFrames = holdFrames
-            var lim = limiterGain
-            var hLeft = holdLeft
-            val localFrame = frame
-            val localActive = active
-            val localState = state
-            val localA1 = a1
-            val localA2 = a2
-            val localA3 = a3
-            val localM0 = m0
-            val localM1 = m1
-            val localM2 = m2
-            val holdThreshold = CEILING * HOLD_NEAR
-            for (f in 0 until framesToProcess) {
-                var peak = 0.0
-                for (c in 0 until ch) {
-                    var s = if (isFloat) inputBuffer.float.toDouble() else inputBuffer.short * (1.0 / 32768.0)
-                    val chBase = c * slots
-                    for (k in 0 until n) {
-                        val idx = localActive[k]
-                        val j = (chBase + idx) shl 1
-                        val ic1 = localState[j]
-                        val ic2 = localState[j + 1]
-                        val v3 = s - ic2
-                        val v1 = localA1[idx] * ic1 + localA2[idx] * v3
-                        val v2 = ic2 + localA2[idx] * ic1 + localA3[idx] * v3
-                        localState[j] = 2.0 * v1 - ic1
-                        localState[j + 1] = 2.0 * v2 - ic2
-                        s = localM0[idx] * s + localM1[idx] * v1 + localM2[idx] * v2
-                    }
-                    s *= pScale
-                    localFrame[c] = s
-                    val absS = abs(s)
-                    if (absS > peak) peak = absS
-                }
-                val need = if (peak > CEILING) CEILING / peak else 1.0
-                if (peak * lim > holdThreshold) hLeft = hFrames
-                else if (hLeft > 0) hLeft--
-                else lim += (1.0 - lim) * rel
-                lim = min(need, lim)
-                if (isFloat) {
-                    for (c in 0 until ch) out.putFloat((localFrame[c] * lim).toFloat())
-                } else {
-                    for (c in 0 until ch) out.putShort((localFrame[c] * lim * 32768.0).roundToInt().coerceIn(-32768, 32767).toShort())
-                }
-            }
-            limiterGain = lim
-            holdLeft = hLeft
+            processBlock(inputBuffer, out, framesToProcess, n)
             flushDenormals(n)
             if (remainingGlide > 0) {
                 val step = framesToProcess.toFloat() / remainingGlide
@@ -228,13 +172,62 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
                     preampScale = 10.0.pow(currentPreamp / 20.0)
                 }
                 remainingGlide -= framesToProcess
-                if (target == null && remainingGlide == 0) {
-                    state.fill(0.0); running.fill(false); limiterGain = 1.0; holdLeft = 0
-                }
+                if (target == null && remainingGlide == 0) resetFilterState()
             }
             left -= framesToProcess
         }
         out.flip()
+    }
+
+    private fun processBlock(inputBuffer: ByteBuffer, out: ByteBuffer, framesToProcess: Int, activeCount: Int) {
+        val ch = channels
+        val isFloat = float
+        val pScale = preampScale
+        val rel = release
+        val hFrames = holdFrames
+        var lim = limiterGain
+        var hLeft = holdLeft
+        val localFrame = frame
+        val localActive = active
+        val localState = state
+        val localA1 = a1; val localA2 = a2; val localA3 = a3
+        val localM0 = m0; val localM1 = m1; val localM2 = m2
+        val holdThreshold = AudioProcessorSupport.LIMITER_CEILING * HOLD_NEAR
+        for (f in 0 until framesToProcess) {
+            var peak = 0.0
+            for (c in 0 until ch) {
+                var s = if (isFloat) inputBuffer.float.toDouble() else inputBuffer.short * AudioProcessorSupport.PCM_16_INV_SCALE
+                val chBase = c * slots
+                for (k in 0 until activeCount) {
+                    val idx = localActive[k]
+                    val j = (chBase + idx) shl 1
+                    val ic1 = localState[j]
+                    val ic2 = localState[j + 1]
+                    val v3 = s - ic2
+                    val v1 = localA1[idx] * ic1 + localA2[idx] * v3
+                    val v2 = ic2 + localA2[idx] * ic1 + localA3[idx] * v3
+                    localState[j] = 2.0 * v1 - ic1
+                    localState[j + 1] = 2.0 * v2 - ic2
+                    s = localM0[idx] * s + localM1[idx] * v1 + localM2[idx] * v2
+                }
+                s *= pScale
+                localFrame[c] = s
+                val absS = abs(s)
+                if (absS > peak) peak = absS
+            }
+            val need = if (peak > AudioProcessorSupport.LIMITER_CEILING) AudioProcessorSupport.LIMITER_CEILING / peak else 1.0
+            if (peak * lim > holdThreshold) hLeft = hFrames
+            else if (hLeft > 0) hLeft--
+            else lim += (1.0 - lim) * rel
+            lim = min(need, lim)
+            if (isFloat) {
+                for (c in 0 until ch) out.putFloat((localFrame[c] * lim).toFloat())
+            } else {
+                for (c in 0 until ch) out.putShort(AudioProcessorSupport.doubleToPcm16(localFrame[c] * lim))
+            }
+        }
+        limiterGain = lim
+        holdLeft = hLeft
     }
 
     /** The coefficients of the bands that do something now; their count (indices in [active]). */
@@ -287,22 +280,16 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
     private fun flushDenormals(n: Int) {
         for (k in 0 until n) for (c in 0 until channels) {
             val j = (c * slots + active[k]) * 2
-            if (abs(state[j]) < 1e-18) state[j] = 0.0
-            if (abs(state[j + 1]) < 1e-18) state[j + 1] = 0.0
+            if (abs(state[j]) < AudioProcessorSupport.DENORMAL_FLOOR_D) state[j] = 0.0
+            if (abs(state[j + 1]) < AudioProcessorSupport.DENORMAL_FLOOR_D) state[j + 1] = 0.0
         }
     }
 
     private companion object {
-        /** Frames between two steps of a glide (about 1.5 ms at 44.1 kHz). */
         const val GLIDE_FRAMES = 64
-        /** Time from a new curve to its final gains, regardless of the input buffer size. */
         const val GLIDE_MS = 45L
-        /** About an octave wide. */
         const val BELL_Q = 1.41
         const val SHELF_Q = 0.707
-        /** -0.1 dBFS. */
-        const val CEILING = 0.9886
-        /** Peaks within 0.5 dB of the ceiling keep the limiter's gain where it is. */
         const val HOLD_NEAR = 0.944
     }
 }

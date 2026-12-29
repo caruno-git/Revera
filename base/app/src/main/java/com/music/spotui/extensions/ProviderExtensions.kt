@@ -1,12 +1,8 @@
 package com.music.spotui.extensions
 
 import android.content.Context
-import app.myspoti.api.Album
-import app.myspoti.api.ArtistPage
-import app.myspoti.api.Page
-import app.myspoti.api.SearchResults
-import app.myspoti.api.Track
-import app.myspoti.api.Uri
+import android.os.Handler
+import android.os.Looper
 import app.myspoti.catalog.MetadataProvider
 import app.myspoti.extensions.Action
 import app.myspoti.extensions.AudioQuery
@@ -17,12 +13,15 @@ import app.myspoti.extensions.HttpRequest
 import app.myspoti.extensions.HttpResponse
 import app.myspoti.extensions.ProviderSpec
 import app.myspoti.extensions.TrackInfo
+import app.myspoti.host.android.AppLog
 import app.myspoti.host.android.HiddenPageHost
 import app.myspoti.host.android.MyspotiRuntime
+import com.music.spotui.data.DataSaver
 import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.ContextPageModel
 import com.music.spotui.data.entity.HomeFeedModel
 import com.music.spotui.data.entity.LibraryEntry
+import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.AccountProviderPref
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -31,14 +30,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
@@ -51,6 +51,7 @@ import java.util.concurrent.TimeUnit
 object ProviderExtensions {
     data class ProviderInfo(val extensionId: String, val name: String, val spec: ProviderSpec)
 
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val sessions = ConcurrentHashMap<String, HiddenPageHost>()
     private val _signedIn = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val signedInState: StateFlow<Map<String, Boolean>> = _signedIn.asStateFlow()
@@ -111,7 +112,13 @@ object ProviderExtensions {
 
     suspend fun refreshAllSessions(ctx: Context) {
         installed().forEach { info ->
-            runCatching { refreshSession(ctx, info.extensionId) }
+            try {
+                refreshSession(ctx, info.extensionId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.d("provider ${info.extensionId}: session refresh failed: ${e.message}")
+            }
         }
     }
 
@@ -132,7 +139,7 @@ object ProviderExtensions {
 
     suspend fun http(ctx: Context, extensionId: String, req: HttpRequest): HttpResponse {
         val info = byExtensionId(extensionId) ?: throw ExtensionException("extension declares no provider")
-        if (com.music.spotui.data.DataSaver.active) throw IllegalStateException("the data saver is on")
+        if (DataSaver.active) throw IllegalStateException("the data saver is on")
         val spec = info.spec
         val host = hostFor(ctx, info)
         val cookieHeader = if (spec.authScheme == "none") null else withContext(Dispatchers.Main.immediate) { host.header(spec.origin) }
@@ -145,13 +152,36 @@ object ProviderExtensions {
                 rb.header(k, v)
             }
         }
+        applyProviderAuth(rb, extensionId, info, cookieHeader)
+        val contentType = req.headers.entries.firstOrNull { it.key.equals("content-type", true) }
+            ?.value?.toMediaTypeOrNull() ?: "application/json".toMediaTypeOrNull()
+        val body = req.body?.toRequestBody(contentType)
+        val method = req.method.uppercase()
+        val requestBody = if (method == "GET" || method == "HEAD") null else (body ?: ByteArray(0).toRequestBody(null))
+        rb.method(method, requestBody)
+        return withContext(Dispatchers.IO) {
+            client.newCall(rb.build()).execute().use { r ->
+                if (r.code == 401 || r.code == 403) _signedIn.value = _signedIn.value + (extensionId to false)
+                val headers = LinkedHashMap<String, String>()
+                for (i in 0 until r.headers.size) headers[r.headers.name(i)] = r.headers.value(i)
+                HttpResponse(r.code, headers, r.body.string())
+            }
+        }
+    }
+
+    private fun applyProviderAuth(
+        rb: Request.Builder,
+        extensionId: String,
+        info: ProviderInfo,
+        cookieHeader: String?,
+    ) {
+        val spec = info.spec
         if (!cookieHeader.isNullOrBlank()) rb.header("Cookie", cookieHeader)
         if (spec.authScheme == "sapisidhash") {
-            val sid = cookieMatch(cookieHeader, spec)
-                ?: run {
-                    _signedIn.value = _signedIn.value + (extensionId to false)
-                    throw IllegalStateException("${info.name}: not signed in")
-                }
+            val sid = cookieMatch(cookieHeader, spec) ?: run {
+                _signedIn.value = _signedIn.value + (extensionId to false)
+                throw IllegalStateException("${info.name}: not signed in")
+            }
             if (_signedIn.value[extensionId] != true) _signedIn.value = _signedIn.value + (extensionId to true)
             val nowSec = System.currentTimeMillis() / 1000L
             val sha1 = MessageDigest.getInstance("SHA-1").digest("$nowSec $sid ${spec.origin}".toByteArray())
@@ -164,28 +194,18 @@ object ProviderExtensions {
         } else if (spec.authCookie != null && cookieMatch(cookieHeader, spec) != null && _signedIn.value[extensionId] != true) {
             _signedIn.value = _signedIn.value + (extensionId to true)
         }
-        val body = req.body?.toRequestBody(req.headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value?.toMediaTypeOrNull() ?: "application/json".toMediaTypeOrNull())
-        rb.method(req.method.uppercase(), if (req.method.equals("GET", true) || req.method.equals("HEAD", true)) null else (body ?: ByteArray(0).toRequestBody(null)))
-        return withContext(Dispatchers.IO) {
-            client.newCall(rb.build()).execute().use { r ->
-                if (r.code == 401 || r.code == 403) _signedIn.value = _signedIn.value + (extensionId to false)
-                val headers = LinkedHashMap<String, String>()
-                for (i in 0 until r.headers.size) headers[r.headers.name(i)] = r.headers.value(i)
-                HttpResponse(r.code, headers, r.body.string())
-            }
-        }
     }
 
     private fun readCookiesNow(ctx: Context, info: ProviderInfo): Boolean {
         if (info.spec.authCookie == null) return true
-        val main = android.os.Handler(android.os.Looper.getMainLooper())
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
             return cookieMatch(hostFor(ctx, info).cookies().getCookie(info.spec.origin), info.spec) != null
         }
-        val latch = java.util.concurrent.CountDownLatch(1)
+        val latch = CountDownLatch(1)
         var ok = false
-        main.post {
-            ok = runCatching { cookieMatch(hostFor(ctx, info).cookies().getCookie(info.spec.origin), info.spec) != null }.getOrDefault(false)
+        mainHandler.post {
+            ok = runCatching { cookieMatch(hostFor(ctx, info).cookies().getCookie(info.spec.origin), info.spec) != null }
+                .getOrDefault(false)
             latch.countDown()
         }
         latch.await(2, TimeUnit.SECONDS)
@@ -208,23 +228,27 @@ object ProviderExtensions {
         byExtensionId(extensionId) ?: throw ExtensionException("extension declares no provider")
         when (op) {
             "signIn" -> signInRequests.value = extensionId
-            "signOut" -> kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launchIfReady { signOut(ctx, extensionId) }
+            "signOut" -> MyspotiRuntime.scope.launch { signOut(ctx, extensionId) }
             "notifyChanged" -> contentVersion.value++
             else -> throw ExtensionException("unknown provider action: $op")
         }
         return """{"ok":true}"""
     }
 
-    private fun kotlinx.coroutines.CoroutineScope.launchIfReady(block: suspend () -> Unit) {
-        MyspotiRuntime.scope.launch { block() }
-    }
-
     fun onToggle(ctx: Context, extensionId: String, on: Boolean) {
         if (!on) {
-            sessions[extensionId]?.let { host -> android.os.Handler(android.os.Looper.getMainLooper()).post { host.unload() } }
+            sessions[extensionId]?.let { host -> mainHandler.post { host.unload() } }
             ExtensionAudio.forgetAll()
         } else {
-            MyspotiRuntime.scope.launch { runCatching { refreshSession(ctx, extensionId) } }
+            MyspotiRuntime.scope.launch {
+                try {
+                    refreshSession(ctx, extensionId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.d("provider $extensionId: refresh on toggle failed: ${e.message}")
+                }
+            }
         }
         contentVersion.value++
     }
@@ -240,7 +264,9 @@ object ProviderExtensions {
         val trusted = BuiltinExtensions.isProvider(info.extensionId)
         val input = AudioQuery.toJson(track, false)
         return Extensions.callBuiltinHook(info.extensionId, Action.AUDIO_SOURCE, Hook.AUDIO_SOURCE, input, timeoutMs) { raw ->
-            AudioStream.parse(raw, allowWebVideoId = trusted)?.copy(providerId = if (info.spec.key == "ytmusic") BuiltinAudioSources.YTM else info.extensionId)
+            AudioStream.parse(raw, allowWebVideoId = trusted)?.copy(
+                providerId = if (info.spec.key == "ytmusic") BuiltinAudioSources.YTM else info.extensionId,
+            )
         }
     }
 
@@ -275,7 +301,7 @@ object ProviderExtensions {
             val firstRaw = call(info, op, JSONObject().put("uri", uri)) ?: throw IllegalStateException("${info.name}: empty $op response")
             var token = ProviderModels.continuationOf(firstRaw)
             val first = ProviderModels.contextPage(firstRaw, uri, type, complete = token == null)
-            val tracks = LinkedHashMap<String, com.music.spotui.data.entity.SongsModel>()
+            val tracks = LinkedHashMap<String, SongsModel>()
             first.tracks.forEach { tracks.putIfAbsent(it.url.ifBlank { "${it.id}:${it.title}" }, it) }
             val current = first.copy(tracks = tracks.values.toList(), complete = token == null)
             emit(Response.Success(current))
@@ -302,71 +328,7 @@ object ProviderExtensions {
     }
 
     /** Generic [MetadataProvider] backed by any installed provider extension's `provider-call` hook. */
-    class ExtensionMetadataProvider(val info: ProviderInfo) : MetadataProvider {
-        override val id: String = info.spec.key
+    class ExtensionMetadataProvider(val info: ProviderInfo) : MetadataProvider by ProviderExtensionMetadata(info)
 
-        override suspend fun searchTracks(query: String, offset: Int, limit: Int): Page<app.myspoti.catalog.Hit> {
-            val raw = call(info, "search", JSONObject().put("query", query).put("limit", limit).put("type", "tracks"))
-                ?: return Page(emptyList(), offset, 0, null)
-            val p = ProviderModels.trackPage(raw, offset)
-            return Page(p.items.map { app.myspoti.catalog.Hit(it) }, p.offset, p.total, p.nextOffset)
-        }
-
-        override suspend fun searchAlbums(query: String, offset: Int, limit: Int): Page<Album> {
-            val raw = call(info, "search", JSONObject().put("query", query).put("limit", limit))
-                ?: return Page(emptyList(), offset, 0, null)
-            return ProviderModels.searchResults(raw).albums
-        }
-
-        override suspend fun searchArtists(query: String, offset: Int, limit: Int): Page<app.myspoti.api.Artist> {
-            val raw = call(info, "search", JSONObject().put("query", query).put("limit", limit))
-                ?: return Page(emptyList(), offset, 0, null)
-            return ProviderModels.searchResults(raw).artists
-        }
-
-        override suspend fun find(title: String, artist: String, limit: Int): List<app.myspoti.catalog.Hit> =
-            searchTracks("$title $artist", 0, limit).items
-
-        override suspend fun byIsrc(isrc: String): List<app.myspoti.catalog.Hit> = emptyList()
-
-        override suspend fun track(id: String): app.myspoti.catalog.Hit {
-            val uri = if (id.contains(':')) id else "${info.spec.key}:track:$id"
-            val raw = call(info, "track", JSONObject().put("uri", uri)) ?: error("${info.name}: track not found")
-            return app.myspoti.catalog.Hit(ProviderModels.track(JSONObject(raw)))
-        }
-
-        override suspend fun album(id: String): Album {
-            val uri = if (id.contains(':')) id else "${info.spec.key}:album:$id"
-            val raw = call(info, "album", JSONObject().put("uri", uri)) ?: error("${info.name}: album not found")
-            return ProviderModels.album(JSONObject(raw))
-        }
-
-        override suspend fun albumTracks(id: String, offset: Int, limit: Int): Page<app.myspoti.catalog.Hit> {
-            val uri = if (id.contains(':')) id else "${info.spec.key}:album:$id"
-            val raw = call(info, "album", JSONObject().put("uri", uri)) ?: return Page(emptyList(), offset, 0, null)
-            val items = ProviderModels.trackPage(raw, offset).items.map { app.myspoti.catalog.Hit(it) }
-            return Page(items, offset, items.size, null)
-        }
-
-        override suspend fun artist(id: String): app.myspoti.api.Artist {
-            val uri = if (id.contains(':')) id else "${info.spec.key}:artist:$id"
-            val raw = call(info, "artist", JSONObject().put("uri", uri)) ?: error("${info.name}: artist not found")
-            return ProviderModels.artist(JSONObject(raw))
-        }
-
-        override suspend fun topTracks(id: String): List<app.myspoti.catalog.Hit> {
-            val uri = if (id.contains(':')) id else "${info.spec.key}:artist:$id"
-            val raw = call(info, "artist", JSONObject().put("uri", uri)) ?: return emptyList()
-            val o = JSONObject(raw)
-            val arr = o.optJSONArray("topTracks") ?: return emptyList()
-            return (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let { t -> app.myspoti.catalog.Hit(ProviderModels.track(t)) } }
-        }
-
-        override suspend fun discography(id: String, offset: Int, limit: Int): Page<Album> =
-            Page(emptyList(), offset, 0, null)
-
-        override suspend fun related(id: String): List<app.myspoti.api.Artist> = emptyList()
-    }
-
-    fun metadataProviders(): List<MetadataProvider> = installed().map { ExtensionMetadataProvider(it) }
+    fun metadataProviders(): List<MetadataProvider> = installed().map(::ExtensionMetadataProvider)
 }

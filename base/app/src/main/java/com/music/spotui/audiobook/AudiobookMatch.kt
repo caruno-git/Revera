@@ -13,7 +13,7 @@ object AudiobookMatch {
         """\s*[\(\[](?:unabridged|abridged|audiobook|version\s*\d+|dramatic reading|solo reading)[\)\]]\s*$""",
         RegexOption.IGNORE_CASE,
     )
-    private val combiningMarks = Regex("""\p{InCombiningDiacriticalMarks}+""")
+    private val combiningMarks = Regex("""\p{M}+""")
     private val nonAlnum = Regex("""[^a-z0-9\s]+""")
     private val multiSpace = Regex("""\s+""")
 

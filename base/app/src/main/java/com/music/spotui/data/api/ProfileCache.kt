@@ -44,7 +44,7 @@ object ProfileCache {
                 while (true) {
                     val requestGeneration = generation.get()
                     MyspotiRuntime.api.ready.first { it }
-                    val me = runCatching { MyspotiRuntime.api.users.me() }.getOrNull()
+                    val me = apiCatching { MyspotiRuntime.api.users.me() }.getOrNull()
                     // The session was lost meanwhile: this profile may be the account before, the next one's is read.
                     if (generation.get() != requestGeneration) continue
                     // No account (an anonymous token): nothing is kept, the next session's is read.

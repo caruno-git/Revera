@@ -44,17 +44,19 @@ class KaraokeAudioProcessor : BaseAudioProcessor() {
         if (remaining == 0) return
 
         val amount = vocalSuppression
-        val out = replaceOutputBuffer(remaining)
         if (amount <= 0.001f) {
+            val out = replaceOutputBuffer(remaining)
             out.put(inputBuffer)
             out.flip()
             return
         }
 
+        val frames = remaining ushr 2
+        val frameBytes = frames shl 2
+        val out = replaceOutputBuffer(frameBytes)
         val midGain = 1f - amount
         val alpha = lpAlpha
         var state = lpState
-        val frames = remaining ushr 2
         for (i in 0 until frames) {
             val lRaw = inputBuffer.short.toInt()
             val rRaw = inputBuffer.short.toInt()
@@ -72,17 +74,14 @@ class KaraokeAudioProcessor : BaseAudioProcessor() {
             out.putShort((outL * 32767f).toInt().toShort())
             out.putShort((outR * 32767f).toInt().toShort())
         }
+        if (remaining > frameBytes) inputBuffer.position(inputBuffer.limit())
         lpState = state
         out.flip()
     }
 
-    override fun onFlush() {
-        lpState = 0f
-    }
+    override fun onFlush() { lpState = 0f }
 
-    override fun onReset() {
-        lpState = 0f
-    }
+    override fun onReset() { lpState = 0f }
 
     private companion object {
         const val INV_65536 = 1f / 65536f

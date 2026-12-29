@@ -32,7 +32,7 @@ object OfflineAccounts {
 
     /** A stable, opaque folder name for a Spotify user id (the id itself is not written down). */
     internal fun keyOf(userId: String): String =
-        MessageDigest.getInstance("SHA-256").digest(userId.toByteArray()).take(12).joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-256").digest(userId.toByteArray(Charsets.UTF_8)).take(12).joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
 
     /** Signing out: this account's downloads go aside; [userId] names them when the folder has no stamp yet. */
     suspend fun park(context: Context, userId: String?) = lock.withLock {
@@ -66,9 +66,8 @@ object OfflineAccounts {
         stopDownloads(dir)
         val ready = withContext(Dispatchers.IO) { OfflineStore.moving { swap(context, dir, owner, key) } }
         if (ready != Claimed.READY) {
-            AppLog.d(                if (ready == Claimed.NOT_CLEARED) "offline: the other account's downloads could not be put aside"
-                else "offline: this account's downloads could not be brought back; they stay put aside, tried again at the next sign-in"
-            )
+            AppLog.d(if (ready == Claimed.NOT_CLEARED) "offline: the other account's downloads could not be put aside"
+                else "offline: this account's downloads could not be brought back; they stay put aside, tried again at the next sign-in")
             reopen(context)
             return@withLock
         }
@@ -123,7 +122,7 @@ object OfflineAccounts {
         val saved = withContext(Dispatchers.IO) { queues.map { f -> f to f.takeIf { it.isFile }?.readText() } }
         OfflineDownloader.forgetSession()
         PodcastDownloader.forgetSession()
-        withContext(Dispatchers.IO) { saved.forEach { (f, text) -> if (text != null) runCatching { f.writeText(text) } } }
+        withContext(Dispatchers.IO) { saved.forEach { (f, text) -> if (text != null) runCatching { com.music.spotui.data.writeTextSafely(f, text) } } }
     }
 
     private suspend fun reopen(context: Context) = withContext(Dispatchers.Main) {

@@ -2,12 +2,14 @@ package app.myspoti.pass
 
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -29,20 +31,26 @@ class PassServer(
     private val token = PassCrypto.randomBytes(16)
     private val address = host ?: throw IllegalStateException("no local network")
     private val server = ServerSocket().apply { reuseAddress = true; soTimeout = 1_000; bind(InetSocketAddress(InetAddress.getByName(address), 0)) }
+    private val started = AtomicBoolean(false)
     private val over = AtomicBoolean(false)
     private val busy = AtomicInteger(0)
+    private val active = ConcurrentHashMap.newKeySet<Socket>()
     private val pool = Executors.newFixedThreadPool(MAX_BUSY) { r -> Thread(r, "pass-server-worker").apply { isDaemon = true } }
 
     val invite = PassInvite(address, server.localPort, keys.public.encoded, token, deviceName)
 
     fun start(): PassServer {
-        Thread({ serve() }, "pass-server").apply { isDaemon = true; start() }
+        if (!over.get() && started.compareAndSet(false, true)) {
+            Thread({ serve() }, "pass-server").apply { isDaemon = true; start() }
+        }
         return this
     }
 
     fun stop() {
         if (over.compareAndSet(false, true)) {
             runCatching { server.close() }
+            active.toList().forEach { runCatching { it.close() } }
+            active.clear()
             pool.shutdownNow()
             onDone(null)
         }
@@ -52,6 +60,7 @@ class PassServer(
         val until = System.currentTimeMillis() + lifetimeMs
         while (!over.get() && System.currentTimeMillis() < until) {
             val s = runCatching { server.accept() }.getOrNull() ?: continue
+            if (over.get()) { runCatching { s.close() }; break }
             if (busy.incrementAndGet() > MAX_BUSY) {
                 busy.decrementAndGet()
                 runCatching { s.close() }
@@ -59,22 +68,17 @@ class PassServer(
             }
             val submitted = runCatching {
                 pool.execute {
-                    try {
-                        runCatching { s.use { handle(it) } }
-                    } finally {
-                        busy.decrementAndGet()
-                    }
+                    active += s
+                    try { runCatching { s.use { handle(it) } } } finally { active -= s; busy.decrementAndGet() }
                 }
             }.isSuccess
-            if (!submitted) {
-                busy.decrementAndGet()
-                runCatching { s.close() }
-            }
+            if (!submitted) { busy.decrementAndGet(); runCatching { s.close() } }
         }
         stop()
     }
 
     private fun handle(s: Socket) {
+        s.tcpNoDelay = true
         s.soTimeout = HEAD_MS
         val input = BufferedInputStream(s.getInputStream())
         val out = s.getOutputStream()
@@ -89,12 +93,16 @@ class PassServer(
         if (!request.startsWith("POST /pass ")) return answer(404, "not here")
         val length = headers["content-length"]?.toIntOrNull()?.takeIf { it in 1..MAX_BODY } ?: return answer(413, "too large")
         s.soTimeout = BODY_MS
+        val bodyDeadline = System.nanoTime() + BODY_MS * 1_000_000L
         // Read incrementally in 64 KB chunks instead of pre-allocating up to MAX_BODY from an unauthenticated Content-Length.
         val bodyStream = ByteArrayOutputStream(minOf(length, CHUNK_SIZE))
         val buf = ByteArray(minOf(length, CHUNK_SIZE))
         var remaining = length
         while (remaining > 0) {
             if (over.get()) return
+            val remMs = ((bodyDeadline - System.nanoTime()) / 1_000_000L).toInt()
+            if (remMs <= 0) return
+            s.soTimeout = remMs
             val n = input.read(buf, 0, minOf(buf.size, remaining))
             if (n < 0) return
             bodyStream.write(buf, 0, n)
@@ -123,6 +131,7 @@ class PassServer(
         answer(if (ok) 200 else 500, if (ok) "ok" else "not applied")
         if (ok && over.compareAndSet(false, true)) {
             runCatching { server.close() }
+            active.toList().forEach { peer -> if (peer !== s) runCatching { peer.close() } }
             onDone(payload)
             pool.shutdownNow()
         }
@@ -135,7 +144,7 @@ class PassServer(
             val c = input.read()
             if (c < 0) return if (b.isEmpty()) null else b.toString()
             if (c == '\n'.code) return b.toString().trimEnd('\r')
-            if (b.length > 8_192) return null
+            if (b.length > MAX_HEAD_LINE) return null
             b.append(c.toChar())
         }
     }
@@ -147,12 +156,18 @@ class PassServer(
         private const val HEAD_MS = 5_000
         private const val BODY_MS = 30_000
         private const val CHUNK_SIZE = 64 * 1024
+        private const val MAX_HEAD_LINE = 8_192
     }
 }
 
 /** The sending side: seals [payload] for [invite] and posts it. Throws with the reason it failed. */
 object PassClient {
+    private const val CONNECT_TIMEOUT_MS = 8_000
+    private const val SEND_TIMEOUT_MS = 60_000
+    private const val MAX_STATUS_LINE = 4_096
+
     fun send(invite: PassInvite, payload: PassPayload) {
+        require(invite.port in 1..65535) { "invalid port: ${invite.port}" }
         val sealed = PassCrypto.seal(invite.key, invite.token, payload.toBytes())
         val e = Base64.getUrlEncoder().withoutPadding()
         val senderKeyBytes = e.encode(sealed.senderKey)
@@ -162,8 +177,9 @@ object PassClient {
         // A plain socket: Android's cleartext rule (no http:// to an address without TLS) is for
         // its HTTP clients; the transfer is encrypted end to end on its own.
         val code = Socket().use { s ->
-            s.connect(InetSocketAddress(invite.host, invite.port), 8_000)
-            s.soTimeout = 60_000
+            s.tcpNoDelay = true
+            s.connect(InetSocketAddress(invite.host, invite.port), CONNECT_TIMEOUT_MS)
+            s.soTimeout = SEND_TIMEOUT_MS
             val out = s.getOutputStream().buffered()
             out.write("POST /pass HTTP/1.1\r\nHost: ${invite.host}:${invite.port}\r\nContent-Type: application/octet-stream\r\nContent-Length: $contentLength\r\nConnection: close\r\n\r\n".encodeToByteArray())
             out.write(senderKeyBytes)
@@ -172,9 +188,19 @@ object PassClient {
             out.write('.'.code)
             out.write(boxBytes)
             out.flush()
-            val status = s.getInputStream().bufferedReader().readLine().orEmpty()
+            val status = readStatusLine(s.getInputStream())
             status.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
         }
-        if (code != 200) throw java.io.IOException(when (code) { 403 -> "the other device refused it (its code changed?)"; 500 -> "the other device could not apply it"; else -> "HTTP $code" })
+        if (code != 200) throw IOException(when (code) { 403 -> "the other device refused it (its code changed?)"; 500 -> "the other device could not apply it"; else -> "HTTP $code" })
+    }
+
+    private fun readStatusLine(input: InputStream): String {
+        val b = StringBuilder(64)
+        while (b.length < MAX_STATUS_LINE) {
+            val c = input.read()
+            if (c < 0 || c == '\n'.code) break
+            if (c != '\r'.code) b.append(c.toChar())
+        }
+        return b.toString()
     }
 }

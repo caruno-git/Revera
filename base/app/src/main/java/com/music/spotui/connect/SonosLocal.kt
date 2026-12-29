@@ -1,6 +1,10 @@
 package com.music.spotui.connect
-import app.myspoti.host.android.AppLog
 
+import app.myspoti.host.android.AppLog
+import app.myspoti.spotify.bridge.LogMask
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.net.InetAddress
 
 /**
@@ -51,7 +55,7 @@ object SonosLocal {
         val host = d.host
         var state: String? = null
         for (k in 1..6) {
-            kotlinx.coroutines.delay(1000)
+            delay(1000)
             state = call(host, "GetTransportInfo")?.let { transportState(it.second) }
             if (state == "PLAYING") { log("plays after the transfer (${k}s)"); return }
             if (state != null && state != "TRANSITIONING" && k >= 3) break
@@ -71,9 +75,11 @@ object SonosLocal {
     }
 
     private suspend fun call(host: InetAddress, action: String, args: String = ""): Pair<Int, String>? =
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            LanDiscovery.call(host, PORT, request(host.hostAddress.orEmpty(), action, args), 4_000)
+        withContext(Dispatchers.IO) {
+            LanDiscovery.call(host, PORT, request(host.hostAddress.orEmpty(), action, args), SOAP_TIMEOUT_MS)
         }
 
-    private fun log(line: String) { AppLog.d("lan: sonos local: $line") }
+    private const val SOAP_TIMEOUT_MS = 4_000
+
+    private fun log(line: String) { AppLog.d("lan: sonos local: ${LogMask.redact(line)}") }
 }

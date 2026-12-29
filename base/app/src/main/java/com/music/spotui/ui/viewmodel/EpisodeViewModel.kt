@@ -17,7 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** One episode page: the episode itself plus the two marks a listener can change on it. */
-class EpisodeViewModel constructor(
+class EpisodeViewModel(
     private val repository: AppRepository = Graph.repository,
     private val api: Api = Graph.api,
 ) : ViewModel() {
@@ -25,11 +25,9 @@ class EpisodeViewModel constructor(
     private val _episode = MutableStateFlow<SongsModel?>(null)
     val episode: StateFlow<SongsModel?> = _episode
 
-    /** False once Spotify answered nothing: the page says so instead of staying empty. */
+    /** True once Spotify answered nothing: the page says so instead of staying empty. */
     val failed = mutableStateOf(false)
-
     val loading = mutableStateOf(true)
-
     /** Finished, as the episode page's own menu shows it. */
     val finished = mutableStateOf(false)
 
@@ -47,13 +45,7 @@ class EpisodeViewModel constructor(
         finished.value = false
         val uri = if (episodeId.startsWith("spotify:")) episodeId else "spotify:episode:$episodeId"
         loadJob = viewModelScope.launch(Dispatchers.IO) {
-            val loaded = try {
-                repository.provideEpisode(episodeId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
+            val loaded = try { repository.provideEpisode(episodeId) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             withContext(Dispatchers.Main) {
                 loading.value = false
                 failed.value = loaded == null
@@ -65,26 +57,23 @@ class EpisodeViewModel constructor(
             }
         }
         finishedJob = viewModelScope.launch(Dispatchers.IO) {
-            val marked = try {
-                api.finishedEpisodes().contains(uri)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                false
-            }
-            if (marked) {
-                withContext(Dispatchers.Main) { finished.value = true }
-            }
+            val marked = try { api.finishedEpisodes().contains(uri) } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+            if (marked) withContext(Dispatchers.Main) { finished.value = true }
         }
     }
 
-    /** "Marquer comme terminé" / "Marquer comme non commencé". */
+    /** "Mark as played" / "Mark as unplayed". */
     fun setFinished(episode: SongsModel, played: Boolean) {
         finished.value = played
         _episode.value = episode.copy(played = played)
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { api.setEpisodePlayed("spotify:${episode.url}", played) }
-                .onFailure { withContext(Dispatchers.Main) { finished.value = episode.played } }
+            try {
+                api.setEpisodePlayed("spotify:${episode.url}", played)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) { finished.value = episode.played }
+            }
         }
     }
 }

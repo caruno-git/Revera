@@ -10,10 +10,13 @@ package com.music.spotui.ui.immersive.shell
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -47,6 +50,7 @@ import androidx.compose.ui.unit.coerceIn
 import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import app.myspoti.engine.R
+import com.music.spotui.ui.components.windowSize
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.motion.ImmersiveMotion
 import com.music.spotui.ui.look.rememberReduceMotion
@@ -75,16 +79,10 @@ class ImmersiveChromeState internal constructor(private val foldDistancePx: Floa
     private var travel = 0f
 
     /** Unfold now (the pill was tapped, another page opened). */
-    fun expand() {
-        travel = 0f
-        minimized = false
-    }
+    fun expand() { travel = 0f; minimized = false }
 
     /** Fold now. */
-    fun minimize() {
-        travel = 0f
-        minimized = true
-    }
+    fun minimize() { travel = 0f; minimized = true }
 
     /**
      * Reads what the page actually scrolled (never consumes anything): [FOLD_DISTANCE] of it
@@ -172,13 +170,13 @@ fun ImmersiveBottomChrome(
     if (tabs.fullScreen) return
     // The keyboard is up (a search, a name to type): the bar and the mini player would sit on it or
     // over the results right above it, so they step aside until it goes.
-    if (WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0) return
+    if (WindowInsets.ime.getBottom(LocalDensity.current) > 0) return
     // Windows 840 dp and wider (tablets, DeX) and a phone on its side: the tab bar and the mini
     // player side by side in one floating row, centred, each at its own capped width; there is
     // room, so it never folds. Narrower large windows (a foldable, a portrait tablet) stack them
     // as phones do: beside the tab bar the mini player was squeezed to 200-320 dp.
-    if (com.music.spotui.ui.components.windowSize().chromeInOneRow) {
-        androidx.compose.foundation.layout.BoxWithConstraints(
+    if (windowSize().chromeInOneRow) {
+        BoxWithConstraints(
             modifier.fillMaxWidth().windowInsetsPadding(ImmersiveBarInsets)
                 .padding(horizontal = MINI_MARGIN).padding(bottom = 2.dp),
             contentAlignment = Alignment.BottomCenter,
@@ -186,9 +184,9 @@ fun ImmersiveBottomChrome(
             // The tab bar gives up width before the mini player drops under MIN_ROW_MINI_PLAYER
             // (a phone on its side narrower than 840 dp).
             val tabsMax = (maxWidth - CHROME_GAP - MIN_ROW_MINI_PLAYER).coerceIn(0.dp, ImmersiveBarMaxWidth)
-            androidx.compose.foundation.layout.Row(
+            Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(CHROME_GAP),
+                horizontalArrangement = Arrangement.spacedBy(CHROME_GAP),
             ) {
                 Box(Modifier.widthIn(max = tabsMax)) {
                     TabBarContent(selectedTab = tabs.selectedTab, onTabClick = tabs.onTabClick, modifier = Modifier)
@@ -221,12 +219,8 @@ fun ImmersiveBottomChrome(
     Box(modifier.fillMaxWidth().windowInsetsPadding(ImmersiveBarInsets), contentAlignment = Alignment.BottomCenter) {
         Layout(
             contents = listOf<@Composable () -> Unit>(
-                {
-                    if (showTabs) TabBarContent(selectedTab = tabs.selectedTab, onTabClick = tabs.onTabClick, modifier = Modifier)
-                },
-                {
-                    if (showPill) MinimizedTabPill(tabs.selectedTab, onClick = { chrome?.expand() })
-                },
+                { if (showTabs) TabBarContent(selectedTab = tabs.selectedTab, onTabClick = tabs.onTabClick, modifier = Modifier) },
+                { if (showPill) MinimizedTabPill(tabs.selectedTab, onClick = { chrome?.expand() }) },
                 { miniPlayer(Modifier) },
             ),
             modifier = Modifier

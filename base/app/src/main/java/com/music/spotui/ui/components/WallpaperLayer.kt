@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -86,12 +87,11 @@ private fun WallpaperVideo(uri: Uri) {
         }
     }
     val height = minOf(MAX_HEIGHT, policy.videoMaxHeight)
-    DisposableEffect(exo, height) {
+    LaunchedEffect(exo, height) {
         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
             .setMaxVideoSize(Int.MAX_VALUE, height)
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
             .build()
-        onDispose { }
     }
     DisposableEffect(exo, lifecycle, policy.lowPower) {
         val sync = { exo.playWhenReady = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && !policy.lowPower }

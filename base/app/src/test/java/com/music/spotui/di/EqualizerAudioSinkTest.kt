@@ -13,7 +13,6 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import app.myspoti.engine.Http
 import app.myspoti.engine.HttpRequest
@@ -61,7 +60,7 @@ class EqualizerAudioSinkTest {
 
     private fun checkPlayback(useAutoEq: Boolean, cachedExtension: Boolean) {
         val app = RuntimeEnvironment.getApplication()
-        Graph::class.java.getDeclaredField("app").apply { isAccessible = true }.set(null, app)
+        Graph.setAppForTest(app)
         val trackId = if (useAutoEq) "extension-eq-fixture-autoeq" else "extension-eq-fixture-manual"
         val key = "ext:$trackId"
         val rate = 48_000
@@ -73,9 +72,7 @@ class EqualizerAudioSinkTest {
         wav.put("data".toByteArray()).putInt(samples.size * 2)
         samples.forEach(wav::putShort)
         val cache = if (cachedExtension) {
-            val field = SongPlayer::class.java.getDeclaredField("mediaCache").apply { isAccessible = true }
-            (field.get(SongPlayer) as? androidx.media3.datasource.cache.SimpleCache)?.let { runCatching { it.release() } }
-            field.set(SongPlayer, null)
+            SongPlayer.releaseMediaCacheForTest()
             SongPlayer.mediaCache(app)
         } else null
         val file = if (cachedExtension) null else File.createTempFile("local-eq-", ".wav", app.cacheDir)
@@ -110,8 +107,7 @@ class EqualizerAudioSinkTest {
             EqualizerPref.setEnabled(app, true)
             EqTuning(preset.gains, preset.preamp)
         }
-        val build = LocalPlayer::class.java.getDeclaredMethod("build", Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
-        val player = build.apply { isAccessible = true }.invoke(LocalPlayer, true, false) as ExoPlayer
+        val player = LocalPlayer.build(main = true, deck = false)
         val pcm = ConcurrentLinkedQueue<ByteArray>()
         val listener = ShadowAudioTrack.OnAudioDataWrittenListener { _, data, _ -> pcm.add(data) }
         ShadowAudioTrack.addAudioDataListener(listener)
@@ -144,10 +140,7 @@ class EqualizerAudioSinkTest {
             player.release()
             EqualizerPref.setEnabled(app, false)
             cache?.removeResource(key)
-            if (cache != null) {
-                cache.release()
-                SongPlayer::class.java.getDeclaredField("mediaCache").apply { isAccessible = true }.set(SongPlayer, null)
-            }
+            if (cache != null) SongPlayer.releaseMediaCacheForTest()
             file?.delete()
         }
     }
@@ -174,7 +167,7 @@ class EqualizerAudioSinkTest {
 
     private fun checkSink(encoding: Int, bits: Int, playerSink: AudioSink? = null) {
         val app = RuntimeEnvironment.getApplication()
-        Graph::class.java.getDeclaredField("app").apply { isAccessible = true }.set(null, app)
+        Graph.setAppForTest(app)
         val profile = readAutoEqCatalog(File("src/main/assets/autoeq/profiles.tsv").bufferedReader())
             .single { it.model == "Sennheiser HD 600" && it.matches(listOf("oratory1990")) }.tuning()
         val rate = 48_000
@@ -241,11 +234,8 @@ class EqualizerAudioSinkTest {
         }
     }
 
-    private fun buildLocalAudioSink(context: Context): AudioSink {
-        val renderers = Class.forName("${LocalPlayer::class.java.name}\$Renderers")
-            .getDeclaredField("INSTANCE").apply { isAccessible = true }.get(null)
-        return buildAudioSink(context, renderers, enableFloatOutput = true)
-    }
+    private fun buildLocalAudioSink(context: Context): AudioSink =
+        buildAudioSink(context, LocalPlayer.Renderers, enableFloatOutput = true)
 
     private fun buildAudioSink(context: Context, renderers: Any, enableFloatOutput: Boolean): AudioSink {
         val build = DefaultRenderersFactory::class.java.getDeclaredMethod(

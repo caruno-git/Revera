@@ -1,22 +1,31 @@
 package com.music.spotui.video
 
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.nio.ByteOrder
+import java.util.Arrays
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -70,24 +79,27 @@ object AudioAlign {
     fun decode(file: File, maxSeconds: Int = 0): FloatArray {
         val ex = MediaExtractor()
         var decoderToRelease: MediaCodec? = null
-        var threadToStop: android.os.HandlerThread? = null
+        var threadToStop: HandlerThread? = null
         // Set on the codec's own thread when it is released: a callback still queued then
         // must not touch a buffer of the released codec.
         var closing = false
         try {
             ex.setDataSource(file.absolutePath)
-            val track = (0 until ex.trackCount).first { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("audio/") }
+            val track = (0 until ex.trackCount).firstOrNull {
+                ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+            } ?: error("No audio track found in ${file.name}")
             ex.selectTrack(track)
             val fmt = ex.getTrackFormat(track)
+            val mime = requireNotNull(fmt.getString(MediaFormat.KEY_MIME)) { "Audio track missing MIME type" }
             val durUs = if (fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) else 0L
             val out = Resampler(fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE), decodeCapacity(durUs, maxSeconds))
-            val codec = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME)!!).also { decoderToRelease = it }
+            val codec = MediaCodec.createDecoderByType(mime).also { decoderToRelease = it }
             val codecName = codec.name
             // Asynchronous mode: the codec pipelines its buffers instead of answering one
             // frame per round trip (20 ms Opus frames made the synchronous loop crawl).
-            val thread = android.os.HandlerThread("mv-decode").also { threadToStop = it; it.start() }
-            val done = java.util.concurrent.CountDownLatch(1)
-            var failure: Throwable? = null
+            val thread = HandlerThread("mv-decode").also { threadToStop = it; it.start() }
+            val done = CountDownLatch(1)
+            var failure: Exception? = null
             var channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             var isFloat = false
             var pcm = ShortArray(16384)
@@ -104,7 +116,8 @@ object AudioAlign {
                         return
                     }
                     try {
-                        val n = ex.readSampleData(c.getInputBuffer(index)!!, 0)
+                        val inputBuf = c.getInputBuffer(index) ?: error("Missing codec input buffer $index")
+                        val n = ex.readSampleData(inputBuf, 0)
                         if (n < 0) {
                             c.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
@@ -112,13 +125,17 @@ object AudioAlign {
                             c.queueInputBuffer(index, 0, n, ex.sampleTime, 0)
                             ex.advance()
                         }
-                    } catch (t: Throwable) { failure = t; done.countDown() }
+                    } catch (e: Exception) {
+                        failure = e
+                        done.countDown()
+                    }
                 }
-    
+
                 override fun onOutputBufferAvailable(c: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
                     if (closing) return
                     try {
-                        val bb = c.getOutputBuffer(index)!!.order(ByteOrder.nativeOrder())
+                        val outputBuf = c.getOutputBuffer(index) ?: error("Missing codec output buffer $index")
+                        val bb = outputBuf.order(ByteOrder.nativeOrder())
                         bb.position(info.offset).limit(info.offset + info.size)
                         if (isFloat) {
                             val count = info.size / 4
@@ -133,23 +150,29 @@ object AudioAlign {
                         }
                         c.releaseOutputBuffer(index, false)
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) done.countDown()
-                    } catch (t: Throwable) { failure = t; done.countDown() }
+                    } catch (e: Exception) {
+                        failure = e
+                        done.countDown()
+                    }
                 }
-    
+
                 override fun onOutputFormatChanged(c: MediaCodec, f: MediaFormat) {
                     out.setRate(f.getInteger(MediaFormat.KEY_SAMPLE_RATE))
                     channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                     isFloat = f.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
-                        f.getInteger(MediaFormat.KEY_PCM_ENCODING) == android.media.AudioFormat.ENCODING_PCM_FLOAT
+                        f.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
                 }
-    
-                override fun onError(c: MediaCodec, e: MediaCodec.CodecException) { failure = e; done.countDown() }
-            }, android.os.Handler(thread.looper))
+
+                override fun onError(c: MediaCodec, e: MediaCodec.CodecException) {
+                    failure = e
+                    done.countDown()
+                }
+            }, Handler(thread.looper))
             codec.configure(fmt, null, null, 0)
             codec.start()
-            if (!done.await(60, java.util.concurrent.TimeUnit.SECONDS)) error("decode timeout")
+            if (!done.await(60, TimeUnit.SECONDS)) error("decode timeout")
             failure?.let { throw it }
-            android.util.Log.i("MusicVideo", "decode $codecName: ${(System.nanoTime() - t0) / 1_000_000} ms")
+            Log.i("MusicVideo", "decode $codecName: ${(System.nanoTime() - t0) / 1_000_000} ms")
             return out.result()
         } finally {
             // Released on the codec's own thread, after the callback running there: released from
@@ -158,8 +181,8 @@ object AudioAlign {
             val decoder = decoderToRelease
             val looper = threadToStop?.looper
             if (decoder != null && looper != null) {
-                val released = java.util.concurrent.CountDownLatch(1)
-                android.os.Handler(looper).post {
+                val released = CountDownLatch(1)
+                Handler(looper).post {
                     closing = true
                     runCatching { decoder.stop() }
                     runCatching { decoder.release() }
@@ -167,8 +190,11 @@ object AudioAlign {
                 }
                 // runInterruptible may interrupt the decode wait. Do not skip extractor/thread
                 // cleanup if another interrupt arrives while waiting for codec teardown.
-                try { released.await(5, java.util.concurrent.TimeUnit.SECONDS) }
-                catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+                try {
+                    released.await(5, TimeUnit.SECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
             } else if (decoder != null) {
                 runCatching { decoder.stop() }
                 runCatching { decoder.release() }
@@ -203,12 +229,14 @@ object AudioAlign {
         private var nextOut = 0.0
         init { setRate(rate) }
         fun setRate(rate: Int) {
+            if (rate <= 0) return
             step = rate.toDouble() / SR
             k = max(1, step.toInt())
             ring = FloatArray(k); ringPos = 0; sum = 0f
         }
-        /** Interleaved 16-bit frames → mono → box low-pass → resampled, in one tight loop. */
+        /** Interleaved 16-bit frames -> mono -> box low-pass -> resampled, in one tight loop. */
         fun pushInterleaved(s: ShortArray, count: Int, channels: Int) {
+            if (channels <= 0) return
             val scale = 1f / (channels * 32768f)
             var i = 0
             var rp = ringPos; var sm = sum; var idx = inIndex; var nx = nextOut
@@ -231,6 +259,7 @@ object AudioAlign {
         }
 
         fun pushInterleavedFloat(s: FloatArray, count: Int, channels: Int) {
+            if (channels <= 0) return
             val scale = 1f / channels
             var i = 0
             while (i + channels <= count) {
@@ -326,7 +355,7 @@ object AudioAlign {
         DoubleArray(N) { 0.5 - 0.5 * cos(2 * PI * it / (N - 1)) }
     }
     private val binOfBand: IntArray by lazy {
-        val edges = DoubleArray(BANDS + 1) { 80.0 * Math.pow(5000.0 / 80.0, it.toDouble() / BANDS) }
+        val edges = DoubleArray(BANDS + 1) { 80.0 * (5000.0 / 80.0).pow(it.toDouble() / BANDS) }
         IntArray(N / 2 + 1) { b ->
             val f = b.toDouble() * SR / N
             var band = -1
@@ -337,9 +366,36 @@ object AudioAlign {
 
     // ── Features ──
 
+    @Volatile private var nativeAvailable = true
+    private val nativeLibLoaded: Boolean by lazy {
+        try { System.loadLibrary("orpheon_audio"); true }
+        catch (_: UnsatisfiedLinkError) { false }
+        catch (_: SecurityException) { nativeAvailable = false; false }
+    }
+
+    private external fun featuresNative(samples: FloatArray): DoubleArray?
+
+    private fun tryFeaturesNative(x: FloatArray, expectedLen: Int): DoubleArray? {
+        if (!nativeAvailable) return null
+        if (!nativeLibLoaded && !nativeAvailable) return null
+        return try { featuresNative(x)?.takeIf { it.size == expectedLen } }
+        catch (_: UnsatisfiedLinkError) { nativeAvailable = false; null }
+    }
+
     /** [frames][BANDS] spectral flux, z-scored per band. */
     fun features(x: FloatArray): Array<DoubleArray> {
         val nf = if (x.size < N) 0 else 1 + (x.size - N) / HOP
+        if (nf == 0) return emptyArray()
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("Audio feature extraction interrupted")
+        val flat = tryFeaturesNative(x, nf * BANDS)
+        if (flat != null) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("Audio feature extraction interrupted")
+            return Array(nf) { fr -> flat.copyOfRange(fr * BANDS, (fr + 1) * BANDS) }
+        }
+        return featuresKotlin(x, nf)
+    }
+
+    internal fun featuresKotlin(x: FloatArray, nf: Int = if (x.size < N) 0 else 1 + (x.size - N) / HOP): Array<DoubleArray> {
         if (nf == 0) return emptyArray()
         val win = hannWindow
         val binOf = binOfBand
@@ -352,7 +408,7 @@ object AudioAlign {
             val off = fr * HOP
             for (i in 0 until N) { re[i] = x[off + i] * win[i]; im[i] = 0.0 }
             featureFftPlan.transform(re, im, false)
-            java.util.Arrays.fill(e, 0.0)
+            Arrays.fill(e, 0.0)
             for (b in 0..N / 2) { val band = binOf[b]; if (band >= 0) e[band] += re[b] * re[b] + im[b] * im[b] }
             val row = out[fr]
             for (k in 0 until BANDS) {
@@ -396,7 +452,7 @@ object AudioAlign {
         // Spectra of each video band, once.
         val refRe = Array(BANDS) { DoubleArray(nfft) }
         val refIm = Array(BANDS) { DoubleArray(nfft) }
-        val nextBand = java.util.concurrent.atomic.AtomicInteger(0)
+        val nextBand = AtomicInteger(0)
         (0 until min(workers, BANDS)).map {
             async(Dispatchers.Default) {
                 while (true) {
@@ -413,7 +469,7 @@ object AudioAlign {
         for (i in 0 until m) { var e = 0.0; for (b in 0 until BANDS) e += video[i][b] * video[i][b]; cum[i + 1] = cum[i] + e }
         val starts = (0..(song.size - w) step step).toList()
         val candsOut = arrayOfNulls<List<Cand>>(starts.size)
-        val nextWindow = java.util.concurrent.atomic.AtomicInteger(0)
+        val nextWindow = AtomicInteger(0)
         val scoreLen = m - w + 1
         val invVideoNorm = DoubleArray(scoreLen) { i -> 1.0 / (sqrt(max(0.0, cum[i + w] - cum[i])) + 1e-6) }
         val minDist = 1.0 / FRAME_S
@@ -442,10 +498,10 @@ object AudioAlign {
                         }
                     }
                     val wn = sqrt(ss) + 1e-6
-                    java.util.Arrays.fill(accRe, 0.0); java.util.Arrays.fill(accIm, 0.0)
+                    Arrays.fill(accRe, 0.0); Arrays.fill(accIm, 0.0)
                     for (b in 0 until BANDS) {
                         currentCoroutineContext().ensureActive()
-                        java.util.Arrays.fill(re, 0.0); java.util.Arrays.fill(im, 0.0)
+                        Arrays.fill(re, 0.0); Arrays.fill(im, 0.0)
                         for (i in 0 until w) re[i] = wz[i][b]
                         plan.transform(re, im, false)
                         val rr = refRe[b]; val ri = refIm[b]

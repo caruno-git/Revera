@@ -1,5 +1,4 @@
 package com.music.spotui.connect
-import app.myspoti.host.android.AppLog
 
 import android.content.Context
 import android.net.nsd.NsdManager
@@ -8,15 +7,20 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.mutableStateListOf
+import app.myspoti.host.android.AppLog
+import app.myspoti.spotify.bridge.LogMask
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 
 /** A Spotify Connect device found on the network, with what it said on its ZeroConf port. */
 data class LanDevice(val service: String, val host: InetAddress, val port: Int, val cpath: String, val info: ZeroconfInfo)
@@ -42,6 +46,8 @@ object LanDiscovery {
     @Volatile private var resolveGen = 0
     private var resolveTimeout: Runnable? = null
     private const val RESOLVE_MS = 5_000L
+    private const val MIN_TIMEOUT_MS = 500
+    private const val MAX_ANSWER = 64 * 1024
 
     /** Starts looking (each [start] wants one [stop]). Main thread. */
     fun start(context: Context) {
@@ -53,13 +59,19 @@ object LanDiscovery {
         val l = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) = log("looking for Spotify Connect devices")
             override fun onDiscoveryStopped(serviceType: String) = Unit
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = main.post {
-                log("discovery failed to start (error $errorCode)")
-                if (listener === this) { listener = null; users = 0 }
-            }.let { }
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                main.post {
+                    log("discovery failed to start (error $errorCode)")
+                    if (listener === this) { listener = null; users = 0 }
+                }
+            }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
-            override fun onServiceFound(info: NsdServiceInfo) = main.post { waiting.addLast(info); next() }.let { }
-            override fun onServiceLost(info: NsdServiceInfo) = main.post { devices.removeAll { it.service == info.serviceName } }.let { }
+            override fun onServiceFound(info: NsdServiceInfo) {
+                main.post { waiting.addLast(info); next() }
+            }
+            override fun onServiceLost(info: NsdServiceInfo) {
+                main.post { devices.removeAll { it.service == info.serviceName } }
+            }
         }
         listener = l
         runCatching { m.discoverServices(Zeroconf.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, l) }
@@ -77,7 +89,6 @@ object LanDiscovery {
         resolving = false
     }
 
-    @Suppress("DEPRECATION")
     private fun next() {
         if (resolving || listener == null) return
         val info = waiting.removeFirstOrNull() ?: return
@@ -115,7 +126,6 @@ object LanDiscovery {
         }.onFailure { done() }
     }
 
-    @Suppress("DEPRECATION")
     private fun found(s: NsdServiceInfo) {
         val all = if (Build.VERSION.SDK_INT >= 34) s.hostAddresses else listOfNotNull(s.host)
         var fallbackHost: InetAddress? = null
@@ -128,7 +138,13 @@ object LanDiscovery {
         val host = ipv4Host ?: fallbackHost ?: return
         val cpath = s.attributes["CPath"]?.let { String(it, Charsets.UTF_8) }
         scope.launch {
-            val info = runCatching { getInfo(host, s.port, cpath) }.getOrNull()
+            val info = try {
+                getInfo(host, s.port, cpath)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
             if (info == null) { log("a device on the network did not answer getInfo"); return@launch }
             // Brand, model and the kind of login only: no name, id or account.
             log("found ${info.brand.ifBlank { "?" }} ${info.model.ifBlank { "" }} (login ${info.tokenType.ifBlank { "?" }}, zeroconf ${info.version.ifBlank { "?" }}, " +
@@ -142,35 +158,30 @@ object LanDiscovery {
         }
     }
 
-    suspend fun getInfo(host: InetAddress, port: Int, cpath: String?): ZeroconfInfo? =
-        call(host, port, Zeroconf.infoRequest(host.hostAddress.orEmpty(), port, cpath))?.takeIf { it.first == 200 }?.let { Zeroconf.parseInfo(it.second) }
+    suspend fun getInfo(host: InetAddress, port: Int, cpath: String?): ZeroconfInfo? = withContext(Dispatchers.IO) {
+        call(host, port, Zeroconf.infoRequest(host.hostAddress.orEmpty(), port, cpath))
+            ?.takeIf { it.first == 200 }
+            ?.let { Zeroconf.parseInfo(it.second) }
+    }
 
     private class RawBuffer : ByteArrayOutputStream() {
         fun raw(): ByteArray = buf
         fun length(): Int = count
     }
 
-    private val HEADER_END = "\r\n\r\n".toByteArray()
-    private val CHUNK_END = "\r\n0\r\n".toByteArray()
-
-    private fun indexOf(a: ByteArray, length: Int, pattern: ByteArray, from: Int): Int {
-        val last = length - pattern.size
-        outer@ for (i in maxOf(0, from)..last) {
-            for (k in pattern.indices) if (a[i + k] != pattern[k]) continue@outer
-            return i
-        }
-        return -1
-    }
-
     /**
-     * One plain HTTP exchange with a device. A socket, not OkHttp: the app does not allow cleartext
+     * One plain HTTP exchange with a LAN device. A socket, not OkHttp: the app does not allow cleartext
      * HTTP (`usesCleartextTraffic=false`), which is right for everything but a speaker's own port.
      */
-    fun call(host: InetAddress, port: Int, request: ByteArray, timeoutMs: Int = 5_000): Pair<Int, String>? =
-        runCatching {
+    fun call(host: InetAddress, port: Int, request: ByteArray, timeoutMs: Int = 5_000): Pair<Int, String>? {
+        if (!Zeroconf.isLan(host) || port !in 1..65535) return null
+        val boundedTimeout = timeoutMs.coerceAtLeast(MIN_TIMEOUT_MS)
+        return runCatching {
             Socket().use { s ->
-                s.connect(InetSocketAddress(host, port), timeoutMs)
-                s.soTimeout = timeoutMs
+                s.tcpNoDelay = true
+                s.connect(InetSocketAddress(host, port), boundedTimeout)
+                s.soTimeout = boundedTimeout
+                val deadlineNs = System.nanoTime() + boundedTimeout * 1_000_000L
                 s.getOutputStream().apply { write(request); flush() }
                 val out = RawBuffer()
                 val buf = ByteArray(4096)
@@ -179,14 +190,17 @@ object LanDiscovery {
                 var chunked = false
                 // Read to the end of the answer incrementally (no O(N^2) toByteArray copies per read).
                 while (out.length() < MAX_ANSWER) {
+                    val remMs = ((deadlineNs - System.nanoTime()) / 1_000_000L).toInt()
+                    if (remMs <= 0) break
+                    s.soTimeout = remMs
                     val prev = out.length()
-                    val n = try { s.getInputStream().read(buf, 0, minOf(buf.size, MAX_ANSWER - prev)) } catch (_: java.net.SocketTimeoutException) { -1 }
+                    val n = try { s.getInputStream().read(buf, 0, minOf(buf.size, MAX_ANSWER - prev)) } catch (_: SocketTimeoutException) { -1 }
                     if (n < 0) break
                     out.write(buf, 0, n)
                     val raw = out.raw()
                     val len = out.length()
                     if (headerEnd < 0) {
-                        headerEnd = indexOf(raw, len, HEADER_END, prev - 3)
+                        headerEnd = Zeroconf.indexOf(raw, len, Zeroconf.HEADER_END, prev - 3)
                         if (headerEnd >= 0) {
                             val head = String(raw, 0, headerEnd, Charsets.ISO_8859_1).split("\r\n")
                             chunked = head.any { it.startsWith("Transfer-Encoding:", true) && it.contains("chunked", true) }
@@ -200,7 +214,7 @@ object LanDiscovery {
                     if (headerEnd >= 0) {
                         val bodyStart = headerEnd + 4
                         if (chunked) {
-                            if (indexOf(raw, len, CHUNK_END, maxOf(headerEnd, prev - 4)) >= 0 || (len >= headerEnd + 7 && raw[bodyStart] == '0'.code.toByte())) break
+                            if (Zeroconf.indexOf(raw, len, Zeroconf.CHUNK_END, maxOf(headerEnd, prev - 4)) >= 0 || (len >= headerEnd + 7 && raw[bodyStart] == '0'.code.toByte())) break
                         } else if (contentLength >= 0 && len - bodyStart >= contentLength) {
                             break
                         }
@@ -209,8 +223,7 @@ object LanDiscovery {
                 Zeroconf.parseResponse(out.raw(), out.length())
             }
         }.getOrNull()
+    }
 
-    private const val MAX_ANSWER = 64 * 1024
-
-    private fun log(line: String) { AppLog.d("lan: $line") }
+    private fun log(line: String) { AppLog.d("lan: ${LogMask.redact(line)}") }
 }

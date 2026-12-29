@@ -5,13 +5,11 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 
 /**
- * The "bop" between two songs on the phone's speaker: the Web Player closes its audio
- * stream at the end of a song and opens a new one for the next, and the phone powers
- * its amplifier down and up again in between. A silent stream of our own, kept open
- * while the music plays here (and a little after it stops), keeps the output awake
- * across the change. It asks for no audio focus and plays nothing audible.
+ * Prevents the speaker amplifier power-down "bop" between tracks by keeping a silent,
+ * non-focus AudioTrack alive across short track transitions.
  */
 object SpeakerKeepAlive {
     private const val RATE = 48_000
@@ -40,37 +38,40 @@ object SpeakerKeepAlive {
 
     private fun start() {
         if (track != null) return
-        // A stream that just failed is not rebuilt on every state the page reports.
-        if (failedAt != 0L && android.os.SystemClock.elapsedRealtime() - failedAt < RETRY_MS) return
-        // A second of buffer, written half at a time: two wakes a second instead of 25 to 50 with the
-        // minimum buffer (silence needs no low latency).
+        if (failedAt != 0L && SystemClock.elapsedRealtime() - failedAt < RETRY_MS) return
+        // A second of buffer, written half at a time: two wakes a second instead of 25-50.
         val size = maxOf(AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT), RATE * 2)
         val t = runCatching {
             AudioTrack.Builder()
-                .setAudioAttributes(AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build())
-                .setAudioFormat(AudioFormat.Builder()
-                    .setSampleRate(RATE)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .build())
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .build(),
+                )
                 .setBufferSizeInBytes(size)
                 .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_POWER_SAVING)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
         }.getOrNull() ?: return
+        if (runCatching { t.play() }.isFailure) {
+            failedAt = SystemClock.elapsedRealtime()
+            runCatching { t.release() }
+            return
+        }
         track = t
-        runCatching { t.play() }
         feeder = Thread({
             val zeros = ByteArray(size / 2)
             // Blocking writes pace themselves on the output: no busy loop.
             while (track === t) if (t.write(zeros, 0, zeros.size) < 0) break
-            // The stream failed (the audio server restarted, the output went away): it is let go,
-            // and the next song playing opens a new one. Kept, it held its place for the rest of
-            // the session while feeding nothing, and nothing held the output open any more.
-            if (track === t) main.post { if (track === t) { failedAt = android.os.SystemClock.elapsedRealtime(); stop() } }
+            if (track === t) main.post { if (track === t) { failedAt = SystemClock.elapsedRealtime(); stop() } }
         }, "speaker-keepalive").apply { isDaemon = true; start() }
     }
 
@@ -78,7 +79,10 @@ object SpeakerKeepAlive {
         val t = track ?: return
         track = null
         feeder = null
-        runCatching { t.pause(); t.flush(); t.stop() }
-        t.release()
+        try {
+            runCatching { t.pause(); t.flush(); t.stop() }
+        } finally {
+            runCatching { t.release() }
+        }
     }
 }

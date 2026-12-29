@@ -26,8 +26,7 @@ class ClassicQueueSheetTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun draggingAnUpcomingRowUpThenDownKeepsTheSheetOpenAndPreservesTheQueue() {
-        Graph::class.java.getDeclaredField("app").apply { isAccessible = true }
-            .set(null, RuntimeEnvironment.getApplication())
+        Graph.setAppForTest(RuntimeEnvironment.getApplication())
         fun song(i: Int) = SongsModel(i, "Track $i", "Album", "Artist", "", "", spotifyTrackId = "")
         val tracks = (1..30).map { i -> SongPlayer.QueueItem(song(i), "local:-$i", "$i", SongPlayer.LOCAL) }
         SongPlayer.showProbeQueue(SongPlayer.EngineQueue(current = song(0), nextUp = tracks))

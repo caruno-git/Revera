@@ -38,6 +38,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -65,7 +66,7 @@ private val RowMoreOutset = 20.dp
 /** Where a divider under a track row starts: clear of the cover. */
 val ImmersiveRowDividerInset = Immersive.Gutter + RowCover + 14.dp
 
-private val RowTitle = Immersive.Body.copy(fontWeight = FontWeight.Medium)
+private val RowTitle: TextStyle get() = Immersive.Body.copy(fontWeight = FontWeight.Medium)
 
 /**
  * One track row for search results, album and playlist pages, the library: a 52 dp cover (or

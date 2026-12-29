@@ -1,6 +1,7 @@
 package com.music.spotui.data.api
 
 import android.content.Context
+import android.util.Log
 import app.myspoti.engine.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -24,9 +25,17 @@ object UpdateChecker {
     const val INTERVAL_MS = 3_600_000L
     /** While the app stays open, the check runs again this often. */
     const val PERIODIC_MS = 6 * 3_600_000L
-    /** After a failed automatic check (offline, rate limit), wait this long before trying again. */
     private const val RETRY_MS = 10 * 60_000L
-    private val http by lazy { OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).addInterceptor(com.music.spotui.data.DataSaver.interceptor).build() }
+    private const val MAX_RELEASES_BYTES = 2 * 1024 * 1024
+    private val APK_FILENAME_RE = Regex("[A-Za-z0-9._-]+\\.apk")
+    private val VERSION_TAG_RE = Regex("v?\\d+(\\.\\d+)+(-[0-9A-Za-z.]+)?(\\+[0-9A-Za-z.-]+)?")
+    private val MD_LINK_RE = Regex("\\[([^]]+)]\\([^)]+\\)")
+    private val MD_BULLET_RE = Regex("^(\\s*)[-*] ")
+    private val TRAILING_NUM_RE = Regex("(\\d+)$")
+    private val http by lazy {
+        OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS).addInterceptor(com.music.spotui.data.DataSaver.interceptor).build()
+    }
 
     /** Answer of [refresh]: the check always asks GitHub, whatever was cached. */
     sealed interface Outcome {
@@ -104,14 +113,14 @@ object UpdateChecker {
             .apply { if (force) { header("Cache-Control", "no-cache, no-store, max-age=0"); header("Pragma", "no-cache") } }.build()
         http.newCall(request).execute().use { r ->
             if (!r.isSuccessful) return@use Fetch.Err(r.code == 429 || (r.code == 403 && r.header("x-ratelimit-remaining") == "0"))
-            val text = r.body.string()
-            val list = org.json.JSONArray(text).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+            val text = r.body.byteStream().readBoundedBytes(MAX_RELEASES_BYTES).decodeToString()
+            val list = org.json.JSONArray(text).let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }
             // Betas and releases are two apps (different package names, one cannot update the
             // other): each one is offered its own channel only.
             // A pre-release that is not a version of the app (a test build's tag) is never offered.
             Fetch.Ok(newest(list, directBase = repo))
         }
-    } catch (e: Exception) { Fetch.Err(false) }
+    } catch (e: Exception) { Log.w("UpdateChecker", "release check failed: ${e.javaClass.simpleName}"); Fetch.Err(false) }
 
     /**
      * The newest release of this app and channel in [releases] (GitHub's list): a stable build takes
@@ -136,7 +145,7 @@ object UpdateChecker {
         val path = url.pathSegments
         val expected = project.pathSegments + listOf("releases", "download", tag)
         if (url.scheme != project.scheme || url.host != project.host || url.port != project.port ||
-            path.dropLast(1) != expected || !Regex("[A-Za-z0-9._-]+\\.apk").matches(path.last())) return ""
+            path.dropLast(1) != expected || !APK_FILENAME_RE.matches(path.last())) return ""
         val base = directBase.toHttpUrlOrNull() ?: return ""
         if (base.scheme != "https") return ""
         return base.newBuilder().encodedPath(url.encodedPath).build().toString()
@@ -145,18 +154,13 @@ object UpdateChecker {
     /** Re-validates a direct APK URL (from cache or caller) against [directBase] and release path structure. */
     internal fun validateDirectApkUrl(apkUrl: String, version: String, directBase: String = BuildConfig.UPDATE_BASE_URL): String {
         if (apkUrl.isBlank() || directBase.isBlank()) return ""
-        val url = apkUrl.toHttpUrlOrNull() ?: return ""
-        val base = directBase.toHttpUrlOrNull() ?: return ""
+        val url = apkUrl.toHttpUrlOrNull() ?: return ""; val base = directBase.toHttpUrlOrNull() ?: return ""
         val project = BuildConfig.PROJECT_URL.toHttpUrlOrNull() ?: return ""
-        if (url.scheme != "https" || base.scheme != "https") return ""
-        if (url.host != base.host || url.port != base.port) return ""
-        val path = url.pathSegments
-        val prefix = project.pathSegments + listOf("releases", "download")
-        if (path.size != prefix.size + 2) return ""
-        if (path.take(prefix.size) != prefix) return ""
+        if (url.scheme != "https" || base.scheme != "https" || url.host != base.host || url.port != base.port) return ""
+        val path = url.pathSegments; val prefix = project.pathSegments + listOf("releases", "download")
+        if (path.size != prefix.size + 2 || path.take(prefix.size) != prefix) return ""
         val tag = path[prefix.size]
-        if (tag != version && tag != "v$version") return ""
-        if (!Regex("[A-Za-z0-9._-]+\\.apk").matches(path.last())) return ""
+        if ((tag != version && tag != "v$version") || !APK_FILENAME_RE.matches(path.last())) return ""
         return url.toString()
     }
 
@@ -179,7 +183,7 @@ object UpdateChecker {
     internal val RELEASE_ABIS = mapOf("arm64-v8a" to "ARMv8", "armeabi-v7a" to "ARMv7")
 
     /** "v2.4.0", "2.5.0-beta.1": a version of the app, not some other tag ("automix2-build205"). */
-    internal fun isVersionTag(tag: String): Boolean = Regex("v?\\d+(\\.\\d+)+(-[0-9A-Za-z.]+)?(\\+[0-9A-Za-z.-]+)?").matches(tag)
+    internal fun isVersionTag(tag: String): Boolean = VERSION_TAG_RE.matches(tag)
 
     /**
      * The release's APK download link for this app's channel and this phone. A release carries
@@ -217,8 +221,7 @@ object UpdateChecker {
         .lines().map { it.trimEnd() }
         .filter { it.isNotBlank() }
         .joinToString("\n") { line ->
-            line.replace("**", "").replace(Regex("\\[([^]]+)]\\([^)]+\\)"), "$1")
-                .replace(Regex("^(\\s*)[-*] "), "$1• ")
+            line.replace("**", "").replace(MD_LINK_RE, "$1").replace(MD_BULLET_RE, "$1• ")
         }
         .trim()
 
@@ -231,18 +234,14 @@ object UpdateChecker {
      */
     fun isNewer(candidate: String, current: String): Boolean {
         // A debug build's commit identifies its source, without changing version ordering.
-        val candidate = candidate.substringBefore('+')
-        val current = current.substringBefore('+')
+        val candBase = candidate.substringBefore('+')
+        val currBase = current.substringBefore('+')
         fun parts(v: String) = v.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
-        val a = parts(candidate); val b = parts(current)
-        for (i in 0 until maxOf(a.size, b.size)) {
-            val x = a.getOrElse(i) { 0 }; val y = b.getOrElse(i) { 0 }
-            if (x != y) return x > y
-        }
+        val a = parts(candBase); val b = parts(currBase)
+        for (i in 0 until maxOf(a.size, b.size)) { val x = a.getOrElse(i) { 0 }; val y = b.getOrElse(i) { 0 }; if (x != y) return x > y }
         fun revision(v: String) = v.substringAfter('-', "").toLongOrNull() ?: 0L
-        val ra = revision(candidate); val rb = revision(current)
-        if (ra != rb) return ra > rb
-        fun beta(v: String) = if (!v.contains('-')) Int.MAX_VALUE else Regex("(\\d+)$").find(v)?.value?.toIntOrNull() ?: 0
-        return beta(candidate) > beta(current)
+        val ra = revision(candBase); val rb = revision(currBase); if (ra != rb) return ra > rb
+        fun beta(v: String) = if (!v.contains('-')) Int.MAX_VALUE else TRAILING_NUM_RE.find(v)?.value?.toIntOrNull() ?: 0
+        return beta(candBase) > beta(currBase)
     }
 }

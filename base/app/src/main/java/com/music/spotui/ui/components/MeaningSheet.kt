@@ -1,7 +1,6 @@
 package com.music.spotui.ui.components
 
 import android.content.Intent
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.heightIn
@@ -159,5 +158,8 @@ fun notesByLine(meaning: GeniusMeaning.Meaning, lines: List<String>): Map<Int, I
     return out
 }
 
+private val DiacriticsRegex = Regex("\\p{Mn}+")
+private val NonAlnumRegex = Regex("[^\\p{L}\\p{N}]+")
+
 private fun squash(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
-    .replace(Regex("\\p{Mn}+"), "").lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), "")
+    .replace(DiacriticsRegex, "").lowercase().replace(NonAlnumRegex, "")

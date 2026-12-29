@@ -19,9 +19,14 @@ fun writeTextSafely(file: File, text: String, sync: Boolean = true) = writeBytes
 fun writeBytesSafely(file: File, bytes: ByteArray, sync: Boolean = true) {
     file.parentFile?.mkdirs()
     val tmp = File(file.parentFile, file.name + ".tmp")
-    FileOutputStream(tmp).use { out ->
-        out.write(bytes)
-        if (sync) out.fd.sync()
+    try {
+        FileOutputStream(tmp).use { out ->
+            out.write(bytes)
+            if (sync) out.fd.sync()
+        }
+    } catch (error: IOException) {
+        tmp.delete()
+        throw error
     }
     if (tmp.renameTo(file)) return
     val old = File(file.parentFile, file.name + ".old")

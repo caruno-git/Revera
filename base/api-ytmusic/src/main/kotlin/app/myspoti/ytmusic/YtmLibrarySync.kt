@@ -1,8 +1,17 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.myspoti.ytmusic
 
+import app.myspoti.api.AlbumRef
+import app.myspoti.api.ArtistRef
+import app.myspoti.api.Playlist
 import app.myspoti.api.Track
-import kotlinx.serialization.json.*
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 
 /** Narrow account operations for the additive library backup. No player or UGC fallback. */
 class YtmLibrarySync(private val api: InnerTube) {
@@ -16,10 +25,10 @@ class YtmLibrarySync(private val api: InnerTube) {
             ?: error("YTM account identity unavailable")
         val channels = (YtmParse.deep(header, "browseEndpoint") +
             found["compactLinkRenderer"].orEmpty().flatMap { YtmParse.deep(it, "browseEndpoint") })
-            .mapNotNull { it["browseId"]?.jsonPrimitive?.contentOrNull }
+            .mapNotNull { it.str("browseId") }
             .filter { it.startsWith("UC") && it.length == 24 }.distinct()
         if (channels.size == 1) return "ytmusic:${channels.single()}"
-        val handle = YtmParse.text(header["channelHandle"] as? JsonObject)?.trim()
+        val handle = YtmParse.text(header.obj("channelHandle"))?.trim()
             ?.takeIf { it.startsWith("@") && it.length > 1 }
             ?: error("YTM channel handle unavailable")
         return "ytmusic:$handle"
@@ -36,9 +45,9 @@ class YtmLibrarySync(private val api: InnerTube) {
     }
 
     /** Every playlist shelf, including continuation pages (not the UI's first-page-only list). */
-    suspend fun playlists(): List<app.myspoti.api.Playlist> {
+    suspend fun playlists(): List<Playlist> {
         var answer = api.browse(YtmLibrary.LIKED_PLAYLISTS)
-        val result = linkedMapOf<String, app.myspoti.api.Playlist>()
+        val result = linkedMapOf<String, Playlist>()
         val seen = mutableSetOf<String>()
         while (true) {
             YtmParse.cards(answer).filterIsInstance<YtmParse.Item.PlaylistItem>().forEach { result[it.playlist.uri] = it.playlist }
@@ -58,7 +67,7 @@ class YtmLibrarySync(private val api: InnerTube) {
         }
         check(YtmParse.deepAnyKey(answer, ALBUM_HEADER_KEYS)) { "YTM album response unavailable" }
         val header = YtmParse.header(answer)
-        val albumRef = app.myspoti.api.AlbumRef("${Ytm.PROVIDER}:album:$id", header?.title.orEmpty())
+        val albumRef = AlbumRef("${Ytm.PROVIDER}:album:$id", header?.title.orEmpty())
         val albumArtists = header?.artists.orEmpty()
         var current = answer
         val tracks = mutableListOf<Track>()
@@ -68,7 +77,7 @@ class YtmLibrarySync(private val api: InnerTube) {
             tracks += catalogTracksFromShelf(shelf, albumRef, albumArtists)
             val next = YtmParse.continuation(shelf) ?: return tracks.distinctBy { it.uri }
             check(seen.add(next)) { "YTM repeated an album page" }
-            kotlinx.coroutines.delay(350)
+            delay(350)
             current = api.browseMore(next)
         }
     }
@@ -89,7 +98,7 @@ class YtmLibrarySync(private val api: InnerTube) {
                 val list = found[key] ?: continue
                 if (key == "appendContinuationItemsAction") {
                     val match = list.firstOrNull {
-                        val target = it["targetId"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
+                        val target = it.str("targetId").orEmpty().lowercase()
                         "suggest" !in target && "recommend" !in target
                     }
                     if (match != null) return match
@@ -100,21 +109,14 @@ class YtmLibrarySync(private val api: InnerTube) {
             error("YTM album tracks unavailable")
         }
 
-        private fun catalogTracksFromShelf(
-            shelf: JsonObject,
-            albumRef: app.myspoti.api.AlbumRef,
-            albumArtists: List<app.myspoti.api.ArtistRef>,
-        ): List<Track> {
+        private fun catalogTracksFromShelf(shelf: JsonObject, albumRef: AlbumRef, albumArtists: List<ArtistRef>): List<Track> {
             val entries = (shelf["contents"] ?: shelf["continuationItems"]) as? JsonArray ?: error("YTM album entries unavailable")
             return entries.mapNotNull { entry ->
-                val row = (entry as? JsonObject)?.get("musicResponsiveListItemRenderer") as? JsonObject ?: return@mapNotNull null
+                val row = entry.asObj()?.obj("musicResponsiveListItemRenderer") ?: return@mapNotNull null
                 val song = (YtmParse.row(row) as? YtmParse.Item.Song)?.track ?: return@mapNotNull null
                 val videoId = song.uri.substringAfterLast(':')
                 val official = YtmParse.deepAny(row, "watchEndpoint") {
-                    val configs = it["watchEndpointMusicSupportedConfigs"] as? JsonObject
-                    val config = configs?.get("watchEndpointMusicConfig") as? JsonObject
-                    it["videoId"]?.jsonPrimitive?.contentOrNull == videoId &&
-                        config?.get("musicVideoType")?.jsonPrimitive?.contentOrNull == "MUSIC_VIDEO_TYPE_ATV"
+                    it.str("videoId") == videoId && YtmJsonNav.videoType(it) == "MUSIC_VIDEO_TYPE_ATV"
                 }
                 if (!official) null else song.copy(album = albumRef, artists = song.artists.ifEmpty { albumArtists })
             }
@@ -124,7 +126,7 @@ class YtmLibrarySync(private val api: InnerTube) {
         internal fun catalogTracks(id: String, answer: JsonObject): List<Track> {
             val shelf = catalogShelf(answer)
             val header = YtmParse.header(answer)
-            val albumRef = app.myspoti.api.AlbumRef("${Ytm.PROVIDER}:album:$id", header?.title.orEmpty())
+            val albumRef = AlbumRef("${Ytm.PROVIDER}:album:$id", header?.title.orEmpty())
             return catalogTracksFromShelf(shelf, albumRef, header?.artists.orEmpty())
         }
     }
@@ -138,11 +140,7 @@ class YtmLibrarySync(private val api: InnerTube) {
             put("playlistId", playlistId)
             putJsonArray("actions") {
                 videoIds.forEach { videoId ->
-                    add(buildJsonObject {
-                        put("action", "ACTION_ADD_VIDEO")
-                        put("addedVideoId", videoId)
-                        put("dedupeOption", "DEDUPE_OPTION_SKIP")
-                    })
+                    add(buildJsonObject { put("action", "ACTION_ADD_VIDEO"); put("addedVideoId", videoId); put("dedupeOption", "DEDUPE_OPTION_SKIP") })
                 }
             }
         } })

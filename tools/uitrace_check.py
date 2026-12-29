@@ -23,17 +23,31 @@ Media element (the page's own audio element, the one that is not muted):
 Each anomaly is "cmd" when it happens within 3 s of a seek/previous/play/next command (a jump is then
 expected) and "spont" otherwise; a run fails on "spont" ones. Times are the phone's epoch ms.
 """
-import argparse, json, os, re, sys
+import argparse
+import json
+import os
+import sys
 from collections import Counter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pilot_lib as L  # noqa: E402
+from uitrace_fades import (  # noqa: E402
+    _fit_cubic,
+    crossfade_metrics,
+    fade_metrics,
+    log_flags,
+    natural_boundaries as _natural_boundaries,
+)
 
 MOVERS = ("seek", "previous", "play", "next", "swipenext")
 
 
 def near(cmds, ms, names=MOVERS, before=400, after=3000):
     return any(n in names and c - before <= ms <= c + after for c, n, _ in cmds)
+
+
+def natural_boundaries(traces, merged, samples, cmds):
+    return _natural_boundaries(traces, merged, samples, cmds, near)
 
 
 def ev(kind, ms, cmds, detail, no=None, no2=None, movers=MOVERS, **extra):
@@ -151,7 +165,6 @@ def check_media(samples, events, cmds, ref=1.0):
         for i in range(1, len(rows)):
             a, b = rows[i - 1], rows[i]
             adv = not a[3] and not b[3] and b[2] - a[2] > 0.001
-            starts = [s for s in merged if s[2] == el and s[0] <= b[0]]
             lowv = adv and b[4] < 0.9 * ref
             if lowv:
                 low_from = low_from if low_from is not None else i
@@ -228,7 +241,6 @@ def command_metrics(samples, events, cmds, traces, ref_default=1.0):
                 m["vol_min_1s_to_8s"] = min((r[4] for r in after), default=None)
                 m["vol_end"] = after[-1][4] if after else None
                 m["ramp"] = [(t, v) for t, v in ramp[::max(1, len(ramp) // 8)]]
-            if adv:
                 early = [r for r in S if r[1] == adv[1] and ms <= r[0] < adv[0] - 150 and r[4] >= 0.98 * ref]
                 if adv[4] >= 0.9 * ref and early:
                     m["WARN"] = "the rise finished before the audio began (ramp spent on silence): sound starts at full volume"
@@ -265,169 +277,6 @@ def command_metrics(samples, events, cmds, traces, ref_default=1.0):
             tr = [t for t in traces if ms <= t["ms"] <= horizon]
             m["eng_pos_after"] = [t["eng_pos"] for t in tr[::10]][:6]
         out.append(m)
-    return out
-
-
-def natural_boundaries(traces, merged, samples, cmds):
-    """Song changes the engine made by itself (end of a song): when the old audio ended, when the new began, at what volume."""
-    out = []
-    S = [s for s in samples if not s[7]]
-    ok = lambda u: u not in ("", "null", "None")
-    for i in range(1, len(traces)):
-        a, b = traces[i - 1], traces[i]
-        if a["eng_uri"] == b["eng_uri"] or not ok(a["eng_uri"]) or not ok(b["eng_uri"]):
-            continue
-        if near(cmds, b["ms"], ("next", "previous", "swipenext", "play"), before=1500, after=1500):
-            continue
-        cand = [j for j, sp in enumerate(merged) if sp[1] >= a["ms"] - 2500 and sp[0] <= b["ms"] + 1500]
-        k = cand[0] if cand else None
-        d = dict(eng_switch_ms=b["ms"], from_title=a["eng_title"], to_title=b["eng_title"], old_eng_pos=a["eng_pos"], old_dur=a["ui_dur"], line=b["no"])
-        if k is not None:
-            d["old_audio_end_ms"] = merged[k][1]
-            d["switch_after_audio_end_ms"] = b["ms"] - merged[k][1]
-            if merged[k][1] > b["ms"] + 1500:      # one unbroken span across the switch: no silence at all
-                st, el = b["ms"], merged[k][2]
-                d["audio_gap_ms"] = 0
-            elif k + 1 < len(merged) and merged[k + 1][0] - merged[k][1] < 12000:
-                st, el = merged[k + 1][0], merged[k + 1][2]
-                d["audio_gap_ms"] = st - merged[k][1]
-            else:
-                st = None
-            if st is not None:
-                d["new_audio_start_ms"] = st
-                v = [r[4] for r in S if r[1] == el and st + 1500 <= r[0] <= st + 4000]
-                d["new_vol_min_1.5s_to_4s"] = min(v) if v else None
-        out.append(d)
-    return out
-
-
-# ── fades: the resume rise, the pause ramp, the crossfade ─────────────────────
-
-def _fit_cubic(rows, t_lo, t_hi, own, model):
-    """Best start time t0 (ms) of [model](t - t0) -> 0..1, vol = own * k^3, over the samples in [t_lo, t_hi]. -> (t0, rms)"""
-    pts = [(r[0], r[4]) for r in rows if t_lo <= r[0] <= t_hi]
-    if len(pts) < 4:
-        return None, None
-    best = None
-    for t0 in range(int(t_lo) - 300, int(t_hi) + 1, 4):
-        e = sum((v - max(0.001, own * model(t - t0) ** 3)) ** 2 for t, v in pts)
-        if best is None or e < best[0]:
-            best = (e, t0)
-    return best[1], round((best[0] / len(pts)) ** 0.5, 4)
-
-
-def fade_metrics(samples, events, cmds, rise_ms=500, pause_ms=160):
-    """Per resume: when the element is silent, when its clock moves, when the volume starts to rise (cubic fit),
-    how long to the full level, the level reached. Per pause: the ramp down (cubic fit) and the pause event."""
-    S = [s for s in samples if not s[7]]
-    rises, pauses = [], []
-    for idx, (ms, name, no) in enumerate(cmds):
-        nxt = cmds[idx + 1][0] if idx + 1 < len(cmds) else ms + 20000
-        before = [s for s in S if s[0] <= ms]
-        if not before:
-            continue
-        last = before[-1]
-        el, ct0 = last[1], last[2]
-        E = [s for s in S if s[1] == el]
-        if name == "pause" and not last[3]:
-            pe = next((e for e in events if e[2] == el and ms <= e[0] <= ms + 3000 and e[1] == "pause"), None)
-            lvl = max(s[4] for s in E if ms - 600 <= s[0] <= ms) or last[4]
-            ramp = [(s[0] - ms, s[4]) for s in E if ms - 60 <= s[0] <= (pe[0] if pe else ms + 400)]
-            d = dict(cmd="pause", ms=ms, line=no, level_before=lvl, to_pause_event_ms=(pe[0] - ms) if pe else None,
-                     vol_at_pause_event=pe[4] if pe else None, ramp=ramp[::max(1, len(ramp) // 10)])
-            t0, rms = _fit_cubic(E, ms - 50, (pe[0] if pe else ms + 300), lvl, lambda dt: max(0.0, 1 - dt / pause_ms))
-            d["fit_start_after_cmd_ms"] = None if t0 is None else t0 - ms
-            d["fit_rms"] = rms
-            vols = [v for _, v in ramp]
-            d["monotonic_down"] = all(b <= a + 0.02 for a, b in zip(vols, vols[1:]))
-            pauses.append(d)
-        elif name == "resume":
-            pre = [s for s in before if s[1] == el and s[3]]
-            own = max([s[4] for s in E if ms - 12000 <= s[0] <= ms] or [1.0])  # the level the element is brought back to while paused
-            horizon = min(nxt, ms + 12000)
-            win = [s for s in E if ms <= s[0] <= horizon]
-            tm = next((s for i, s in enumerate(win) if not s[3] and s[2] > ct0 + 0.03), None)
-            d = dict(cmd="resume", ms=ms, line=no, el=el, own=own, ct_before=ct0, t_move_ms=(tm[0] - ms) if tm else None)
-            if tm:
-                silent = [s for s in win if s[4] <= 0.0015]
-                d["t_silent_ms"] = (silent[0][0] - ms) if silent else None
-                # media.rise sets the silence ~20-100 ms after the command; until then the element still has the level it
-                # was restored to while paused (not heard: paused). From the first sample below half of it, up to the clock
-                # moving, it must stay silent.
-                setp = next((s for s in win if s[4] < 0.5 * own), None)
-                d["t_rise_set_ms"] = (setp[0] - ms) if setp else None
-                gate = [s for s in win if setp and setp[0] <= s[0] < tm[0] - 60]
-                d["vol_max_before_move"] = max((s[4] for s in gate), default=None)
-                d["vol_at_move"] = tm[4]
-                # exact (event-stamped) view: volumechange events carry the element's own currentTime at the moment
-                vc = [e for e in events if e[2] == el and e[1] == "volumechange" and ms <= e[0] <= horizon]
-                sil = next((e for e in vc if e[4] <= 0.0015), None)
-                up = next((e for e in vc if sil and e[0] > sil[0] and e[4] > 0.002), None)
-                d["ev_silence_set_ms"] = (sil[0] - ms) if sil else None
-                d["ev_silence_set_clock_ahead_s"] = round(sil[3] - ct0, 3) if sil else None
-                d["ev_rise_first_ms"] = (up[0] - ms) if up else None
-                d["ev_rise_first_clock_ahead_s"] = round(up[3] - ct0, 3) if up else None
-                t0, rms = _fit_cubic(E, setp[0] if setp else tm[0] - 100, tm[0] + rise_ms + 200, own, lambda dt: min(1.0, max(0.0, dt / rise_ms)))
-                d["fit_start_after_move_ms"] = None if t0 is None else t0 - tm[0]
-                d["fit_rms"] = rms
-                after = [s for s in E if tm[0] + 1000 <= s[0] <= min(horizon - 100, tm[0] + 6000) and not s[3]]
-                lvl_end = sorted(s[4] for s in after)[len(after) // 2] if after else None
-                d["level_after_median"] = lvl_end
-                d["level_ratio_to_own"] = round(lvl_end / own, 3) if lvl_end and own else None
-                full = next((s for s in E if s[0] >= tm[0] and s[4] >= 0.98 * own), None)
-                d["to_full_after_move_ms"] = (full[0] - tm[0]) if full else None
-                low = [s[4] for s in E if (full[0] if full else tm[0]) <= s[0] <= min(horizon - 100, tm[0] + 6000) and not s[3]]
-                d["vol_min_after_full"] = min(low) if low else None
-                d["ramp"] = [(s[0] - tm[0], s[4]) for s in E if tm[0] - 100 <= s[0] <= tm[0] + 700][::2]
-            rises.append(d)
-    return rises, pauses
-
-
-def crossfade_metrics(samples, bounds, traces, other, own=1.0):
-    """Per natural song change: the element volume 12 s before to 6 s after the switch (every 500 ms), the longest span at
-    volume < 0.1 / < 0.02 while the clock advances, silence (no clock progress) around the switch, the level 3-6 s after."""
-    S = [s for s in samples if not s[7]]
-    out = []
-    xlines = [(o[0], o[3], o[2][:140]) for o in other if "crossfade" in o[2].lower()]
-    for b in bounds:
-        sw = b["eng_switch_ms"]
-        rows = [s for s in S if sw - 12000 <= s[0] <= sw + 6000]
-        if not rows:
-            continue
-        tl = []
-        for t in range(-12000, 6001, 500):
-            near = min(rows, key=lambda s: abs(s[0] - (sw + t)))
-            tl.append((t, near[4], near[1], 0 if near[3] else 1))
-        def longest(th):
-            best = cur = 0
-            start = None
-            for a, c in zip(rows, rows[1:]):
-                low = c[4] < th and not c[3]
-                if low:
-                    start = start if start is not None else a[0]
-                    cur = c[0] - start
-                    best = max(best, cur)
-                else:
-                    start = None
-            return best
-        aft = [s[4] for s in rows if sw + 3000 <= s[0] <= sw + 6000]
-        pre = [s for s in rows if s[0] < sw - 6500]
-        out.append(dict(switch_ms=sw, line=b["line"], from_title=b["from_title"], to_title=b["to_title"], audio_gap_ms=b.get("audio_gap_ms"),
-                        vol_before_fade=(pre[-1][4] if pre else None), longest_below_0_1_ms=longest(0.1), longest_below_0_02_ms=longest(0.02),
-                        vol_min_overall=min(s[4] for s in rows), level_3_6s_after_min=min(aft) if aft else None,
-                        timeline=tl, log=[x for x in xlines if sw - 14000 <= x[0] <= sw + 6000]))
-    return out
-
-
-def log_flags(other):
-    pats = [("player stalled", r"player stalled"), ("reload", r"(?<![a-z])reload"), ("crossfade", r"crossfade"), ("volume", r"volume"),
-            ("ad", r"\bad (muted|stuck)|ad .*asked the page|blocked ad request|\"kind\":\"ad\""), ("http 429", r"http 429"), ("call timeout", r"timeout after \d+ ms"),
-            ("not taken", r"not taken|command failed|transport failed|page not answering|page silent"), ("crash", r"FATAL|AndroidRuntime")]
-    out = {}
-    for ms, tag, text, no in other:
-        for k, rx in pats:
-            if re.search(rx, text, re.I):
-                out.setdefault(k, []).append((ms, no, text[:200]))
     return out
 
 
@@ -473,5 +322,6 @@ if __name__ == "__main__":
     txt, bad = summary(res)
     print(txt)
     if a.json:
-        json.dump(res, open(a.base + ".analysis.json", "w"), indent=1, default=str)
+        with open(a.base + ".analysis.json", "w", encoding="utf-8") as fh:
+            json.dump(res, fh, indent=1, default=str)
     sys.exit(1 if bad else 0)

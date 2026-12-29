@@ -1,3 +1,5 @@
+// Firebase CLI uploads `functions/` standalone without bundling parent directories.
+// Keep canonical payloads and helpers in parity with `tools/badge-core/` (checked by `tools/badge-core/test.mjs`).
 import crypto from "node:crypto";
 
 export function sanitizeField(str, maxLen = 64) {
@@ -68,8 +70,60 @@ export function signAssertion({ userId, perks, badges, ttlSeconds, privateKeyB64
   };
 }
 
+export function canonicalKeyLeasePayload({ keyId, deviceId, telegramUserId, issuedAt, activatedAt, expiresAt }) {
+  return [
+    "yoto-key-v1",
+    String(keyId),
+    String(deviceId),
+    String(telegramUserId ?? ""),
+    String(issuedAt),
+    String(activatedAt),
+    String(expiresAt),
+  ].join("\n");
+}
+
+export function signKeyLease({
+  keyId,
+  deviceId,
+  telegramUserId,
+  issuedAt,
+  activatedAt,
+  expiresAt,
+  privateKeyB64,
+  publicKeyB64,
+  now = Date.now(),
+}) {
+  const cleanIssuedAt = Math.trunc(issuedAt);
+  const cleanActivatedAt = Math.trunc(activatedAt);
+  const cleanExpiresAt = Math.trunc(expiresAt);
+  const cleanServerTime = Math.trunc(now);
+  const cleanTelegramUserId = String(telegramUserId ?? "");
+  const payload = canonicalKeyLeasePayload({
+    keyId,
+    deviceId,
+    telegramUserId: cleanTelegramUserId,
+    issuedAt: cleanIssuedAt,
+    activatedAt: cleanActivatedAt,
+    expiresAt: cleanExpiresAt,
+  });
+  const keyObj = getPrivateKeyObj(privateKeyB64);
+  const signature = crypto.sign("sha256", Buffer.from(payload, "utf8"), keyObj).toString("base64");
+  return {
+    version: 1,
+    keyId: String(keyId),
+    deviceId: String(deviceId),
+    telegramUserId: cleanTelegramUserId,
+    issuedAt: cleanIssuedAt,
+    activatedAt: cleanActivatedAt,
+    expiresAt: cleanExpiresAt,
+    serverTime: cleanServerTime,
+    publicKey: publicKeyB64,
+    signature,
+  };
+}
+
 export function timingSafeTokenEqual(provided, expected) {
-  if (typeof provided !== "string" || typeof expected !== "string") return false;
+  if (typeof provided !== "string" || typeof expected !== "string" || !provided || !expected) return false;
   const a = crypto.createHash("sha256").update(provided, "utf8").digest();
   const b = crypto.createHash("sha256").update(expected, "utf8").digest();
   return crypto.timingSafeEqual(a, b);

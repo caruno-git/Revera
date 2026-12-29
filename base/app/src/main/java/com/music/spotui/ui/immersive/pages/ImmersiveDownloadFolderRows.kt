@@ -3,7 +3,6 @@ package com.music.spotui.ui.immersive.pages
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import app.myspoti.engine.R
 import com.music.spotui.data.offline.OfflineStore

@@ -135,7 +135,7 @@ fun ImmersiveExtensionEntryScreen(navController: NavController, id: String) {
     val ratings by ExtensionStore.ratings.collectAsState()
     val downloads by ExtensionStore.downloads.collectAsState()
     LaunchedEffect(registry.repositories) { ExtensionStore.refresh(registry.repositories) }
-    val found = Store.newest(ExtensionStore.read())[id]
+    val found = remember(repos, id) { Store.newest(ExtensionStore.read())[id] }
 
     ImmersivePage(title = found?.second?.name ?: id, onBack = { navController.popBackStack() }) {
         if (found == null) {
@@ -149,19 +149,21 @@ fun ImmersiveExtensionEntryScreen(navController: NavController, id: String) {
         item(key = "ext:header") {
             ExtHeader(e.id, (if (com.music.spotui.extensions.BuiltinExtensions.contains(e.id)) stringResource(R.string.extension_builtin) + " · " else "") + e.name, e.author, e.repo, e.version, e.category(), iconOf(repo, e), installed?.let { Extensions.pkg(id)?.icon })
         }
-        if (e.repo != null) item(key = "ext:rating") {
-            LaunchedEffect(e.repo) { ExtensionStore.loadDownloads(e.repo!!) }
-            Column(Modifier.padding(horizontal = Immersive.Gutter)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RatingLine(e.repo?.let { ratings[it] })
-                    e.repo?.let { downloads[it] }?.let {
-                        Text("  ·  " + stringResource(R.string.extension_downloads, it.toString()), style = Immersive.Caption.copy(fontSize = 11.sp))
+        e.repo?.let { repoSlug ->
+            item(key = "ext:rating") {
+                LaunchedEffect(repoSlug) { ExtensionStore.loadDownloads(repoSlug) }
+                Column(Modifier.padding(horizontal = Immersive.Gutter)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RatingLine(ratings[repoSlug])
+                        downloads[repoSlug]?.let {
+                            Text("  ·  " + stringResource(R.string.extension_downloads, it.toString()), style = Immersive.Caption.copy(fontSize = 11.sp))
+                        }
                     }
                 }
             }
+            // The buttons keep their own 12 dp, 8 dp more make the gutter.
+            item(key = "ext:rate") { Box(Modifier.padding(horizontal = 8.dp)) { RateButtons(repoSlug) } }
         }
-        // The buttons keep their own 12 dp, 8 dp more make the gutter.
-        if (e.repo != null) item(key = "ext:rate") { Box(Modifier.padding(horizontal = 8.dp)) { RateButtons(e.repo!!) } }
         item(key = "ext:state") {
             Column(Modifier.padding(horizontal = Immersive.Gutter, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (action == StoreAction.INCOMPATIBLE) Text(incompatibleLine(e), style = Immersive.Subhead.copy(color = Warning))
@@ -237,6 +239,7 @@ fun ImmersiveExtensionScreen(navController: NavController, id: String) {
     }
     providerSignInId?.let { extId -> com.music.spotui.ui.components.ProviderSignInDialog(extId, onDismiss = { providerSignInId = null }) }
     val lines = remember(id, logTick) { Extensions.logLines(id) }
+    val listed = remember(repos, id) { Store.newest(ExtensionStore.read())[id] }
 
     ImmersivePage(title = e?.name ?: id, onBack = { navController.popBackStack() }) {
         if (e == null || m == null) {
@@ -268,7 +271,6 @@ fun ImmersiveExtensionScreen(navController: NavController, id: String) {
         }
 
         // An update in a repository: its button right here.
-        val listed = Store.newest(ExtensionStore.read())[id]
         if (listed != null && listed.second.versionCode > e.versionCode && e.pendingUpdate == null && e.origin == null) item(key = "ext:update") {
             val (repo, entry) = listed
             val action = Store.action(entry, e.versionCode, appVersion)

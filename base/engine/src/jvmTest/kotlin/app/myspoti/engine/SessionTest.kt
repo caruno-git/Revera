@@ -1,6 +1,7 @@
 package app.myspoti.engine
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.Test
  * state PUTs (debug_source) and melody messages go out, in which order, and only when the
  * player reported real playback.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class SessionTest {
     private fun kotlinx.serialization.json.JsonObject.str(vararg path: String): String {
         var e: kotlinx.serialization.json.JsonElement = this

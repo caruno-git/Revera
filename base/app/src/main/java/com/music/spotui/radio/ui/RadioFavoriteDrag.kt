@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,10 +24,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.music.spotui.radio.RadioFavoritesStore
+import com.music.spotui.ui.look.rememberReduceMotion
 
 /**
  * Moving the Live Radio favorites by hand, for both looks: [com.music.spotui.ui.screens.PlaylistDrag]'s
@@ -78,7 +82,7 @@ class RadioFavoriteDrag(
         val centre = (item.offset + offset + item.size / 2f).toInt()
         val current = order ?: return
         val from = keyToIndex[key] ?: return
-        var target: androidx.compose.foundation.lazy.LazyListItemInfo? = null
+        var target: LazyListItemInfo? = null
         var to = -1
         for (i in info.indices) {
             val candidate = info[i]
@@ -161,9 +165,9 @@ class RadioFavoriteDrag(
 
 @Composable
 fun rememberRadioFavoriteDrag(listState: LazyListState, keyOf: (String) -> String): RadioFavoriteDrag {
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val haptic = LocalHapticFeedback.current
     val drag = remember(listState) { RadioFavoriteDrag(listState, haptic, keyOf) }
-    val edge = with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() }
+    val edge = with(LocalDensity.current) { 72.dp.toPx() }
     LaunchedEffect(drag, drag.dragged) { if (drag.dragged != null) drag.autoScroll(edge) }
     return drag
 }
@@ -180,7 +184,7 @@ private val reorderPlacementSpec = spring(
 @Composable
 fun LazyItemScope.movableFavorite(drag: RadioFavoriteDrag, id: String, lifted: Color): Modifier {
     val held = drag.dragged == id
-    val still = com.music.spotui.ui.look.rememberReduceMotion()
+    val still = rememberReduceMotion()
     return Modifier
         .animateItem(fadeInSpec = null, fadeOutSpec = null,
             placementSpec = if (held || still) null else reorderPlacementSpec)

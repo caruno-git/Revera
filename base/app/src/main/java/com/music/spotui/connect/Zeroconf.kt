@@ -57,8 +57,8 @@ object Zeroconf {
     const val VERSION = "2.7.1"
 
     private val SAFE_CPATH = Regex("^[A-Za-z0-9/._-]*$")
-    private val HEADER_END = "\r\n\r\n".toByteArray(Charsets.ISO_8859_1)
-    private val CHUNK_END = "\r\n0\r\n".toByteArray(Charsets.ISO_8859_1)
+    internal val HEADER_END = "\r\n\r\n".toByteArray(Charsets.ISO_8859_1)
+    internal val CHUNK_END = "\r\n0\r\n".toByteArray(Charsets.ISO_8859_1)
     private val CRLF = "\r\n".toByteArray(Charsets.ISO_8859_1)
     private val HEX = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
 
@@ -107,16 +107,18 @@ object Zeroconf {
         return head.toByteArray(Charsets.UTF_8) + body
     }
 
-    fun sha1Hex(text: String): String {
-        val digest = java.security.MessageDigest.getInstance("SHA-1").digest(text.toByteArray(Charsets.UTF_8))
-        val chars = CharArray(digest.size shl 1)
-        for (i in digest.indices) {
-            val v = digest[i].toInt() and 0xFF
+    internal fun toHex(bytes: ByteArray): String {
+        val chars = CharArray(bytes.size shl 1)
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
             chars[i shl 1] = HEX[v ushr 4]
             chars[(i shl 1) + 1] = HEX[v and 0x0F]
         }
         return String(chars)
     }
+
+    fun sha1Hex(text: String): String =
+        toHex(java.security.MessageDigest.getInstance("SHA-1").digest(text.toByteArray(Charsets.UTF_8)))
 
     fun form(vararg fields: Pair<String, String>): String =
         fields.joinToString("&") { (k, v) -> URLEncoder.encode(k, "UTF-8") + "=" + URLEncoder.encode(v, "UTF-8") }
@@ -207,6 +209,7 @@ object Zeroconf {
         if (head.any { it.startsWith("Transfer-Encoding:", true) && it.contains("chunked", true) })
             return indexOf(raw, raw.size, CHUNK_END, end) >= 0 || (raw.size >= end + 7 && raw[end + 4] == '0'.code.toByte())
         val length = head.firstNotNullOfOrNull { l -> l.takeIf { it.startsWith("Content-Length:", true) }?.substringAfter(':')?.trim()?.toIntOrNull() } ?: return false
+        if (length < 0) return false
         return raw.size - (end + 4) >= length
     }
 
@@ -217,16 +220,18 @@ object Zeroconf {
             val eol = indexOf(raw, length, CRLF, at)
             if (eol < 0) break
             val size = String(raw, at, eol - at, Charsets.ISO_8859_1).substringBefore(';').trim().toIntOrNull(16) ?: break
-            if (size == 0) break
+            if (size <= 0) break
             val start = eol + 2
-            out.write(raw, start, minOf(size, length - start))
+            val available = (length - start).coerceAtLeast(0)
+            out.write(raw, start, minOf(size, available))
             at = start + size + 2
         }
         return out.toByteArray()
     }
 
-    private fun indexOf(a: ByteArray, length: Int, pattern: ByteArray, from: Int): Int {
-        outer@ for (i in from..length - pattern.size) {
+    internal fun indexOf(a: ByteArray, length: Int, pattern: ByteArray, from: Int): Int {
+        val last = length - pattern.size
+        outer@ for (i in maxOf(0, from)..last) {
             for (k in pattern.indices) if (a[i + k] != pattern[k]) continue@outer
             return i
         }

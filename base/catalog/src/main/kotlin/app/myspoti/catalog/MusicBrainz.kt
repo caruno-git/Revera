@@ -107,10 +107,10 @@ class MusicBrainz(
 
     private fun recording(o: JsonObject): Hit {
         val release = bestRelease(o.objects("releases"))
-        val group = release?.obj("release-group")
-        val albumRef = when {
-            group?.str("id") != null -> AlbumRef(uri("album", group.str("id")!!), group.str("title") ?: release.str("title").orEmpty(), covers(group.str("id")!!))
-            else -> null
+        val albumRef = release?.let { rel ->
+            val group = rel.obj("release-group")
+            val groupId = group?.str("id") ?: return@let null
+            AlbumRef(uri("album", groupId), group.str("title") ?: rel.str("title").orEmpty(), covers(groupId))
         }
         return Hit(
             Track(

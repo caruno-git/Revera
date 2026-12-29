@@ -66,7 +66,7 @@ object EngineStates {
         kind = kindOf(n.uri), uri = n.uri, uid = null, name = n.name,
         artists = n.authors.map { (uri, name) -> ArtistRef(uri, name) },
         album = n.album.takeIf { it.isNotEmpty() }?.let { AlbumRef(n.albumUri.orEmpty(), it) },
-        imageUrl = n.imageUrl, durationMs = n.durationMs,
+        imageUrl = n.imageUrl, durationMs = n.durationMs, provider = n.provider,
     )
 
     /**
@@ -88,7 +88,10 @@ object EngineStates {
             shuffle = page?.shuffle ?: own.shuffle, repeat = page?.repeat ?: own.repeat,
         )
         if (pageItem.uri == n.uri) return page.copy(
-            item = if (n.durationMs > 0) pageItem.copy(durationMs = n.durationMs) else pageItem,
+            item = pageItem.copy(
+                durationMs = if (n.durationMs > 0) n.durationMs else pageItem.durationMs,
+                provider = n.provider ?: pageItem.provider,
+            ),
             contextUri = n.contextUri ?: page.contextUri,
             isPaused = own.isPaused,
             isBuffering = own.isBuffering,
@@ -98,7 +101,11 @@ object EngineStates {
         )
         val movedOn = page.next?.uri == n.uri
         return own.copy(
-            item = if (movedOn) own.item!!.copy(uid = page.next?.uid, explicit = page.next?.explicit ?: false) else own.item,
+            item = if (movedOn) own.item?.copy(
+                uid = page.next?.uid,
+                explicit = page.next?.explicit ?: false,
+                provider = n.provider ?: page.next?.provider,
+            ) else own.item,
             contextUri = n.contextUri ?: page.contextUri.takeIf { movedOn },
             contextName = page.contextName.takeIf { movedOn || (n.contextUri != null && n.contextUri == page.contextUri) },
             previous = pageItem.takeIf { movedOn },

@@ -1,10 +1,17 @@
 package com.music.spotui.video
 
-import com.music.spotui.data.offline.InterruptibleHttp
-
+import android.graphics.BitmapFactory
 import android.util.Log
+import com.music.spotui.data.DataSaver
+import com.music.spotui.data.offline.InterruptibleHttp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runInterruptible
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.downloader.Downloader
@@ -15,15 +22,11 @@ import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
-import java.util.Locale
-import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 import java.io.IOException
-import java.util.concurrent.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.runInterruptible
+import java.text.Normalizer
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 /**
  * YouTube side of music videos, through NewPipeExtractor (as Spotui / NewPipe do):
@@ -35,9 +38,10 @@ object YouTubeSource {
     private const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
 
     val http: OkHttpClient = OkHttpClient.Builder()
-        .addInterceptor(com.music.spotui.data.DataSaver.interceptor)
+        .addInterceptor(DataSaver.interceptor)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
     @Volatile private var ready = false
@@ -51,14 +55,17 @@ object YouTubeSource {
     private fun <T> optionalExtraction(name: String, block: () -> T): T? = try {
         checkInterrupted()
         block()
-    } catch (t: Throwable) {
-        if (t is CancellationException) throw t
-        if (t is InterruptedException || Thread.currentThread().isInterrupted) {
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw e
+    } catch (e: Exception) {
+        if (Thread.currentThread().isInterrupted) {
             Thread.currentThread().interrupt()
-            if (t is InterruptedException) throw t
-            throw InterruptedException("Video metadata extraction interrupted").apply { initCause(t) }
+            throw InterruptedException("Video metadata extraction interrupted").apply { initCause(e) }
         }
-        Log.w(TAG, "$name failed: ${t.javaClass.simpleName}")
+        Log.w(TAG, "$name failed: ${e.javaClass.simpleName}")
         null
     }
 
@@ -87,7 +94,7 @@ object YouTubeSource {
             return InterruptibleHttp.read(http.newCall(b.build())) { r ->
                 Response(
                     r.code, r.message, r.headers.toMultimap(),
-                    r.body?.string(), r.request.url.toString(),
+                    r.body.string(), r.request.url.toString(),
                 )
             }
         }
@@ -106,10 +113,10 @@ object YouTubeSource {
     private val channelSuffixRegex = Regex("""\s*-\s*topic$|(?<=.)vevo$""")
 
     // "$" read as "s" in names: "Bu$hi" is the channel "BUSHI", "A$AP" is "ASAP".
-    private fun folded(s: String) = java.text.Normalizer.normalize(s.replace('$', 's'), java.text.Normalizer.Form.NFD)
+    private fun folded(s: String) = Normalizer.normalize(s.replace('$', 's'), Normalizer.Form.NFD)
         .replace(combiningMarksRegex, "").lowercase(Locale.ROOT)
 
-    private fun norm(s: String) = folded(s)
+    internal fun norm(s: String) = folded(s)
         .replace(bracketsRegex, " ")
         .replace(normNoiseRegex, " ")
         .filter { it.isLetterOrDigit() }
@@ -140,7 +147,7 @@ object YouTubeSource {
         val hits = search("$title $main", YoutubeSearchQueryHandlerFactory.MUSIC_SONGS)
         return hits.firstOrNull { h ->
             val nameOk = titleMatches(h.name, title)
-            val durOk = durationMs <= 0 || kotlin.math.abs(h.durationSec * 1000 - durationMs) <= 3000
+            val durOk = durationMs <= 0 || abs(h.durationSec * 1000 - durationMs) <= 3000
             nameOk && durOk && sameArtist(h, main)
         }
     }
@@ -148,7 +155,7 @@ object YouTubeSource {
     private val excluded = Regex("""(?i)\b(lyrics?|paroles|cover|remix|reaction|karaok[eé]|slowed|sped ?up|nightcore|8d|instrumentale?|extended|tutorial|piano|guitar)\b""")
 
     /** Title words that must appear in a candidate's name (most of them). */
-    private fun titleMatches(candidate: String, title: String): Boolean {
+    internal fun titleMatches(candidate: String, title: String): Boolean {
         // An elided word stays one word ("J'SAVAIS" is "jsavais", not "savais", which
         // "Si tu savais" also holds).
         val words = elided(folded(title)).replace(titleNoiseRegex, " ")
@@ -180,7 +187,7 @@ object YouTubeSource {
         val hits = search("$title $main audio", YoutubeSearchQueryHandlerFactory.VIDEOS)
         return hits.firstOrNull { h ->
             titleMatches(h.name, title) && !excluded.containsMatchIn(h.name) &&
-                durationMs > 0 && kotlin.math.abs(h.durationSec * 1000 - durationMs) <= 2500
+                durationMs > 0 && abs(h.durationSec * 1000 - durationMs) <= 2500
         }
     }
 
@@ -214,7 +221,7 @@ object YouTubeSource {
                 .header("Origin", "https://music.youtube.com").build()
             val text = InterruptibleHttp.read(http.newCall(req)) {
                 if (!it.isSuccessful) throw IOException("Video type HTTP ${it.code}")
-                it.body?.string().orEmpty()
+                it.body.string()
             }
             val i = text.indexOf("\"videoId\":\"$id\"")
             if (i < 0) throw Undecidable()
@@ -235,18 +242,19 @@ object YouTubeSource {
             if (urls.isEmpty()) throw Undecidable()
             // A full sheet from the middle (intros are often a title card; the last sheet
             // can hold just a few frames of a single shot).
-            val perPageAll = fs.framesPerPageX * fs.framesPerPageY
-            val fullSheets = maxOf(1, fs.totalCount / maxOf(1, perPageAll))
+            val perPage = fs.framesPerPageX * fs.framesPerPageY
+            if (perPage <= 0 || fs.frameWidth <= 0 || fs.frameHeight <= 0) throw Undecidable()
+            val fullSheets = maxOf(1, fs.totalCount / perPage)
             val sheet = minOf(urls.size / 2, fullSheets - 1).coerceIn(0, urls.size - 1)
             val sheetUrl = urls[sheet]
-            val perPage = fs.framesPerPageX * fs.framesPerPageY
             // The last sheet is only partly filled: empty (black) cells are not frames.
             val inSheet = minOf(perPage, fs.totalCount - sheet * perPage)
             val bytes = InterruptibleHttp.read(http.newCall(okhttp3.Request.Builder().url(sheetUrl).header("User-Agent", UA).build())) {
                 if (!it.isSuccessful) throw IOException("Storyboard HTTP ${it.code}")
-                it.body?.bytes()
-            } ?: throw Undecidable()
-            val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: throw Undecidable()
+                it.body.bytes()
+            }
+            if (bytes.isEmpty()) throw Undecidable()
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: throw Undecidable()
             try {
                 val w = fs.frameWidth; val h = fs.frameHeight
                 val framePixels = w * h
@@ -265,7 +273,7 @@ object YouTubeSource {
                             val pa = prev[p]; val pb = curr[p]
                             val la = (pa shr 16 and 255) + (pa shr 8 and 255) + (pa and 255)
                             val lb = (pb shr 16 and 255) + (pb shr 8 and 255) + (pb and 255)
-                            if (kotlin.math.abs(la - lb) > 90) changed++
+                            if (abs(la - lb) > 90) changed++
                         }
                         maxChanged = maxOf(maxChanged, changed.toDouble() / framePixels)
                     }
@@ -273,7 +281,7 @@ object YouTubeSource {
                     frameCount++
                 }
                 if (frameCount < 12) throw Undecidable()
-                Log.i(TAG, "storyboard ${info.name}: $frameCount frames ${w}x$h (sheet ${bmp.width}x${bmp.height}), max changed ${"%.1f".format(maxChanged * 100)} %")
+                Log.i(TAG, "storyboard ${info.name}: $frameCount frames ${w}x$h (sheet ${bmp.width}x${bmp.height}), max changed ${"%.1f".format(Locale.US, maxChanged * 100)} %")
                 maxChanged < 0.02
             } finally { bmp.recycle() }
         }

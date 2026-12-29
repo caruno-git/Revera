@@ -7,6 +7,7 @@ import android.provider.DocumentsContract
 import java.io.File
 import java.io.IOException
 import java.net.URLDecoder
+import java.util.Locale
 
 /**
  * Storage Access Framework (SAF) helpers for saving, reading, and deleting music downloads
@@ -245,25 +246,7 @@ object SafDownloadDir {
         mimeType: String,
         text: String,
     ): Uri? = runCatching {
-        val resolver = context.contentResolver
-        val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
-        findChild(context, treeUri, displayName)?.let { existing ->
-            runCatching { DocumentsContract.deleteDocument(resolver, existing) }
-        }
-        val created = DocumentsContract.createDocument(resolver, parentUri, mimeType, displayName) ?: return@runCatching null
-        try {
-            val output = resolver.openOutputStream(created, "wt")
-                ?: throw IOException("could not open output stream for $displayName")
-            output.use { out ->
-                out.write(text.toByteArray(Charsets.UTF_8))
-                out.flush()
-            }
-            created
-        } catch (e: Exception) {
-            runCatching { DocumentsContract.deleteDocument(resolver, created) }
-            throw e
-        }
+        writeTextInParent(context, treeUri, DocumentsContract.getTreeDocumentId(treeUri), displayName, mimeType, text)
     }.getOrNull()
 
     /** Deletes [documentUri] and, for FLAC files, any sibling `.lrc` sidecar in [sidecarTreeUri]. */
@@ -315,13 +298,23 @@ object SafDownloadDir {
         audioFileName: String,
         text: String,
     ): Uri? = runCatching {
+        writeTextInParent(context, treeUri, parentDocId, lrcSidecarName(audioFileName), "text/plain", text)
+    }.getOrNull()
+
+    private fun writeTextInParent(
+        context: Context,
+        treeUri: Uri,
+        parentDocId: String,
+        displayName: String,
+        mimeType: String,
+        text: String,
+    ): Uri? {
         val resolver = context.contentResolver
-        val displayName = lrcSidecarName(audioFileName)
         val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
         findChild(context, treeUri, displayName, parentDocId)?.let { existing ->
             runCatching { DocumentsContract.deleteDocument(resolver, existing) }
         }
-        val created = DocumentsContract.createDocument(resolver, parentUri, "text/plain", displayName) ?: return@runCatching null
+        val created = DocumentsContract.createDocument(resolver, parentUri, mimeType, displayName) ?: return null
         try {
             val output = resolver.openOutputStream(created, "wt")
                 ?: throw IOException("could not open output stream for $displayName")
@@ -329,12 +322,12 @@ object SafDownloadDir {
                 out.write(text.toByteArray(Charsets.UTF_8))
                 out.flush()
             }
-            created
+            return created
         } catch (e: Exception) {
             runCatching { DocumentsContract.deleteDocument(resolver, created) }
             throw e
         }
-    }.getOrNull()
+    }
 
     /**
      * Recursively lists audio documents under [treeUri], attaching any sibling `.lrc` sidecar URI
@@ -384,9 +377,9 @@ object SafDownloadDir {
                             continue
                         }
                         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                        val ext = name.substringAfterLast('.', "").lowercase()
+                        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
                         if (ext == "lrc") {
-                            val base = name.substringBeforeLast('.', name).lowercase()
+                            val base = name.substringBeforeLast('.', name).lowercase(Locale.ROOT)
                             lrcByBaseName[base] = docUri
                         } else if (ext in audioExtensions || mime.startsWith("audio/")) {
                             val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
@@ -407,7 +400,7 @@ object SafDownloadDir {
                 }
             }
             for (audio in pendingAudio) {
-                val base = audio.displayName.substringBeforeLast('.', audio.displayName).lowercase()
+                val base = audio.displayName.substringBeforeLast('.', audio.displayName).lowercase(Locale.ROOT)
                 results.add(audio.copy(lrcUri = lrcByBaseName[base]))
             }
         }

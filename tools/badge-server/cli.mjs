@@ -64,6 +64,9 @@ async function main() {
         "  node cli.mjs revoke <userId> [badgeId]",
         "  node cli.mjs code-create [label] [color] [--id <id>] [--uses <n>] [--code <custom>] [--hours <h>] [--no-perks]",
         "  node cli.mjs list",
+        "  node cli.mjs key-create [--hours <h>] [--devices <n>] [--code <custom>] [--tg <telegramUserId>] [--note <text>]",
+        "  node cli.mjs key-revoke <key> | --tg <telegramUserId>",
+        "  node cli.mjs key-list",
         "",
       ].join("\n"),
     );
@@ -137,6 +140,44 @@ async function main() {
       const entry = data.codes[c];
       process.stdout.write(
         `  - ${c}: ${entry.badge?.label || ""} (${entry.badge?.color || ""}), usesLeft=${entry.usesLeft}/${entry.maxUses}, perks=${Boolean(entry.perks)}\n`,
+      );
+    }
+    return;
+  }
+
+  if (cmd === "key-create") {
+    const durationHours = flags.hours ? Number(flags.hours) : 24;
+    const maxDevices = flags.devices ? Number.parseInt(flags.devices, 10) : 1;
+    const result = await api(cfg, "POST", "/api/v1/admin/keys/create", {
+      key: flags.code || "",
+      durationHours,
+      maxDevices,
+      telegramUserId: flags.tg || "",
+      note: flags.note || "",
+    });
+    process.stdout.write(
+      `Key: ${result.key} (expiresAt=${new Date(result.expiresAt).toISOString()}, maxDevices=${result.maxDevices})\n`,
+    );
+    return;
+  }
+
+  if (cmd === "key-revoke") {
+    const key = positionals[1] || flags.code || "";
+    const telegramUserId = flags.tg || "";
+    if (!key && !telegramUserId) throw new Error("key or --tg is required");
+    const result = await api(cfg, "POST", "/api/v1/admin/keys/revoke", { key, telegramUserId });
+    process.stdout.write(`Revoked ${result.revokedCount} key(s): ${(result.keys || []).join(", ")}\n`);
+    return;
+  }
+
+  if (cmd === "key-list") {
+    const data = await api(cfg, "GET", "/api/v1/admin/keys");
+    const keys = Object.values(data.keys || {});
+    process.stdout.write(`Desktop keys (${keys.length}):\n`);
+    for (const entry of keys) {
+      const state = entry.revoked ? "revoked" : Date.now() >= entry.expiresAt ? "expired" : "active";
+      process.stdout.write(
+        `  - ${entry.key}: ${state}, source=${entry.source}, tg=${entry.telegramUserId || "-"}, devices=${(entry.boundDevices || []).length}/${entry.maxDevices}, expiresAt=${new Date(entry.expiresAt).toISOString()}\n`,
       );
     }
     return;

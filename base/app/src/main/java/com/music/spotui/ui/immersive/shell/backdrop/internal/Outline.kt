@@ -20,11 +20,9 @@ internal fun Canvas.clipOutline(outline: Outline, path: Path?) {
     when (outline) {
         is Outline.Rectangle -> clipRect(outline.rect)
         is Outline.Rounded -> {
-            path!!.rewind()
-            path.addRoundRect(outline.roundRect)
-            clipPath(path)
+            val target = (path ?: Path()).apply { rewind(); addRoundRect(outline.roundRect) }
+            clipPath(target)
         }
-
         is Outline.Generic -> clipPath(outline.path)
     }
 }

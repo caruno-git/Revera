@@ -57,7 +57,7 @@ object PagePrefetch {
                 if (com.music.spotui.data.DataSaver.metered) return@launch
                 val saved = ScreenCache.pageSavedAt(id)
                 if (saved != null && System.currentTimeMillis() - saved < FRESH_MS) continue
-                val page = runCatching {
+                val page = apiCatching {
                     Graph.api.getPlaylistPage(id).first { it is Response.Success && it.data.complete || it is Response.Error }
                 }.getOrNull()
                 val kept = (page as? Response.Success)?.data?.takeIf { it.tracks.isNotEmpty() && it.tracks.size <= MAX_TRACKS }

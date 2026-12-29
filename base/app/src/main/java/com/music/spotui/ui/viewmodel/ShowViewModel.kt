@@ -1,16 +1,17 @@
 package com.music.spotui.ui.viewmodel
 
 import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.music.spotui.data.api.Api
 import com.music.spotui.data.api.Response
+import com.music.spotui.data.entity.ShowPage
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.preferences.EpisodeFilter
 import com.music.spotui.data.preferences.PodcastPrefs
-import com.music.spotui.data.entity.ShowPage
 import com.music.spotui.di.CurrentSongState
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SongPlayer
@@ -27,7 +28,7 @@ import kotlinx.coroutines.withContext
  * A show page (podcast) or a book page (audiobook): one flow for the header and the rows, plus
  * the states a row can change on its own (followed, finished).
  */
-class ShowViewModel constructor(
+class ShowViewModel(
     private val repository: AppRepository = Graph.repository,
     private val api: Api = Graph.api,
     private val currentSongState: CurrentSongState = Graph.currentSongState,
@@ -43,10 +44,10 @@ class ShowViewModel constructor(
     val following = mutableStateOf(false)
 
     /**
-     * Episode uri → finished. Spotify's per-episode state comes with the rows; this holds what
+     * Episode uri -> finished. Spotify's per-episode state comes with the rows; this holds what
      * the user just changed (and the page's own "markedasfinished" set).
      */
-    val finished: SnapshotStateMap<String, Boolean> = androidx.compose.runtime.mutableStateMapOf()
+    val finished: SnapshotStateMap<String, Boolean> = mutableStateMapOf()
 
     val queue: State<List<SongsModel>> get() = currentSongState.queue
 
@@ -100,13 +101,7 @@ class ShowViewModel constructor(
             }
         }
         finishedJob = viewModelScope.launch(Dispatchers.IO) {
-            val marked = try {
-                api.finishedEpisodes()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                emptySet()
-            }
+            val marked = try { api.finishedEpisodes() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptySet() }
             if (marked.isEmpty()) return@launch
             val updates = HashMap<String, Boolean>(marked.size)
             for (uri in marked) {
@@ -120,15 +115,18 @@ class ShowViewModel constructor(
     /** True when [episode] is finished: the last tap wins over what the row said. */
     fun isFinished(episode: SongsModel): Boolean = finished[episode.url] ?: episode.played
 
-    /** "Marquer comme terminé" / "Marquer comme non commencé". */
+    /** "Mark as played" / "Mark as unplayed". */
     fun setFinished(episode: SongsModel, played: Boolean) {
         finished[episode.url] = played
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { api.setEpisodePlayed("spotify:${episode.url}", played) }
-                .onFailure {
-                    // Spotify refused: back to what the row said, the row is the truth.
-                    withContext(Dispatchers.Main) { finished.remove(episode.url) }
-                }
+            try {
+                api.setEpisodePlayed("spotify:${episode.url}", played)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Spotify refused: back to what the row said, the row is the truth.
+                withContext(Dispatchers.Main) { finished.remove(episode.url) }
+            }
         }
     }
 
@@ -136,8 +134,8 @@ class ShowViewModel constructor(
         following.value = on
         PodcastPrefs.setFollowed(showId, on)
         val uri = if (showId.startsWith("spotify:")) showId
-            else if ((_page.value as? Response.Success)?.data?.audiobook == true) "spotify:audiobook:$showId"
-            else "spotify:show:$showId"
+        else if ((_page.value as? Response.Success)?.data?.audiobook == true) "spotify:audiobook:$showId"
+        else "spotify:show:$showId"
         SongPlayer.setSaved(uri, on)
     }
 }

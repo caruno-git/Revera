@@ -36,7 +36,7 @@ class PlayCountRules(
         if (trackId.isBlank() || alreadyCountedThisSession) return false
         if (durationMs < minTrackDurationMs) return false
         if (activeListenMs < requiredListenMs(durationMs)) return false
-        if (trackId == lastCountedTrackId && nowMs - lastCountedAtMs < dedupeWindowMs) {
+        if (trackId == lastCountedTrackId && (nowMs - lastCountedAtMs) in 0L until dedupeWindowMs) {
             return false
         }
         return true

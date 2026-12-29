@@ -133,7 +133,7 @@ object ThemePref {
             installed = loadInstalled()
             save(c, "user:$id", null)
             null
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             "the file could not be saved"
         }
     }

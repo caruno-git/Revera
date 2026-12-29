@@ -6,6 +6,7 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -15,12 +16,18 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.navigation.NavController
+import com.music.spotui.di.SongPlayer
+import com.music.spotui.ui.look.rememberReduceMotion
 import com.music.spotui.ui.screens.PlayerScreen
+import com.music.spotui.ui.screens.PodcastPlayerScreen
+import com.music.spotui.ui.theme.Typography
 import kotlinx.coroutines.flow.drop
 
 /**
@@ -42,20 +49,13 @@ object PlayerSheet {
  * How far the player's content has come in while it opens (0 .. 1), read in draw lambdas: the
  * cover, the titles and the controls fade in once the sheet is under way, after its background.
  */
-val LocalPlayerReveal = androidx.compose.runtime.staticCompositionLocalOf<() -> Float> { { 1f } }
+val LocalPlayerReveal = staticCompositionLocalOf<() -> Float> { { 1f } }
 
 /*
  * Opening, as the official app: the player grows out of the mini player. Its background rises
  * from the mini player's top edge and fades in over the first part of the way, then the cover,
  * titles and controls fade in and settle a few dp up. Closing plays it backwards: the content
- * fades first, then the sheet sinks into the mini player and fades into it. No dimming of the
- * page behind: darker than the player's own background, it made the screen blink dark then light
- * on the first and last frames (measured on a recording, reported).
- *
- * It replaces a cover flown between the two players (a copy that ran out of step with the real
- * one: a ghost square during the slide, a lone cover crossing the page on the way down) and a
- * slide whose clock started on the frame that built the whole player (its first frames lost
- * to that work: the "jump" at the start).
+ * fades first, then the sheet sinks into the mini player and fades into it.
  */
 private const val OPEN_MS = 380
 private const val CLOSE_MS = 300
@@ -74,10 +74,10 @@ fun PlayerOverlay(navController: NavController) {
     var shown by remember { mutableStateOf(false) }
     val settled = remember { mutableStateOf(false) }
     // "Remove animations": the player is there, or gone, at once.
-    val reduce = com.music.spotui.ui.look.rememberReduceMotion()
+    val reduce = rememberReduceMotion()
     // The page under the player gives up the keyboard's focus: a search field kept it, and its
     // cursor handle, drawn by the system in a window of its own, stayed over the player.
-    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val focusManager = LocalFocusManager.current
     LaunchedEffect(open) {
         if (open) {
             focusManager.clearFocus(force = true)
@@ -110,9 +110,9 @@ fun PlayerOverlay(navController: NavController) {
             // A podcast episode gets the podcast player (±15 s, speed, sleep timer, no shuffle);
             // everything else keeps the music player.
             // The player's bare texts use the body style as it is (no app-wide letter spacing).
-            androidx.compose.material3.ProvideTextStyle(com.music.spotui.ui.theme.Typography.bodyLarge) {
-                if (com.music.spotui.di.SongPlayer.isEpisode) {
-                    com.music.spotui.ui.screens.PodcastPlayerScreen(navController)
+            ProvideTextStyle(Typography.bodyLarge) {
+                if (SongPlayer.isEpisode) {
+                    PodcastPlayerScreen(navController)
                 } else {
                     PlayerScreen(navController)
                 }

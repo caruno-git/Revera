@@ -35,8 +35,7 @@ class AutoEqChooserTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
     @Before fun initializeThemePreferences() {
-        Graph::class.java.getDeclaredField("app").apply { isAccessible = true }
-            .set(null, RuntimeEnvironment.getApplication())
+        Graph.setAppForTest(RuntimeEnvironment.getApplication())
     }
 
     @Test fun classicChoosesHeadphoneWithoutDocumentPicker() = choose(Look.CLASSIC)

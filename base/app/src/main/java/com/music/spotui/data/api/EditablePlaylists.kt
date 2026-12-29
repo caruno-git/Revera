@@ -88,12 +88,12 @@ object EditablePlaylists {
     suspend fun ids(): Set<String> {
         val now = System.currentTimeMillis()
         ids?.takeIf { now - idsAt < IDS_TTL_MS }?.let { return it }
-        return runCatching { load().mapTo(HashSet()) { it.id } }.getOrNull()?.also { ids = it; idsAt = now } ?: ids.orEmpty()
+        return apiCatching { load().mapTo(HashSet()) { it.id } }.getOrNull()?.also { ids = it; idsAt = now } ?: ids.orEmpty()
     }
 
     /** The user's own and collaborative playlists, in library order, folders flattened. */
     suspend fun load(): List<EditablePlaylist> =
-        runCatching { MyspotiRuntime.api.playlists.editable() }.getOrDefault(emptyList()).map {
+        apiCatching { MyspotiRuntime.api.playlists.editable() }.getOrDefault(emptyList()).map {
             EditablePlaylist(it.uri.substringAfterLast(':'), it.name, it.trackCount, it.images.best(160)?.url)
         }
 
@@ -122,7 +122,7 @@ object EditablePlaylists {
                 // A big library read page by page would keep the picker on "Loading playlists":
                 // the covers read so far are enough, the next open goes on.
                 if (android.os.SystemClock.elapsedRealtime() > until) return
-                val page = runCatching {
+                val page = apiCatching {
                     api.library.items(filter = LibraryFilter.ALL, folderUri = folderUri, offset = offset, limit = 50)
                 }.getOrNull() ?: return
                 for (item in page.items) when (item.kind) {
@@ -144,10 +144,10 @@ object EditablePlaylists {
      */
     suspend fun level(folderUri: String?): List<EditablePlaylist> {
         val api = MyspotiRuntime.api
-        val editable = runCatching { api.playlists.editable() }.getOrNull()?.associateBy { it.uri } ?: return cachedLevel(folderUri) ?: load()
+        val editable = apiCatching { api.playlists.editable() }.getOrNull()?.associateBy { it.uri } ?: return cachedLevel(folderUri) ?: load()
         val items = ArrayList<app.myspoti.api.LibraryItem>()
         var cut = false
-        val read = runCatching {
+        val read = apiCatching {
             var offset = 0
             val until = android.os.SystemClock.elapsedRealtime() + WALK_BUDGET_MS
             repeat(40) {
@@ -156,10 +156,10 @@ object EditablePlaylists {
                     picker on "Loading playlists" for a minute (reported). The first page is
                     always read (a slow network must not leave the picker with nothing).
                 */
-                if (offset != 0 && android.os.SystemClock.elapsedRealtime() > until) { cut = true; return@runCatching }
+                if (offset != 0 && android.os.SystemClock.elapsedRealtime() > until) { cut = true; return@apiCatching }
                 val page = api.library.items(filter = LibraryFilter.ALL, folderUri = folderUri, offset = offset, limit = 50)
                 items += page.items
-                offset = page.nextOffset ?: return@runCatching
+                offset = page.nextOffset ?: return@apiCatching
             }
         }
         if (read.isFailure && items.isEmpty()) return cachedLevel(folderUri) ?: if (folderUri == null) load() else emptyList()

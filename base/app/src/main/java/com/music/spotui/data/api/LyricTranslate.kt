@@ -4,7 +4,6 @@ import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -106,19 +105,9 @@ object LyricTranslate {
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return null
             if (resp.body.contentLength() > MAX_RESPONSE_BYTES) throw IOException("Translate response too large")
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(8192)
-            var total = 0
-            resp.body.byteStream().use { input ->
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    total += n
-                    if (total > MAX_RESPONSE_BYTES) throw IOException("Translate response too large")
-                    out.write(buf, 0, n)
-                }
-            }
-            val responseBody = out.toByteArray().decodeToString()
+            val responseBody = resp.body.byteStream()
+                .readBoundedBytes(MAX_RESPONSE_BYTES, limitMessage = "Translate response too large")
+                .decodeToString()
             val root = JSONArray(responseBody)
             val chunks = root.optJSONArray(0)
                 ?: return null

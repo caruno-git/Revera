@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -131,7 +132,7 @@ fun ThinSlider(
     // cancels it and the sheen simply stays, so rapid toggling never blinks
     // the bar out mid-morph.
     var shownLoading by remember { mutableStateOf(loading) }
-    var sheenStart by remember { mutableStateOf(System.nanoTime()) }
+    var sheenStart by remember { mutableLongStateOf(System.nanoTime()) }
     LaunchedEffect(loading) {
         if (loading) {
             sheenStart = System.nanoTime()
@@ -197,14 +198,8 @@ fun ThinSlider(
             // dot under the sheen.
             val filled = size.width * value().coerceIn(0f, 1f) * fillFactor
             if (filled > 0f) {
-                drawRoundRect(
-                    color = activeColor,
-                    size = Size(
-                        filled.coerceAtLeast(size.height * fillFactor).coerceAtMost(size.width),
-                        size.height,
-                    ),
-                    cornerRadius = radius,
-                )
+                val width = filled.coerceAtLeast(size.height * fillFactor).coerceAtMost(size.width)
+                drawRoundRect(color = activeColor, size = Size(width, size.height), cornerRadius = radius)
             }
         }
         // Composed only while loading. The infinite animation therefore costs no

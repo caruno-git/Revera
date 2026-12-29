@@ -44,7 +44,7 @@ class MetadataApi(
             val music = async { c.all(query, limit) }
             // The platform's playlists, from its own search of every kind when it is in the chain.
             val playlists = async {
-                runCatching { own?.searchAll(query, limit)?.playlists ?: base.search.playlists(query, 0, limit) }.getOrDefault(none(0))
+                catchNonCancel { own?.searchAll(query, limit)?.playlists ?: base.search.playlists(query, 0, limit) }.getOrDefault(none(0))
             }
             music.await().copy(playlists = playlists.await())
         }

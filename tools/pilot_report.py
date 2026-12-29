@@ -4,12 +4,16 @@
 usage: tools/pilot_report.py DIR      (DIR = tools/qa-results/pilot-<date>; needs results.json from tools/pilot.py)
 Every number comes from DIR/<scenario>.log (logcat -v epoch) and DIR/<scenario>.media.jsonl (page sampler).
 """
-import json, os, re, sys
+import json
+import os
+import re
+import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import pilot_lib as L  # noqa: E402
-import uitrace_check as U  # noqa: E402
 import pilot  # noqa: E402
+import pilot_lib as L  # noqa: E402
+from pilot_verdicts import timer_failures  # noqa: E402
+import uitrace_check as U  # noqa: E402
 
 KEYWORDS = re.compile(r"ad muted|ad stuck|ads?\.(off|skip)|ad .*asked|stalled|reload|silent|timeout|not taken|failed|jserror|ERROR|crossfade|"
                       r"media\.(mute|fade|rise)|player\.(play|next|previous)|http 4|http 5|test command|ready=|page (start|finished)|ended", re.I)
@@ -22,7 +26,7 @@ def ad_near(other, ms, w=12000):
 def telling(base, f, n=6):
     """3-6 log lines (with line numbers) around a failure."""
     path = base + ".log"
-    cmds, traces, other = L.parse_log(path)
+    cmds, _traces, other = L.parse_log(path)
     ms = f.get("ms")
     out = []
     if ms:
@@ -33,7 +37,7 @@ def telling(base, f, n=6):
         pick = near if len(near) <= n else near[:2] + near[len(near) // 2 - 1:len(near) // 2 + 1] + near[-2:]
         out = [f"{os.path.basename(path)}:{o[3]}  {o[2][:170]}" for o in pick[:n]]
     if f.get("line") and f.get("kind", "").startswith(("ui_", "eng_", "trace", "cover")):
-        with open(path, errors="replace") as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             for i, line in enumerate(fh, 1):
                 if i == f["line"]:
                     out.insert(0, f"{os.path.basename(path)}:{i}  " + re.sub(r"^\s*\d+\.\d+\s+\d+\s+\d+\s+\w\s+", "", line.strip())[:200])
@@ -52,14 +56,7 @@ def scenario_failures(name, base, an, res):
     if name in ("B", "B2", "B3", "C", "A2", "A2b"):
         f += pilot.boundary_failures(an)
     if name in ("A2", "A2b"):
-        for lab, c in (res.get("key", {}).get("timers") or {}).items():
-            if "error" in c:
-                f.append(dict(kind="timer_check", detail=f"{lab}: {c['error']}", file="results.json"))
-            else:
-                if c.get("vis") != "visible":
-                    f.append(dict(kind="visibility", detail=f"{lab}: visibilityState={c['vis']} hidden={c['hidden']} after {c['after_s']} s", file="results.json"))
-                if max(c["chain8x38_ms"]) > 800:
-                    f.append(dict(kind="timer_throttled", detail=f"{lab}: 8 x setTimeout(38) took {c['chain8x38_ms']} ms after {c['after_s']} s", file="results.json"))
+        f += timer_failures(res.get("key", {}).get("timers"), "results.json", "results.json")
         if not an["boundaries"]:
             f.append(dict(kind="no_song_change_after_seek", detail="engine never changed song after the seek to duration-8 s", file=os.path.basename(base) + ".log"))
     if name in ("B", "B2", "B3", "C") and not an["boundaries"]:
@@ -87,7 +84,8 @@ def fmt(v):
 
 
 def main(d):
-    results = json.load(open(os.path.join(d, "results.json")))
+    with open(os.path.join(d, "results.json"), encoding="utf-8") as fh:
+        results = json.load(fh)
     md = ["# Pilot report", "", f"Run directory: `{d}`  ", "Times are the phone's epoch ms; `file:N` = line N of that file in this directory. "
           "Latencies start at the app's `test command` log line (receiver side, adb broadcast overhead not included).", ""]
     summary, ranked = [], []
@@ -97,8 +95,10 @@ def main(d):
             continue
         res = results.get(key, {})
         an = U.analyse(base, 1.0)
-        json.dump(an, open(base + ".analysis.json", "w"), indent=1, default=str)
-        open(base + ".analysis.txt", "w").write(U.summary(an, 40)[0] + "\n")
+        with open(base + ".analysis.json", "w", encoding="utf-8") as fh:
+            json.dump(an, fh, indent=1, default=str)
+        with open(base + ".analysis.txt", "w", encoding="utf-8") as fh:
+            fh.write(U.summary(an, 40)[0] + "\n")
         fails = scenario_failures(key, base, an, res)
         _, _, other = L.parse_log(base + ".log")
         for f in fails:
@@ -164,9 +164,11 @@ def main(d):
         md.append("")
     notes = os.path.join(d, "NOTES.md")
     if os.path.exists(notes):
-        md.insert(4, open(notes).read())
+        with open(notes, encoding="utf-8") as fh:
+            md.insert(4, fh.read())
     md.insert(4, "| scenario | verdict | failures |\n|---|---|---|\n" + "\n".join(f"| {t} | {v} | {n} |" for _, v, t, n in summary) + "\n")
-    open(os.path.join(d, "REPORT.md"), "w").write("\n".join(md) + "\n")
+    with open(os.path.join(d, "REPORT.md"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(md) + "\n")
     print("\n".join(f"{k} {v} {t} ({n})" for k, v, t, n in summary))
     for k, f in ranked:
         print(f" {k} {f['kind']}{' [ad]' if f.get('ad') else ''}: {f['detail'][:150]} @ {f.get('file')}:{f.get('line')}")

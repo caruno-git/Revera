@@ -6,7 +6,6 @@ import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.roundToLong
 
 /**
@@ -32,7 +31,7 @@ internal object LocalLevels {
             val weight = max(0.0, min(to, s.barEnd(bar)) - max(from, s.barStarts[bar]))
             val db = s.barDb.getOrElse(bar) { Float.NaN }
             if (weight > 0 && db.isFinite()) {
-                power += 10.0.pow(db / 10.0) * weight
+                power += SegueMath.dbToPower(db.toDouble()) * weight
                 seconds += weight
             }
             bar++
@@ -65,7 +64,7 @@ internal object LocalLevels {
         val positions = (lane.knots.map { it.t } + (0..32).map { it * SegueFormat.T_MAX / 32 }).distinct().sorted()
         lane.copy(knots = positions.mapIndexed { index, at ->
             val x = at.toDouble() / SegueFormat.T_MAX
-            val smooth = x * x * (3 - 2 * x)
+            val smooth = SegueMath.smoothstep(x)
             val share = if (lane.side == LaneSide.OUTGOING) smooth else 1 - smooth
             val value = if ((original.containsKey(at) && original.getValue(at).valueMilli == null) || curve.isNull(at.toDouble())) null
                 else ((curve.value(at.toDouble()) + db * share) * SegueFormat.VALUE_SCALE).roundToLong()

@@ -1,7 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package com.music.spotui.data.librarysync
 
-import app.myspoti.api.*
+import app.myspoti.api.Album
+import app.myspoti.api.AlbumRef
+import app.myspoti.api.ArtistRef
+import app.myspoti.api.Playlist
+import app.myspoti.api.Track
 import app.myspoti.catalog.Match
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.di.YtmRuntime

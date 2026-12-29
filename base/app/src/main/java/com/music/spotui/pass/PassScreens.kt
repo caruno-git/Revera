@@ -1,13 +1,13 @@
 package com.music.spotui.pass
 
+import android.content.Context
+import android.os.Build
 import android.widget.Toast
-import app.myspoti.engine.R
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -20,6 +20,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -37,15 +38,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.myspoti.engine.R
 import app.myspoti.pass.PassClient
 import app.myspoti.pass.PassInvite
 import app.myspoti.pass.PassServer
+import app.myspoti.spotify.bridge.LogMask
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** A QR code drawn module by module, black on white with its quiet zone. */
 @Composable
@@ -72,10 +80,10 @@ fun PassReceiveDialog(onDismiss: () -> Unit) {
     var invite by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
     var received by remember { mutableStateOf<String?>(null) }
-    val active = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
-    val serverRef = remember { java.util.concurrent.atomic.AtomicReference<PassServer?>(null) }
+    val active = remember { AtomicBoolean(true) }
+    val serverRef = remember { AtomicReference<PassServer?>(null) }
     LaunchedEffect(Unit) {
-        val name = android.os.Build.MODEL.orEmpty().ifBlank { "Android" }
+        val name = Build.MODEL.orEmpty().ifBlank { "Android" }
         val appContext = context.applicationContext
         val started = withContext(Dispatchers.IO) {
             runCatching {
@@ -109,8 +117,9 @@ fun PassReceiveDialog(onDismiss: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(stringResource(R.string.pass_receive_title), color = Color.White, fontSize = 20.sp, textAlign = TextAlign.Center)
+            val receivedFrom = received
             when {
-                received != null -> Text(stringResource(R.string.pass_received, received!!), color = Color.White, fontSize = 15.sp, textAlign = TextAlign.Center)
+                receivedFrom != null -> Text(stringResource(R.string.pass_received, receivedFrom), color = Color.White, fontSize = 15.sp, textAlign = TextAlign.Center)
                 failed -> Text(stringResource(R.string.pass_no_network), color = Color(0xFFFF8A80), fontSize = 15.sp, textAlign = TextAlign.Center)
                 else -> {
                     invite?.let { PassQr(it) }
@@ -131,7 +140,7 @@ fun PassSendFlow(onDismiss: () -> Unit) {
     val context = LocalContext.current
     var invite by remember { mutableStateOf<PassInvite?>(null) }
     LaunchedEffect(Unit) {
-        com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(context).startScan()
+        GmsBarcodeScanning.getClient(context).startScan()
             .addOnSuccessListener { code ->
                 val i = PassInvite.parse(code.rawValue.orEmpty())
                 if (i == null) { Toast.makeText(context, R.string.pass_not_invite, Toast.LENGTH_LONG).show(); onDismiss() } else invite = i
@@ -167,8 +176,25 @@ fun PassSendConfirm(i: PassInvite, fromLink: Boolean, onDismiss: () -> Unit) {
             TextButton(enabled = !sending, onClick = {
                 sending = true
                 scope.launch {
-                    val r = withContext(Dispatchers.IO) { runCatching { PassClient.send(i, PassAndroid.collect(context.applicationContext)) } }
-                    Toast.makeText(context, r.fold({ context.getString(R.string.pass_sent, i.name) }, { context.getString(R.string.pass_failed, it.message ?: it.javaClass.simpleName) }), Toast.LENGTH_LONG).show()
+                    val r = try {
+                        withContext(Dispatchers.IO) { PassClient.send(i, PassAndroid.collect(context.applicationContext)) }
+                        Result.success(Unit)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                    Toast.makeText(
+                        context,
+                        r.fold(
+                            { context.getString(R.string.pass_sent, i.name) },
+                            {
+                                val detail = LogMask.shown(it.message.orEmpty(), 80).ifBlank { it.javaClass.simpleName }
+                                context.getString(R.string.pass_failed, detail)
+                            },
+                        ),
+                        Toast.LENGTH_LONG,
+                    ).show()
                     onDismiss()
                 }
             }) { Text(stringResource(R.string.pass_send_action)) }
@@ -186,7 +212,7 @@ fun PassSendConfirm(i: PassInvite, fromLink: Boolean, onDismiss: () -> Unit) {
  */
 object PassLinks {
     /** The invitation waiting for the user's answer, shown by [PassLinkHost]. */
-    val pending = kotlinx.coroutines.flow.MutableStateFlow<PassInvite?>(null)
+    val pending = MutableStateFlow<PassInvite?>(null)
 
     /** A link of the pass's schemes (well formed or not): this app's to answer, never another handler's. */
     fun isPassLink(link: String): Boolean {
@@ -195,7 +221,7 @@ object PassLinks {
     }
 
     /** Takes [link] when it is a pass link (true), and puts it up for confirmation when it can be. */
-    fun offer(context: android.content.Context, link: String, signedIn: Boolean): Boolean {
+    fun offer(context: Context, link: String, signedIn: Boolean): Boolean {
         if (!isPassLink(link)) return false
         val i = PassInvite.parse(link)
         when {
@@ -212,5 +238,5 @@ object PassLinks {
 fun PassLinkHost() {
     val i by PassLinks.pending.collectAsState()
     // A new link while one is up replaces it (keyed on the invitation: its own Send button).
-    i?.let { invite -> androidx.compose.runtime.key(invite) { PassSendConfirm(invite, fromLink = true, onDismiss = { PassLinks.pending.compareAndSet(invite, null) }) } }
+    i?.let { invite -> key(invite) { PassSendConfirm(invite, fromLink = true, onDismiss = { PassLinks.pending.compareAndSet(invite, null) }) } }
 }

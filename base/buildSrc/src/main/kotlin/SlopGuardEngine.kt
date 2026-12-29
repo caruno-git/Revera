@@ -15,6 +15,7 @@ object SlopGuardEngine {
         val skipCli: Boolean = false,
         val onlyAndroid: Boolean = false,
         val onlyPureJvm: Boolean = false,
+        val onlyDesktopCompose: Boolean = false,
         val skipCdp: Boolean = false,
         val ignoreComments: Boolean = false,
     )
@@ -31,6 +32,11 @@ object SlopGuardEngine {
         "host-cdp",
         "engine",
         "pass",
+        "desktop-core",
+    )
+
+    val desktopComposeModules = setOf(
+        "desktop",
     )
 
     val androidModules = setOf(
@@ -125,6 +131,13 @@ object SlopGuardEngine {
             ignoreComments = true,
         ),
         Rule(
+            id = "DESKTOP_ANDROID_IMPORT",
+            regex = Regex("""^\s*import\s+(?:android\.|androidx\.(?!compose\.))"""),
+            message = "Desktop Compose module must not import android.* or non-Compose androidx.*",
+            onlyDesktopCompose = true,
+            ignoreComments = true,
+        ),
+        Rule(
             id = "FORCE_UNWRAP",
             regex = Regex("""!!"""),
             message = "New force non-null assertion (!!) is forbidden; handle null safely",
@@ -202,6 +215,7 @@ object SlopGuardEngine {
 
     fun rulesForModule(moduleName: String): List<Rule> {
         val isPureJvm = moduleName in pureJvmModules
+        val isDesktopCompose = moduleName in desktopComposeModules
         val isCli = moduleName in cliModules
         val isAndroid = moduleName in androidModules
         val isCdp = moduleName in cdpModules
@@ -209,9 +223,13 @@ object SlopGuardEngine {
             (!r.skipCli || !isCli) &&
                 (!r.onlyAndroid || isAndroid) &&
                 (!r.onlyPureJvm || isPureJvm) &&
+                (!r.onlyDesktopCompose || isDesktopCompose) &&
                 (!r.skipCdp || !isCdp)
         }
     }
+
+    fun normalizeRootPrefix(rootDir: File): String =
+        rootDir.canonicalPath.replace('\\', '/').trimEnd('/') + "/"
 
     fun loadBaseline(file: File?): Map<String, Int> {
         if (file == null || !file.isFile) return emptyMap()
@@ -254,6 +272,24 @@ object SlopGuardEngine {
         return line
     }
 
+    private fun stripBlockAndLineComments(rawLine: String, inBlockComment: Boolean): Pair<String, Boolean> {
+        if (inBlockComment) {
+            val endIdx = rawLine.indexOf("*/")
+            return if (endIdx >= 0) stripLineComment(rawLine.substring(endIdx + 2)) to false else "" to true
+        }
+        val startIdx = rawLine.indexOf("/*")
+        val slIdx = rawLine.indexOf("//")
+        if (startIdx >= 0 && (slIdx < 0 || startIdx < slIdx)) {
+            val endIdx = rawLine.indexOf("*/", startIdx + 2)
+            return if (endIdx >= 0) {
+                stripLineComment(rawLine.substring(0, startIdx) + " " + rawLine.substring(endIdx + 2)) to false
+            } else {
+                rawLine.substring(0, startIdx) to true
+            }
+        }
+        return stripLineComment(rawLine) to false
+    }
+
     data class FileScanResult(
         val relPath: String,
         val lineCount: Int,
@@ -270,35 +306,13 @@ object SlopGuardEngine {
 
         for ((idx, rawLine) in lines.withIndex()) {
             val lineNo = idx + 1
-            val trimmed = rawLine.trim()
-            val codeOnly = if (inBlockComment) {
-                val endIdx = rawLine.indexOf("*/")
-                if (endIdx >= 0) {
-                    inBlockComment = false
-                    stripLineComment(rawLine.substring(endIdx + 2))
-                } else {
-                    ""
-                }
-            } else {
-                val startIdx = rawLine.indexOf("/*")
-                val slIdx = rawLine.indexOf("//")
-                if (startIdx >= 0 && (slIdx < 0 || startIdx < slIdx)) {
-                    val endIdx = rawLine.indexOf("*/", startIdx + 2)
-                    if (endIdx >= 0) {
-                        stripLineComment(rawLine.substring(0, startIdx) + " " + rawLine.substring(endIdx + 2))
-                    } else {
-                        inBlockComment = true
-                        rawLine.substring(0, startIdx)
-                    }
-                } else {
-                    stripLineComment(rawLine)
-                }
-            }
+            val (codeOnly, nextBlockComment) = stripBlockAndLineComments(rawLine, inBlockComment)
+            inBlockComment = nextBlockComment
 
             for (rule in activeRules) {
                 val target = if (rule.ignoreComments) codeOnly else rawLine
                 if (target.isEmpty() && rule.ignoreComments) continue
-                if (rule.id == "SLOP_COMMENT" && !trimmed.startsWith("//") && !rawLine.contains("//")) continue
+                if (rule.id == "SLOP_COMMENT" && !rawLine.contains("//")) continue
                 val matches = rule.regex.findAll(target).count()
                 if (matches > 0) {
                     if (!rule.ratcheted) {

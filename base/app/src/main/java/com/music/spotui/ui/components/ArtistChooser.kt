@@ -44,6 +44,7 @@ import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
 import app.myspoti.engine.R
 import com.music.spotui.ui.navigation.artistRoute
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -64,9 +65,13 @@ object ArtistChooser {
     /** The song's artists, from its catalog entry; the displayed names (no ids) when it is out of reach. */
     suspend fun artistsOf(trackId: String, fallbackNames: String): List<ArtistRef> {
         synchronized(known) { known[trackId] }?.let { return it }
-        val found = if (trackId.isBlank()) null else runCatching {
+        val found = if (trackId.isBlank()) null else try {
             MyspotiRuntime.api.catalog.track("spotify:track:$trackId").artists
-        }.getOrNull()?.filter { it.name.isNotBlank() }?.takeIf { it.isNotEmpty() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }?.filter { it.name.isNotBlank() }?.takeIf { it.isNotEmpty() }
         if (found != null) synchronized(known) { known[trackId] = found }
         return found ?: fallbackNames.split(",").map { it.trim() }.filter { it.isNotEmpty() }.map { ArtistRef("", it) }
     }
@@ -110,7 +115,13 @@ fun ArtistChooserHost() {
                 // The picture comes in after the name: the sheet opens at once.
                 val picture by produceState<String?>(null, a.uri) {
                     value = if (a.uri.isBlank()) null
-                        else runCatching { MyspotiRuntime.api.catalog.artist(a.uri).images.minByOrNull { it.width ?: Int.MAX_VALUE }?.url }.getOrNull()
+                    else try {
+                        MyspotiRuntime.api.catalog.artist(a.uri).images.minByOrNull { it.width ?: Int.MAX_VALUE }?.url
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -139,7 +150,7 @@ fun ArtistChooserHost() {
  * credit): the line is then a plain text, opened as before.
  */
 @Composable
-fun rememberArtistCredit(trackId: String, line: String, color: androidx.compose.ui.graphics.Color, open: (ArtistRef) -> Unit): AnnotatedString? {
+fun rememberArtistCredit(trackId: String, line: String, color: Color, open: (ArtistRef) -> Unit): AnnotatedString? {
     val artists by produceState<List<ArtistRef>?>(null, trackId) {
         value = if (trackId.isBlank()) null else ArtistChooser.artistsOf(trackId, "").takeIf { list -> list.isNotEmpty() && list.all { it.uri.isNotBlank() } }
     }

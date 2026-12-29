@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Private pure helpers are invoked reflectively, preserving the unmodified app sources. */
+/** Unit tests for pure title, artist, and video-ID matching helpers in [YouTubeSource]. */
 class YouTubeSourceTest {
     @Test fun titleMatchesIgnoresCasePunctuationAndFeatSuffix() {
         assertTrue(titleMatches("Beyoncé - Halo (Official Music Video)", "HALO"))
@@ -86,12 +86,6 @@ class YouTubeSourceTest {
     }
 
     private fun hit(uploader: String) = YouTubeSource.Hit("https://www.youtube.com/watch?v=AbCdEfGhI_1", "Song", uploader, 180)
-    private fun norm(value: String): String = call("norm", arrayOf(value)) as String
-    private fun titleMatches(candidate: String, title: String): Boolean = call("titleMatches", arrayOf(candidate, title)) as Boolean
-    private fun call(name: String, arguments: Array<String>): Any? {
-        val parameters = Array(arguments.size) { String::class.java }
-        val method = YouTubeSource::class.java.getDeclaredMethod(name, *parameters)
-        method.isAccessible = true
-        return method.invoke(YouTubeSource, *arguments)
-    }
+    private fun norm(value: String): String = YouTubeSource.norm(value)
+    private fun titleMatches(candidate: String, title: String): Boolean = YouTubeSource.titleMatches(candidate, title)
 }

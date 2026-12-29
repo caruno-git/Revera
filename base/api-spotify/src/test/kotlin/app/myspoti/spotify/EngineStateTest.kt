@@ -6,6 +6,7 @@ import app.myspoti.spotify.bridge.AdSchedule
 import app.myspoti.spotify.bridge.Bridge
 import app.myspoti.spotify.bridge.BridgeHost
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.Test
  * The account's player while the native engine plays its songs: the state shown is the engine's
  * own playback (live) laid over the page's (late), and with no page at all the engine's alone.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class EngineStateTest {
     private class FakeHost : BridgeHost {
         override val messages = MutableSharedFlow<String>(extraBufferCapacity = 64)
@@ -256,5 +258,15 @@ class EngineStateTest {
         assertTrue(engine.calls.isEmpty(), engine.calls.toString())
         assertFalse(host.calls.any { it == "player.play" || it == "player.resume" }, host.calls.toString())
         assertEquals("spotify:track:N", player.state.value?.item?.uri)
+    }
+
+    @Test fun `native engine track provider propagates through EngineStates immediately`() = time.test {
+        engine.now.value = now("AUTO", playing = true, positionMs = 0).copy(provider = "autoplay")
+        waitFor("autoplay provider") { player.state.value?.item?.uri == "spotify:track:AUTO" }
+        assertEquals("autoplay", player.state.value?.item?.provider)
+        host.post("""{"type":"ready"}""")
+        host.post(pageState(track("AUTO"), paused = false, positionMs = 0))
+        waitFor("page caught up") { player.pageState.value?.item?.uri == "spotify:track:AUTO" }
+        assertEquals("autoplay", player.state.value?.item?.provider)
     }
 }

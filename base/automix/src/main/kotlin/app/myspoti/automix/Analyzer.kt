@@ -36,10 +36,10 @@ object Analyzer {
         val split = max(1, budget / 2)
         parallel(if (model != null) 2 else 1, if (model != null && budget > 1) 2 else 1) { task ->
             if (task == 0) feats = Features.of(mid, side, cancelled, if (model != null) split else budget, length)
-            else act = model!!.run(mid, 0, length, cancelled, max(1, budget - split))
+            else act = model?.run(mid, 0, length, cancelled, max(1, budget - split))
         }
         if (cancelled()) throw InterruptedException("analysis cancelled")
-        val f = feats!!
+        val f = checkNotNull(feats) { "onset features missing after analysis" }
         val n = f.frames
         val env = BeatTracker.envelope(f)
         val level = BeatTracker.smooth(f.rmsDb, 4.0)
@@ -85,12 +85,12 @@ object Analyzer {
                 if (global != null && holds(global, span)) return global
                 val g = BeatTracker.fitSmoothed(envSmooth, (span.first * FPS).toInt(), min(n, (span.second * FPS).toInt()), global?.period?.times(FPS) ?: p0)?.let { onModel(it, mb) }
                 if (g != null && holds(g, span)) return g
-                notes.append(String.format("%.0f s: onsets %s; ", span.second - span.first, g?.let { BeatTracker.qualitySmoothed(envSmooth, it, span.first, span.second).toString() } ?: "no fit"))
+                notes.append(String.format(java.util.Locale.ROOT, "%.0f s: onsets %s; ", span.second - span.first, g?.let { BeatTracker.qualitySmoothed(envSmooth, it, span.first, span.second).toString() } ?: "no fit"))
             }
             for (span in spans) {
                 val (fb, reason) = fromBeats(mb, span, global?.period ?: (p0 / FPS))
                 if (fb != null) return fb
-                notes.append(String.format("%.0f s: model %s; ", span.second - span.first, reason))
+                notes.append(String.format(java.util.Locale.ROOT, "%.0f s: model %s; ", span.second - span.first, reason))
             }
             why.append(if (start) "start: " else "end: ").append(notes)
             return null
@@ -104,7 +104,7 @@ object Analyzer {
         val tail = if (steady) global else near(start = false)
         val period = global?.period?.times(FPS) ?: p0
         val beats = (when {
-            steady -> DoubleArray(global!!.count) { global.beat(it) }
+            steady -> DoubleArray(global.count) { global.beat(it) }
             mb.size >= 16 -> mb
             else -> BeatTracker.track(env, period).map { it + ONSET_LEAD }.toDoubleArray()
         }).filter { it >= contentStart - 0.05 && it < contentEnd }.toDoubleArray()
@@ -145,11 +145,7 @@ object Analyzer {
         // the bar start nearest to the grid.
         fun downOn(g: Grid?, span: Pair<Double, Double>): Double {
             if (g == null) return Double.NaN
-            val vote = DoubleArray(4)
-            for ((t, v) in modelDowns) if (t in max(span.first, g.first - g.period)..min(span.second, g.last + g.period)) {
-                val k = Math.round(g.index(t)).toInt()
-                if (abs(g.beat(k) - t) < g.period * 0.3) vote[Math.floorMod(k, 4)] += v.toDouble()
-            }
+            val vote = voteGridDownbeats(g, span, modelDowns, false)
             if (vote.sum() > 0) return g.beat(vote.indices.maxBy { vote[it] })
             val bar = barStarts.firstOrNull { it in span.first..span.second } ?: return Double.NaN
             return g.beat(Math.round(g.index(bar)).toInt())
@@ -157,12 +153,7 @@ object Analyzer {
         val headDown = downOn(head, headSpan); val tailDown = downOn(tail, tailSpan)
         // How clearly those votes chose one phase: 0 for four equal phases or no vote, 1 for a single one.
         fun metre(g: Grid?, span: Pair<Double, Double>): Float {
-            if (g == null) return 0f
-            val vote = DoubleArray(4)
-            for ((t, v) in modelDowns) if (t in max(span.first, g.first - g.period)..min(span.second, g.last + g.period)) {
-                val k = Math.round(g.index(t)).toInt()
-                if (abs(g.beat(k) - t) < g.period * 0.3) vote[Math.floorMod(k, 4)] += max(0f, v).toDouble()
-            }
+            val vote = if (g == null) return 0f else voteGridDownbeats(g, span, modelDowns, true)
             val sum = vote.sum()
             return if (sum <= 0) 0f else (((vote.max() / sum) - 0.25) / 0.75).toFloat().coerceIn(0f, 1f)
         }
@@ -329,7 +320,7 @@ object Analyzer {
             drift = max(drift, abs(winSum / 8.0))
         }
         val share = res.size.toDouble() / t.size
-        val text = String.format("%d beats, %.0f %% on the grid, median %.0f ms, 90%% %.0f ms, drift %.0f ms", t.size, share * 100,
+        val text = String.format(java.util.Locale.ROOT, "%d beats, %.0f %% on the grid, median %.0f ms, 90%% %.0f ms, drift %.0f ms", t.size, share * 100,
             abs[abs.size / 2] * 1000, abs[(abs.size * 0.9).toInt()] * 1000, drift * 1000)
         if (share < 0.75 || abs[abs.size / 2] > 0.015 || abs[(abs.size * 0.9).toInt()] > 0.035 || drift > 0.030) return null to text
         val count = Math.round((t.last() - first) / per).toInt() + 1
@@ -342,6 +333,15 @@ object Analyzer {
         if (inside.size < 8) return 1.0
         return inside.count { t -> abs(t - g.beat(Math.round(g.index(t)).toInt())) <= 0.05 }.toDouble() / inside.size
     }
+
+    private fun voteGridDownbeats(g: Grid, span: Pair<Double, Double>, modelDowns: List<Pair<Double, Float>>, clampNonNegative: Boolean): DoubleArray =
+        DoubleArray(4).also { vote ->
+            val lo = max(span.first, g.first - g.period); val hi = min(span.second, g.last + g.period)
+            for ((t, v) in modelDowns) if (t in lo..hi) {
+                val k = Math.round(g.index(t)).toInt()
+                if (abs(g.beat(k) - t) < g.period * 0.3) vote[Math.floorMod(k, 4)] += (if (clampNonNegative) max(0f, v) else v).toDouble()
+            }
+        }
 
     /** The phase (beat index mod 4) that most of the model's downbeats land on, weighted by their logits. */
     private fun votePhase(beats: DoubleArray, downbeats: List<Pair<Double, Float>>): Int? {

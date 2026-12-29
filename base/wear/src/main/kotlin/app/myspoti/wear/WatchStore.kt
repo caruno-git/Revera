@@ -24,8 +24,13 @@ class WatchStore(context: Context) {
             cachedKey?.let { return@synchronized it }
             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             val resolved = (ks.getKey(ALIAS, null) as? SecretKey) ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-                init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build())
+                init(
+                    KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setKeySize(256)
+                        .build(),
+                )
             }.generateKey()
             cachedKey = resolved
             resolved
@@ -34,8 +39,11 @@ class WatchStore(context: Context) {
 
     /** Kept sealed: a session or the Wi-Fi link's secret. */
     fun putSecret(name: String, text: String?) = runCatching {
-        val f = File(dir, "$name.bin")
-        if (text == null) { f.delete(); return@runCatching }
+        val target = File(dir, "$name.bin")
+        if (text == null) {
+            target.delete()
+            return@runCatching
+        }
         val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
         val box = c.doFinal(text.encodeToByteArray())
         val iv = c.iv
@@ -43,19 +51,30 @@ class WatchStore(context: Context) {
         out[0] = iv.size.toByte()
         System.arraycopy(iv, 0, out, 1, iv.size)
         System.arraycopy(box, 0, out, 1 + iv.size, box.size)
-        f.writeBytes(out)
+        writeAtomically(target, out)
     }
 
     fun secret(name: String): String? = runCatching {
         val b = File(dir, "$name.bin").takeIf { it.isFile }?.readBytes() ?: return null
-        val n = b[0].toInt()
+        if (b.size <= 1) return null
+        val n = b[0].toInt() and 0xFF
+        if (n <= 0 || 1 + n >= b.size) return null
         val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, b, 1, n)) }
         c.doFinal(b, 1 + n, b.size - 1 - n).decodeToString()
     }.getOrNull()
 
     /** Kept as it is: lists of playlists and songs (nothing secret). */
-    fun put(name: String, text: String) = runCatching { File(dir, safe(name)).writeText(text) }
+    fun put(name: String, text: String) = runCatching { writeAtomically(File(dir, safe(name)), text.encodeToByteArray()) }
     fun get(name: String): String? = runCatching { File(dir, safe(name)).takeIf { it.isFile }?.readText() }.getOrNull()
+
+    private fun writeAtomically(target: File, bytes: ByteArray) {
+        val tmp = File(dir, "${target.name}.tmp")
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(target)) {
+            target.writeBytes(bytes)
+            tmp.delete()
+        }
+    }
 
     private fun safe(name: String) = buildString(name.length + 5) {
         for (ch in name) append(if (ch.isLetterOrDigit() || ch == '-' || ch == '_') ch else '_')

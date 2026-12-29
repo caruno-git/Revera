@@ -141,7 +141,7 @@ object ListenHistory {
             drainIo()
             val f = file ?: return@synchronized
             val owner = ownerKey() ?: key ?: "unclaimed-${System.currentTimeMillis()}"
-            runCatching { if (f.exists()) moveInto(f, parked(owner)!!) }
+            runCatching { if (f.exists()) parked(owner)?.let { moveInto(f, it) } }
             owner()?.delete()
             loaded = null
         }
@@ -155,7 +155,7 @@ object ListenHistory {
             val owner = ownerKey()
             if (owner == key) return@synchronized
             runCatching {
-                if (owner != null && f.exists()) moveInto(f, parked(owner)!!)
+                if (owner != null && f.exists()) parked(owner)?.let { moveInto(f, it) }
                 parked(key)?.takeIf { it.exists() }?.let { moveInto(it, f) }
                 owner()?.writeText(key)
             }
@@ -230,6 +230,11 @@ object ListenHistory {
         var playedMs: Long = 0L
     }
 
+    private fun finishRanking(acc: Map<String, RankAcc>): List<Ranked> = acc.values
+        .map { Ranked(it.name, it.subtitle, it.cover, it.count, it.playedMs / 60_000) }
+        .sortedWith(compareByDescending<Ranked> { it.count }.thenByDescending { it.minutes })
+        .take(10)
+
     /** Every credited artist of a listen counts it, not only the first one on the line. */
     internal fun rankArtists(list: List<Listen>): List<Ranked> {
         val acc = HashMap<String, RankAcc>()
@@ -241,10 +246,7 @@ object ListenHistory {
                 entry.playedMs += l.playedMs
             }
         }
-        return acc.values
-            .map { Ranked(it.name, it.subtitle, it.cover, it.count, it.playedMs / 60_000) }
-            .sortedWith(compareByDescending<Ranked> { it.count }.thenByDescending { it.minutes })
-            .take(10)
+        return finishRanking(acc)
     }
 
     /** Totals and top lists for listens since [sinceMs]. */
@@ -259,10 +261,7 @@ object ListenHistory {
                 entry.count++
                 entry.playedMs += l.playedMs
             }
-            return acc.values
-                .map { Ranked(it.name, it.subtitle, it.cover, it.count, it.playedMs / 60_000) }
-                .sortedWith(compareByDescending<Ranked> { it.count }.thenByDescending { it.minutes })
-                .take(10)
+            return finishRanking(acc)
         }
         var totalMs = 0L
         val bySourceMs = java.util.EnumMap<Source, Long>(Source::class.java)

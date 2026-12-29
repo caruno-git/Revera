@@ -6,6 +6,7 @@ The key press and the page's first audio frame are both timed on the phone's clo
 """
 import argparse, json, os, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import adb_device
 import playback_test as t
 
 WATCH = """(() => {
@@ -28,10 +29,7 @@ WATCH = """(() => {
   return true;
 })()"""
 
-PLAT = """window.__mspPlat = () => { const host = document.getElementById('main') || document.body;
-  for (const el of [host, ...host.querySelectorAll('*')]) { const key = Object.keys(el).find(k => k.startsWith('__reactContainer$')); if (!key) continue;
-    const stack = [el[key]]; while (stack.length) { const f = stack.pop(); const v = f.memoizedProps && f.memoizedProps.value;
-      if (v && typeof v === 'object' && typeof v.getRegistry === 'function') return v; if (f.sibling) stack.push(f.sibling); if (f.child) stack.push(f.child); } } }; true"""
+PLAT = adb_device.REACT_PLATFORM_JS
 
 
 def main():

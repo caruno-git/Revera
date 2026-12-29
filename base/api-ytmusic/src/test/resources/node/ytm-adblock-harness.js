@@ -23,7 +23,7 @@ function make(host = 'music.youtube.com', child = false) {
     }
   }
   const sandbox = {
-    URL, Response, Request, XMLHttpRequest: XHR,
+    URL, Headers, Response, Request, XMLHttpRequest: XHR,
     location: { hostname: host, origin: 'https://' + host, href: 'https://' + host + '/' },
     fetch: function(...args) { calls.push({ receiver: this, args }); return Promise.resolve().then(() => reply(...args)); },
   };

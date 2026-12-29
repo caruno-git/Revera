@@ -5,8 +5,6 @@ package app.myspoti.engine
 
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -97,22 +95,25 @@ internal class Resolver(
             for (list in LISTS) {
                 val files = track.manifest[list] ?: continue
                 var bestFile: ManifestFile? = null
+                var bestFileId = ""
                 var bestFormat = 0
                 var bestScore = if (lowest) Int.MAX_VALUE else Int.MIN_VALUE
                 for (i in files.indices) {
                     val f = files[i]
-                    if (f.fileId == null || f.trackType == "VIDEO") continue
+                    val fileId = f.fileId ?: continue
+                    if (f.trackType == "VIDEO") continue
                     val fmt = f.format?.toIntOrNull() ?: continue
                     if (filter != 0L && (fmt !in 0..62 || ((filter shr fmt) and 1L) != 1L)) continue
                     val score = if (lowest) f.bitrate?.takeIf { it > 0 } ?: Int.MAX_VALUE else f.bitrate ?: 0
                     if (bestFile == null || (if (lowest) score < bestScore else score > bestScore)) {
                         bestFile = f
+                        bestFileId = fileId
                         bestFormat = fmt
                         bestScore = score
                     }
                 }
                 if (bestFile != null) {
-                    return ChosenFile(bestFile.fileId!!, bestFormat, bestFile.bitrate ?: 0, bestFile.audioQuality ?: "HIGH", bestFile.gainDb)
+                    return ChosenFile(bestFileId, bestFormat, bestFile.bitrate ?: 0, bestFile.audioQuality ?: "HIGH", bestFile.gainDb)
                 }
             }
             return null
@@ -164,62 +165,4 @@ internal class Resolver(
             return s?.toLongOrNull()?.times(1000)
         }
     }
-}
-
-/**
- * Widevine transport: the service certificate (fetched once: the Web Player asked for it three
- * times in one page load, always the same 702 bytes), the licence URL from melody (valid until
- * its `expires`, 24 h measured) and the licence POST itself. Challenge and licence are opaque CDM
- * messages; the core only carries them, with the headers the browser used (no content-type).
- */
-internal class Licences(private val sp: SpClient, private val env: Environment, private val sdkVersion: String) {
-    @Volatile private var certificate: ByteArray? = null
-    @Volatile private var licenceUrl: String? = null
-    @Volatile private var licenceUrlExpiresMs = 0L
-    private val certLock = Mutex()
-    private val urlLock = Mutex()
-    var spclient: String = ""
-    @Volatile var lastLicenceLatencyMs = 0L
-        private set
-
-    private val licenceChannel = object : LicenceChannel {
-        override suspend fun serviceCertificate() = certificate()
-        override suspend fun licence(challenge: ByteArray) = this@Licences.licence(challenge)
-    }
-
-    suspend fun certificate(): ByteArray {
-        certificate?.let { return it }
-        return certLock.withLock {
-            certificate ?: sp.send(
-                "GET", "${EngineConfig.SPCLIENT_WG}/widevine-license/v1/application-certificate", HeaderProfile.CLIENT_TOKEN,
-            ).body.also { certificate = it }
-        }
-    }
-
-    suspend fun licenceUrl(): String {
-        licenceUrl?.takeIf { licenceUrlExpiresMs - 60_000 > env.nowMs() }?.let { return it }
-        return urlLock.withLock {
-            licenceUrl?.takeIf { licenceUrlExpiresMs - 60_000 > env.nowMs() }?.let { return@withLock it }
-            val r = sp.send(
-                "GET",
-                "$spclient/melody/v1/license_url?keysystem=com.widevine.alpha&mediatype=audio&sdk_name=harmony&sdk_version=$sdkVersion",
-                HeaderProfile.AUTH,
-            )
-            val l = EngineJson.decodeFromString(LicenseUrlResponse.serializer(), r.text())
-            val url = if (l.uri.startsWith("http")) l.uri else "$spclient/${l.uri.trimStart('/')}"
-            licenceUrlExpiresMs = if (l.expires > 0) l.expires * 1000 else env.nowMs() + 3_600_000
-            licenceUrl = url
-            url
-        }
-    }
-
-    suspend fun licence(challenge: ByteArray): ByteArray {
-        val url = licenceUrl()
-        val t0 = env.nowMs()
-        val r = sp.send("POST", url, HeaderProfile.AUTH, body = challenge)
-        lastLicenceLatencyMs = env.nowMs() - t0
-        return r.body
-    }
-
-    fun channel(): LicenceChannel = licenceChannel
 }

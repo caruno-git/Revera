@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -33,13 +35,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.look.ImmersiveSans
 import com.music.spotui.ui.look.rememberReduceMotion
 import com.music.spotui.ui.navigation.Routes
-import com.music.spotui.ui.navigation.TabReselect
+import com.music.spotui.ui.navigation.navigateBottomTab
 
 /** The gap between the pill's glass edge and the tabs inside it. */
 private val PILL_INSET = 6.dp
@@ -75,6 +76,8 @@ private val TabLabel = TextStyle(
     fontWeight = FontWeight.Medium,
 )
 
+private val TabLabelAutoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 10.sp, stepSize = 0.5.sp)
+
 /** The tab the user is in, how to switch tabs, and whether the bar hides (player, queue). */
 internal class TabNavigation(
     val selectedTab: String,
@@ -94,28 +97,10 @@ internal fun rememberTabNavigation(navController: NavController): TabNavigation 
     // The tab the user is in, even on one of its sub-pages (album, artist...). Kept whether or
     // not the bar shows, so it survives the bar being hidden on the player.
     var selectedTab by rememberSaveable { mutableStateOf(Routes.Home.route) }
-    if (currentRoute in TabRoutes) selectedTab = currentRoute!!
+    if (currentRoute != null && currentRoute in TabRoutes) selectedTab = currentRoute
 
     val onTabClick: (Routes) -> Unit = { item ->
-        // Standard bottom-tab navigation: each tab keeps its state (no reload, scroll kept).
-        if (item.route == selectedTab) {
-            if (currentRoute == item.route) {
-                // Already on the tab's own page: nothing to reload, only the re-tap shortcut.
-                TabReselect.emit(item.route)
-            } else if (!navController.popBackStack(item.route, inclusive = false)) {
-                // On one of its sub-pages: back to its root page first.
-                navController.navigate(item.route) { launchSingleTop = true }
-            }
-        } else {
-            selectedTab = item.route
-            navController.navigate(item.route) {
-                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                launchSingleTop = true
-                // Home always opens Home itself (its scroll kept), not the page last left
-                // open from it (a playlist, an artist...).
-                restoreState = item.route != Routes.Home.route
-            }
-        }
+        navigateBottomTab(navController, item, selectedTab, currentRoute) { selectedTab = it }
     }
     return TabNavigation(selectedTab, onTabClick, fullScreen)
 }
@@ -134,7 +119,7 @@ internal fun TabBarContent(
     modifier: Modifier,
 ) {
     // Held for the same reason the content lambda below is keyed: it is captured once per key.
-    val currentOnTabClick by androidx.compose.runtime.rememberUpdatedState(onTabClick)
+    val currentOnTabClick by rememberUpdatedState(onTabClick)
     val pillShape = remember { RoundedCornerShape(percent = 50) }
     val reduceMotion = rememberReduceMotion()
 
@@ -172,7 +157,7 @@ internal fun TabBarContent(
                             overflow = TextOverflow.Ellipsis,
                             // Three tabs in the pill: a long label (Bibliothèque, with large text) shrinks a little before it is cut,
                             // and keeps clear of the tab's rounded ends, which clip its first and last letters.
-                            autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 10.sp, stepSize = 0.5.sp),
+                            autoSize = TabLabelAutoSize,
                             modifier = Modifier.padding(top = TAB_ICON_LABEL_GAP).padding(horizontal = 6.dp),
                         )
                     },

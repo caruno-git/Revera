@@ -1,43 +1,26 @@
 package app.myspoti.extensions.cli
 
-import app.myspoti.extensions.Attestation
 import app.myspoti.extensions.AudioStream
 import app.myspoti.extensions.Blocks
-import app.myspoti.extensions.PageContent
-import app.myspoti.extensions.Surface
 import app.myspoti.extensions.Catalog
+import app.myspoti.extensions.DownloadFile
 import app.myspoti.extensions.ExtensionException
 import app.myspoti.extensions.ExtensionPackage
 import app.myspoti.extensions.ExtensionRuntime
 import app.myspoti.extensions.ExtensionStatus
 import app.myspoti.extensions.Hook
 import app.myspoti.extensions.HookBudgets
-import app.myspoti.extensions.Outcome
-import app.myspoti.extensions.Host
 import app.myspoti.extensions.LyricsResult
 import app.myspoti.extensions.Manifest
-import app.myspoti.extensions.MemoryStorage
-import app.myspoti.extensions.SpotifyCall
-import app.myspoti.extensions.SpotifyDispatcher
-import app.myspoti.extensions.SpotifyRaw
-import app.myspoti.extensions.DownloadFile
+import app.myspoti.extensions.Outcome
+import app.myspoti.extensions.PageContent
 import app.myspoti.extensions.PlaybackEvent
 import app.myspoti.extensions.Romanize
-import app.myspoti.extensions.Storage
+import app.myspoti.extensions.Surface
 import app.myspoti.extensions.TrackInfo
-import app.myspoti.host.cdp.CdpHost
-import app.myspoti.spotify.SpotifyApi
-import app.myspoti.spotify.gql.isMutation
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
 import java.io.File
+import java.time.LocalDate
+import java.time.ZoneOffset
 import kotlin.system.exitProcess
 
 private const val USAGE = """myspoti-ext: build and try Myspoti extensions on a computer.
@@ -93,73 +76,6 @@ fun main(args: Array<String>) {
 }
 
 private fun usage(): Nothing { println(USAGE); exitProcess(2) }
-
-private class DesktopHost(
-    private val settings: Map<String, String>,
-    private val track: TrackInfo?,
-    private val spotify: SpotifyDispatcher? = null,
-    private val cell: Boolean = false,
-) : Host {
-    override fun metered(): Boolean = cell
-    private val store = MemoryStorage()
-    override suspend fun spotify(extensionId: String, call: SpotifyCall): String =
-        spotify?.execute(call) ?: super.spotify(extensionId, call)
-    override fun spotifyMutation(name: String): Boolean = spotify?.isMutation(name) ?: true
-    override suspend fun confirm(extensionId: String, text: String): Boolean = withContext(Dispatchers.IO) {
-        System.err.println("[$extensionId] $text")
-        System.err.print("Allow it? [y/N] ")
-        System.err.flush()
-        readlnOrNull()?.trim()?.lowercase() in setOf("y", "yes")
-    }
-    override fun log(extensionId: String, message: String) = System.err.println("[$extensionId] $message")
-    override fun storage(extensionId: String): Storage = store
-    override fun setting(extensionId: String, key: String): String? = settings[key]?.let { v ->
-        if (v == "true" || v == "false" || v.toDoubleOrNull() != null) v else kotlinx.serialization.json.JsonPrimitive(v).toString()
-    }
-    override fun nowPlaying(): String? = track?.toJson()
-    override fun control(extensionId: String, action: String, argument: Long?): Boolean { System.err.println("player: $action ${argument ?: ""}"); return true }
-    override fun attestation(): Attestation = attestation
-    private val attestation = SoftwareAttestation(File(stateDir(), "attest"), ::log)
-}
-
-/** Where the runner keeps what must outlive a run (the software attestation keys): `$MYSPOTI_EXT_HOME`, else `~/.myspoti-ext`. */
-private fun stateDir() = File(System.getenv("MYSPOTI_EXT_HOME") ?: (System.getProperty("user.home") + "/.myspoti-ext"))
-
-/** The Web Player of a Chrome on [cdp] (a port, or its http address), as a Spotify account for extensions. */
-private class Account(cdp: String) : AutoCloseable {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val host: CdpHost
-    val dispatcher: SpotifyDispatcher
-
-    init {
-        val url = if (cdp.all { it.isDigit() }) "http://localhost:$cdp" else cdp
-        val api: SpotifyApi
-        val chrome = runBlocking {
-            val h = CdpHost.connect(url)
-            api = SpotifyApi(h, scope)
-            h.reload()
-            h.awaitLoad()
-            api.onPageLoaded()
-            withTimeout(60_000) { api.awaitReady() }
-            if (!api.isSignedIn()) throw ExtensionException("the Web Player in that Chrome is not signed in")
-            h
-        }
-        host = chrome
-        dispatcher = SpotifyDispatcher(api, ApiRaw(api))
-    }
-
-    override fun close() { host.close(); scope.cancel() }
-}
-
-private class ApiRaw(private val api: SpotifyApi) : SpotifyRaw {
-    override suspend fun gql(operation: String, variables: JsonObject): JsonElement = api.raw.gql(operation, variables)
-    override fun operations(): Set<String> = api.raw.operations
-    override suspend fun service(service: String, method: String, args: List<JsonElement>): JsonElement = api.raw.service(service, method, *args.toTypedArray())
-    override suspend fun get(url: String): JsonElement? = api.raw.get(url)
-    override fun isMutation(operation: String): Boolean = isMutation(operation)
-    override suspend fun request(method: String, url: String, body: ByteArray?, headers: Map<String, String>): JsonElement =
-        api.raw.request(method, url, body, headers).let { app.myspoti.extensions.RawRequest.response(it.status, it.headers, it.body) }
-}
 
 private fun load(path: File): Pair<Manifest, String> = if (path.isDirectory) {
     val m = Manifest.parse(File(path, "manifest.json").readText())
@@ -293,7 +209,7 @@ private fun runScript(rt: ExtensionRuntime, m: Manifest, hookName: String, track
                 println("✓ ${files.size} file(s), best first ($ms ms)")
                 files.forEach { f ->
                     println("  ${f.format} ${f.bitDepth ?: "-"}-bit ${f.sampleRate ?: "-"} Hz ${f.provider ?: ""} isrcMatched=${f.isrcMatched} size=${f.sizeHint ?: "-"}")
-                    println("    ${f.url ?: "manifest (${f.manifest!!.length} chars)"}${if (f.headers.isNotEmpty()) " headers=${f.headers}" else ""}")
+                    println("    ${f.url ?: "manifest (${f.manifest?.length ?: 0} chars)"}${if (f.headers.isNotEmpty()) " headers=${f.headers}" else ""}")
                 }
             }
         }
@@ -377,7 +293,7 @@ private fun entry(p: ExtensionPackage, url: String, size: Long) = with(p.manifes
     Catalog.Entry(
         id, name, version, versionCode, apiVersion, author, description, actions = actions, provides = provides, permissions = permissions,
         url = url, sha256 = p.sha256, size = size, homepage = homepage,
-        updatedAt = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString(), category = category, tags = tags,
+        updatedAt = LocalDate.now(ZoneOffset.UTC).toString(), category = category, tags = tags,
         minAppVersion = minAppVersion, changelog = changelog, replaces = replaces, conflictsWith = conflictsWith,
     )
 }

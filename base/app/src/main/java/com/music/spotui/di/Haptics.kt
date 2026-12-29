@@ -1,6 +1,9 @@
 package com.music.spotui.di
 
 import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.view.HapticFeedbackConstants
 import android.view.View
 import java.lang.ref.WeakReference
@@ -30,26 +33,27 @@ object Haptics {
     /** Toggles: like, shuffle, repeat. */
     fun toggle(on: Boolean) = perform(
         if (Build.VERSION.SDK_INT >= 34) (if (on) HapticFeedbackConstants.TOGGLE_ON else HapticFeedbackConstants.TOGGLE_OFF)
-        else HapticFeedbackConstants.CLOCK_TICK
+        else HapticFeedbackConstants.CLOCK_TICK,
     )
 
     /**
-     * One tick of a rising buzz, [level] 0..1 (the debug button while it is held): stronger
-     * as the hold goes on, so the finger feels it is getting somewhere.
+     * One tick of a rising buzz, [level] 0..1 (the debug button while held): stronger
+     * as the hold goes on, so the finger feels progress.
      */
     fun ramp(level: Float) {
         val vibrator = vibrator() ?: return
         val l = level.coerceIn(0.05f, 1f)
-        // A plain pulse, not the TICK primitive: some phones (Samsung) play that one too
-        // faintly to feel at the start of the hold.
+        // A plain pulse, not the TICK primitive: some phones play that one too faintly at hold start.
         runCatching {
-            if (vibrator.hasAmplitudeControl()) {
-                vibrator.vibrate(android.os.VibrationEffect.createOneShot((10 + 15 * l).toLong(), (60 + 195 * l).toInt().coerceIn(1, 255)))
-            } else if (Build.VERSION.SDK_INT >= 29) {
-                vibrator.vibrate(android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_TICK))
-            } else {
-                vibrator.vibrate(android.os.VibrationEffect.createOneShot((10 + 15 * l).toLong(), -1))
+            val effect = when {
+                vibrator.hasAmplitudeControl() ->
+                    VibrationEffect.createOneShot((10 + 15 * l).toLong(), (60 + 195 * l).toInt().coerceIn(1, 255))
+                Build.VERSION.SDK_INT >= 29 ->
+                    VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+                else ->
+                    VibrationEffect.createOneShot((10 + 15 * l).toLong(), VibrationEffect.DEFAULT_AMPLITUDE)
             }
+            vibrator.vibrate(effect)
         }
     }
 
@@ -57,17 +61,22 @@ object Haptics {
     fun thud() {
         val vibrator = vibrator() ?: return
         runCatching {
-            if (Build.VERSION.SDK_INT >= 29) {
-                vibrator.vibrate(android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_HEAVY_CLICK))
-            } else vibrator.vibrate(android.os.VibrationEffect.createOneShot(50L, -1))
+            val effect = if (Build.VERSION.SDK_INT >= 29) {
+                VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK)
+            } else {
+                VibrationEffect.createOneShot(50L, VibrationEffect.DEFAULT_AMPLITUDE)
+            }
+            vibrator.vibrate(effect)
         }
     }
 
-    private fun vibrator(): android.os.Vibrator? {
+    private fun vibrator(): Vibrator? {
         val v = view?.get() ?: return null
-        return if (Build.VERSION.SDK_INT >= 31)
-            v.context.getSystemService(android.os.VibratorManager::class.java)?.defaultVibrator
-        else @Suppress("DEPRECATION") v.context.getSystemService(android.os.Vibrator::class.java)
+        return if (Build.VERSION.SDK_INT >= 31) {
+            v.context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            v.context.getSystemService(Vibrator::class.java)
+        }
     }
 
     /** A completed action (queued, removed, transferred). */

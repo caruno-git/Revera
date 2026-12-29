@@ -38,7 +38,7 @@ abstract class SlopGuardTask : DefaultTask() {
     @TaskAction
     fun verify() {
         val mod = moduleName.get()
-        val rootPrefix = File(rootDirPath.get()).canonicalPath.replace('\\', '/').trimEnd('/') + "/"
+        val rootPrefix = SlopGuardEngine.normalizeRootPrefix(File(rootDirPath.get()))
         val baseline = SlopGuardEngine.loadBaseline(baselineFile.orNull?.asFile)
         val activeRules = SlopGuardEngine.rulesForModule(mod)
         val rulesById = activeRules.associateBy { it.id }
@@ -70,7 +70,7 @@ abstract class SlopGuardTask : DefaultTask() {
         }
 
         val out = reportFile.get().asFile
-        out.parentFile.mkdirs()
+        out.parentFile?.mkdirs()
         if (violations.isEmpty()) {
             out.writeText("OK: :$mod (${ktFiles.size} files checked)\n", Charsets.UTF_8)
         } else {

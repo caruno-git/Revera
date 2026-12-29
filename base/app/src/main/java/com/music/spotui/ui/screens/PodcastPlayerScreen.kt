@@ -91,8 +91,9 @@ private fun PodcastProgress(playing: Boolean, uri: String, duration: Long) {
             }
         }
     }
+    val currentDrag = drag
     val fraction = when {
-        drag != null -> drag!!
+        currentDrag != null -> currentDrag
         duration > 0 -> (position.toFloat() / duration).coerceIn(0f, 1f)
         else -> 0f
     }

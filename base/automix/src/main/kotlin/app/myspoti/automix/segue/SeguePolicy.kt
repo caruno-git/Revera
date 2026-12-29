@@ -4,7 +4,6 @@ package app.myspoti.automix.segue
 import app.myspoti.automix.DurationBounds
 import app.myspoti.automix.MixPlan
 import app.myspoti.automix.TrackAnalysis
-import kotlin.math.roundToLong
 
 /** The levels of a transition, the compact planner's: locked mixes by length, then the plain fade. Normal playback is not a failure. */
 enum class SegueLevel(val cls: SegueClass?) {
@@ -103,7 +102,6 @@ object SeguePolicy {
     }
 
     internal fun facts(a: TrackAnalysis, b: TrackAnalysis) =
-        SegueSideFacts(a.audioKey, a.beatKey, us(a.duration)) to SegueSideFacts(b.audioKey, b.beatKey, us(b.duration))
-
-    private fun us(seconds: Double): Long = (seconds * 1e6).roundToLong()
+        SegueSideFacts(a.audioKey, a.beatKey, SegueMath.secToUs(a.duration)) to
+            SegueSideFacts(b.audioKey, b.beatKey, SegueMath.secToUs(b.duration))
 }

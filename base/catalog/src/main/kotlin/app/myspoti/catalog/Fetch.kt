@@ -2,13 +2,17 @@
 package app.myspoti.catalog
 
 import java.io.IOException
-import kotlinx.coroutines.Dispatchers
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response as OkHttpResponse
 
 data class Response(val status: Int, val body: String, val retryAfterMs: Long? = null)
 
@@ -44,11 +48,30 @@ class HttpFetch(
             if (wait > 0) delay(wait)
             nextAt = System.currentTimeMillis() + paceMs
         }
-        return withContext(Dispatchers.IO) {
-            val request = Request.Builder().url(url).header("User-Agent", userAgent).header("Accept", "application/json").build()
-            client.newCall(request).execute().use { r ->
-                Response(r.code, r.body.string(), r.header("Retry-After")?.toLongOrNull()?.times(1000))
-            }
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", userAgent)
+            .header("Accept", "application/json")
+            .build()
+        return suspendCancellableCoroutine { cont ->
+            val call = client.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: OkHttpResponse) {
+                    try {
+                        val parsed = response.use { r ->
+                            Response(r.code, r.body.string(), r.header("Retry-After")?.toLongOrNull()?.times(1000))
+                        }
+                        if (cont.isActive) cont.resume(parsed)
+                    } catch (e: Exception) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+                }
+            })
         }
     }
 }

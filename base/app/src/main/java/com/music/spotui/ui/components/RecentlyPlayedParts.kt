@@ -89,7 +89,7 @@ internal fun openContext(context: RecentItem, navController: NavController) {
         context.kind == MediaKind.ARTIST -> navController.navigate(artistRoute(context.title, id))
         context.kind == MediaKind.SHOW -> navController.navigate(showRoute(id, context.title))
         context.kind == MediaKind.TRACK || context.kind == MediaKind.EPISODE ->
-            SongPlayer.playSong(playUri(context), contextUri = null)
+            SongPlayer.playSong(playUri(context), contextUri = null, alone = true)
         else -> Unit
     }
 }

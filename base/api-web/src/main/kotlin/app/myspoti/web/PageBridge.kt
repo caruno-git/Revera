@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.myspoti.web
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -60,7 +62,7 @@ class PageBridge(private val host: PageHost, private val script: String, scope: 
         // Listening before the constructor returns (undispatched), as the Spotify bridge does: a
         // message, load or loss posted right after it reached no collector yet and was lost.
         // A message the script did not write (another script of the page) never ends the collector.
-        scope.launch(start = CoroutineStart.UNDISPATCHED) { host.messages.collect { raw -> runCatching { handle(raw) }.onFailure { logger?.invoke("page message dropped: ${it.message}") } } }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { host.messages.collect { raw -> try { handle(raw) } catch (e: Exception) { logger?.invoke("page message dropped: ${e.message}") } } }
         scope.launch(start = CoroutineStart.UNDISPATCHED) { host.loads.collect { url -> pageLoaded(url) } }
         scope.launch(start = CoroutineStart.UNDISPATCHED) { host.gone.collect { logger?.invoke("page gone (renderer)"); pageGone() } }
     }
@@ -68,7 +70,7 @@ class PageBridge(private val host: PageHost, private val script: String, scope: 
     private suspend fun pageLoaded(url: String) {
         pageGone()
         logger?.invoke("page loaded: ${url.substringBefore('?').take(80)}")
-        runCatching { inject() }.onFailure { logger?.invoke("bridge not injected: ${it.message}") }
+        try { inject() } catch (e: CancellationException) { throw e } catch (e: Exception) { logger?.invoke("bridge not injected: ${e.message}") }
     }
 
     /** The page went away (a new load started): not ready, the calls still waiting fail now. */
@@ -81,12 +83,10 @@ class PageBridge(private val host: PageHost, private val script: String, scope: 
     }
 
     /** Injects the script in the page now (the host calls it after each load; harmless twice). */
-    suspend fun inject() {
-        host.evaluate("window.__mspPageGen = $generation; window.__mspReannounce = ${!_ready.value}; $script")
-    }
+    suspend fun inject() = host.evaluate("window.__mspPageGen = $generation; window.__mspReannounce = ${!_ready.value}; $script")
 
     internal fun handle(raw: String) {
-        val msg = runCatching { json.parseToJsonElement(raw) }.getOrNull() as? JsonObject ?: return
+        val msg = (try { json.parseToJsonElement(raw) } catch (_: SerializationException) { return }) as? JsonObject ?: return
         fun field(name: String) = msg[name] as? JsonPrimitive
         val type = field("type")?.contentOrNull ?: return
         when (type) {

@@ -45,13 +45,11 @@
  *   back into a flat fill on landing. Horizontal drags pick it up the same way,
  *   resist at the ends, tick across tab boundaries, and settle on release.
  */
-
 package com.music.spotui.ui.immersive.shell
 
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -60,24 +58,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.Immutable
-import com.music.spotui.ui.immersive.shell.backdrop.backdrops.layerBackdrop
-import com.music.spotui.ui.immersive.shell.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,19 +79,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.dp
+import com.music.spotui.ui.immersive.motion.ImmersiveMotion
+import com.music.spotui.ui.immersive.shell.backdrop.backdrops.layerBackdrop
+import com.music.spotui.ui.immersive.shell.backdrop.backdrops.rememberLayerBackdrop
 import kotlin.math.roundToInt
 
 /** Hoisted so the default is one stable lambda rather than a new one per call. */
@@ -112,7 +103,7 @@ private val DefaultTabBarContentModifier: @Composable () -> Modifier = { Modifie
  * Damping 0.72 rather than half-damped: it settles on the second approach — one soft pass
  * beyond the mark and done — which is the difference between bouncy and alive.
  */
-private val GlassSpring = com.music.spotui.ui.immersive.motion.ImmersiveMotion.glassSpring<Float>()
+private val GlassSpring = ImmersiveMotion.glassSpring<Float>()
 
 /**
  * A floating tab bar: a pill of tabs, and optionally one standalone tab in a circle of its own
@@ -179,35 +170,66 @@ internal fun FloatingTabBar(
     }
 }
 
-internal interface FloatingTabBarScope {
-    /**
-     * Adds a regular tab to the floating tab bar.
-     *
-     * @param key Unique identifier for the tab
-     * @param title Composable content for the tab title
-     * @param icon Composable content for the tab icon
-     * @param onClick Callback invoked when the tab is clicked
-     */
-    fun tab(
-        key: Any,
-        title: @Composable () -> Unit,
-        icon: @Composable () -> Unit,
-        onClick: () -> Unit,
-    )
+private class TabBarPillGeometry(
+    val rowWidth: Int,
+    val rowHeightPx: Float,
+    val tabWidthPx: Float,
+    val tabStepPx: Float,
+    val isRtl: Boolean,
+    val padLeftPx: Float,
+    val padTopPx: Float,
+    val restSize: Size,
+    val liftedSize: Size,
+) {
+    fun centerInRow(position: Float): Offset {
+        val x = position * tabStepPx + tabWidthPx / 2f
+        return Offset(if (isRtl) rowWidth - x else x, rowHeightPx / 2f)
+    }
+}
 
-    /**
-     * Adds a standalone tab to the floating tab bar.
-     *
-     * Note: Calling this method more than once will override the previous standalone tab value.
-     *
-     * @param key Unique identifier for the standalone tab
-     * @param icon Composable content for the tab icon
-     * @param onClick Callback invoked when the tab is clicked
-     */
-    fun standaloneTab(
-        key: Any,
-        icon: @Composable () -> Unit,
-        onClick: () -> Unit,
+@Composable
+private fun rememberPillGeometry(
+    rowSize: IntSize,
+    tabCount: Int,
+    sizes: FloatingTabBarSizes,
+): TabBarPillGeometry {
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val isRtl = layoutDirection == LayoutDirection.Rtl
+    val tabSpacingPx = with(density) { sizes.tabSpacing.toPx() }
+    val tabWidthPx = if (rowSize.width > 0 && tabCount > 0) {
+        (rowSize.width - tabSpacingPx * (tabCount - 1)) / tabCount
+    } else {
+        0f
+    }
+    val tabStepPx = if (rowSize.width > 0 && tabCount > 0) {
+        (rowSize.width + tabSpacingPx) / tabCount
+    } else {
+        0f
+    }
+    val contentPadding = sizes.tabBarContentPadding
+    val padLeftPx = with(density) { contentPadding.calculateLeftPadding(layoutDirection).toPx() }
+    val padTopPx = with(density) { contentPadding.calculateTopPadding().toPx() }
+    val padBottomPx = with(density) { contentPadding.calculateBottomPadding().toPx() }
+    val rowHeightPx = rowSize.height.toFloat()
+    val restSize = Size(tabWidthPx, rowHeightPx)
+    val liftedHeightPx = rowHeightPx + padTopPx + padBottomPx +
+        with(density) { PILL_GROW_HEIGHT.toPx() }
+    val liftedSize = if (rowHeightPx > 0f) {
+        Size(liftedHeightPx * tabWidthPx / rowHeightPx, liftedHeightPx)
+    } else {
+        restSize
+    }
+    return TabBarPillGeometry(
+        rowWidth = rowSize.width,
+        rowHeightPx = rowHeightPx,
+        tabWidthPx = tabWidthPx,
+        tabStepPx = tabStepPx,
+        isRtl = isRtl,
+        padLeftPx = padLeftPx,
+        padTopPx = padTopPx,
+        restSize = restSize,
+        liftedSize = liftedSize,
     )
 }
 
@@ -243,43 +265,9 @@ private fun ExpandedTabs(
     var lastHapticTab by remember { mutableIntStateOf(selectedTabIndex) }
     var lastSelectedTabIndex by remember { mutableIntStateOf(selectedTabIndex) }
     val density = LocalDensity.current
-    val layoutDirection = LocalLayoutDirection.current
-    val isRtl = layoutDirection == LayoutDirection.Rtl
-    val tabCount = scope.tabs.size
-    val tabSpacingPx = with(density) { sizes.tabSpacing.toPx() }
-    val tabWidthPx = if (rowSize.width > 0 && tabCount > 0) {
-        (rowSize.width - tabSpacingPx * (tabCount - 1)) / tabCount
-    } else {
-        0f
-    }
-    val tabStepPx = if (rowSize.width > 0 && tabCount > 0) {
-        (rowSize.width + tabSpacingPx) / tabCount
-    } else {
-        0f
-    }
-    pill.stepDp = tabStepPx / density.density
-
-    // The pill rests in its tab's cell and lifts to stand [PILL_GROW_HEIGHT]
-    // taller than the whole bar, keeping the cell's proportions as it grows.
-    val contentPadding = sizes.tabBarContentPadding
-    val padLeftPx = with(density) { contentPadding.calculateLeftPadding(layoutDirection).toPx() }
-    val padTopPx = with(density) { contentPadding.calculateTopPadding().toPx() }
-    val padBottomPx = with(density) { contentPadding.calculateBottomPadding().toPx() }
-    val rowHeightPx = rowSize.height.toFloat()
-    val restSize = Size(tabWidthPx, rowHeightPx)
-    val liftedHeightPx = rowHeightPx + padTopPx + padBottomPx +
-        with(density) { PILL_GROW_HEIGHT.toPx() }
-    val liftedSize = if (rowHeightPx > 0f) {
-        Size(liftedHeightPx * tabWidthPx / rowHeightPx, liftedHeightPx)
-    } else {
-        restSize
-    }
-    // Where the pill's centre is in the row, for a position in tab steps.
-    val pillCenterInRow: (Float) -> Offset = { position ->
-        val x = position * tabStepPx + tabWidthPx / 2f
-        Offset(if (isRtl) rowSize.width - x else x, rowHeightPx / 2f)
-    }
-    val showPill = selectedTabIndex >= 0 && tabWidthPx > 0f
+    val geometry = rememberPillGeometry(rowSize, scope.tabs.size, sizes)
+    pill.stepDp = geometry.tabStepPx / density.density
+    val showPill = selectedTabIndex >= 0 && geometry.tabWidthPx > 0f
 
     LaunchedEffect(selectedTabIndex) {
         if (selectedTabIndex >= 0) {
@@ -300,117 +288,88 @@ private fun ExpandedTabs(
         // The bar's glass is exported only while the lifted selection pill needs it.
         val exportGlass = glassPill && barGlass != null && tabRow != null && !pill.isFlat
         CompositionLocalProvider(LocalGlassExport provides if (exportGlass) barGlass else null) {
-        Box(
-            modifier = Modifier
-                .background(colors.backgroundColor, shapes.tabBarShape)
-                // No clip() ahead of the glass: it clips itself (as the mini player's does), and a
-                // clipping layer around the glass's own offscreen effect layer is what differs
-                // from the surface that renders correctly.
-                .then(tabBarContentModifier())
-                .padding(contentPadding),
-        ) {
-            if (showPill && (!glassPill || pill.isFlat)) {
-                FlatSelectionPill(
-                    color = colors.indicatorColor,
-                    modifier = Modifier
-                        .matchParentSize()
-                        .pillPlacement(
-                            center = { pillCenterInRow(pill.position) },
-                            size = { pill.liveSize(restSize, liftedSize) },
-                        ),
-                )
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(sizes.tabSpacing),
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .onSizeChanged { rowSize = it }
-                    .then(if (exportGlass) Modifier.layerBackdrop(tabRow) else Modifier)
-                    // Keyed on whether a pill tab is selected too: the bar can be (re)composed with
-                    // Search selected (it has no pill), and a handler that returned then would stay
-                    // dead after the user came back to Home or Library.
-                    .pointerInput(tabStepPx, isRtl, selectedTabIndex >= 0) {
-                        if (currentSelectedTabIndex < 0 || tabStepPx <= 0f) return@pointerInput
-
-                        // In tab order, whichever way the row runs.
-                        val direction = if (isRtl) -1f else 1f
-                        var totalDrag = 0f
-                        var dragStartIndex = currentSelectedTabIndex
-                        detectHorizontalDragGestures(
-                            onDragStart = {
-                                totalDrag = 0f
-                                dragStartIndex = currentSelectedTabIndex
-                                pill.startDrag()
-                            },
-                            onDragCancel = { pill.release(currentSelectedTabIndex) },
-                            onDragEnd = {
-                                val absoluteIndexFloat = (dragStartIndex + totalDrag / tabStepPx)
-                                    .coerceIn(0f, currentScope.tabs.lastIndex.toFloat())
-                                val newIndex = absoluteIndexFloat.roundToInt()
-                                pill.release(newIndex)
-                                if (newIndex != currentSelectedTabIndex) {
-                                    currentScope.tabs[newIndex].onClick()
-                                }
-                            },
-                            onHorizontalDrag = { _, delta ->
-                                totalDrag += delta * direction
-                                val absoluteIndexFloat = (dragStartIndex + totalDrag / tabStepPx)
-                                    .coerceIn(0f, currentScope.tabs.lastIndex.toFloat())
-                                pill.dragTo(absoluteIndexFloat)
-
-                                val approximateTab = absoluteIndexFloat.roundToInt()
-                                if (approximateTab != lastHapticTab) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                                    lastHapticTab = approximateTab
-                                }
-                            },
-                        )
-                    },
+                    .background(colors.backgroundColor, shapes.tabBarShape)
+                    // No clip() ahead of the glass: it clips itself (as the mini player's does), and a
+                    // clipping layer around the glass's own offscreen effect layer is what differs
+                    // from the surface that renders correctly.
+                    .then(tabBarContentModifier())
+                    .padding(sizes.tabBarContentPadding),
             ) {
-                scope.tabs.forEach { tab ->
-                    val isSelected = tab.key == selectedTabKey
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (isSelected) 1.08f else 1f,
-                        animationSpec = selectionSpec,
-                        label = "immersiveTabScale",
-                    )
-                    Tab(
-                        icon = {
-                            Box(
-                                Modifier.graphicsLayer {
-                                    scaleX = iconScale
-                                    scaleY = iconScale
-                                },
-                            ) {
-                                tab.icon()
-                            }
-                        },
-                        title = tab.title,
+                if (showPill && (!glassPill || pill.isFlat)) {
+                    FlatSelectionPill(
+                        color = colors.indicatorColor,
                         modifier = Modifier
-                            // An equal share of the pill each, the way the plain nav bar
-                            // divides its own width, rather than each tab being as wide as
-                            // its label happens to be.
-                            .weight(1f)
-                            .clip(shapes.tabShape)
-                            .clickable(
-                                onClick = tab.onClick,
-                                indication = null,
-                                interactionSource = remember { MutableInteractionSource() },
-                            )
-                            .padding(sizes.tabExpandedContentPadding),
+                            .matchParentSize()
+                            .pillPlacement(
+                                center = { geometry.centerInRow(pill.position) },
+                                size = { pill.liveSize(geometry.restSize, geometry.liftedSize) },
+                            ),
                     )
                 }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(sizes.tabSpacing),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onSizeChanged { rowSize = it }
+                        .then(if (exportGlass) Modifier.layerBackdrop(tabRow) else Modifier)
+                        .tabBarHorizontalDrag(
+                            tabStepPx = geometry.tabStepPx,
+                            isRtl = geometry.isRtl,
+                            hasSelectedTab = selectedTabIndex >= 0,
+                            currentSelectedTabIndex = { currentSelectedTabIndex },
+                            currentScope = { currentScope },
+                            pill = pill,
+                            haptics = haptics,
+                            getLastHapticTab = { lastHapticTab },
+                            setLastHapticTab = { lastHapticTab = it },
+                        ),
+                ) {
+                    scope.tabs.forEach { tab ->
+                        val isSelected = tab.key == selectedTabKey
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (isSelected) 1.08f else 1f,
+                            animationSpec = selectionSpec,
+                            label = "immersiveTabScale",
+                        )
+                        Tab(
+                            icon = {
+                                Box(
+                                    Modifier.graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    },
+                                ) {
+                                    tab.icon()
+                                }
+                            },
+                            title = tab.title,
+                            modifier = Modifier
+                                // An equal share of the pill each, the way the plain nav bar
+                                // divides its own width, rather than each tab being as wide as
+                                // its label happens to be.
+                                .weight(1f)
+                                .clip(shapes.tabShape)
+                                .clickable(
+                                    onClick = tab.onClick,
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                )
+                                .padding(sizes.tabExpandedContentPadding),
+                        )
+                    }
+                }
             }
-        }
         }
 
         if (showPill && !pill.isFlat) {
             val placement = Modifier
                 .matchParentSize()
                 .pillPlacement(
-                    center = { pillCenterInRow(pill.position) + Offset(padLeftPx, padTopPx) },
-                    size = { pill.liveSize(restSize, liftedSize) },
+                    center = { geometry.centerInRow(pill.position) + Offset(geometry.padLeftPx, geometry.padTopPx) },
+                    size = { pill.liveSize(geometry.restSize, geometry.liftedSize) },
                 )
             if (page != null && barGlass != null && tabRow != null) {
                 GlassSelectionPill(
@@ -431,6 +390,59 @@ private fun ExpandedTabs(
         }
     }
 }
+
+private fun Modifier.tabBarHorizontalDrag(
+    tabStepPx: Float,
+    isRtl: Boolean,
+    hasSelectedTab: Boolean,
+    currentSelectedTabIndex: () -> Int,
+    currentScope: () -> FloatingTabBarScopeImpl,
+    pill: GlassPillMotion,
+    haptics: HapticFeedback,
+    getLastHapticTab: () -> Int,
+    setLastHapticTab: (Int) -> Unit,
+): Modifier =
+    // Keyed on whether a pill tab is selected too: the bar can be (re)composed with
+    // Search selected (it has no pill), and a handler that returned then would stay
+    // dead after the user came back to Home or Library.
+    pointerInput(tabStepPx, isRtl, hasSelectedTab) {
+        if (currentSelectedTabIndex() < 0 || tabStepPx <= 0f) return@pointerInput
+
+        // In tab order, whichever way the row runs.
+        val direction = if (isRtl) -1f else 1f
+        var totalDrag = 0f
+        var dragStartIndex = currentSelectedTabIndex()
+        detectHorizontalDragGestures(
+            onDragStart = {
+                totalDrag = 0f
+                dragStartIndex = currentSelectedTabIndex()
+                pill.startDrag()
+            },
+            onDragCancel = { pill.release(currentSelectedTabIndex()) },
+            onDragEnd = {
+                val scopeNow = currentScope()
+                val absoluteIndexFloat = (dragStartIndex + totalDrag / tabStepPx)
+                    .coerceIn(0f, scopeNow.tabs.lastIndex.toFloat())
+                val newIndex = absoluteIndexFloat.roundToInt()
+                pill.release(newIndex)
+                if (newIndex != currentSelectedTabIndex()) {
+                    scopeNow.tabs[newIndex].onClick()
+                }
+            },
+            onHorizontalDrag = { _, delta ->
+                totalDrag += delta * direction
+                val absoluteIndexFloat = (dragStartIndex + totalDrag / tabStepPx)
+                    .coerceIn(0f, currentScope().tabs.lastIndex.toFloat())
+                pill.dragTo(absoluteIndexFloat)
+
+                val approximateTab = absoluteIndexFloat.roundToInt()
+                if (approximateTab != getLastHapticTab()) {
+                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    setLastHapticTab(approximateTab)
+                }
+            },
+        )
+    }
 
 @Composable
 private fun ExpandedStandaloneTab(
@@ -472,117 +484,4 @@ private fun Tab(
             title()
         }
     }
-}
-
-private class FloatingTabBarScopeImpl : FloatingTabBarScope {
-    val tabs = mutableStateListOf<FloatingTabBarTab>()
-    var standaloneTab: FloatingTabBarTab? by mutableStateOf(null)
-        private set
-
-    override fun tab(
-        key: Any,
-        title: @Composable () -> Unit,
-        icon: @Composable () -> Unit,
-        onClick: () -> Unit,
-    ) {
-        tabs.add(FloatingTabBarTab(key = key, title = title, icon = icon, onClick = onClick))
-    }
-
-    override fun standaloneTab(
-        key: Any,
-        icon: @Composable () -> Unit,
-        onClick: () -> Unit,
-    ) {
-        standaloneTab = FloatingTabBarTab(key = key, title = {}, icon = icon, onClick = onClick)
-    }
-}
-
-private data class FloatingTabBarTab(
-    val key: Any,
-    val title: @Composable () -> Unit,
-    val icon: @Composable () -> Unit,
-    val onClick: () -> Unit,
-)
-
-/**
- * Represents the colors used in [FloatingTabBar].
- */
-@Immutable
-internal data class FloatingTabBarColors(
-    val backgroundColor: Color,
-    val indicatorColor: Color,
-)
-
-/**
- * Represents the shapes used in [FloatingTabBar].
- */
-@Immutable
-internal data class FloatingTabBarShapes(
-    val tabBarShape: Shape,
-    val tabShape: Shape,
-    val standaloneTabShape: Shape,
-)
-
-/**
- * Represents the sizes and spacing used in [FloatingTabBar].
- */
-@Immutable
-internal data class FloatingTabBarSizes(
-    val tabBarContentPadding: PaddingValues,
-    val tabExpandedContentPadding: PaddingValues,
-    val componentSpacing: Dp,
-    val tabSpacing: Dp,
-)
-
-/**
- * Contains the default values used by [FloatingTabBar].
- */
-internal object FloatingTabBarDefaults {
-    /**
-     * @param backgroundColor the color used for the tab bar background
-     * @param indicatorColor the color used behind the selected tab
-     */
-    @Composable
-    fun colors(
-        backgroundColor: Color = Color.Transparent,
-        indicatorColor: Color = Color.White.copy(alpha = 0.12f),
-    ): FloatingTabBarColors = FloatingTabBarColors(
-        backgroundColor = backgroundColor,
-        indicatorColor = indicatorColor,
-    )
-
-    /**
-     * @param tabBarShape the shape used to clip the tab bar
-     * @param tabShape the shape used to clip individual tabs
-     * @param standaloneTabShape the shape used to clip the standalone tab
-     */
-    @Composable
-    fun shapes(
-        tabBarShape: Shape = RoundedCornerShape(100),
-        tabShape: Shape = RoundedCornerShape(100),
-        standaloneTabShape: Shape = CircleShape,
-    ): FloatingTabBarShapes = FloatingTabBarShapes(
-        tabBarShape = tabBarShape,
-        tabShape = tabShape,
-        standaloneTabShape = standaloneTabShape,
-    )
-
-    /**
-     * @param tabBarContentPadding the padding applied to the tab bar content
-     * @param tabExpandedContentPadding the padding applied to each tab
-     * @param componentSpacing the spacing between the pill and the standalone tab
-     * @param tabSpacing the spacing between tabs
-     */
-    @Composable
-    fun sizes(
-        tabBarContentPadding: PaddingValues = PaddingValues(vertical = 4.dp, horizontal = 4.dp),
-        tabExpandedContentPadding: PaddingValues = PaddingValues(vertical = 6.dp, horizontal = 20.dp),
-        componentSpacing: Dp = 8.dp,
-        tabSpacing: Dp = 0.dp,
-    ): FloatingTabBarSizes = FloatingTabBarSizes(
-        tabBarContentPadding = tabBarContentPadding,
-        tabExpandedContentPadding = tabExpandedContentPadding,
-        componentSpacing = componentSpacing,
-        tabSpacing = tabSpacing,
-    )
 }

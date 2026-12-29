@@ -57,8 +57,8 @@ internal data class Fingerprint(val major: Int, val build: Int, val patch: Int, 
          */
         const val BUILDS_PER_MAJOR = 55
 
-        /** Used only when the WebView's version cannot be read. */
-        private const val FALLBACK_ENGINE = "155.0.8160.0"
+        /** Used only when the WebView's version cannot be read (equivalent to Chrome 155.0.8160.0). */
+        private val FALLBACK_PARSED = Triple(155, 8160, 0)
 
         // Chromium's GREASE (components/embedder_support/user_agent_utils.cc): the fake brand, its
         // version and the order of the three brands all follow from the major version. A fixed
@@ -82,15 +82,14 @@ internal data class Fingerprint(val major: Int, val build: Int, val patch: Int, 
             out[order[0]] = grease
             out[order[1]] = Brand("Chromium", "$major", fullVersion)
             out[order[2]] = Brand("Google Chrome", "$major", fullVersion)
-            return out.map { it!! }
+            return List(out.size) { index -> checkNotNull(out[index]) }
         }
 
         /** A Chrome version string ("141.0.7390.122") as (major, build, patch); null if it is not one. */
         fun parseEngine(version: String?): Triple<Int, Int, Int>? {
-            val parts = version?.trim()?.split('.')?.map { it.toIntOrNull() } ?: return null
-            if (parts.size != 4 || parts.any { it == null }) return null
-            val (major, _, build, patch) = parts.map { it!! }
-            return if (major in 100..300 && build > 0) Triple(major, build, patch) else null
+            val raw = version?.trim()?.split('.') ?: return null
+            val parts = if (raw.size == 4) raw.mapNotNull { it.toIntOrNull() } else return null
+            return if (parts.size == 4 && parts[0] in 100..300 && parts[2] > 0) Triple(parts[0], parts[2], parts[3]) else null
         }
 
         /**
@@ -112,7 +111,7 @@ internal data class Fingerprint(val major: Int, val build: Int, val patch: Int, 
          * WebView's own version; behind it, the build is estimated and the patch is the drawn one.
          */
         fun resolve(engineVersion: String?, draw: Draw): Fingerprint {
-            val (engineMajor, engineBuild, enginePatch) = parseEngine(engineVersion) ?: parseEngine(FALLBACK_ENGINE)!!
+            val (engineMajor, engineBuild, enginePatch) = parseEngine(engineVersion) ?: FALLBACK_PARSED
             val lag = draw.lag.coerceIn(0, BACK_RELEASES)
             return if (lag == 0) Fingerprint(engineMajor, engineBuild, enginePatch, draw.kernel)
             else Fingerprint(engineMajor - lag, engineBuild - lag * BUILDS_PER_MAJOR, draw.patch, draw.kernel)
@@ -128,7 +127,7 @@ internal data class Fingerprint(val major: Int, val build: Int, val patch: Int, 
             val patch = json.optInt("patch", 0).takeIf { it > 0 } ?: return null
             if (json.has("lag")) return Draw(json.optInt("lag", 0).coerceIn(0, BACK_RELEASES), patch, kernel)
             val major = json.optInt("major", 0).takeIf { it > 0 } ?: return null
-            val engineMajor = (parseEngine(engineVersion) ?: parseEngine(FALLBACK_ENGINE)!!).first
+            val engineMajor = (parseEngine(engineVersion) ?: FALLBACK_PARSED).first
             return Draw((engineMajor - major).coerceIn(0, BACK_RELEASES), patch, kernel)
         }
 

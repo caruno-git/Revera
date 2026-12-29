@@ -16,9 +16,12 @@ import java.io.File
  * never cleared from here.
  */
 object AppStorage {
-    private const val PREFS = "myspoti_prefs"
+    internal const val PREFS = "myspoti_prefs"
     private const val KEY_MEDIA_MB = "media_cache_mb"
+    internal const val KEY_CLEAR_MEDIA_ON_NEW_SESSION = "clear_media_on_new_session"
     private const val MEDIA_DEFAULT_MB = 256
+
+    private fun prefs() = Graph.app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /**
      * The sizes offered for the media cache, in MB. 256 MB unless chosen: it holds the songs the
@@ -28,7 +31,8 @@ object AppStorage {
 
     /** The media cache's size as chosen, in MB (Compose state). */
     var mediaCacheMb by mutableStateOf(
-        Graph.app.getSharedPreferences(PREFS, 0).getInt(KEY_MEDIA_MB, MEDIA_DEFAULT_MB).takeIf { it in MEDIA_CACHE_CHOICES } ?: MEDIA_DEFAULT_MB)
+        prefs().getInt(KEY_MEDIA_MB, MEDIA_DEFAULT_MB).takeIf { it in MEDIA_CACHE_CHOICES } ?: MEDIA_DEFAULT_MB,
+    )
         private set
 
     /** The size the open cache was given (null before its first use): the cache is sized once, so a change applies at the next start. */
@@ -37,16 +41,17 @@ object AppStorage {
 
     fun chooseMediaCacheMb(mb: Int) {
         mediaCacheMb = mb
-        Graph.app.getSharedPreferences(PREFS, 0).edit().putInt(KEY_MEDIA_MB, mb).apply()
+        prefs().edit().putInt(KEY_MEDIA_MB, mb).apply()
     }
 
     var clearMediaOnNewSession by mutableStateOf(
-        Graph.app.getSharedPreferences(PREFS, 0).getBoolean("clear_media_on_new_session", false))
+        prefs().getBoolean(KEY_CLEAR_MEDIA_ON_NEW_SESSION, false),
+    )
         private set
 
     fun chooseClearMediaOnNewSession(on: Boolean) {
         clearMediaOnNewSession = on
-        Graph.app.getSharedPreferences(PREFS, 0).edit().putBoolean("clear_media_on_new_session", on).apply()
+        prefs().edit().putBoolean(KEY_CLEAR_MEDIA_ON_NEW_SESSION, on).apply()
     }
 
     /** The media cache's limit in bytes, read once when the cache is opened. */

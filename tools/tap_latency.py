@@ -14,9 +14,10 @@ Every action goes through the app's own command path (SongPlayer), as a tap does
 """
 import argparse, json, os, statistics, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import adb_device
 import playback_test as t
 
-PKG = "app.orpheon.beta.dev"
+PKG = t.PKG
 
 # First sound of a new song: the page's media element starts advancing once the
 # content changed or the element reset to the start.
@@ -65,10 +66,7 @@ WATCH_RESUME = """(() => {
   return true;
 })()"""
 
-PLAT = """window.__mspPlat = () => { const host = document.getElementById('main') || document.body;
-  for (const el of [host, ...host.querySelectorAll('*')]) { const key = Object.keys(el).find(k => k.startsWith('__reactContainer$')); if (!key) continue;
-    const stack = [el[key]]; while (stack.length) { const f = stack.pop(); const v = f.memoizedProps && f.memoizedProps.value;
-      if (v && typeof v === 'object' && typeof v.getRegistry === 'function') return v; if (f.sibling) stack.push(f.sibling); if (f.child) stack.push(f.child); } } }; true"""
+PLAT = adb_device.REACT_PLATFORM_JS
 
 
 def broadcast(**es):

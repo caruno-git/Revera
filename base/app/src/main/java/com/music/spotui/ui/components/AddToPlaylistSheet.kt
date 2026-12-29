@@ -1,13 +1,9 @@
 package com.music.spotui.ui.components
 
-import com.music.spotui.ui.theme.tone
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.AppMuted
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
-import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,10 +48,6 @@ import com.music.spotui.data.api.EditablePlaylists
 import com.music.spotui.data.api.SpotifySync
 import com.music.spotui.data.entity.SongsModel
 
-// the most a picker waits for its full list before showing the last one.
-private const val PICKER_LOAD_MS = 15_000L
-private val PickCoverShape = RoundedCornerShape(4.dp)
-
 /**
  * "Add to another playlist": one tap copies the track into a playlist the user picks.
  *
@@ -73,7 +64,7 @@ fun AddToPlaylistSheet(
     onDismiss: () -> Unit,
     excludePlaylistId: String? = null,
 ) {
-    if (song.url.removePrefix("catalog:").startsWith("ytmusic:track:")) {
+    if (isYtmTrackUrl(song.url)) {
         YtmPlaylistPicker(song, onDismiss)
         return
     }
@@ -85,7 +76,7 @@ fun AddToPlaylistSheet(
     LaunchedEffect(Unit) {
         // Folders flattened: adding to a playlist does not need the folder tree.
         // Bounded, as in the "Saved in" sheet: the last list shows rather than "Loading playlists" for long.
-        playlists = kotlinx.coroutines.withTimeoutOrNull(PICKER_LOAD_MS) { EditablePlaylists.loadWithCovers() } ?: playlists ?: emptyList()
+        playlists = kotlinx.coroutines.withTimeoutOrNull(PICKER_LOAD_TIMEOUT_MS) { EditablePlaylists.loadWithCovers() } ?: playlists ?: emptyList()
     }
     // Filtered in one pass; accent-insensitive like the other "find" fields of the app.
     val shown = remember(playlists, query) {
@@ -97,18 +88,16 @@ fun AddToPlaylistSheet(
         SpotifySync.addTrackToPlaylist(context, playlist.id, song.spotifyTrackId) { ok ->
             // The write runs on the main dispatcher already; posted anyway so the toast
             // survives the sheet's teardown.
-            Handler(Looper.getMainLooper()).post {
-                val text = if (ok) context.getString(R.string.local_added_to, playlist.name)
-                else context.getString(R.string.playlist_change_refused)
-                Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
-            }
+            val text = if (ok) context.getString(R.string.local_added_to, playlist.name)
+            else context.getString(R.string.playlist_change_refused)
+            showMainThreadToast(context, text)
         }
     }
 
-    com.music.spotui.ui.components.LookSheet(
+    LookSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = tone(0xFF1A1A1A),
+        containerColor = ClassicPickerSheetBackground,
     ) {
         Column(modifier = Modifier.navigationBarsPadding().imePadding()) {
             Text(
@@ -158,7 +147,7 @@ internal fun PickRow(playlist: EditablePlaylist, onClick: () -> Unit) {
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
     ) {
         GlideImage(
-            modifier = Modifier.size(48.dp).clip(PickCoverShape),
+            modifier = Modifier.size(48.dp).clip(ClassicCoverShape4),
             model = playlist.imageUrl,
             contentScale = ContentScale.Crop,
             failure = placeholder(R.drawable.placeholder),

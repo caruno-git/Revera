@@ -27,7 +27,6 @@ object CodeExchange {
     const val CODE_TYPE = "urn:spotify:params:oauth:authorization_code"
     private const val ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
     private val defaultRandom = SecureRandom()
-    private val HEX = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
 
     /**
      * The client the code is minted for: Sonos's Spotify app for a Sonos whatever id it announces
@@ -82,16 +81,8 @@ object CodeExchange {
     }
 
     /** 32 hex characters, the login id Spotify's desktop app sends a Sonos (a variant tried last). */
-    fun randomLoginId(random: SecureRandom = defaultRandom): String {
-        val raw = ByteArray(16).also { random.nextBytes(it) }
-        val chars = CharArray(32)
-        for (i in raw.indices) {
-            val v = raw[i].toInt() and 0xFF
-            chars[i shl 1] = HEX[v ushr 4]
-            chars[(i shl 1) + 1] = HEX[v and 0x0F]
-        }
-        return String(chars)
-    }
+    fun randomLoginId(random: SecureRandom = defaultRandom): String =
+        Zeroconf.toHex(ByteArray(16).also { random.nextBytes(it) })
 
     /** An answer of accounts.spotify.com/api/token. The tokens stay in memory, never in a log line. */
     class Answer(

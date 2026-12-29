@@ -24,7 +24,7 @@ object SongQueue {
 
     /** Queues [song] (after the song playing when [next]) and says so; a song Spotify lacks says that instead. */
     fun add(context: Context, song: SongsModel, next: Boolean = false) {
-        if (song.url.removePrefix("catalog:").startsWith("ytmusic:track:")) {
+        if (isYtmTrackUrl(song.url)) {
             SongPlayer.queueSongs(listOf(song), next) { count ->
                 Toast.makeText(context, if (count > 0) R.string.snackbar_added_to_queue else R.string.queue_list_none, Toast.LENGTH_SHORT).show()
             }

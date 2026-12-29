@@ -81,31 +81,102 @@ class Features private constructor(
          */
         fun of(mid: FloatArray, side: FloatArray?, cancelled: () -> Boolean = { false }, threads: Int = 1, length: Int = mid.size): Features {
             if (cancelled()) throw InterruptedException("analysis cancelled")
-            val win = onsetWindow
             val frames = max(1, (length - N) / HOP + 1)
+            val budget = max(1, threads)
+            var chromaResult: Triple<Array<FloatArray>, FloatArray, Boolean>? = null
 
+            if (RustDsp.isAvailable) {
+                var nativeOnsets: RustDsp.OnsetFeatures? = null
+                parallel(2, minOf(2, budget)) { task ->
+                    if (task == 0) {
+                        chromaResult = chromaAndCentre(mid, side, cancelled, length)
+                    } else {
+                        if (cancelled()) throw InterruptedException("analysis cancelled")
+                        nativeOnsets = RustDsp.onsetFeatures(
+                            mid = mid,
+                            length = length,
+                            bassLowHz = app.myspoti.automix.segue.SegueTuning.BASS_LOW_HZ,
+                            bassHighHz = app.myspoti.automix.segue.SegueTuning.BASS_HIGH_HZ,
+                        )
+                        if (cancelled()) throw InterruptedException("analysis cancelled")
+                    }
+                }
+                val unpacked = nativeOnsets
+                if (unpacked != null && unpacked.onset.size == frames) {
+                    val (chroma, centre, stereo) = checkNotNull(chromaResult) { "chroma task did not produce a result" }
+                    return Features(
+                        unpacked.onset, unpacked.bassOnset, unpacked.lowDb, unpacked.midDb,
+                        unpacked.highDb, unpacked.rmsDb, unpacked.bassDb, chroma, centre, stereo,
+                        length.toDouble() / RATE,
+                    )
+                }
+            }
+
+            return computeKotlin(mid, side, cancelled, budget, length, frames, chromaResult)
+        }
+
+        internal fun ofKotlin(mid: FloatArray, side: FloatArray?, cancelled: () -> Boolean = { false }, threads: Int = 1, length: Int = mid.size): Features {
+            if (cancelled()) throw InterruptedException("analysis cancelled")
+            return computeKotlin(mid, side, cancelled, max(1, threads), length, max(1, (length - N) / HOP + 1), null)
+        }
+
+        private fun computeKotlin(
+            mid: FloatArray,
+            side: FloatArray?,
+            cancelled: () -> Boolean,
+            budget: Int,
+            length: Int,
+            frames: Int,
+            existingChroma: Triple<Array<FloatArray>, FloatArray, Boolean>?,
+        ): Features {
             val onset = FloatArray(frames)
             val bassOnset = FloatArray(frames)
             val lowDb = FloatArray(frames); val midDb = FloatArray(frames); val highDb = FloatArray(frames); val rmsDb = FloatArray(frames); val bassDb = FloatArray(frames)
-            var chromaResult: Triple<Array<FloatArray>, FloatArray, Boolean>? = null
-            val budget = max(1, threads)
-            val slices = max(1, budget - 1)
-            // Task 0: the chroma; tasks 1..slices: the onset frames, a slice each (from the frame before it, for the flux).
-            parallel(slices + 1, budget) { task ->
-              if (task == 0) chromaResult = chromaAndCentre(mid, side, cancelled, length) else {
-              val f0 = frames.toLong() * (task - 1) / slices; val f1 = frames.toLong() * task / slices
-              val fft = onsetFft
-              val mag = DoubleArray(N / 2 + 1)
-              val re = DoubleArray(N); val im = DoubleArray(N)
-              var prev = DoubleArray(BANDS); var cur = DoubleArray(BANDS)
-              for (f in max(0, f0.toInt() - 1) until f1.toInt()) {
+            var chromaResult = existingChroma
+            if (chromaResult == null) {
+                val slices = max(1, budget - 1)
+                // Task 0: the chroma; tasks 1..slices: the onset frames, a slice each (from the frame before it, for the flux).
+                parallel(slices + 1, budget) { task ->
+                    if (task == 0) chromaResult = chromaAndCentre(mid, side, cancelled, length)
+                    else computeOnsetSlice(mid, length, frames, task - 1, slices, onset, bassOnset, lowDb, midDb, highDb, rmsDb, bassDb, cancelled)
+                }
+            } else {
+                parallel(budget, budget) { task ->
+                    computeOnsetSlice(mid, length, frames, task, budget, onset, bassOnset, lowDb, midDb, highDb, rmsDb, bassDb, cancelled)
+                }
+            }
+
+            val (chroma, centre, stereo) = checkNotNull(chromaResult) { "chroma task did not produce a result" }
+            return Features(onset, bassOnset, lowDb, midDb, highDb, rmsDb, bassDb, chroma, centre, stereo, length.toDouble() / RATE)
+        }
+
+        private fun computeOnsetSlice(
+            mid: FloatArray,
+            length: Int,
+            frames: Int,
+            sliceIndex: Int,
+            slices: Int,
+            onset: FloatArray,
+            bassOnset: FloatArray,
+            lowDb: FloatArray,
+            midDb: FloatArray,
+            highDb: FloatArray,
+            rmsDb: FloatArray,
+            bassDb: FloatArray,
+            cancelled: () -> Boolean,
+        ) {
+            val f0 = frames.toLong() * sliceIndex / slices
+            val f1 = frames.toLong() * (sliceIndex + 1) / slices
+            if (f0 >= f1) return
+            val win = onsetWindow
+            val fft = onsetFft
+            val mag = DoubleArray(N / 2 + 1)
+            val re = DoubleArray(N); val im = DoubleArray(N)
+            var prev = DoubleArray(BANDS); var cur = DoubleArray(BANDS)
+            for (f in max(0, f0.toInt() - 1) until f1.toInt()) {
                 if (f and 1023 == 0 && cancelled()) throw InterruptedException("analysis cancelled")
                 val start = f * HOP
-                if (start + N <= length) {
-                    for (i in 0 until N) re[i] = mid[start + i] * win[i]
-                } else {
-                    for (i in 0 until N) re[i] = sample(mid, start + i, length) * win[i]
-                }
+                loadWindowedFrame(mid, start, length, win, re)
                 java.util.Arrays.fill(im, 0.0)
                 fft.transform(re, im)
                 var low = 0.0; var mi = 0.0; var hi = 0.0; var ba = 0.0
@@ -132,16 +203,20 @@ class Features private constructor(
                     onset[f] = all.toFloat(); bassOnset[f] = bass.toFloat()
                 }
                 val t = prev; prev = cur; cur = t
-              }
-              }
             }
-
-            val (chroma, centre, stereo) = chromaResult!!
-            return Features(onset, bassOnset, lowDb, midDb, highDb, rmsDb, bassDb, chroma, centre, stereo, length.toDouble() / RATE)
         }
 
-        /** [signal]'s sample [i], 0 past its [length]. */
-        private fun sample(signal: FloatArray, i: Int, length: Int): Float = if (i < length) signal[i] else 0f
+        private fun loadWindowedFrame(signal: FloatArray, start: Int, length: Int, win: DoubleArray, out: DoubleArray) {
+            val frameLen = win.size
+            if (start + frameLen <= length) {
+                for (i in 0 until frameLen) out[i] = signal[start + i] * win[i]
+            } else {
+                for (i in 0 until frameLen) {
+                    val idx = start + i
+                    out[i] = (if (idx < length) signal[idx] else 0f) * win[i]
+                }
+            }
+        }
 
         private fun chromaAndCentre(mid: FloatArray, side: FloatArray?, cancelled: () -> Boolean, length: Int): Triple<Array<FloatArray>, FloatArray, Boolean> {
             val fft = chromaFft
@@ -162,11 +237,7 @@ class Features private constructor(
             for (f in 0 until frames) {
                 if (f and 255 == 0 && cancelled()) throw InterruptedException("analysis cancelled")
                 val start = f * CHROMA_HOP
-                if (start + CHROMA_N <= length) {
-                    for (i in 0 until CHROMA_N) re[i] = mid[start + i] * win[i]
-                } else {
-                    for (i in 0 until CHROMA_N) re[i] = sample(mid, start + i, length) * win[i]
-                }
+                loadWindowedFrame(mid, start, length, win, re)
                 java.util.Arrays.fill(im, 0.0)
                 fft.transform(re, im)
                 val c = chroma[f]
@@ -181,11 +252,7 @@ class Features private constructor(
                 }
                 midEnergy += m
                 if (sideSignal != null) {
-                    if (start + CHROMA_N <= length) {
-                        for (i in 0 until CHROMA_N) re[i] = sideSignal[start + i] * win[i]
-                    } else {
-                        for (i in 0 until CHROMA_N) re[i] = sample(sideSignal, start + i, length) * win[i]
-                    }
+                    loadWindowedFrame(sideSignal, start, length, win, re)
                     java.util.Arrays.fill(im, 0.0)
                     fft.transform(re, im)
                     var s = 0.0

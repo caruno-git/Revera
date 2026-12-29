@@ -87,13 +87,21 @@ def main():
     if not pid:
         raise SystemExit("engine process not running")
     adb(a.serial, "forward", f"tcp:{PORT}", f"localabstract:webview_devtools_remote_{pid.split()[0]}")
-    pages = json.load(urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json"))
+    with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json") as resp:
+        pages = json.load(resp)
     # The engine page is the one attached to the 1280x800 virtual display, not a login WebView.
     cands = [p for p in pages if p.get("type") == "page" and "open.spotify.com" in p.get("url", "")]
     page = next((p for p in cands if '"height":800' in p.get("description", "")), cands[0] if cands else None)
     if not page:
         raise SystemExit("no open.spotify.com page: " + json.dumps([p.get("url") for p in pages]))
     s = ws_connect(page["webSocketDebuggerUrl"])
+    try:
+        _run_cdp_session(s, a)
+    finally:
+        s.close()
+
+
+def _run_cdp_session(s, a):
     if a.click:
         sel = json.dumps(a.click)
         ws_send(s, json.dumps({"id": 2, "method": "Runtime.evaluate", "params": {"returnByValue": True,

@@ -41,7 +41,7 @@ interface BridgeHost {
 /** The bridge's source, bundled as a resource of this module. */
 object BridgeScript {
     val source: String by lazy {
-        BridgeScript::class.java.getResourceAsStream("/bridge/player-bridge.js")!!
+        requireNotNull(BridgeScript::class.java.getResourceAsStream("/bridge/player-bridge.js")) { "missing /bridge/player-bridge.js" }
             .bufferedReader().use { it.readText() }
     }
 }

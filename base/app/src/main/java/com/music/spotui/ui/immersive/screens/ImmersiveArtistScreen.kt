@@ -43,7 +43,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -69,6 +68,7 @@ import com.music.spotui.ui.immersive.components.ImmersiveShelf
 import com.music.spotui.ui.immersive.components.ImmersiveShelfCard
 import com.music.spotui.ui.immersive.components.SectionHeader
 import com.music.spotui.ui.immersive.components.immersiveDetailSkeleton
+import com.music.spotui.ui.immersive.podcast.rememberHeaderCollapse
 import com.music.spotui.ui.immersive.shell.ImmersiveBarAction
 import com.music.spotui.ui.immersive.shell.ImmersiveTopBar
 import com.music.spotui.ui.immersive.shell.immersiveHazeSource
@@ -284,19 +284,7 @@ private fun ArtistOverviewContent(
     }
 
     // The bar's small title takes over once the name has scrolled up under it.
-    val barPx = with(LocalDensity.current) { immersiveTopBarHeight().toPx() }
-    val fadePx = with(LocalDensity.current) { 40.dp.toPx() }
-    val collapse = remember(listState, barPx, fadePx) {
-        val fraction: () -> Float = {
-            if (listState.firstVisibleItemIndex > 0) 1f
-            else {
-                val header = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.size?.toFloat() ?: 0f
-                if (header <= 0f) 0f
-                else ((listState.firstVisibleItemScrollOffset - (header - barPx - fadePx)) / fadePx).coerceIn(0f, 1f)
-            }
-        }
-        fraction
-    }
+    val collapse = rememberHeaderCollapse(listState)
 
     Box(Modifier.fillMaxSize()) {
         // The photo is drawn behind the list rather than in it, so both agree on its height

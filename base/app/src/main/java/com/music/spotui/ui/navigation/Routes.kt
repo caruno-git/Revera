@@ -1,16 +1,19 @@
 package com.music.spotui.ui.navigation
 
+import android.net.Uri
 import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
+import androidx.navigation.NavController
 import app.myspoti.engine.R
 import com.music.spotui.data.local.LocalMusicCollections
 import com.music.spotui.data.local.LocalTrack
 
 sealed class Routes(
-    @DrawableRes val icon : Int = 0,
-    val label : String,
-    val route : String,
+    @DrawableRes val icon: Int = 0,
+    val label: String,
+    val route: String,
     /** Official label (per system language) for the bottom navigation, 0 = none. */
-    @androidx.annotation.StringRes val labelRes: Int = 0,
+    @StringRes val labelRes: Int = 0,
 ) {
     object Home : Routes(icon = R.drawable.ic_home_filled, label = "Accueil", route = "home", labelRes = R.string.navigationbar_musicappitems_home_title)
     object Search : Routes(icon = R.drawable.ic_search_big, label = "Rechercher", route = "search", labelRes = R.string.navigationbar_musicappitems_search_title)
@@ -50,72 +53,68 @@ sealed class Routes(
     object Profile : Routes(0, "Profile", "profile")
 }
 
-internal fun localAlbumRoute(key: String) = "${Routes.LocalAlbum.route}/${android.net.Uri.encode(key)}"
-
+internal fun localAlbumRoute(key: String) = "${Routes.LocalAlbum.route}/${Uri.encode(key)}"
 internal fun localAlbumRoute(track: LocalTrack) = localAlbumRoute(LocalMusicCollections.albumKey(track))
 
 /** A Spotify user's profile, by user id (the part after spotify:user:). */
 fun profileRoute(userId: String, name: String = ""): String =
-    "${Routes.Profile.route}/${android.net.Uri.encode(userId)}?name=${android.net.Uri.encode(name)}"
+    "${Routes.Profile.route}/${Uri.encode(userId)}?name=${Uri.encode(name)}"
 
 /** Builds a Browse-category route carrying the search genre and a display title. */
 fun categoryRoute(genre: String, title: String): String =
-    "${Routes.Category.route}/${android.net.Uri.encode(genre)}?title=${android.net.Uri.encode(title)}"
+    "${Routes.Category.route}/${Uri.encode(genre)}?title=${Uri.encode(title)}"
 
 /** An artist's liked songs, their own page (see Api.getLikedByArtistPage). */
 const val LIKED_BY_ARTIST_ROUTE = "liked_by_artist"
 fun likedByArtistRoute(artistId: String, artistName: String): String =
-    "$LIKED_BY_ARTIST_ROUTE/${android.net.Uri.encode("$artistId|$artistName")}"
+    "$LIKED_BY_ARTIST_ROUTE/${Uri.encode("$artistId|$artistName")}"
 
 /** Builds a playlist route carrying the Spotify playlist id (and a display name). */
 fun playlistRoute(id: String, name: String = ""): String =
-    "${Routes.Playlist.route}/${android.net.Uri.encode(id)}?name=${android.net.Uri.encode(name)}"
+    "${Routes.Playlist.route}/${Uri.encode(id)}?name=${Uri.encode(name)}"
 
 /** A Spotify library folder, by its full uri (and name for the header). */
 fun folderRoute(uri: String, name: String): String =
-    "${Routes.Folder.route}/${android.net.Uri.encode(uri)}?name=${android.net.Uri.encode(name)}"
+    "${Routes.Folder.route}/${Uri.encode(uri)}?name=${Uri.encode(name)}"
 
 /** A playlist kept on this phone (LocalPlaylists id). */
-fun localPlaylistRoute(id: String): String = "${Routes.LocalPlaylist.route}/${android.net.Uri.encode(id)}"
+fun localPlaylistRoute(id: String): String = "${Routes.LocalPlaylist.route}/${Uri.encode(id)}"
 
 /** Builds a podcast-show route carrying the Spotify show id (and a display name). */
 fun showRoute(id: String, name: String = ""): String =
-    "${Routes.Show.route}/${android.net.Uri.encode(id)}?name=${android.net.Uri.encode(name)}"
+    "${Routes.Show.route}/${Uri.encode(id)}?name=${Uri.encode(name)}"
 
 /** A podcast episode (or a book chapter), by raw Spotify id. */
 fun episodeRoute(id: String, name: String = ""): String =
-    "${Routes.Episode.route}/${android.net.Uri.encode(when {
+    "${Routes.Episode.route}/${Uri.encode(when {
         id.startsWith("spotify:") -> id
         id.startsWith("episode:") || id.startsWith("chapter:") -> "spotify:$id"
         else -> "spotify:episode:$id"
-    })}?name=${android.net.Uri.encode(name)}"
+    })}?name=${Uri.encode(name)}"
 
 /**
  * Builds an artist route. When the exact Spotify artist id is known it is
  * carried along so the artist page opens the exact artist instead of
  * re-resolving the name via a fuzzy search ("RAM" must not open "Rammstein").
  */
-fun artistRoute(name: String, id: String = ""): String {
-    val base = "${Routes.Artist.route}/${android.net.Uri.encode(name)}"
-    return if (id.isBlank()) base
-    else "$base?id=${android.net.Uri.encode(id)}"
-}
+fun artistRoute(name: String, id: String = ""): String =
+    "${Routes.Artist.route}/${Uri.encode(name)}".let { if (id.isBlank()) it else "$it?id=${Uri.encode(id)}" }
 
 /**
  * Builds an album route, optionally carrying the artist so same-named albums by
  * different artists resolve to the right one. The artist value is URL-encoded.
  */
 fun albumRoute(name: String, artist: String = "", id: String = ""): String =
-    "${Routes.Album.route}/${android.net.Uri.encode(name.ifBlank { "album" })}" +
-        "?artist=${android.net.Uri.encode(artist)}&id=${android.net.Uri.encode(id)}"
+    "${Routes.Album.route}/${Uri.encode(name.ifBlank { "album" })}" +
+        "?artist=${Uri.encode(artist)}&id=${Uri.encode(id)}"
 
 /**
  * Opens a page from outside the page's own UI (a shared link): a second link to the page already
  * on top reuses it instead of stacking a duplicate.
  */
-fun androidx.navigation.NavController.navigateSingleTop(route: String) =
+fun NavController.navigateSingleTop(route: String) =
     navigate(route) { launchSingleTop = true }
 
 /** A YTM shelf's own browse target, including the opaque params returned by the service. */
 fun ytmBrowseRoute(id: String, params: String?, title: String): String =
-    "ytmbrowse/${android.net.Uri.encode(id)}?params=${android.net.Uri.encode(params.orEmpty())}&title=${android.net.Uri.encode(title)}"
+    "ytmbrowse/${Uri.encode(id)}?params=${Uri.encode(params.orEmpty())}&title=${Uri.encode(title)}"

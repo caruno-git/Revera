@@ -23,3 +23,12 @@ internal suspend fun <T> companionFallback(layer: suspend () -> T, lan: suspend 
         throw layerFailure
     }
 }
+
+/** Runs [block], returning a failure for [Exception] while always propagating [CancellationException]. */
+internal inline fun <T> wearCatchNonCancel(block: () -> T): Result<T> = try {
+    Result.success(block())
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    Result.failure(e)
+}

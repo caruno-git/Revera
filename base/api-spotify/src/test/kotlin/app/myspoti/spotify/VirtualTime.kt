@@ -1,6 +1,7 @@
 package app.myspoti.spotify
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -13,6 +14,7 @@ import kotlinx.coroutines.test.runTest
  * test's waits share one scheduler, so a 9 s wait for a stall takes no real time. The player's
  * timers (stall ticks, ad settles, reload graces) were waited for in real time before.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 internal class VirtualTime {
     private val dispatcher = StandardTestDispatcher()
     val scope = CoroutineScope(SupervisorJob() + dispatcher)

@@ -1,8 +1,8 @@
 package com.music.spotui.ui.viewmodel
 
-import com.music.spotui.di.Graph
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,7 +10,9 @@ import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.SearchResults
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.CurrentSongState
+import com.music.spotui.di.Graph
 import com.music.spotui.ui.repository.AppRepository
+import com.music.spotui.ui.screens.SearchFilter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -19,29 +21,30 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class SearchViewModel constructor(private val repository: AppRepository = Graph.repository, private val currentSongState: CurrentSongState = Graph.currentSongState) : ViewModel() {
+class SearchViewModel(private val repository: AppRepository = Graph.repository, private val currentSongState: CurrentSongState = Graph.currentSongState) : ViewModel() {
 
-    private val _songs : MutableStateFlow<Response<List<SongsModel>>> = MutableStateFlow(Response.Loading())
-    val songs : StateFlow<Response<List<SongsModel>>> = _songs
+    private val _songs: MutableStateFlow<Response<List<SongsModel>>> = MutableStateFlow(Response.Loading())
+    val songs: StateFlow<Response<List<SongsModel>>> = _songs
 
-    private val _results : MutableStateFlow<Response<SearchResults>> = MutableStateFlow(Response.Success(EMPTY_RESULTS))
-    val results : StateFlow<Response<SearchResults>> = _results
+    private val _results: MutableStateFlow<Response<SearchResults>> = MutableStateFlow(Response.Success(EMPTY_RESULTS))
+    val results: StateFlow<Response<SearchResults>> = _results
 
     val likeState = currentSongState.likeState
-
     val currentSongId: State<Int> get() = currentSongState.songId
 
-
-    fun updateLikeState(likeState : Boolean){
-        currentSongState.updateLikeState(likeState)
-    }
+    fun updateLikeState(likeState: Boolean) = currentSongState.updateLikeState(likeState)
 
     private var searchJob: Job? = null
     private var radioJob: Job? = null
 
     /** What is typed and the chip picked: kept here so they are still there back from a result. */
-    var query by androidx.compose.runtime.mutableStateOf("")
-    var filter by androidx.compose.runtime.mutableStateOf(com.music.spotui.ui.screens.SearchFilter.Top)
+    var query by mutableStateOf("")
+    var filter by mutableStateOf(SearchFilter.Top)
+
+    internal fun seedStateForTest(searchQuery: String, response: Response<SearchResults>) {
+        query = searchQuery
+        _results.value = response
+    }
 
     /** Runs the last search again (after an error). */
     fun retry() = search(query)

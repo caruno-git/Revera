@@ -3,7 +3,6 @@ package app.myspoti.extensions
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 
 /** The version of the extension API this build of Myspoti speaks. An extension asks for one. */
 const val API_VERSION = 1
@@ -107,7 +106,10 @@ data class Manifest(
             out[a.key] = ActionRequest(a.key, (before?.why?.ifBlank { null } ?: why).take(Action.WHY_MAX), (before?.hosts.orEmpty() + hosts).distinct())
         }
         provides.forEach { h -> Action.LEGACY[h]?.forEach { put(it, why(h)) } }
-        permissions.forEach { p -> Action.LEGACY[p.name]?.takeIf { Hook.ofLegacy(p.name) == null }?.forEach { put(it, p.why, if (it == Action.NETWORK) p.hosts else emptyList()) } }
+        permissions.forEach { p ->
+            Action.LEGACY[p.name]?.takeIf { Hook.ofLegacy(p.name) == null }
+                ?.forEach { put(it, p.why, if (it == Action.NETWORK) p.hosts else emptyList()) }
+        }
         if (settings.isNotEmpty()) put(Action.SETTINGS_PAGE, "")
         put(Action.STORAGE, "")
         return out.values.toList()
@@ -135,8 +137,13 @@ data class Manifest(
     /** What the user is asked to accept, in the manifest's order; network to any host is `network.any`, critical. */
     fun asks(): List<Ask> = declared().mapNotNull { r ->
         val a = Action.of(r.name) ?: return@mapNotNull null
-        if (a == Action.NETWORK && r.hosts.any { it == "*" }) Ask(Action.NETWORK_ANY, Level.CRITICAL, r.why, r.hosts, a)
-        else Ask(a.key, a.level, r.why, r.hosts + (if (a == Action.AUDIO_SOURCE || a == Action.DOWNLOAD_SOURCE) media?.hosts.orEmpty() else emptyList()) + if (a == Action.SPOTIFY_RAW) declaredWrites().map { it.toString() } else emptyList(), a)
+        if (a == Action.NETWORK && r.hosts.any { it == "*" }) {
+            Ask(Action.NETWORK_ANY, Level.CRITICAL, r.why, r.hosts, a)
+        } else {
+            val extraHosts = (if (a == Action.AUDIO_SOURCE || a == Action.DOWNLOAD_SOURCE) media?.hosts.orEmpty() else emptyList()) +
+                (if (a == Action.SPOTIFY_RAW) declaredWrites().map { it.toString() } else emptyList())
+            Ask(a.key, a.level, r.why, r.hosts + extraHosts, a)
+        }
     }
 
     /**
@@ -192,128 +199,7 @@ data class Manifest(
     private fun why(key: String) = permissions.firstOrNull { it.name == key }?.why.orEmpty()
 
     /** Every reason this manifest cannot be installed, for the author (empty: it can). */
-    fun problems(): List<String> = buildList {
-        if (!ID.matches(id)) add("id \"$id\": lower case, reverse-domain, at least two parts (io.github.you.name)")
-        if (name.isBlank() || name.length > 40) add("name: 1 to 40 characters")
-        if (version.isBlank() || version.length > 20) add("version: 1 to 20 characters")
-        if (versionCode < 1) add("versionCode: 1 or more")
-        if (apiVersion < 1 || apiVersion > API_VERSION) add("apiVersion $apiVersion: this Myspoti speaks $API_VERSION")
-        if (author.isBlank() || author.length > 60) add("author: 1 to 60 characters")
-        if (description.length > 500) add("description: 500 characters at most")
-        if (!main.endsWith(".js") || main.contains("/") || main.contains("\\")) add("main \"$main\": a .js file at the root of the package")
-        if (actions.isNotEmpty() && (provides.isNotEmpty() || permissions.isNotEmpty()))
-            add("actions: list everything there; provides and permissions are the old format and cannot be mixed with it")
-        if (isLegacy) legacyProblems() else actionProblems()
-        settings.forEach { s ->
-            if (!KEY.matches(s.key)) add("setting \"${s.key}\": letters, digits and _ only")
-            if (s.type !in Setting.TYPES) add("setting \"${s.key}\": type ${s.type} unknown (${Setting.TYPES.joinToString()})")
-            if (s.type == "choice" && s.options.isEmpty()) add("setting \"${s.key}\": a choice needs options")
-            if (s.type == "button" && s.default != null) add("setting \"${s.key}\": a button has no default")
-            if (s.label.isBlank()) add("setting \"${s.key}\": a label")
-        }
-        if (settings.size != settings.map { it.key }.toSet().size) add("settings: a key listed twice")
-        icon?.let { if (!it.endsWith(".png") || it.contains("/") || it.contains("\\") || it == main) add("icon \"$it\": a .png file at the root of the package") }
-        if (tags.size > 8) add("tags: 8 at most")
-        tags.filterNot { TAG.matches(it) }.forEach { add("tag \"$it\": 1 to 24 characters, lower case letters, digits, spaces and -") }
-        minAppVersion?.let { if (AppVersion.parse(it) == null) add("minAppVersion \"$it\": a version like 2.0.2 or 2.0.2-beta.4") }
-        if (changelog.length > 2000) add("changelog: 2000 characters at most")
-        welcome?.let { w ->
-            if (w.message.isBlank() && w.steps.isEmpty()) add("welcome: a message or steps")
-            if (w.message.length > 600) add("welcome.message: 600 characters at most")
-            if (w.steps.size > 5) add("welcome.steps: 5 at most")
-            if (w.steps.any { it.isBlank() || it.length > 160 }) add("welcome.steps: each 1 to 160 characters")
-        }
-        for ((field, ids) in listOf("replaces" to replaces, "conflictsWith" to conflictsWith)) {
-            if (ids.size > 10) add("$field: 10 ids at most")
-            ids.filterNot { ID.matches(it) }.forEach { add("$field \"$it\": an extension id (io.github.you.name)") }
-            if (id in ids) add("$field: not its own id")
-        }
-        if (translations.size > 80) add("translations: 80 languages at most")
-        val actionNames = declared().map { it.name }.toSet()
-        translations.forEach { (tag, t) ->
-            val at = "translations \"$tag\""
-            if (!LANG.matches(tag)) add("$at: a language tag like fr or pt-BR")
-            t.name?.let { if (it.length > 40) add("$at.name: 40 characters at most") }
-            t.description?.let { if (it.length > 500) add("$at.description: 500 characters at most") }
-            t.changelog?.let { if (it.length > 2000) add("$at.changelog: 2000 characters at most") }
-            t.welcome?.let { w ->
-                if (w.message.length > 600) add("$at.welcome.message: 600 characters at most")
-                if (w.steps.size > 5 || w.steps.any { it.isBlank() || it.length > 160 }) add("$at.welcome.steps: 5 at most, each 1 to 160 characters")
-            }
-            t.actions.forEach { (name, why) ->
-                if (name !in actionNames) add("$at.actions \"$name\": not an action of this manifest")
-                if (why.length > Action.WHY_MAX) add("$at.actions \"$name\": ${Action.WHY_MAX} characters at most")
-            }
-            t.settings.forEach { (key, st) ->
-                val s = settings.firstOrNull { it.key == key }
-                if (s == null) add("$at.settings \"$key\": not a setting of this manifest")
-                else if (st.options.isNotEmpty() && st.options.size != s.options.size) add("$at.settings \"$key\".options: one label per option (${s.options.size})")
-            }
-        }
-    }
-
-    /** The rules of `actions`: known names, once each, a why of 1 to 80 characters each, network's hosts. */
-    private fun MutableList<String>.actionProblems() {
-        if (actions.isEmpty()) add("actions: at least one (known: ${Action.entries.joinToString { it.key }})")
-        actions.forEach { r ->
-            val a = Action.of(r.name)
-            when {
-                a == null -> add("action \"${r.name}\": unknown (known: ${Action.entries.joinToString { it.key }})")
-                r.why.isBlank() -> add("action \"${r.name}\": say why the extension needs it in \"why\" (1 to ${Action.WHY_MAX} characters), shown next to its icon before install")
-                r.why.length > Action.WHY_MAX -> add("action \"${r.name}\": \"why\" is ${r.why.length} characters, ${Action.WHY_MAX} at most")
-            }
-            if (a == Action.NETWORK) {
-                if (r.hosts.isEmpty()) add("network: list the hosts it calls (\"api.example.com\", \"*.example.com\", or \"*\" for any)")
-                r.hosts.filterNot { HOST.matches(it) }.forEach { add("network host \"$it\": a host name, *.domain, or *") }
-            } else if (a != null && r.hosts.isNotEmpty()) add("action \"${r.name}\": only network takes hosts")
-            if (a != null && a != Action.SPOTIFY_RAW && r.writes.isNotEmpty()) add("action \"${r.name}\": only spotify.raw takes writes")
-            if (a == Action.SPOTIFY_RAW) {
-                if (r.writes.size > MAX_WRITES) add("spotify.raw: $MAX_WRITES writes at most")
-                r.writes.forEach { w ->
-                    val parts = w.trim().split(Regex("\\s+"), 2)
-                    val why = if (parts.size != 2) "\"METHOD https://host/path\""
-                        else runCatching { RawRequest.check(parts[0], parts[1]) }.fold(
-                            { m -> if (m in RawRequest.READS) "a write (POST, PUT, PATCH, DELETE): reads never ask" else null },
-                            { it.message })
-                    why?.let { add("spotify.raw write \"$w\": $it") }
-                }
-            }
-        }
-        media?.let { m ->
-            if (m.hosts.size > 20) add("media: 20 hosts at most")
-            m.hosts.filter { it == "*" || !HOST.matches(it) }.forEach { add("media host \"$it\": a host name or *.domain (not *)") }
-        }
-        if (actions.size != actions.map { it.name }.toSet().size) add("actions: an action listed twice")
-        if (settings.isNotEmpty() && actions.none { it.name == Action.SETTINGS_PAGE.key }) add("settings: add the settings.page action (with its why) to have a settings page")
-        if (actions.any { it.name == Action.UI_STYLE.key }) {
-            if (ui == null) add("ui.style: describe the look in \"ui\" (colors, hide, order, styles, blocks)")
-            else addAll(ui.problems())
-        }
-        provider?.let { p ->
-            if (actions.none { it.name == Action.PROVIDER_API.key }) add("provider: add the provider.api action (with its why)")
-            addAll(p.problems())
-        }
-    }
-
-    /** The rules of an old manifest, as they were: it still installs, mapped to actions. */
-    private fun MutableList<String>.legacyProblems() {
-        if (provides.isEmpty() && permissions.none { it.name == "player.read" }) add("provides: at least one of ${Hook.LEGACY_KEYS.joinToString()} (or player.read, for an extension that only listens); better: \"actions\"")
-        provides.filter { Hook.ofLegacy(it) == null }.forEach { add("provides \"$it\": unknown (known: ${Hook.LEGACY_KEYS.joinToString()})") }
-        if (provides.size != provides.toSet().size) add("provides: listed twice")
-        permissions.forEach { p ->
-            val known = p.name in Action.LEGACY
-            val hook = Hook.ofLegacy(p.name)
-            when {
-                !known -> add("permission \"${p.name}\": unknown (known: ${Action.LEGACY.keys.filter { Hook.ofLegacy(it) == null }.joinToString()})")
-                hook != null && hook.key !in provides -> add("permission \"${p.name}\": a justification for a hook the extension does not provide")
-                p.name == "network" && p.hosts.isEmpty() -> add("network: list the hosts it calls (\"api.example.com\", \"*.example.com\", or \"*\" for any)")
-                p.name == "network" -> p.hosts.filterNot { HOST.matches(it) }.forEach { add("network host \"$it\": a host name, *.domain, or *") }
-            }
-        }
-        if (permissions.size != permissions.map { it.name }.toSet().size) add("permissions: a name listed twice")
-        asks().filter { it.level == Level.CRITICAL && it.why.trim().length < 15 }
-            .forEach { add("\"${it.key}\" is a critical action: say why the extension needs it in \"why\" (15 to 80 characters), the user reads it before installing") }
-    }
+    fun problems(): List<String> = ExtManifestValidator.problems(this)
 
     /** Its settings shown in [section] of the app's Settings, in the manifest's order. */
     fun settingsIn(section: SettingSection): List<Setting> = settings.filter { it.sectionOf == section }
@@ -332,25 +218,10 @@ data class Manifest(
      * What is wrong with the settings' `section`, `role` and `perNetwork`, for `myspoti-ext check`.
      * Never a reason to refuse the package: the app shows such a setting on its page only, as one value.
      */
-    fun settingFieldProblems(): List<String> = buildList {
-        settings.forEach { s ->
-            if (s.role == Setting.ROLE_QUALITY && s.type != "choice") add("setting \"${s.key}\": role quality is a choice (its options are the qualities)")
-            if (s.role == Setting.ROLE_QUALITY && s.section == null) add("setting \"${s.key}\": role quality needs a section (playback or downloads)")
-            if (s.perNetwork && s.type !in Setting.NETWORK_TYPES) add("setting \"${s.key}\": perNetwork is for ${Setting.NETWORK_TYPES.joinToString()}, not ${s.type}")
-        }
-        SettingSection.entries.forEach { sec ->
-            if (settingsIn(sec).count { it.role == Setting.ROLE_QUALITY } > 1) add("settings: one role quality per section at most (${sec.key} has more)")
-        }
-    }
+    fun settingFieldProblems(): List<String> = ExtManifestValidator.settingFieldProblems(this)
 
     /** Values of `section` and `role` this Myspoti does not know, and a section the extension can never lead: told, not refused. */
-    fun settingFieldWarnings(): List<String> = buildList {
-        settings.forEach { s ->
-            if (s.section != null && s.sectionOf == null) add("setting \"${s.key}\": section \"${s.section}\" unknown (known: ${SettingSection.entries.joinToString { it.key }}), shown on the extension's page only")
-            if (s.role != null && s.role !in Setting.ROLES) add("setting \"${s.key}\": role \"${s.role}\" unknown (known: ${Setting.ROLES.joinToString()}), ignored")
-            s.sectionOf?.let { sec -> if (sec.action !in actionSet()) add("setting \"${s.key}\": section ${sec.key} is shown only for an extension with ${sec.action.key}, which this one does not ask") }
-        }
-    }
+    fun settingFieldWarnings(): List<String> = ExtManifestValidator.settingFieldWarnings(this)
 
     /** What is left aside in `ui`, or `ui` without the `ui.style` action, for `myspoti-ext check`: never a reason to refuse. */
     fun uiWarnings(): List<String> = when {
@@ -369,195 +240,9 @@ data class Manifest(
      * Why the declared category is not the one it is filed under, for the author (null: it is).
      * Not a reason to refuse the package: it is filed under "other".
      */
-    fun categoryWarning(): String? {
-        val c = category ?: return null
-        val known = Category.of(c) ?: return "category \"$c\": unknown (known: ${Category.entries.joinToString { it.key }}), filed under other"
-        val filed = category()
-        return if (filed == known) null else "category \"$c\": filed under ${filed.key} (${if (filed == Category.TOOLS) "it provides downloads" else "it needs one of ${known.needs.joinToString { it.key }}"})"
-    }
+    fun categoryWarning(): String? = ExtManifestValidator.categoryWarning(this)
 
     companion object {
-        private val ID = Regex("^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+$")
-        private val HOST = Regex("^(\\*|(\\*\\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+)$")
-        private val KEY = Regex("^[A-Za-z0-9_]{1,40}$")
-        private val TAG = Regex("^[a-z0-9][a-z0-9 -]{0,23}$")
-        private val LANG = Regex("^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8}){0,2}$")
-        private const val MAX_WRITES = 8
-
         fun parse(text: String): Manifest = ExtJson.decodeFromString(serializer(), text)
-    }
-}
-
-/** One language of [Manifest.translations]: each text left out keeps the manifest's own. */
-@Serializable
-data class Translation(
-    val name: String? = null,
-    val description: String? = null,
-    val changelog: String? = null,
-    val welcome: Welcome? = null,
-    /** Action name → its reason, shown before install. */
-    val actions: Map<String, String> = emptyMap(),
-    /** Setting key → its texts. */
-    val settings: Map<String, SettingText> = emptyMap(),
-)
-
-/** A setting's texts in one language: [options] are the labels of the choice's options, in their order. */
-@Serializable
-data class SettingText(val label: String? = null, val description: String? = null, val options: List<String> = emptyList())
-
-/**
- * `welcome`: a few words after the first install, for what the extension does ([message]) and the
- * little the user still has to do ([steps], in order: "Pair your account in Settings → Extensions").
- */
-@Serializable
-data class Welcome(val message: String = "", val steps: List<String> = emptyList())
-
-/** `media`: where audio, downloads and block images may come from, besides the `network` hosts. */
-@Serializable
-data class Media(val hosts: List<String> = emptyList())
-
-@Serializable
-data class PermissionRequest(
-    /** A [Permission] key, or a [Hook] key to give the reason for a takeover. */
-    val name: String,
-    /** network only: the hosts it may call. */
-    val hosts: List<String> = emptyList(),
-    /** Why the extension needs it, in the author's words: shown to the user for sensitive rights. */
-    val why: String = "",
-)
-
-@Serializable
-data class Setting(
-    val key: String,
-    /**
-     * text, secret (a password field, never logged), toggle, number, choice, or button: no value,
-     * a button that sends the `setting` event with `pressed` (pair again, clear a cache…).
-     */
-    val type: String = "text",
-    val label: String,
-    val description: String = "",
-    val default: JsonElement? = null,
-    /** choice only. */
-    val options: List<String> = emptyList(),
-    /**
-     * `playback` or `downloads`: also shown in that section of the app's Settings, under the
-     * extension's name, while it is the first source there ([SettingSection]). Absent: its page only.
-     * Any other value: its page only too (`myspoti-ext check` warns).
-     */
-    val section: String? = null,
-    /** `quality` (a choice): the extension's quality, shown in the place of the app's own. Any other value is ignored. */
-    val role: String? = null,
-    /** One value on Wi-Fi and one on mobile data (choice, toggle, number, text); `get` gives the current network's. */
-    val perNetwork: Boolean = false,
-    /** The labels of [options] in the language shown ([Manifest.localized]); empty: the options themselves. */
-    @Transient val optionLabels: List<String> = emptyList(),
-) {
-    /** What the user sees for option [value] of a choice. */
-    fun optionLabel(value: String): String = optionLabels.getOrNull(options.indexOf(value))?.takeIf { it.isNotBlank() } ?: value
-
-    /** The section of Settings it is also shown in, or null (none, or one this Myspoti does not know). */
-    val sectionOf: SettingSection? get() = SettingSection.of(section)
-
-    /** It is the extension's quality for its section: `role: quality` on a choice. */
-    val isQuality: Boolean get() = role == ROLE_QUALITY && type == "choice" && sectionOf != null
-
-    /** It has a Wi-Fi and a mobile data value: `perNetwork` on a type that has a value to split. */
-    val splitsByNetwork: Boolean get() = perNetwork && type in NETWORK_TYPES
-
-    /**
-     * The value `myspoti.settings.get` reads, as JSON text: on mobile data ([metered]) the mobile
-     * value of a [splitsByNetwork] setting, else (and while it has none) the Wi-Fi one, which is
-     * the one any setting has; else [default]. As the app's own streaming quality: mobile data
-     * follows Wi-Fi until it is set.
-     */
-    fun value(stored: (String) -> String?, metered: Boolean): String? =
-        (if (metered && splitsByNetwork) stored(cellKey(key)) else null) ?: stored(key) ?: default?.toString()
-
-    companion object {
-        val TYPES = listOf("text", "secret", "toggle", "number", "choice", "button")
-        const val ROLE_QUALITY = "quality"
-        val ROLES = listOf(ROLE_QUALITY)
-        /** The types `perNetwork` splits: a secret or a button has no value per network. */
-        val NETWORK_TYPES = listOf("choice", "toggle", "number", "text")
-        /** Suffix of the stored mobile data value; never in a declared key (letters, digits, _). */
-        private const val CELL = "@cell"
-
-        /** Where the mobile data value of [key] is kept, next to its Wi-Fi value (kept under [key]). */
-        fun cellKey(key: String) = key + CELL
-
-        /** The declared key a stored key belongs to ([cellKey] undone). */
-        fun baseKey(stored: String) = stored.removeSuffix(CELL)
-    }
-}
-
-/** `section` of a setting: the section of the app's Settings it is also shown in, and the source order that decides. */
-enum class SettingSection(val key: String, val action: Action) {
-    /** Settings → Playback, while the extension is the first source of the audio order (above Spotify). */
-    PLAYBACK("playback", Action.AUDIO_SOURCE),
-    /** Settings → Downloads, while it is the first extension of the download order. */
-    DOWNLOADS("downloads", Action.DOWNLOAD_SOURCE);
-
-    companion object {
-        fun of(key: String?) = entries.firstOrNull { it.key == key }
-    }
-}
-
-/**
- * One line of the install prompt and the detail pages: an [Action] (or `network.any`), its level,
- * the author's reason and, for network, the hosts.
- */
-data class Ask(val key: String, val level: Level, val why: String = "", val hosts: List<String> = emptyList(), val action: Action? = Action.of(key)) {
-    val critical: Boolean get() = level == Level.CRITICAL
-}
-
-/**
- * A point where the app calls the script: `myspoti.provide(key, fn)`. Each is unlocked by one
- * [action] (null for `tap`: unlocked by any action whose answer is drawn as blocks).
- */
-enum class Hook(val key: String, val action: Action?) {
-    /** Lyrics for a song, asked along the app's own sources. */
-    LYRICS("lyrics", Action.LYRICS_PROVIDE),
-    /** Romanizations of the lines of a song's lyrics written in another script than Latin ([Romanize]). */
-    LYRICS_ROMANIZE("lyrics-romanize", Action.LYRICS_ROMANIZE),
-    /** Where a song's audio comes from; it then plays in Myspoti's own player, like a download. */
-    AUDIO_SOURCE("audio-source", Action.AUDIO_SOURCE),
-    /** The files a song can be downloaded from: the app downloads, checks, encrypts and keeps them. */
-    DOWNLOAD_SOURCE("download-source", Action.DOWNLOAD_SOURCE),
-    /** Blocks under a song's credits. */
-    TRACK_INFO("trackinfo", Action.TRACKINFO_PROVIDE),
-    /** A logo for a page heading, or the artist header image. */
-    ARTWORK("artwork", Action.ARTWORK_PROVIDE),
-    /** Sections at the end of Home. */
-    HOME("home", Action.HOME_SECTIONS),
-    /** Blocks under the search results. */
-    SEARCH("search", Action.SEARCH_PROVIDE),
-    /** Entries at the end of the ⋯ menus of songs, albums, playlists and artists. */
-    MENU("menu", Action.MENU_ITEMS),
-    /** Buttons under the player's own controls. */
-    PLAYER("player", Action.PLAYER_BUTTONS),
-    /** Its web page: `{ title, html }`. */
-    PAGE("page", Action.WEBVIEW_PAGE),
-    /** A message its web page posted; the answer is posted back to the page. */
-    MESSAGE("message", Action.WEBVIEW_PAGE),
-    /** A block with an `action` was tapped: `{ action, surface, context }`. */
-    TAP("tap", null),
-    /** Whether its source answers now: `{ live, detail? }` ([ExtensionStatus]). Any extension may provide it. */
-    STATUS("status", null),
-    /** A built-in music provider request handled by the extension. */
-    PROVIDER_CALL("provider-call", Action.PROVIDER_API);
-
-    /** Whether this hook's answer is drawn as blocks (suspended while a protected surface shows). */
-    val drawn: Boolean get() = action in Action.BLOCKS || action == Action.WEBVIEW_PAGE || this == ARTWORK || this == TAP
-
-    /** Provided without an action of its own: `status`. */
-    val free: Boolean get() = this == STATUS
-
-    companion object {
-        fun of(key: String) = entries.firstOrNull { it.key == key }
-
-        /** The three hooks old manifests could list in `provides`. */
-        val LEGACY_KEYS = listOf(LYRICS.key, AUDIO_SOURCE.key, DOWNLOAD_SOURCE.key)
-
-        fun ofLegacy(key: String) = if (key in LEGACY_KEYS) of(key) else null
     }
 }

@@ -12,7 +12,8 @@ internal object MediaCacheStartup {
         private set
 
     fun prepareSession(context: Context) {
-        clearPreviousSession = context.getSharedPreferences("myspoti_prefs", 0).getBoolean("clear_media_on_new_session", false)
+        clearPreviousSession = context.getSharedPreferences(AppStorage.PREFS, Context.MODE_PRIVATE)
+            .getBoolean(AppStorage.KEY_CLEAR_MEDIA_ON_NEW_SESSION, false)
     }
 
     fun open(context: Context, clearPreviousSession: Boolean, limit: Long): SimpleCache =

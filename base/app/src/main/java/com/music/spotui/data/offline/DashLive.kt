@@ -129,11 +129,9 @@ internal class DashLive(
                 DashLive(initBytes + sidx(plan.timescale, plan.durations, segmentSizes), plan.segmentUrls, segmentSizes, fetched = { i, n, ms ->
                     android.util.Log.d(LOG, "dash: segment ${i + 1}/${plan.segmentUrls.size} fetched, $n bytes in $ms ms")
                 }, fetch = get)
-            } catch (e: java.util.concurrent.ExecutionException) {
-                throw (e.cause as? IOException) ?: IOException(e.cause)
-            } finally {
-                pool.shutdownNow()
-            }
+            } catch (e: InterruptedException) { Thread.currentThread().interrupt(); throw java.io.InterruptedIOException("dash open interrupted")
+            } catch (e: java.util.concurrent.ExecutionException) { throw (e.cause as? IOException) ?: IOException(e.cause)
+            } finally { pool.shutdownNow() }
             synchronized(cache) { cache[manifestB64] = System.currentTimeMillis() to live }
             android.util.Log.d(LOG, "dash: opened, ${live.length} bytes in ${plan.segmentUrls.size} segments")
             return live
@@ -170,7 +168,7 @@ internal class DashLive(
         fun sidx(timescale: Long, durations: LongArray, sizes: LongArray): ByteArray {
             val n = sizes.size
             val out = java.nio.ByteBuffer.allocate(32 + 12 * n)
-            out.putInt(32 + 12 * n).put("sidx".toByteArray()).putInt(0) // size, type, version 0 + flags
+            out.putInt(32 + 12 * n).put("sidx".toByteArray(Charsets.US_ASCII)).putInt(0) // size, type, version 0 + flags
             out.putInt(1).putInt(timescale.toInt()).putInt(0).putInt(0) // reference_ID, timescale, earliest time, first offset
             out.putShort(0).putShort(n.toShort())
             for (i in 0 until n) {

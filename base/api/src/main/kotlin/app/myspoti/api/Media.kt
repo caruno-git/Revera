@@ -213,8 +213,7 @@ data class EpisodeAudio(
     val passthrough: String,
     /** Spotify's copy format ("MP4_128", "DO_NOT_USE"…); diagnostic only. */
     val format: String,
-) {
-}
+)
 
 data class Audiobook(
     val uri: Uri,

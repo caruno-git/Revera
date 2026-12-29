@@ -27,11 +27,17 @@ extra["reveraGitCommit"] = gitCommit
 val slopBaselineFile = layout.projectDirectory.file("config/slop-guard-baseline.properties")
 val zeroWarningModules = setOf(
     "api",
+    "api-spotify",
+    "api-ytmusic",
+    "catalog",
+    "engine",
     "extensions",
     "extensions-cli",
     "pass",
     "api-web",
     "host-cdp",
+    "desktop-core",
+    "desktop",
 )
 
 val promotedKotlinErrorDiagnostics = listOf(

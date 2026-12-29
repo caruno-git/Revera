@@ -1,22 +1,35 @@
 package com.music.spotui.podcast
-import app.myspoti.host.android.AppLog
 
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import app.myspoti.host.android.AppLog
 import app.myspoti.host.android.MyspotiRuntime
+import com.music.spotui.data.DataSaver
 import com.music.spotui.data.preferences.SponsorBlockPref
 import com.music.spotui.di.SongPlayer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * SponsorBlock for podcasts: while an episode plays, the parts the SponsorBlock community marked
@@ -47,7 +60,7 @@ object SponsorSkip {
     private val cache = object : LinkedHashMap<String, List<SponsorSegments.Segment>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SponsorSegments.Segment>>?) = size > CACHE_SIZE
     }
-    private val initialized = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val initialized = AtomicBoolean(false)
     private var lookup: Job? = null
     private var lookupUri = ""
     private var failedAt = 0L
@@ -63,9 +76,15 @@ object SponsorSkip {
             while (true) {
                 // Off, or no episode playing: nothing to look at until that changes (it looked
                 // every 3 s for the life of the process, SponsorBlock on or off).
-                androidx.compose.runtime.snapshotFlow { SponsorBlockPref.on && SongPlayer.nowPlaying.value.uri.startsWith("spotify:episode:") }
+                snapshotFlow { SponsorBlockPref.on && SongPlayer.nowPlaying.value.uri.startsWith("spotify:episode:") }
                     .first { it }
-                delay(runCatching { tick() }.getOrElse { Log.w(TAG, "check failed: ${it.message}"); IDLE_MS })
+                val waitMs = try {
+                    tick()
+                } catch (e: Exception) {
+                    Log.w(TAG, "check failed: ${e.message}")
+                    IDLE_MS
+                }
+                delay(waitMs)
             }
         }
     }
@@ -118,25 +137,33 @@ object SponsorSkip {
 
     private fun startLookup(uri: String) {
         if (lookup?.isActive == true && lookupUri == uri) return
-        if (uri == lookupUri && System.currentTimeMillis() - failedAt < RETRY_MS) return
-        if (com.music.spotui.data.DataSaver.active) return
+        if (uri == lookupUri && failedAt > 0L && SystemClock.elapsedRealtime() - failedAt < RETRY_MS) return
+        if (DataSaver.active) return
         lookup?.cancel()
         lookupUri = uri
         failedAt = 0L
         lookup = MyspotiRuntime.scope.launch(Dispatchers.IO) {
             val id = uri.substringAfterLast(':')
-            val found = runCatching { segmentsFor(id) }
-                .onFailure { Log.w(TAG, "lookup failed: ${it.message}") }
-                .getOrNull()
+            val found = try {
+                segmentsFor(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "lookup failed: ${e.message}")
+                null
+            }
             withContext(Dispatchers.Main) {
-                if (found == null) failedAt = System.currentTimeMillis()
-                else synchronized(cache) { cache[uri] = found }
+                if (found != null) {
+                    synchronized(cache) { cache[uri] = found }
+                } else if (lookupUri == uri) {
+                    failedAt = SystemClock.elapsedRealtime()
+                }
             }
         }
     }
 
     /** The episode's segments by its Spotify id. Null: not asked (no network). */
-    private fun segmentsFor(episodeId: String): List<SponsorSegments.Segment>? {
+    private suspend fun segmentsFor(episodeId: String): List<SponsorSegments.Segment>? {
         val spotify = fetch(episodeId, "Spotify") ?: return null
         if (spotify.isNotEmpty()) AppLog.d("sponsorblock: ${spotify.size} segment(s) for the episode")
         return spotify
@@ -144,30 +171,49 @@ object SponsorSkip {
 
     private val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .addInterceptor(com.music.spotui.data.DataSaver.interceptor)
+            .addInterceptor(DataSaver.interceptor)
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
             .build()
     }
 
     private val categoriesParam: String = SponsorSegments.ALL_CATEGORIES.joinToString(",", "[", "]") { "\"$it\"" }
 
     /** One hash-prefix request; the entry of [id] in it (empty: none), or null when it failed. */
-    private fun fetch(id: String, service: String): List<SponsorSegments.Segment>? {
-        val url = okhttp3.HttpUrl.Builder().scheme("https").host(SERVER.removePrefix("https://"))
+    private suspend fun fetch(id: String, service: String): List<SponsorSegments.Segment>? {
+        val url = HttpUrl.Builder().scheme("https").host(SERVER.removePrefix("https://"))
             .addPathSegments("api/skipSegments").addPathSegment(SponsorSegments.hashPrefix(id))
             .addQueryParameter("service", service)
             .addQueryParameter("categories", categoriesParam)
             .addQueryParameter("actionTypes", "[\"skip\"]")
             .build()
         val request = Request.Builder().url(url).header("X-CLIENT-NAME", "Revera").build()
-        return http.newCall(request).execute().use { r ->
-            when {
-                // No segment for any id of that prefix.
-                r.code == 404 -> emptyList()
-                !r.isSuccessful -> null
-                else -> SponsorSegments.parse(r.body.string(), id)
-            }
+        return suspendCancellableCoroutine { cont ->
+            val call = http.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val parsed: List<SponsorSegments.Segment>? = response.use { r ->
+                            when {
+                                // No segment for any id of that prefix.
+                                r.code == 404 -> emptyList()
+                                !r.isSuccessful -> null
+                                else -> SponsorSegments.parse(r.body.string(), id)
+                            }
+                        }
+                        if (cont.isActive) cont.resume(parsed)
+                    } catch (e: Exception) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+                }
+            })
         }
     }
 }

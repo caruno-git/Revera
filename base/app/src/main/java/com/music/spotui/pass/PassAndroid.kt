@@ -1,26 +1,28 @@
 package com.music.spotui.pass
-import app.myspoti.host.android.AppLog
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import app.myspoti.host.android.AppLog
 import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.pass.PassCookie
 import app.myspoti.pass.PassExtension
 import app.myspoti.pass.PassPayload
 import app.myspoti.pass.PassPref
+import app.myspoti.spotify.bridge.LogMask
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.completeWith
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * The Android side of passing the setup between the user's devices (`:pass`): what this app sends
@@ -76,7 +78,7 @@ object PassAndroid {
                 if (name.isEmpty() || !part.contains('=')) null else PassCookie(name, part.substringAfter('=').trim())
             }
         }
-        return PassPayload(from = android.os.Build.MODEL.orEmpty(), prefs = prefs, extensions = extensions, extensionFiles = files, cookies = cookies)
+        return PassPayload(from = Build.MODEL.orEmpty(), prefs = prefs, extensions = extensions, extensionFiles = files, cookies = cookies)
     }
 
     /**
@@ -123,48 +125,64 @@ object PassAndroid {
             val fresh = File(c.filesDir, "extensions.passing").apply { deleteRecursively(); mkdirs() }
             val freshRoot = fresh.canonicalPath + File.separator
             val d = Base64.getDecoder()
-            for ((path, data) in p.extensionFiles) {
-                val rel = path.replace('\\', '/')
-                if (rel == "github_token") continue
-                val f = File(fresh, path)
-                // Only inside the folder: a path that climbs out of it is not written.
-                if (!f.canonicalPath.startsWith(freshRoot)) continue
-                f.parentFile?.mkdirs(); f.writeBytes(d.decode(data))
-            }
-            // Restore deduplicated package.zip entries from p.extensions when not already in extensionFiles.
-            for (ext in p.extensions) {
-                if (ext.id.isBlank() || ext.packageZip.isBlank()) continue
-                val f = File(fresh, "${ext.id}/package.zip")
-                if (!f.canonicalPath.startsWith(freshRoot) || f.isFile) continue
-                f.parentFile?.mkdirs(); f.writeBytes(d.decode(ext.packageZip))
-            }
-            val backup = File(c.filesDir, "extensions.backup").apply { deleteRecursively() }
-            val hadOld = root.exists()
-            if (hadOld && !root.renameTo(backup)) {
+            try {
+                for ((path, data) in p.extensionFiles) {
+                    val f = File(fresh, path)
+                    // Only inside the folder: a path that climbs out of it is not written.
+                    val canonical = f.canonicalPath
+                    if (!canonical.startsWith(freshRoot)) continue
+                    val normalizedRel = canonical.removePrefix(freshRoot).replace('\\', '/')
+                    if (normalizedRel == "github_token") continue
+                    f.parentFile?.mkdirs(); f.writeBytes(d.decode(data))
+                }
+                // Restore deduplicated package.zip entries from p.extensions when not already in extensionFiles.
+                for (ext in p.extensions) {
+                    if (ext.id.isBlank() || ext.packageZip.isBlank()) continue
+                    val f = File(fresh, "${ext.id}/package.zip")
+                    if (!f.canonicalPath.startsWith(freshRoot) || f.isFile) continue
+                    f.parentFile?.mkdirs(); f.writeBytes(d.decode(ext.packageZip))
+                }
+                val backup = File(c.filesDir, "extensions.backup").apply { deleteRecursively() }
+                val hadOld = root.exists()
+                if (hadOld && !root.renameTo(backup)) {
+                    fresh.deleteRecursively()
+                    return false
+                }
+                if (!fresh.renameTo(root)) {
+                    if (hadOld) backup.renameTo(root)
+                    fresh.deleteRecursively()
+                    return false
+                }
+                backup.deleteRecursively()
+            } catch (e: Exception) {
                 fresh.deleteRecursively()
+                AppLog.d("pass: extensions apply failed: ${e.javaClass.simpleName}")
                 return false
             }
-            if (!fresh.renameTo(root)) {
-                if (hadOld) backup.renameTo(root)
-                fresh.deleteRecursively()
-                return false
-            }
-            backup.deleteRecursively()
         }
         if (p.cookies.isNotEmpty()) {
-            val done = java.util.concurrent.CountDownLatch(1)
+            val done = CountDownLatch(1)
             Handler(Looper.getMainLooper()).post {
                 runCatching {
                     val jar = MyspotiRuntime.host.cookies()
-                    for (cookie in p.cookies) jar.setCookie(SPOTIFY, "${cookie.name}=${cookie.value}; Domain=.spotify.com; Path=/; Max-Age=31536000; Secure")
+                    for (cookie in p.cookies) {
+                        if (!isSafeCookie(cookie)) continue
+                        jar.setCookie(SPOTIFY, "${cookie.name}=${cookie.value}; Domain=.spotify.com; Path=/; Max-Age=31536000; Secure")
+                    }
                     jar.flush()
                 }
                 done.countDown()
             }
-            done.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            done.await(5, TimeUnit.SECONDS)
         }
-        AppLog.d("pass: received from ${p.from.take(30)}: ${p.prefs.size} settings files, ${p.extensions.size} extensions, session ${if (p.cookies.isEmpty()) "no" else "yes"}")
+        AppLog.d("pass: received from ${LogMask.shown(p.from, 30)}: ${p.prefs.size} settings files, ${p.extensions.size} extensions, session ${if (p.cookies.isEmpty()) "no" else "yes"}")
         return true
+    }
+
+    private fun isSafeCookie(cookie: PassCookie): Boolean {
+        if (cookie.name.isBlank()) return false
+        if (cookie.name.any { it == ';' || it == '=' || it == '\r' || it == '\n' }) return false
+        return cookie.value.none { it == ';' || it == '\r' || it == '\n' }
     }
 
     /** Starts the app again, to read the settings, extensions and session it just took. */

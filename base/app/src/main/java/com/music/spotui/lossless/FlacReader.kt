@@ -10,7 +10,7 @@ object FlacReader {
 
     fun parseHeader(bytes: ByteArray, offset: Int = 0): StreamAudioHeader? {
         // Need 4 bytes magic + 4 bytes block header + 34 bytes STREAMINFO = 42 bytes.
-        if (bytes.size - offset < 42) return null
+        if (offset < 0 || bytes.size - offset < 42) return null
         for (i in 0 until 4) {
             if (bytes[offset + i] != MAGIC[i]) return null
         }

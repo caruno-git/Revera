@@ -64,11 +64,9 @@ class SegueProcessor : BaseAudioProcessor() {
         val out = replaceOutputBuffer(size)
         val a = armed
         if (a == null) { deck = null; deckOf = null; out.put(input); out.flip(); return }
-        if (deckOf !== a) {
-            deck = SegueDeck(a.plan, a.side, format.sampleRate, format.channelCount)
-            deckOf = a
+        val d = (if (deckOf === a) deck else null) ?: SegueDeck(a.plan, a.side, format.sampleRate, format.channelCount).also {
+            deck = it; deckOf = a
         }
-        val d = deck!!
         d.hold = holding
         val n = frames * format.channelCount
         if (scratch.size < n) scratch = FloatArray(n)

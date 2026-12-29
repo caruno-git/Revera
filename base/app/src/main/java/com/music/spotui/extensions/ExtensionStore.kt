@@ -9,6 +9,8 @@ import app.myspoti.extensions.Manifest
 import app.myspoti.extensions.Rating
 import app.myspoti.extensions.Ranking
 import app.myspoti.extensions.Store
+import app.myspoti.host.android.AppLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -55,8 +57,10 @@ object ExtensionStore {
         discover(force)
         if (force) scope.launch {
             // Refresh also re-reads the kill switch and looks for newer versions of the installed GitHub extensions.
-            runCatching { ExtensionUpdates.refreshBlocks(force = true) }
-            Extensions.registry.value.extensions.filter { it.origin != null }.forEach { runCatching { ExtensionUpdates.check(it.id, manual = false) } }
+            runCancellable { ExtensionUpdates.refreshBlocks(force = true) }.onFailure { AppLog.d("ext: blocklist refresh failed: ${it.message}") }
+            Extensions.registry.value.extensions.filter { it.origin != null }.forEach {
+                runCancellable { ExtensionUpdates.check(it.id, manual = false) }.onFailure { ex -> AppLog.d("ext ${it.id}: update check failed: ${ex.message}") }
+            }
         }
         urls.forEach { url ->
             val now = _repos.value[url]
@@ -126,29 +130,26 @@ object ExtensionStore {
         _repos.value = _repos.value + (Discovery.SOURCE to (now ?: Repo(Discovery.SOURCE)).copy(loading = true, error = null))
         scope.launch {
             val failed = mutableListOf<String>()
-            val r = runCatching {
-                // One search per host: one failing (offline host, rate limit) leaves the others' results.
+            val r = runCancellable({ _repos.update { m -> m[Discovery.SOURCE]?.let { m + (Discovery.SOURCE to it.copy(loading = false)) } ?: m } }) {
                 val found = CodeHost.entries.flatMap { h ->
-                    runCatching {
-                        Discovery.parse(h, ExtensionUpdates.cached(Discovery.searchUrl(h), Discovery.CACHE_MS, MAX_SEARCH, force) ?: throw ExtensionException("${h.label} search answered 404"))
-                    }.getOrElse { failed += "${h.label}: ${it.message ?: it}"; emptyList() }
+                    runCatching { Discovery.parse(h, ExtensionUpdates.cached(Discovery.searchUrl(h), Discovery.CACHE_MS, MAX_SEARCH, force) ?: throw ExtensionException("${h.label} search answered 404")) }
+                        .getOrElse { failed += "${h.label}: ${it.message ?: it}"; emptyList() }
                 }
                 if (failed.size == CodeHost.entries.size) throw ExtensionException(failed.joinToString("; "))
-                identities.value = found.mapNotNull { f -> f.ids?.let { f.repo!!.slug to it } }.toMap()
+                identities.value = found.mapNotNull { f -> f.repo?.let { repo -> f.ids?.let { repo.slug to it } } }.toMap()
                 val gate = Semaphore(8)
                 val entries = withContext(Dispatchers.IO) {
-                    found.map { f ->
-                        async {
-                            gate.withPermit {
-                                runCatching {
-                                    val text = f.manifestUrl()?.let { ExtensionUpdates.cached(it, Discovery.CACHE_MS, force = force) } ?: return@runCatching null
-                                    Manifest.parse(text).takeIf { it.problems().isEmpty() }?.let { Discovery.entry(f, it.localized(Extensions.language())) }
-                                }.getOrNull()
-                            }
-                        }
-                    }.awaitAll().filterNotNull()
+            found.map { f ->
+                async {
+                    gate.withPermit {
+                        runCancellable {
+                            val text = f.manifestUrl()?.let { ExtensionUpdates.cached(it, Discovery.CACHE_MS, force = force) } ?: return@runCancellable null
+                            Manifest.parse(text).takeIf { it.problems().isEmpty() }?.let { Discovery.entry(f, it.localized(Extensions.language())) }
+                        }.getOrNull()
+                    }
                 }
-                // Ratings are GitHub issues' reactions: GitHub's repositories only.
+            }.awaitAll().filterNotNull()
+                }
                 runCatching { ExtensionUpdates.cached(Discovery.RATINGS_URL, Discovery.CACHE_MS, MAX_SEARCH, force) }.getOrNull()
                     ?.let { ratings.value = Discovery.parseRatings(it, found.filter { f -> f.host == CodeHost.GITHUB }.map { f -> f.fullName }.toSet()) }
                 Catalog(name = "Community", extensions = entries.distinctBy { it.id })
@@ -170,21 +171,16 @@ object ExtensionStore {
     /** The discovered extensions in the store's order, hidden ones left out unless [showAll]. */
     fun discovered(showAll: Boolean, now: Long = System.currentTimeMillis()): List<Ranking.Ranked<Catalog.Entry>> {
         val entries = _repos.value[Discovery.SOURCE]?.catalog?.extensions.orEmpty()
-        val r = ratings.value
-        return Ranking.listed(entries.map { Ranking.Ranked(it, it.id, null, it.repo?.let(r::get), Ranking.time(it.updatedAt)) },
-            ExtensionUpdates.blocks.value, now, showAll)
+        return Ranking.listed(entries.map { Ranking.Ranked(it, it.id, null, it.repo?.let(ratings.value::get), Ranking.time(it.updatedAt)) }, ExtensionUpdates.blocks.value, now, showAll)
     }
 
     /** How many discovered extensions "Show all" would add. */
     fun hiddenCount(): Int = discovered(true).size - discovered(false).size
 
     // ── Rating (hidden while [GitHubAuth.GITHUB_CLIENT_ID] is empty) ──
-
     private val tokenFile get() = File(Extensions.dir, "github_token")
-
     /** The device-flow sign-in waiting for the user to type [GitHubAuth.DeviceCode.userCode] on GitHub. */
     val signIn = MutableStateFlow<GitHubAuth.DeviceCode?>(null)
-
     fun signedIn(): Boolean = GitHubAuth.enabled && tokenFile.isFile
 
     /**
@@ -225,4 +221,8 @@ object ExtensionStore {
             signIn.value = null
         }
     }
+
+    private inline fun <T> runCancellable(onCancel: () -> Unit = {}, block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) { onCancel(); throw e } catch (e: Exception) { Result.failure(e) }
 }

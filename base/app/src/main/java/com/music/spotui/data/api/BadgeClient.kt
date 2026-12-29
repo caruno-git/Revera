@@ -28,6 +28,7 @@ object BadgeClient {
     private const val KEY_LAST_USER = "last_user_id"
     private const val KEY_RAW_PREFIX = "raw_"
     private const val PROFILE_CACHE_TTL_MS = 60_000L
+    private const val MAX_BADGE_BODY_BYTES = 64 * 1024
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
     data class UserBadge(val id: String, val label: String, val colorHex: String)
@@ -59,6 +60,8 @@ object BadgeClient {
     private val http by lazy {
         OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
             .callTimeout(8, TimeUnit.SECONDS)
             .build()
     }
@@ -203,6 +206,19 @@ object BadgeClient {
         }
     }
 
+    private fun fetchRawBadge(baseUrl: String, userId: String): String? {
+        val req = Request.Builder()
+            .url("$baseUrl/api/v1/badges/${Uri.encode(userId)}")
+            .get()
+            .build()
+        return apiCatching {
+            http.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use null
+                res.body.byteStream().readBoundedBytes(MAX_BADGE_BODY_BYTES).decodeToString()
+            }
+        }.getOrNull()
+    }
+
     suspend fun refreshMe(context: Context, userId: String? = ProfileCache.id): BadgeState? = withContext(Dispatchers.IO) {
         val uid = userId?.takeIf { it.isNotBlank() }
             ?: myState?.userId?.takeIf { it.isNotBlank() }
@@ -210,16 +226,7 @@ object BadgeClient {
             ?: return@withContext null
         val url = baseUrl(context)
         if (url.isBlank()) return@withContext null
-        val req = Request.Builder()
-            .url("$url/api/v1/badges/${Uri.encode(uid)}")
-            .get()
-            .build()
-        val raw = runCatching {
-            http.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return@use null
-                res.body?.string()
-            }
-        }.getOrNull() ?: return@withContext null
+        val raw = fetchRawBadge(url, uid) ?: return@withContext null
         val verified = parseAndVerify(raw, uid) ?: return@withContext null
         storeVerified(context, uid, raw, verified)
         verified
@@ -234,16 +241,7 @@ object BadgeClient {
         }
         val url = baseUrl(context)
         if (url.isBlank()) return@withContext null
-        val req = Request.Builder()
-            .url("$url/api/v1/badges/${Uri.encode(userId)}")
-            .get()
-            .build()
-        val raw = runCatching {
-            http.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return@use null
-                res.body?.string()
-            }
-        }.getOrNull() ?: return@withContext hit?.state
+        val raw = fetchRawBadge(url, userId) ?: return@withContext hit?.state
         val verified = parseAndVerify(raw, userId)
         profileCache[userId] = CachedEntry(verified, now)
         verified
@@ -267,9 +265,9 @@ object BadgeClient {
             .url("$url/api/v1/badges/redeem")
             .post(bodyJson.toRequestBody(JSON_MEDIA))
             .build()
-        val outcome = runCatching {
+        val outcome = apiCatching {
             http.newCall(req).execute().use { res ->
-                val text = res.body?.string().orEmpty()
+                val text = res.body.byteStream().readBoundedBytes(MAX_BADGE_BODY_BYTES).decodeToString()
                 res.code to text
             }
         }

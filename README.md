@@ -1,6 +1,6 @@
 # Revera
 
-Revera is an independent GPL-3.0 community fork of Orpheon. Original credits and licensing notices are preserved.
+Revera is an independent, GPL-3.0 music client for **Windows, Linux, Android, Android TV, and Wear OS** (originally forked from Orpheon; all original credits and GPL-3.0 notices are preserved).
 
 Download releases from [revera.caruno.wtf](https://revera.caruno.wtf/carunodev/Revera/releases/latest) or report bugs in [Issues](https://github.com/caruno-git/Revera/issues).
 
@@ -9,41 +9,77 @@ Download releases from [revera.caruno.wtf](https://revera.caruno.wtf/carunodev/R
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/BkXrRARCMf)
 [![Support](https://img.shields.io/badge/Support-Donate-F57507)](https://dalink.to/revera_spotify)
 
-**A modular music player for Android, Android TV, and Wear OS.** Features Classic and Immersive UI layouts, local audio playback, synced word-by-word lyrics, internet radio, and sandboxed third-party extensions.
+**A modular, multi-platform music player built with Kotlin, Jetpack Compose / Compose Multiplatform, and a Rust native audio core.** Supports Classic and Immersive Liquid Glass layouts, native local and streaming playback, synced word-by-word lyrics, AutoMix, Desktop Jam, internet radio, and sandboxed extensions.
 
 <p align="center">
   <img src="docs/screenshots/banner.jpg" alt="Revera in its two looks: the Immersive home and player, the Classic player and an artist page" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://revera.caruno.wtf/carunodev/Revera/releases/latest"><b>Download Revera (ARM64 / ARMv7 / TV APKs)</b></a>
+  <a href="https://revera.caruno.wtf/carunodev/Revera/releases/latest"><b>Download Revera (Windows Setup / Linux Portable / Android ARM64, ARMv7 &amp; TV APKs)</b></a>
 </p>
 
-## Features
+## Platforms and features
 
-- **Two visual layouts**: switch between Classic and Immersive (mesh backdrop, glass sheets, adaptive cover sizing) in Settings, Display.
-- **Local library and offline playback**: play local device audio files and manage offline libraries stored in `Download/Revera`.
-- **Playback tools**: 10-band equalizer with presets, playback speed (0.5x to 2x), skip silence, A-B loop, crossfade, sleep timer, and Stats for nerds.
-- **Synced lyrics and meanings**: word-by-word and line-by-line lyrics with translation and romanization, plus song meanings from Genius.
-- **Live Radio**: optional internet radio powered by [Radio Browser](https://www.radio-browser.info) (HTTPS streams only, favorites saved locally).
-- **Sandboxed extensions**: optional third-party scripts for additional lyrics, metadata, or audio providers with explicit per-action permission prompts.
-- **Multi-device support**: Android Auto, Android TV (with Night Blackout and remote shortcuts), Wear OS companion, and 69 languages.
+### Desktop (Windows & Linux)
 
-## Android 8 builds
+- **Compose Multiplatform + Skiko UI**: Classic and Immersive Liquid Glass themes, optional Snowfall backdrop, responsive layouts, custom artwork LRU cache, and 70 languages.
+- **Native Rust audio & decoding**: `audio-transport-rust` (`orpheon_audio.dll` / `liborpheon_audio.so`) provides native audio decoding, Librespot integration, DSP processing, and JNI accelerators with automatic pure-Kotlin fallback.
+- **Playback sources**: Spotify (Direct / Librespot / Web CDP), YouTube Music, local audio files, Live Radio ([Radio Browser](https://www.radio-browser.info)), built-in extensions, and sandboxed third-party extensions.
+- **Desktop Jam & Autoplay Fusion**: synchronized group playback via local WebSocket server and Spotify Social Connect / Cluster Observer (`DesktopJamCard`), plus multi-source Autoplay Fusion ranking and Spotify TV autoplay driver.
+- **DSP & playback tools**: 10-band equalizer with AutoEQ presets, playback speed, crossfade, volume normalization, synced word-by-word lyrics with translation/romanization, Canvas playback, downloads/offline library, and Recap/Stats.
+- **Native OS integration**: Windows SMTC (System Media Transport Controls), Linux MPRIS, system tray, native window chrome, and focus-aware keyboard shortcuts.
 
-The `main` branch supports Android 8.0 (API 26) and later on ARMv7 and ARM64. From `base/`, run `./gradlew :app:assembleDebug` and install the matching APK from `app/build/outputs/apk/debug/`. The Wear OS companion retains its own minimum SDK.
+### Android, Android TV & Wear OS
 
-On Android 8, AutoMix uses the device equalizer. Its available bands and gain range depend on the phone. On Android 8 and 9, saving visible downloads requires storage permission. Private downloads work without it.
+- **Two visual layouts**: switch between Classic and Immersive (mesh backdrop, Liquid Glass / Haze sheets, adaptive cover sizing) in Settings -> Display.
+- **Local library & offline playback**: play device audio files and manage offline libraries in `Download/Revera` (with backwards-compatible reading of legacy `Download/Orpheon` and `Music/Orpheon`), with embedded cover art and lyrics (FLAC, MP3 ID3, M4A, `.lrc` sidecars).
+- **Audio & AutoMix**: dual-deck playback, beat-aligned AutoMix transitions (`:automix` + ONNX Beat This), 10-band equalizer with AutoEQ presets, pitch/reverb/spatial processors, playback speed (0.5x to 2x), skip silence, A-B loop, crossfade, sleep timer, and Stats for nerds.
+- **Synced lyrics, video & podcasts**: word-by-word and line-by-line lyrics (TTML/LRC/YRC/KRC) with translation and romanization, Genius meanings, audio-aligned music videos (`AudioAlign`), SponsorBlock skipping, and Live Radio.
+- **Multi-device & casting**: Android Auto, Android TV (with Night Blackout and remote shortcuts), Wear OS companion (`:wear`), Chromecast (CastV2), Spotify Connect / Sonos UPnP, and local QR setup transfer (`:pass`).
+- **Sandboxed extensions**: 10 built-in extensions plus third-party JS scripts running in a sandboxed Rhino runtime with `SafeNet` SSRF protection and explicit per-action permission prompts.
 
 ## Get started
 
-1. Download the APK matching your device (`ARMv8` for 64-bit, `ARMv7` for 32-bit, or `universal` / `TV`) from [latest releases](https://revera.caruno.wtf/carunodev/Revera/releases/latest) (Android 10 or later).
+### Desktop (Windows & Linux)
+
+1. Download `Revera-Setup-*-windows-x64.exe` (Windows) or `Revera-*-linux-x64-portable.tar.gz` (Linux) from [latest releases](https://revera.caruno.wtf/carunodev/Revera/releases/latest).
+2. Run the Windows installer (per-user install, optional desktop shortcut, autostart, and audio file associations) or extract and launch the Linux portable bundle.
+3. Sign in to Spotify or YouTube Music, or browse local audio files and Live Radio immediately.
+
+### Android
+
+1. Download the APK matching your device (`ARMv8` for 64-bit, `ARMv7` for 32-bit, `universal`, or `TV`) from [latest releases](https://revera.caruno.wtf/carunodev/Revera/releases/latest).
 2. Configure your preferred audio sources, local folders, or extensions in Settings.
 3. For Obtainium, add `https://revera.caruno.wtf/carunodev/Revera` with override source **Forgejo (Codeberg)**.
 
+#### Android 8 builds
+
+Android 8.0 (API 26) and later are supported on ARMv7 and ARM64 (`:wear` retains its own minimum SDK). On Android 8, AutoMix uses the device equalizer whose available bands and gain range depend on the device. On Android 8 and 9, saving visible downloads requires storage permission; private downloads work without it.
+
+## Architecture
+
+Revera is organized into 17 Gradle modules under `base/`, a Rust native library, and runtime-agnostic cloud backend packages under `tools/`:
+
+| Module / Directory | Responsibility |
+|---|---|
+| `:app` | Android phone, tablet, Android Auto & Android TV application (`app.revera.dev`) |
+| `:wear` | Wear OS standalone/companion application |
+| `:desktop` | Compose Multiplatform Desktop UI (Windows & Linux), 70 locales, Skiko Liquid Glass |
+| `:desktop-core` | Desktop audio engine, Librespot/CDP host, Desktop Jam, Autoplay Fusion, SMTC/MPRIS, downloads, lyrics, extensions |
+| `:api`, `:api-web`, `:api-spotify`, `:api-ytmusic` | Account, catalog, listen-sync, Spotify bridge/GQL, and YouTube Music InnerTube clients |
+| `:catalog` | Metadata provider chain + shared pure-JVM TTML/LRC lyrics parser, Radio Browser core, and `TimedLruCache` |
+| `:automix` | Pure-Kotlin + Rust JNI (`RustDsp`) audio analysis, beat grids, and segue planning |
+| `:engine`, `:engine-android` | Native streaming engine, Media3 DRM playback, and `RustAudioTransport` JNI bridge |
+| `:host-android`, `:host-cdp` | Android WebView playback/session host and Desktop Chromium DevTools Protocol host |
+| `:extensions`, `:extensions-cli` | Sandboxed JS extension runtime, `SafeNet` SSRF guard, shared hook dispatcher, and CLI runner |
+| `:pass` | Local-network encrypted QR setup transfer |
+| `base/audio-transport-rust` | Rust native core: HTTP audio transport, desktop decoder, Librespot, DSP/AutoMix, `AudioAlign`, `DashFlacRemux`, `SafeNet`, Windows chrome (22 JNI exports) |
+| `tools/badge-core` + `badge-server` / `badge-firebase` / `yoto-worker` | Shared pure-ESM WebCrypto ECDSA P-256 (`v1` & `yoto-key-v1`), validation, and cloud backends |
+
 ## Screenshots
 
-Two looks, switched in Settings, Display.
+Two looks, switched in Settings -> Display.
 
 **Immersive**
 
@@ -59,12 +95,59 @@ Two looks, switched in Settings, Display.
 
 ## Building from source
 
-Requirements: JDK 17+ and Android SDK (`compileSdk 37`).
+Requirements: **JDK 17+** (JDK 21 toolchain for Compose Desktop / Android build tooling), **Android SDK** (`compileSdk 37`) for Android/Wear builds, **Rust** (optional, for rebuilding `audio-transport-rust`), and **Inno Setup 6** (`ISCC.exe`, optional, for Windows `.exe` installer packaging).
+
+### Desktop (Windows & Linux)
 
 ```bash
 cd base
-./gradlew assembleDebug
-./gradlew testDebugUnitTest
+
+# Run desktop app in development
+./gradlew :desktop:run
+
+# Run desktop unit & UI tests
+./gradlew :desktop-core:test :desktop:test
+
+# Build desktop app image (standard)
+./gradlew :desktop:createDistributable
+
+# Build keyless desktop app image (no access key gate)
+./gradlew :desktop:createDistributable -PreveraKeyRequired=false -PreveraPandaService= -PappVersionName=2.0-beta.1-keyless
+```
+
+Package Windows installer with Inno Setup 6 (from `base/desktop/packaging`):
+
+```powershell
+iscc /DMyAppVersion=2.0-beta.1-keyless /DMyAppNumericVersion=2.0.0.0 /DDistDir=..\build\compose\binaries\main\app\Revera revera-setup.iss
+```
+
+Package Linux portable tarball:
+
+```bash
+python3 base/desktop/packaging/build-linux-portable.py
+```
+
+### Android & Wear OS
+
+```bash
+cd base
+./gradlew :app:assembleDebug :wear:assembleDebug
+./gradlew :app:testDebugUnitTest :wear:testDebugUnitTest
+```
+
+### Native Rust core & full verification
+
+```bash
+# Rebuild desktop or Android native libraries (base/audio-transport-rust)
+python3 base/audio-transport-rust/build_desktop.py
+python3 base/audio-transport-rust/build_android.py
+
+# Compile-time SlopGuard + invariant gates + full library test suite (from base/)
+./gradlew slopGuardAll :api:test :api-web:test :api-spotify:test :api-ytmusic:test :catalog:test :automix:test :engine:jvmTest :engine-android:testDebugUnitTest :host-android:testDebugUnitTest :host-cdp:test :extensions:test :extensions-cli:test :pass:test :desktop-core:test :desktop:test
+
+# Cloud backend tests
+node tools/badge-core/test.mjs
+node tools/badge-server/test.mjs
 ```
 
 ## Support
@@ -78,6 +161,7 @@ If you want to support development and hosting costs, you can donate via [DALink
 ### Contributors
 
 - **carunodev** ([@caruno-git](https://github.com/caruno-git))
+- **Komarov** ([@itkomarov](https://github.com/itkomarov))
 - **Not-a-dude** ([@Not-a-dude](https://github.com/Not-a-dude))
 - **DgM** ([@doggywatty](https://github.com/doggywatty))
 

@@ -1,8 +1,6 @@
 package com.music.spotui.karaoke
 
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
+import com.music.spotui.audio.Radix2Fft
 
 /**
  * Clean-room Short-Time Fourier Transform (STFT / iSTFT) with Hann windowing
@@ -22,35 +20,36 @@ class MdxStft(
 
     val freqBins: Int = fftSize / 2 + 1
 
-    private val window = FloatArray(fftSize) { i ->
-        (0.5 - 0.5 * cos(2.0 * PI * i / fftSize)).toFloat()
-    }
+    private val fft = Radix2Fft(fftSize)
+    private val window = Radix2Fft.hannWindow(fftSize, periodic = true)
     private val windowSq = FloatArray(fftSize) { i ->
         val w = window[i]
         w * w
     }
-    private val bitRev = IntArray(fftSize).also { table ->
-        var j = 0
-        for (i in 1 until fftSize) {
-            var bit = fftSize shr 1
-            while (j and bit != 0) {
-                j = j xor bit
-                bit = bit shr 1
-            }
-            j = j xor bit
-            table[i] = j
-        }
-    }
-    private val twiddleRe = FloatArray(fftSize / 2) { k -> cos(-2.0 * PI * k / fftSize).toFloat() }
-    private val fwdTwiddleIm = FloatArray(fftSize / 2) { k -> sin(-2.0 * PI * k / fftSize).toFloat() }
-    private val invTwiddleIm = FloatArray(fftSize / 2) { k -> -fwdTwiddleIm[k] }
 
     data class Spectrogram(
         val frames: Int,
         val bins: Int,
         val real: FloatArray, // [frame * bins + bin]
         val imag: FloatArray, // [frame * bins + bin]
-    )
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Spectrogram) return false
+            return frames == other.frames &&
+                bins == other.bins &&
+                real.contentEquals(other.real) &&
+                imag.contentEquals(other.imag)
+        }
+
+        override fun hashCode(): Int {
+            var result = frames
+            result = 31 * result + bins
+            result = 31 * result + real.contentHashCode()
+            result = 31 * result + imag.contentHashCode()
+            return result
+        }
+    }
 
     fun stft(samples: FloatArray): Spectrogram {
         if (samples.isEmpty()) return Spectrogram(0, freqBins, FloatArray(0), FloatArray(0))
@@ -79,7 +78,7 @@ class MdxStft(
                 if (validEnd < fftSize) re.fill(0f, validEnd, fftSize)
             }
             im.fill(0f)
-            fft(re, im, inverse = false)
+            fft.transform(re, im, inverse = false)
             val base = f * freqBins
             re.copyInto(outRe, destinationOffset = base, startIndex = 0, endIndex = freqBins)
             im.copyInto(outIm, destinationOffset = base, startIndex = 0, endIndex = freqBins)
@@ -107,7 +106,7 @@ class MdxStft(
                 re[fftSize - b] = re[b]
                 im[fftSize - b] = -im[b]
             }
-            fft(re, im, inverse = true)
+            fft.transform(re, im, inverse = true)
             val dstStart = f * hopSize - pad
             val iStart = maxOf(0, -dstStart)
             val iEnd = minOf(fftSize, expectedLength - dstStart)
@@ -123,51 +122,5 @@ class MdxStft(
             if (d > 1e-6f) result[i] /= d
         }
         return result
-    }
-
-    private fun fft(re: FloatArray, im: FloatArray, inverse: Boolean) {
-        val n = re.size
-        val rev = bitRev
-        for (i in 1 until n) {
-            val j = rev[i]
-            if (i < j) {
-                val tr = re[i]; re[i] = re[j]; re[j] = tr
-                val ti = im[i]; im[i] = im[j]; im[j] = ti
-            }
-        }
-
-        val twRe = twiddleRe
-        val twIm = if (inverse) invTwiddleIm else fwdTwiddleIm
-        var len = 2
-        while (len <= n) {
-            val half = len shr 1
-            val step = n / len
-            var start = 0
-            while (start < n) {
-                var twIdx = 0
-                for (k in 0 until half) {
-                    val u = start + k
-                    val v = u + half
-                    val wRe = twRe[twIdx]
-                    val wIm = twIm[twIdx]
-                    val vRe = re[v] * wRe - im[v] * wIm
-                    val vIm = re[v] * wIm + im[v] * wRe
-                    re[v] = re[u] - vRe
-                    im[v] = im[u] - vIm
-                    re[u] += vRe
-                    im[u] += vIm
-                    twIdx += step
-                }
-                start += len
-            }
-            len = len shl 1
-        }
-        if (inverse) {
-            val invN = 1f / n
-            for (i in 0 until n) {
-                re[i] *= invN
-                im[i] *= invN
-            }
-        }
     }
 }

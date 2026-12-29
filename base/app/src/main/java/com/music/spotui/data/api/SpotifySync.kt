@@ -25,7 +25,7 @@ object SpotifySync {
     fun addTrackToPlaylist(context: Context, playlistId: String, trackId: String, onDone: (Boolean) -> Unit = {}) {
         if (playlistId.isBlank() || trackId.isBlank()) { onDone(false); return }
         scope.launch {
-            val ok = runCatching { api.playlists.addTracks("spotify:playlist:$playlistId", listOf("spotify:track:$trackId")) }
+            val ok = apiCatching { api.playlists.addTracks("spotify:playlist:$playlistId", listOf("spotify:track:$trackId")) }
                 .onFailure { Log.w(TAG, "add $trackId to $playlistId failed: ${it.message}") }.isSuccess
             if (ok) { membershipCache[playlistId]?.add(trackId); Api.invalidatePlaylist(playlistId) }
             if (ok) com.music.spotui.data.offline.OfflineCollections.refreshOne(context.applicationContext, "spotify:playlist:$playlistId")
@@ -41,7 +41,7 @@ object SpotifySync {
     fun addUrisToPlaylist(context: Context, playlistId: String, uris: List<String>, onDone: (Boolean) -> Unit = {}) {
         if (playlistId.isBlank() || uris.isEmpty()) { onDone(false); return }
         scope.launch {
-            val ok = runCatching { api.playlists.addTracks("spotify:playlist:$playlistId", uris) }
+            val ok = apiCatching { api.playlists.addTracks("spotify:playlist:$playlistId", uris) }
                 .onFailure { Log.w(TAG, "add ${uris.size} songs to $playlistId failed: ${it.message}") }.isSuccess
             // Part of it may be in even when refused: read the playlist again when asked.
             membershipCache.remove(playlistId); Api.invalidatePlaylist(playlistId)
@@ -59,7 +59,7 @@ object SpotifySync {
         if (uris.isEmpty()) { onDone(false); return }
         scope.launch {
             var sent = 0
-            val ok = runCatching {
+            val ok = apiCatching {
                 for (chunk in uris.chunked(LIKE_CHUNK)) { api.library.add(chunk); sent += chunk.size }
             }.onFailure { Log.w(TAG, "like ${uris.size} songs failed after $sent: ${it.message}") }.isSuccess
             uris.take(sent).forEach { com.music.spotui.di.SongPlayer.library[it] = true }
@@ -77,7 +77,7 @@ object SpotifySync {
     fun removeRowFromPlaylist(context: Context, playlistId: String, trackId: String, rowUid: String, onDone: (Boolean) -> Unit = {}) {
         if (playlistId.isBlank() || (trackId.isBlank() && rowUid.isBlank())) { onDone(false); return }
         scope.launch {
-            val ok = runCatching {
+            val ok = apiCatching {
                 val uri = "spotify:playlist:$playlistId"
                 val uid = rowUid.ifBlank { allTracks(uri).firstOrNull { it.uri == "spotify:track:$trackId" }?.uid }
                 checkNotNull(uid) { "track not in playlist" }
@@ -96,7 +96,7 @@ object SpotifySync {
     fun removeTrackFromPlaylist(context: Context, playlistId: String, trackId: String, onDone: (Boolean) -> Unit = {}) {
         if (playlistId.isBlank() || trackId.isBlank()) { onDone(false); return }
         scope.launch {
-            val ok = runCatching {
+            val ok = apiCatching {
                 val uri = "spotify:playlist:$playlistId"
                 val uids = allTracks(uri).filter { it.uri == "spotify:track:$trackId" }.mapNotNull { it.uid }
                 check(uids.isNotEmpty()) { "track not in playlist" }
@@ -110,38 +110,27 @@ object SpotifySync {
     // Visibility taps are written one at a time, in the order they were made.
     private val visibilityWrites = Mutex()
 
-    /** Who may see or change a playlist (public, private, collaborative), as chosen. [onDone] gets whether Spotify took it. */
-    fun setPlaylistAccess(uri: String, access: app.myspoti.api.PlaylistAccess, onDone: (Boolean) -> Unit = {}) {
+    private fun runVisibilityWrite(actionDescription: String, onDone: (Boolean) -> Unit, block: suspend () -> Unit) {
         scope.launch {
             val ok = visibilityWrites.withLock {
-                runCatching { api.playlists.setAccess(uri, access) }
-                    .onFailure { Log.w(TAG, "access of $uri to $access refused: ${it.message}") }.isSuccess
+                apiCatching { block() }
+                    .onFailure { Log.w(TAG, "$actionDescription refused: ${it.message}") }.isSuccess
             }
             onDone(ok)
         }
     }
+
+    /** Who may see or change a playlist (public, private, collaborative), as chosen. [onDone] gets whether Spotify took it. */
+    fun setPlaylistAccess(uri: String, access: app.myspoti.api.PlaylistAccess, onDone: (Boolean) -> Unit = {}) =
+        runVisibilityWrite("access of $uri to $access", onDone) { api.playlists.setAccess(uri, access) }
 
     /** Stops a collaboration (owner): collaborators become listeners (private) or leave (public). */
-    fun stopPlaylistCollaboration(uri: String, onDone: (Boolean) -> Unit = {}) {
-        scope.launch {
-            val ok = visibilityWrites.withLock {
-                runCatching { api.playlists.stopCollaboration(uri) }
-                    .onFailure { Log.w(TAG, "stopping the collaboration on $uri refused: ${it.message}") }.isSuccess
-            }
-            onDone(ok)
-        }
-    }
+    fun stopPlaylistCollaboration(uri: String, onDone: (Boolean) -> Unit = {}) =
+        runVisibilityWrite("stopping the collaboration on $uri", onDone) { api.playlists.stopCollaboration(uri) }
 
     /** Whether the playlist is listed on the user's profile. */
-    fun setPlaylistPublished(uri: String, published: Boolean, onDone: (Boolean) -> Unit = {}) {
-        scope.launch {
-            val ok = visibilityWrites.withLock {
-                runCatching { api.playlists.setPublished(uri, published) }
-                    .onFailure { Log.w(TAG, "profile listing of $uri to $published refused: ${it.message}") }.isSuccess
-            }
-            onDone(ok)
-        }
-    }
+    fun setPlaylistPublished(uri: String, published: Boolean, onDone: (Boolean) -> Unit = {}) =
+        runVisibilityWrite("profile listing of $uri to $published", onDone) { api.playlists.setPublished(uri, published) }
 
     private val pendingIds = java.util.concurrent.atomic.AtomicInteger()
 
@@ -174,7 +163,7 @@ object SpotifySync {
             if (cleanIds.isNotEmpty()) {
                 val added = ConcurrentHashMap.newKeySet<String>()
                 for (chunk in cleanIds.chunked(100)) {
-                    val ok = runCatching { api.playlists.addTracks(uri, chunk.map { "spotify:track:$it" }) }
+                    val ok = apiCatching { api.playlists.addTracks(uri, chunk.map { "spotify:track:$it" }) }
                         .onFailure { Log.w(TAG, "add ${chunk.size} tracks to new playlist '$title' failed: ${it.message}") }.isSuccess
                     if (ok) added.addAll(chunk) else tracksAdded = false
                 }
@@ -200,7 +189,7 @@ object SpotifySync {
     /** Track ids contained in [playlistId] (first call fetches, then cached). */
     suspend fun playlistTrackIds(context: Context, playlistId: String): Set<String> {
         membershipCache[playlistId]?.let { return it }
-        val ids = runCatching { allTracks("spotify:playlist:$playlistId").map { it.uri.substringAfterLast(':') } }.getOrNull() ?: return emptySet()
+        val ids = apiCatching { allTracks("spotify:playlist:$playlistId").map { it.uri.substringAfterLast(':') } }.getOrNull() ?: return emptySet()
         val set = ConcurrentHashMap.newKeySet<String>().apply { addAll(ids) }
         membershipCache[playlistId] = set
         return set

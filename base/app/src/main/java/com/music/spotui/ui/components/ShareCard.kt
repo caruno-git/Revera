@@ -16,6 +16,7 @@ import android.text.TextPaint
 import android.text.TextUtils
 import androidx.core.content.FileProvider
 import com.bumptech.glide.Glide
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -32,9 +33,13 @@ object ShareCard {
     /** Renders and shares the card; does nothing if the image cannot be produced. */
     suspend fun share(context: Context, title: String, artist: String, coverUri: String, chooserTitle: String) {
         val file = withContext(Dispatchers.IO) {
-            runCatching {
-                val cover = loadCover(context, coverUri)
-                val card = render(title, artist, cover)
+            try {
+                val (cover, ownedCover) = loadCover(context, coverUri)
+                val card = try {
+                    render(title, artist, cover)
+                } finally {
+                    if (ownedCover) cover?.recycle()
+                }
                 try {
                     val dir = File(context.cacheDir, "shared").apply { mkdirs() }
                     dir.listFiles()?.forEach { it.delete() }
@@ -44,7 +49,11 @@ object ShareCard {
                 } finally {
                     card.recycle()
                 }
-            }.getOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
         } ?: return
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val send = Intent(Intent.ACTION_SEND).apply {
@@ -58,12 +67,12 @@ object ShareCard {
         context.startActivity(chooser)
     }
 
-    private fun loadCover(context: Context, uri: String): Bitmap? {
-        if (uri.isBlank()) return null
+    private fun loadCover(context: Context, uri: String): Pair<Bitmap?, Boolean> {
+        if (uri.isBlank()) return null to false
         val bmp = runCatching {
             Glide.with(context.applicationContext).asBitmap().load(app.myspoti.host.android.Covers.large(uri)).submit(1000, 1000).get()
-        }.getOrNull() ?: return null
-        return if (bmp.config == Bitmap.Config.HARDWARE) bmp.copy(Bitmap.Config.ARGB_8888, false) else bmp
+        }.getOrNull() ?: return null to false
+        return if (bmp.config == Bitmap.Config.HARDWARE) bmp.copy(Bitmap.Config.ARGB_8888, false) to true else bmp to false
     }
 
     private fun render(title: String, artist: String, cover: Bitmap?): Bitmap {

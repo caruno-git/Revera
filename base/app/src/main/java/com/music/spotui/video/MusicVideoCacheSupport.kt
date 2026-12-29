@@ -4,6 +4,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import kotlin.math.abs
 
 private val SAFE_TRACK_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
@@ -12,7 +13,7 @@ private val HEX_CHARS = "0123456789abcdef".toCharArray()
 /** The cache file name of [trackId]: the id itself when safe, else its SHA-256 in hex. */
 internal fun safeTrackKey(trackId: String): String {
     if (SAFE_TRACK_ID.matches(trackId)) return trackId
-    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(trackId.toByteArray(Charsets.UTF_8))
+    val digest = MessageDigest.getInstance("SHA-256").digest(trackId.toByteArray(Charsets.UTF_8))
     val out = CharArray(digest.size * 2)
     for (i in digest.indices) {
         val v = digest[i].toInt() and 0xFF

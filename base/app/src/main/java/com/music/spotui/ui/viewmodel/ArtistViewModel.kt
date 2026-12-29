@@ -43,6 +43,11 @@ class ArtistViewModel constructor(private val repository: AppRepository = Graph.
     private var loadedOverview: String? = null
     private var overviewJob: Job? = null
 
+    internal fun seedStateForTest(key: String, overview: Response<ArtistOverviewModel>) {
+        loadedOverview = key
+        _overview.value = overview
+    }
+
     fun loadArtistOverview(artistName: String, artistId: String = "") {
         val key = artistId.ifBlank { artistName }
         if (loadedOverview == key) return

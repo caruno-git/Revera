@@ -3,17 +3,15 @@ package com.music.spotui.ui.components
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowCircleDown
@@ -21,8 +19,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,7 +31,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,11 +38,9 @@ import app.myspoti.engine.R
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.data.offline.OfflineCollections
 import com.music.spotui.data.offline.OfflineSongKey
-import com.music.spotui.data.offline.OfflineStatus
 import com.music.spotui.data.offline.OfflineStore
 import com.music.spotui.di.Haptics
 import com.music.spotui.di.SongPlayer
-import com.music.spotui.extensions.ACCOUNT_SOURCE
 import com.music.spotui.extensions.BuiltinAudioSources
 import com.music.spotui.extensions.Extensions
 import com.music.spotui.extensions.TrackSourceOverrides
@@ -83,12 +76,7 @@ fun TrackSourceSheet(
         BuiltinAudioSources.pickerOrder(BuiltinAudioSources.pickerIds(Extensions.audioChoices()), primaryAccount)
     }
     val audioNames = remember(audioIds, registry, accountName) {
-        audioIds.associateWith { id ->
-            when (id) {
-                ACCOUNT_SOURCE -> accountName
-                else -> BuiltinAudioSources.name(id) ?: registry.find(id)?.name ?: id
-            }
-        }
+        resolveAudioSourceNames(audioIds, registry, accountName)
     }
     val downloadSources = remember(registry) { Extensions.downloadChoices() }
     val downloadSourceIds = remember(downloadSources) { downloadSources.map { it.id }.toSet() }
@@ -107,13 +95,6 @@ fun TrackSourceSheet(
         downloaded -> stringResource(R.string.track_sources_redownload)
         selectedDownloadName != null -> stringResource(R.string.track_sources_download_from, selectedDownloadName)
         else -> stringResource(R.string.track_sources_download_now)
-    }
-    val primaryLabel = stringResource(R.string.sources_primary_player)
-    val secondaryLabel = stringResource(R.string.sources_secondary_player)
-    fun roleLabel(id: String): String? = when (BuiltinAudioSources.playerRole(id, primaryAccount)) {
-        BuiltinAudioSources.PlayerRole.PRIMARY -> primaryLabel
-        BuiltinAudioSources.PlayerRole.SECONDARY -> secondaryLabel
-        BuiltinAudioSources.PlayerRole.NONE -> null
     }
     val immersive = isImmersive()
 
@@ -183,8 +164,8 @@ fun TrackSourceSheet(
                     Column(Modifier.fillMaxWidth().clip(Immersive.Card).background(Immersive.Raised.copy(alpha = 0.92f))) {
                         ImmersiveChoiceRow(stringResource(R.string.track_sources_default), selected = audioPin == null, onClick = { selectAudio(null) })
                         audioIds.forEach { id ->
-                            Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(Immersive.Separator))
-                            ImmersiveChoiceRow(audioNames[id] ?: id, selected = audioPin == id, detail = roleLabel(id), onClick = { selectAudio(id) })
+                            ImmersiveCardDivider()
+                            ImmersiveChoiceRow(audioNames[id] ?: id, selected = audioPin == id, detail = audioSourceRoleLabel(id, primaryAccount), onClick = { selectAudio(id) })
                         }
                     }
                     Spacer(Modifier.height(16.dp))
@@ -196,7 +177,7 @@ fun TrackSourceSheet(
                     Column(Modifier.fillMaxWidth().clip(Immersive.Card).background(Immersive.Raised.copy(alpha = 0.92f))) {
                         ImmersiveChoiceRow(stringResource(R.string.track_sources_default), selected = downloadPin == null, onClick = { selectDownload(null) })
                         downloadSources.forEach { ext ->
-                            Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(Immersive.Separator))
+                            ImmersiveCardDivider()
                             ImmersiveChoiceRow(ext.name, selected = downloadPin == ext.id, onClick = { selectDownload(ext.id) })
                         }
                     }
@@ -225,18 +206,20 @@ fun TrackSourceSheet(
             }
         }
     } else {
-        LookSheet(onDismissRequest = onDismiss, containerColor = tone(0xFF282828)) {
+        LookSheet(onDismissRequest = onDismiss, containerColor = ClassicSheetBackground) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
                 Text(stringResource(R.string.track_sources_title), color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
                 Text(headerSubtitle, color = AppMuted, fontSize = 13.sp,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp))
-                HorizontalDivider(color = tone(0xFF3E3E3E), thickness = 0.5.dp)
+                HorizontalDivider(color = ClassicSheetDividerColor, thickness = 0.5.dp)
                 if (audioIds.size > 1) {
                     Text(stringResource(R.string.track_sources_streaming), color = AppText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp))
-                    ClassicRadioRow(stringResource(R.string.track_sources_default), audioPin == null) { selectAudio(null) }
-                    audioIds.forEach { id -> ClassicRadioRow(audioNames[id] ?: id, audioPin == id, detail = roleLabel(id)) { selectAudio(id) } }
+                    ClassicRadioOptionRow(stringResource(R.string.track_sources_default), audioPin == null, minHeight = 50.dp, verticalPadding = 2.dp, labelFontSize = 15.sp) { selectAudio(null) }
+                    audioIds.forEach { id ->
+                        ClassicRadioOptionRow(audioNames[id] ?: id, audioPin == id, detail = audioSourceRoleLabel(id, primaryAccount), minHeight = 50.dp, verticalPadding = 2.dp, labelFontSize = 15.sp) { selectAudio(id) }
+                    }
                 }
                 Text(stringResource(R.string.track_sources_download), color = AppText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp))
@@ -244,14 +227,16 @@ fun TrackSourceSheet(
                     Text(stringResource(R.string.track_sources_no_download), color = AppMuted, fontSize = 13.sp,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
                 } else {
-                    ClassicRadioRow(stringResource(R.string.track_sources_default), downloadPin == null) { selectDownload(null) }
-                    downloadSources.forEach { ext -> ClassicRadioRow(ext.name, downloadPin == ext.id) { selectDownload(ext.id) } }
+                    ClassicRadioOptionRow(stringResource(R.string.track_sources_default), downloadPin == null, minHeight = 50.dp, verticalPadding = 2.dp, labelFontSize = 15.sp) { selectDownload(null) }
+                    downloadSources.forEach { ext ->
+                        ClassicRadioOptionRow(ext.name, downloadPin == ext.id, minHeight = 50.dp, verticalPadding = 2.dp, labelFontSize = 15.sp) { selectDownload(ext.id) }
+                    }
                 }
                 if (hasDownload) {
                     Spacer(Modifier.height(8.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(12.dp))
                             .background(tone(0xFF333333)).clickable(onClick = ::triggerDownload).padding(horizontal = 16.dp, vertical = 14.dp),
                     ) {
                         Text(downloadActionLabel,
@@ -267,25 +252,6 @@ fun TrackSourceSheet(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ClassicRadioRow(label: String, selected: Boolean, detail: String? = null, onClick: () -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-    ) {
-        RadioButton(
-            selected = selected, onClick = null, modifier = Modifier.padding(horizontal = 8.dp),
-            colors = RadioButtonDefaults.colors(selectedColor = AppAccent, unselectedColor = AppMuted),
-        )
-        Column {
-            Text(label, color = if (selected) AppAccent else AppText, fontSize = 15.sp)
-            if (detail != null) Text(detail, color = AppMuted, fontSize = 12.sp)
         }
     }
 }

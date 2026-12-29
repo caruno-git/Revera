@@ -4,10 +4,10 @@
 package app.myspoti.engine
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test
  * (EngineSyncPage): the smallest file, the device's state as another Connect client sees it, and
  * another device taking playback.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class MirrorModeTest {
     private fun file(id: Char, format: Int, bitrate: Int) =
         ManifestFile(bitrate = bitrate, fileId = id.toString().repeat(40), format = format.toString())

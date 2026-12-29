@@ -2,21 +2,15 @@
 package app.myspoti.catalog
 
 import java.io.IOException
-import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.Json
-import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.mozilla.javascript.BaseFunction
 import org.mozilla.javascript.Context
 import org.mozilla.javascript.ContextFactory
@@ -24,134 +18,7 @@ import org.mozilla.javascript.Function
 import org.mozilla.javascript.RhinoException
 import org.mozilla.javascript.Scriptable
 import org.mozilla.javascript.ScriptableObject
-
-/** One request from a script, on its own thread. */
-fun interface ScriptHttp {
-    fun request(method: String, url: String, headers: Map<String, String>, body: String?): Response
-}
-
-/** The network for scripts, paced, a failure tried again as long as the service asks to wait. */
-class OkHttpScripts(
-    client: OkHttpClient,
-    private val paceMs: Long = 150,
-    private val attempts: Int = 3,
-    private val backoffMs: Long = 400,
-    private val allowedUrl: ((String) -> Boolean)? = null,
-    private val maxBytes: Int = DEFAULT_MAX_BYTES,
-) : ScriptHttp {
-    private val safeClient: OkHttpClient = client.newBuilder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
-    private val activeCall = AtomicReference<Call?>(null)
-    private var nextAt = 0L
-
-    /** Cancels any in-flight HTTP call (used when the calling coroutine is cancelled). */
-    internal fun cancelActive() {
-        activeCall.getAndSet(null)?.cancel()
-    }
-
-    override fun request(method: String, url: String, headers: Map<String, String>, body: String?): Response {
-        var attempt = 0
-        var failure: IOException? = null
-        while (attempt < attempts) {
-            if (Thread.currentThread().isInterrupted) throw IOException("cancelled")
-            if (attempt > 0) {
-                try {
-                    Thread.sleep(backoffMs shl (attempt - 1))
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    throw IOException("cancelled")
-                }
-            }
-            attempt++
-            synchronized(this) {
-                val wait = nextAt - System.currentTimeMillis()
-                if (wait > 0) {
-                    try {
-                        Thread.sleep(wait)
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        throw IOException("cancelled")
-                    }
-                }
-                nextAt = System.currentTimeMillis() + paceMs
-            }
-            try {
-                val r = executeWithCheckedRedirects(method, url, headers, body)
-                if (r.status != 429 && r.status < 500) return r
-                if (attempt == attempts) return r
-            } catch (e: IOException) {
-                failure = e
-                if (Thread.currentThread().isInterrupted) throw e
-            }
-        }
-        throw failure ?: IOException("no answer")
-    }
-
-    private fun executeWithCheckedRedirects(
-        initialMethod: String,
-        initialUrl: String,
-        headers: Map<String, String>,
-        initialBody: String?,
-    ): Response {
-        var currentUrl = initialUrl
-        var currentMethod = initialMethod
-        var currentBody = initialBody
-        var hops = 0
-        while (true) {
-            val builder = Request.Builder().url(currentUrl)
-            headers.forEach { (k, v) -> builder.header(k, v) }
-            if (currentBody != null) {
-                builder.method(currentMethod, currentBody.toRequestBody((headers["Content-Type"] ?: "application/json").toMediaType()))
-            } else {
-                builder.method(currentMethod, null)
-            }
-            val call = safeClient.newCall(builder.build())
-            activeCall.set(call)
-            try {
-                call.execute().use { resp ->
-                    val code = resp.code
-                    if (code in REDIRECT_CODES) {
-                        val location = resp.header("Location")
-                        if (!location.isNullOrBlank()) {
-                            if (hops >= MAX_REDIRECTS) throw IOException("too many redirects")
-                            val resolvedUrl = resp.request.url.resolve(location)
-                                ?: throw IOException("invalid redirect url")
-                            val resolved = resolvedUrl.toString()
-                            if (allowedUrl != null) {
-                                if (!allowedUrl.invoke(resolved)) throw IOException("redirect host not allowed")
-                            } else if (resolvedUrl.scheme != "https") {
-                                throw IOException("redirect must use https")
-                            }
-                            hops++
-                            currentUrl = resolved
-                            if (code == 303 || ((code == 301 || code == 302) && currentMethod == "POST")) {
-                                currentMethod = "GET"
-                                currentBody = null
-                            }
-                            return@use null
-                        }
-                    }
-                    val source = resp.body.source()
-                    if (source.request(maxBytes.toLong() + 1L) && source.buffer.size > maxBytes) {
-                        throw IOException("response too large")
-                    }
-                    val text = source.readUtf8()
-                    return Response(code, text)
-                }
-            } finally {
-                activeCall.compareAndSet(call, null)
-            }
-        }
-    }
-
-    companion object {
-        private const val DEFAULT_MAX_BYTES = 4 * 1024 * 1024
-        private const val MAX_REDIRECTS = 5
-        private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
-    }
-}
+import org.mozilla.javascript.Undefined
 
 /**
  * A script in a sandbox: no Java, no files, and the network only towards [hosts], over HTTPS. A run that lasts too
@@ -204,7 +71,7 @@ internal class ScriptEngine(
                     .mapValues { it.value.jsonPrimitive.content }
                     .filterKeys { it.lowercase() !in FORBIDDEN_HEADERS }
             }.getOrDefault(emptyMap())
-            val body = args.getOrNull(3)?.takeUnless { Undefined(it) }?.let { Context.toString(it) }
+            val body = args.getOrNull(3)?.takeUnless { isUndefined(it) }?.let { Context.toString(it) }
             if (cancelled.get()) throw TooLong()
             return try {
                 val r = http.request(method, url, mapOf("User-Agent" to userAgent) + headers, body)
@@ -217,7 +84,7 @@ internal class ScriptEngine(
             }
         }
 
-        private fun Undefined(v: Any) = v === org.mozilla.javascript.Undefined.instance
+        private fun isUndefined(v: Any) = v === Undefined.instance
     }
 
     private fun <T> entered(run: (Context) -> T): T {
@@ -253,7 +120,8 @@ internal class ScriptEngine(
         return entered { cx ->
             try {
                 val f = start(cx)
-                val out = f.call(cx, scope, scope, arrayOf<Any>(function, Json.encodeToString(kotlinx.serialization.json.JsonArray.serializer(), kotlinx.serialization.json.JsonArray(args.toList()))))
+                val encodedArgs = Json.encodeToString(JsonArray.serializer(), JsonArray(args.toList()))
+                val out = f.call(cx, scope, scope, arrayOf<Any>(function, encodedArgs))
                 val parsed = Json.parseToJsonElement(Context.toString(out))
                 if (parsed is JsonNull) null else parsed
             } catch (e: RhinoException) {
@@ -270,7 +138,10 @@ internal class ScriptEngine(
     private class TooLong : Error()
 
     internal companion object {
-        val PRELUDE: String = ScriptEngine::class.java.getResource("metadata/prelude.js")!!.readText()
+        val PRELUDE: String =
+            requireNotNull(ScriptEngine::class.java.getResource("metadata/prelude.js")) {
+                "Missing bundled metadata/prelude.js resource"
+            }.readText()
         val DEADLINE = ThreadLocal<Long>()
         val CANCELLED = ThreadLocal<AtomicBoolean>()
 

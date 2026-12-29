@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Devices
@@ -90,20 +89,13 @@ import com.music.spotui.ui.look.rememberArtworkColors
 import com.music.spotui.ui.look.rememberPauseScale
 import com.music.spotui.ui.look.rememberReduceMotion
 import com.music.spotui.ui.navigation.episodeRoute
-import com.music.spotui.ui.navigation.showRoute
-import com.music.spotui.ui.screens.episodeShowId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** The height of the line holding the title, the show and the round glyphs. */
 private val TITLE_HEIGHT = 60.dp
-private val ART_TITLE_GAP = 20.dp
 private val ART_TOP_PAD = 8.dp
-private val ArtCorner = RoundedCornerShape(8.dp)
-
-/** The cover is always decoded at the size of the largest cover, whatever the box measures. */
-private const val COVER_DECODE_PX = 640
 
 /** A podcast skip, in milliseconds. */
 private const val SKIP_MS = 15_000L
@@ -288,22 +280,7 @@ fun ImmersivePodcastPlayer(navController: NavController) {
                     Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
                         Column(Modifier.widthIn(max = PLAYER_MAX_WIDTH).verticalScroll(rememberScrollState())) {
                             // Where the episode plays from: a tap opens the show.
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { openShow() },
-                            ) {
-                                Text(stringResource(R.string.podcast_playing_from), style = Immersive.Caption, color = tint.copy(alpha = 0.55f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    showName,
-                                    style = Immersive.BodyStrong.copy(fontSize = 14.sp, lineHeight = 18.sp),
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.titleMarquee(),
-                                )
-                            }
+                            PodcastShowHeader(showName = showName, tint = tint, onOpenShow = ::openShow)
                             Row(Modifier.fillMaxWidth().height(TITLE_HEIGHT), verticalAlignment = Alignment.CenterVertically) { credits() }
                             Spacer(Modifier.height(8.dp))
                             controls()
@@ -315,29 +292,12 @@ fun ImmersivePodcastPlayer(navController: NavController) {
                 PlayerDismissStrip(tint) { actions.close() }
 
                 // Where the episode plays from: a tap opens the show.
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = PLAYER_GUTTER)
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { openShow() },
-                ) {
-                    Text(
-                        stringResource(R.string.podcast_playing_from),
-                        style = Immersive.Caption,
-                        color = tint.copy(alpha = 0.55f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        showName,
-                        style = Immersive.BodyStrong.copy(fontSize = 14.sp, lineHeight = 18.sp),
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.titleMarquee(),
-                    )
-                }
+                PodcastShowHeader(
+                    showName = showName,
+                    tint = tint,
+                    onOpenShow = ::openShow,
+                    modifier = Modifier.padding(horizontal = PLAYER_GUTTER),
+                )
 
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                     val contentWidth = minOf(maxWidth - PLAYER_GUTTER * 2, PLAYER_MAX_WIDTH)
@@ -403,6 +363,38 @@ fun ImmersivePodcastPlayer(navController: NavController) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PodcastShowHeader(
+    showName: String,
+    tint: Color,
+    onOpenShow: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onOpenShow),
+    ) {
+        Text(
+            stringResource(R.string.podcast_playing_from),
+            style = Immersive.Caption,
+            color = tint.copy(alpha = 0.55f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            showName,
+            style = Immersive.BodyStrong.copy(fontSize = 14.sp, lineHeight = 18.sp),
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.titleMarquee(),
+        )
+    }
+}
+
 /** 15 s back, play/pause, 15 s forward: bare glyphs, no backgrounds, as the music player's transport. */
 @Composable
 private fun PodcastTransportRow(
@@ -459,7 +451,7 @@ private fun SkipButton(back: Boolean, onClick: () -> Unit) {
 
 /** A transport glyph: the touch target takes the press, the icon is never clipped. */
 @Composable
-private fun TransportButton(icon: ImageVector, contentDescription: String, size: androidx.compose.ui.unit.Dp, touchSize: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+private fun TransportButton(icon: ImageVector, contentDescription: String, size: Dp, touchSize: Dp, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .size(touchSize)

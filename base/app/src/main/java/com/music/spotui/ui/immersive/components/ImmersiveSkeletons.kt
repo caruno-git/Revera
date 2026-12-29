@@ -4,6 +4,7 @@
  */
 package com.music.spotui.ui.immersive.components
 
+import androidx.compose.animation.core.withInfiniteAnimationFrameMillis
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import com.music.spotui.ui.components.leavingPlaceholder
@@ -26,6 +27,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,10 +45,9 @@ import androidx.compose.ui.unit.dp
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.look.rememberReduceMotion
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -62,38 +64,199 @@ private const val SHIMMER_STEP_MS = 32L
 
 /**
  * Single shared sweep clock for all visible [ImmersiveShimmerBox] placeholders so a loading feed
- * runs one lightweight coroutine instead of 15-20 separate Compose InfiniteTransitions.
+ * runs one composition-scoped frame loop instead of 15-20 separate Compose InfiniteTransitions.
+ *
+ * One active subscriber's Compose [CoroutineScope] drives [withInfiniteAnimationFrameMillis], so
+ * Choreographer VSYNC paces production ticks, Compose's test frame clock and
+ * InfiniteAnimationPolicy control UI tests cleanly under both autoAdvance modes, and disposing or
+ * tearing down a composition stops all work automatically without process-global coroutine leaks.
  */
 private object SharedShimmerClock {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private const val UNSET_FRAME_MS = Long.MIN_VALUE
+
+    private class DriverHandle(val owner: Any, val job: Job)
+
+    private class DriverTransition(
+        val jobToCancel: Job? = null,
+        val nextDriver: DriverHandle? = null,
+    )
+
+    private val lock = Any()
     private val progress = mutableFloatStateOf(0f)
-    private var subscribers = 0
-    private var job: Job? = null
+    private val subscribers = LinkedHashMap<Any, CoroutineScope>()
+    private var driverOwner: Any? = null
+    private var driverJob: Job? = null
+    private var suppressedByPolicy = false
+    private var originFrameMs = UNSET_FRAME_MS
+    private var lastPublishedFrameMs = UNSET_FRAME_MS
 
     val state: State<Float> get() = progress
 
-    fun subscribe() {
-        subscribers++
-        if (subscribers == 1 && job == null) {
-            val start = android.os.SystemClock.uptimeMillis()
-            job = scope.launch {
-                while (isActive) {
-                    val elapsed = android.os.SystemClock.uptimeMillis() - start
-                    progress.floatValue = (elapsed % SHIMMER_PERIOD_MS).toFloat() / SHIMMER_PERIOD_MS.toFloat()
-                    delay(SHIMMER_STEP_MS)
-                }
+    val subscriberCountForTest: Int
+        get() = synchronized(lock) {
+            pruneInactiveLocked()
+            subscribers.size
+        }
+
+    val hasActiveDriverForTest: Boolean
+        get() = synchronized(lock) {
+            pruneInactiveLocked()
+            val owner = driverOwner
+            owner != null && owner in subscribers && driverJob?.isActive == true
+        }
+
+    val driverOwnerForTest: Any?
+        get() = synchronized(lock) {
+            pruneInactiveLocked()
+            driverOwner?.takeIf { it in subscribers }
+        }
+
+    fun subscribe(token: Any, scope: CoroutineScope) {
+        val transition = synchronized(lock) {
+            pruneInactiveLocked()
+            if (!scope.isActive) return
+            subscribers[token] = scope
+            ensureDriverLocked()
+        }
+        applyTransition(transition)
+    }
+
+    fun unsubscribe(token: Any) {
+        val transition = synchronized(lock) {
+            subscribers.remove(token)
+            pruneInactiveLocked()
+            ensureDriverLocked()
+        }
+        applyTransition(transition)
+    }
+
+    fun resetForTest() {
+        val jobToCancel = synchronized(lock) {
+            val previousJob = driverJob
+            subscribers.clear()
+            driverOwner = null
+            driverJob = null
+            suppressedByPolicy = false
+            resetClockLocked()
+            previousJob
+        }
+        jobToCancel?.cancel()
+    }
+
+    private fun pruneInactiveLocked() {
+        val iterator = subscribers.entries.iterator()
+        while (iterator.hasNext()) {
+            if (!iterator.next().value.isActive) {
+                iterator.remove()
             }
         }
     }
 
-    fun unsubscribe() {
-        subscribers = (subscribers - 1).coerceAtLeast(0)
-        if (subscribers == 0) {
-            job?.cancel()
-            job = null
+    private fun ensureDriverLocked(): DriverTransition {
+        val currentScope = driverOwner?.let { subscribers[it] }
+        if (currentScope != null && currentScope.isActive) {
+            if (driverJob?.isActive == true || suppressedByPolicy) {
+                return DriverTransition()
+            }
+        }
+        val previousJob = driverJob
+        driverOwner = null
+        driverJob = null
+        suppressedByPolicy = false
+
+        val nextEntry = subscribers.entries.firstOrNull()
+        if (nextEntry == null) {
+            resetClockLocked()
+            return DriverTransition(jobToCancel = previousJob)
+        }
+
+        val nextOwner = nextEntry.key
+        val nextScope = nextEntry.value
+        val nextJob = nextScope.launch(start = CoroutineStart.LAZY) {
+            runClockLoop(nextOwner)
+        }
+        driverOwner = nextOwner
+        driverJob = nextJob
+        return DriverTransition(
+            jobToCancel = previousJob,
+            nextDriver = DriverHandle(nextOwner, nextJob),
+        )
+    }
+
+    private fun applyTransition(transition: DriverTransition) {
+        transition.jobToCancel?.cancel()
+        val next = transition.nextDriver ?: return
+        next.job.invokeOnCompletion {
+            onDriverFinished(next.owner, next.job)
+        }
+        next.job.start()
+    }
+
+    private suspend fun runClockLoop(owner: Any) {
+        while (currentCoroutineContext().isActive) {
+            val keepRunning = withInfiniteAnimationFrameMillis { frameTimeMs ->
+                onFrame(owner, frameTimeMs)
+            }
+            if (!keepRunning) break
         }
     }
+
+    private fun onFrame(owner: Any, frameTimeMs: Long): Boolean =
+        synchronized(lock) {
+            if (driverOwner !== owner || subscribers.isEmpty()) return@synchronized false
+            if (originFrameMs == UNSET_FRAME_MS || frameTimeMs < originFrameMs || frameTimeMs < lastPublishedFrameMs) {
+                originFrameMs = frameTimeMs
+                lastPublishedFrameMs = frameTimeMs
+                progress.floatValue = 0f
+                return@synchronized true
+            }
+            if (frameTimeMs - lastPublishedFrameMs >= SHIMMER_STEP_MS) {
+                lastPublishedFrameMs = frameTimeMs
+                val elapsed = frameTimeMs - originFrameMs
+                progress.floatValue = (elapsed % SHIMMER_PERIOD_MS).toFloat() / SHIMMER_PERIOD_MS.toFloat()
+            }
+            true
+        }
+
+    private fun onDriverFinished(owner: Any, finishedJob: Job) {
+        val transition = synchronized(lock) {
+            if (driverOwner !== owner || driverJob !== finishedJob) return
+            val ownerScope = subscribers[owner]
+            if (ownerScope != null && ownerScope.isActive) {
+                // InfiniteAnimationPolicy cancelled only this job (for example Compose test autoAdvance = true).
+                driverJob = null
+                suppressedByPolicy = true
+                return
+            }
+            subscribers.remove(owner)
+            pruneInactiveLocked()
+            driverOwner = null
+            driverJob = null
+            suppressedByPolicy = false
+            ensureDriverLocked()
+        }
+        applyTransition(transition)
+    }
+
+    private fun resetClockLocked() {
+        originFrameMs = UNSET_FRAME_MS
+        lastPublishedFrameMs = UNSET_FRAME_MS
+        progress.floatValue = 0f
+    }
 }
+
+/** Resets shared shimmer clock state between tests. */
+internal fun resetSharedShimmerClockForTest() {
+    SharedShimmerClock.resetForTest()
+}
+
+internal fun sharedShimmerSubscriberCountForTest(): Int = SharedShimmerClock.subscriberCountForTest
+
+internal fun sharedShimmerHasActiveDriverForTest(): Boolean = SharedShimmerClock.hasActiveDriverForTest
+
+internal fun sharedShimmerDriverOwnerForTest(): Any? = SharedShimmerClock.driverOwnerForTest
+
+internal fun sharedShimmerProgressForTest(): Float = SharedShimmerClock.state.value
 
 private val BlockShape = RoundedCornerShape(6.dp)
 private val LineShape = RoundedCornerShape(4.dp)
@@ -116,9 +279,11 @@ fun ImmersiveShimmerBox(modifier: Modifier = Modifier, shape: Shape = BlockShape
     val reduceMotion = rememberReduceMotion()
     // Under "reduce motion" the band stays off the block: a flat placeholder, nothing endless running.
     if (!reduceMotion) {
-        DisposableEffect(Unit) {
-            SharedShimmerClock.subscribe()
-            onDispose { SharedShimmerClock.unsubscribe() }
+        val scope = rememberCoroutineScope()
+        val token = remember { Any() }
+        DisposableEffect(token, scope) {
+            SharedShimmerClock.subscribe(token, scope)
+            onDispose { SharedShimmerClock.unsubscribe(token) }
         }
     }
     val sweep = if (reduceMotion) null else SharedShimmerClock.state

@@ -12,13 +12,16 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.google.android.horologist.audio.ui.VolumeUiState
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -62,20 +65,23 @@ internal fun WatchApp() {
     }
     var attempt by remember { mutableStateOf(0) }
     // null: being read; a failure: the phone is not there or not signed in.
-    val lists by produceState<Result<List<WatchList>>?>(null, attempt, phoneLink) { value = runCatching { phoneLink.library() } }
-    val onPrevious = remember(context) { { if (WatchLocal.active) WatchLocal.previous() else WatchEngine.previous(context) } }
-    val onToggle = remember(context) { { if (WatchLocal.active) WatchLocal.toggle() else WatchEngine.toggle(context) } }
-    val onNext = remember(context) { { if (WatchLocal.active) WatchLocal.next() else WatchEngine.next(context) } }
-    val onPlay = remember(context) { { list: WatchList -> WatchPlay.play(context, list.uri) } }
-    val onRetry = remember { { attempt++; Unit } }
-    val onSyncExtensions = remember(context, appContext, ui) {
+    val lists by produceState<Result<List<WatchList>>?>(null, attempt, phoneLink) {
+        value = wearCatchNonCancel { phoneLink.library() }
+    }
+    val onPrevious: () -> Unit = remember(context) { { if (WatchLocal.active) WatchLocal.previous() else WatchEngine.previous(context) } }
+    val onToggle: () -> Unit = remember(context) { { if (WatchLocal.active) WatchLocal.toggle() else WatchEngine.toggle(context) } }
+    val onNext: () -> Unit = remember(context) { { if (WatchLocal.active) WatchLocal.next() else WatchEngine.next(context) } }
+    val onPlay: (WatchList) -> Unit = remember(context) { { list -> WatchPlay.play(context, list.uri) } }
+    val onRetry: () -> Unit = remember { { attempt++ } }
+    val onSyncExtensions: () -> Unit = remember(context, appContext, ui) {
         {
             syncNote = context.getString(R.string.wear_loading)
             ui.launch {
-                syncNote = runCatching { WatchExtensions.sync(appContext) }
-                    .fold({ n -> context.getString(R.string.wear_extensions_synced, n) }, { e -> context.getString(R.string.wear_failed, e.message ?: "?") })
+                syncNote = wearCatchNonCancel { WatchExtensions.sync(appContext) }.fold(
+                    { n -> context.getString(R.string.wear_extensions_synced, n) },
+                    { e -> context.getString(R.string.wear_failed, e.message ?: "?") },
+                )
             }
-            Unit
         }
     }
 
@@ -106,8 +112,15 @@ private fun rememberWatchVolume(): WatchVolumeUi {
         WatchVolumeUi(
             state = { level },
             shown = shown,
-            set = { v -> audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0); level = read(); shown.tryEmit(Unit) },
-            open = { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI); level = read() },
+            set = { v ->
+                audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0)
+                level = read()
+                shown.tryEmit(Unit)
+            },
+            open = {
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI)
+                level = read()
+            },
         )
     }
 }
@@ -117,15 +130,17 @@ private fun rememberWatchVolume(): WatchVolumeUi {
  * from the phone, or the last ones read), else from the account through the engine.
  */
 object WatchPlay {
-    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var playJob: Job? = null
 
-    fun play(context: android.content.Context, uri: String) {
+    fun play(context: Context, uri: String) {
         val app = context.applicationContext
-        scope.launch {
+        playJob?.cancel()
+        playJob = scope.launch {
             WatchExtensions.init(app)
-            val fromExtensions = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val fromExtensions = withContext(Dispatchers.IO) {
                 if (!WatchExtensions.hasAudio()) return@withContext null
-                val tracks = runCatching { PhoneLink(app).tracks(uri) }.getOrNull().orEmpty()
+                val tracks = wearCatchNonCancel { PhoneLink(app).tracks(uri) }.getOrNull().orEmpty()
                 // The first of the first few songs an extension has.
                 tracks.indices.take(5).firstNotNullOfOrNull { i -> WatchExtensions.audio(tracks[i])?.let { Triple(tracks, i, it) } }
             }

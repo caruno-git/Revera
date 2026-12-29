@@ -11,7 +11,10 @@ import androidx.compose.runtime.setValue
 import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.data.local.MediaLibrary
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -75,6 +78,7 @@ object OfflineMigration {
         var failed = 0
         try {
             for (t in list) {
+                currentCoroutineContext().ensureActive()
                 val ok = runCatching { migrateOne(app, t, safTree, directDir) }
                     .onFailure { Log.w(TAG, "migrate failed for ${t.trackId}: ${it.message}") }
                     .getOrDefault(false)
@@ -93,7 +97,7 @@ object OfflineMigration {
     private fun migrateOne(context: Context, t: OfflineTrack, safTree: Uri?, directDir: File?): Boolean {
         val src = if (t.isSaf) return false else OfflineStore.audioFile(t)
         if (!src.isFile) return false
-        val ext = t.file.substringAfterLast('.', "flac").lowercase()
+        val ext = t.file.substringAfterLast('.', "flac").lowercase(Locale.ROOT)
         val name = OfflineDownloader.publicFileName(t.title, t.artist, t.trackId, ext)
         val tmp = File(OfflineStore.tmpDir, "migrate-${t.trackId}.$ext")
         try {
@@ -117,24 +121,14 @@ object OfflineMigration {
                 if (dst.canonicalFile == src.canonicalFile) {
                     updated = t.copy(public = true, publicDirectory = directDir.absolutePath, file = name, bytes = expectedBytes)
                 } else {
-                    tmp.copyTo(dst, overwrite = true)
-                    if (dst.length() != expectedBytes) {
-                        dst.delete()
-                        return false
-                    }
+                    runCatching { tmp.copyTo(dst, overwrite = true) }.onFailure { dst.delete() }.getOrThrow()
+                    if (dst.length() != expectedBytes) { dst.delete(); return false }
                     if (lrcText != null) {
                         val sidecar = File(directDir, "${dst.nameWithoutExtension}.lrc")
                         if (!sidecar.isFile) runCatching { com.music.spotui.data.writeTextSafely(sidecar, lrcText, sync = false) }
                     }
                     MediaScannerConnection.scanFile(context, arrayOf(dst.path), arrayOf(OfflineDownloader.mimeForExt(ext)), null)
-                    updated = t.copy(
-                        public = true,
-                        publicDirectory = directDir.absolutePath,
-                        file = name,
-                        bytes = expectedBytes,
-                        contentUri = null,
-                        treeUri = null,
-                    )
+                    updated = t.copy(public = true, publicDirectory = directDir.absolutePath, file = name, bytes = expectedBytes, contentUri = null, treeUri = null)
                 }
             } else if (safTree != null) {
                 val docUri = SafDownloadDir.writeFile(context, safTree, name, OfflineDownloader.mimeForExt(ext), tmp)

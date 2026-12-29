@@ -14,7 +14,6 @@ import app.myspoti.extensions.SpotifyCall
 import app.myspoti.extensions.Storage
 import com.music.spotui.data.preferences.SpotifyAudioSourcePref
 import com.music.spotui.di.Graph
-import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,7 +25,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Regression test for PR #122: toggling [SpotifyAudioSourcePref] must immediately recompute
@@ -51,33 +49,14 @@ class SpotifyAudioSourceRefreshTest {
         override suspend fun spotify(extensionId: String, call: SpotifyCall): String = ""
     }
 
-    private fun setField(target: Any, name: String, value: Any?) {
-        target.javaClass.getDeclaredField(name).apply { isAccessible = true }.set(target, value)
-    }
-
-    private fun getField(target: Any, name: String): Any? =
-        target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target)
-
-    @Suppress("UNCHECKED_CAST")
-    private fun providedFlow(): MutableStateFlow<Extensions.Provided> =
-        getField(Extensions, "_provided") as MutableStateFlow<Extensions.Provided>
-
-    @Suppress("UNCHECKED_CAST")
-    private fun registryFlow(): MutableStateFlow<Registry> =
-        getField(Extensions, "_registry") as MutableStateFlow<Registry>
-
-    @Suppress("UNCHECKED_CAST")
-    private fun runtimesMap(): ConcurrentHashMap<String, ExtensionRuntime> =
-        getField(Extensions, "runtimes") as ConcurrentHashMap<String, ExtensionRuntime>
-
     @Before fun setUp() {
-        setField(Graph, "app", app)
+        Graph.setAppForTest(app)
         app.getSharedPreferences("settings_prefs", 0).edit().clear().commit()
         tempDir = File(app.cacheDir, "ext-spotify-toggle-test").apply {
             deleteRecursively()
             mkdirs()
         }
-        setField(Extensions, "dir", tempDir)
+        Extensions.dir = tempDir
 
         val script = "myspoti.provide('audio-source', function(t) { return null; });"
         val manifestJson = """
@@ -104,7 +83,7 @@ class SpotifyAudioSourceRefreshTest {
         assertTrue("Test runtime must register Hook.AUDIO_SOURCE", rt.provides(Hook.AUDIO_SOURCE))
         runtime = rt
 
-        runtimesMap().apply {
+        Extensions.runtimes.apply {
             clear()
             put(extId, rt)
         }
@@ -114,7 +93,7 @@ class SpotifyAudioSourceRefreshTest {
         }
 
         // Place Spotify ahead of extId so extId is masked while SpotifyAudioSourcePref.on == true.
-        registryFlow().value = Registry(
+        Extensions._registry.value = Registry(
             extensions = listOf(
                 InstalledExtension(
                     id = extId,
@@ -137,18 +116,18 @@ class SpotifyAudioSourceRefreshTest {
     @After fun tearDown() {
         runtime?.close()
         runtime = null
-        runtimesMap().clear()
+        Extensions.runtimes.clear()
         Extensions.packages.clear()
-        registryFlow().value = Registry()
+        Extensions._registry.value = Registry()
         tempDir.deleteRecursively()
     }
 
     @Test fun togglingSpotifyAudioSourcePrefRefreshesProvidedAndClearsMisses() {
         assertTrue(SpotifyAudioSourcePref.on)
-        assertEquals(emptyList<String>(), providedFlow().value.audio)
+        assertEquals(emptyList<String>(), Extensions._provided.value.audio)
         assertEquals(listOf(ACCOUNT_SOURCE, extId), Extensions.savedSourceLine(Action.AUDIO_SOURCE))
 
-        val misses = getField(Extensions, "misses") as AudioMisses
+        val misses = Extensions.misses
         misses.record("track-1", ahead = false)
         assertTrue(misses.skips("track-1", ahead = false))
 
@@ -156,13 +135,13 @@ class SpotifyAudioSourceRefreshTest {
         SpotifyAudioSourcePref.set(app, false)
         assertFalse(SpotifyAudioSourcePref.on)
         assertEquals(listOf(extId), Extensions.savedSourceLine(Action.AUDIO_SOURCE))
-        assertEquals(listOf(extId), providedFlow().value.audio)
+        assertEquals(listOf(extId), Extensions._provided.value.audio)
         assertFalse(misses.skips("track-1", ahead = false))
 
         // Re-enabling Spotify audio source restores ACCOUNT_SOURCE ahead of extId and refreshes _provided again.
         SpotifyAudioSourcePref.set(app, true)
         assertTrue(SpotifyAudioSourcePref.on)
         assertEquals(listOf(ACCOUNT_SOURCE, extId), Extensions.savedSourceLine(Action.AUDIO_SOURCE))
-        assertEquals(emptyList<String>(), providedFlow().value.audio)
+        assertEquals(emptyList<String>(), Extensions._provided.value.audio)
     }
 }

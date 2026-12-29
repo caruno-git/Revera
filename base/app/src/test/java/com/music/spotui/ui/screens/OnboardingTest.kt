@@ -36,7 +36,7 @@ class OnboardingTest {
     private fun prefs(name: String) = app.getSharedPreferences(name, 0)
 
     @Before fun setUp() {
-        Graph::class.java.getDeclaredField("app").apply { isAccessible = true }.set(null, app)
+        Graph.setAppForTest(app)
         prefs("myspoti_prefs").edit().clear().commit()
         prefs("settings_prefs").edit().clear().commit()
         LookPref.clearOffered(app)

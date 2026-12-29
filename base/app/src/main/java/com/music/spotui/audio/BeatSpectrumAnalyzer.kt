@@ -1,9 +1,6 @@
 package com.music.spotui.audio
 
-import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.max
-import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
@@ -16,6 +13,25 @@ data class BeatSpectrumFrame(
     val beatPulse: Float,
     val timestampMs: Long,
 ) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is BeatSpectrumFrame) return false
+        return bassEnergy == other.bassEnergy &&
+            beatPulse == other.beatPulse &&
+            timestampMs == other.timestampMs &&
+            bars.contentEquals(other.bars) &&
+            peaks.contentEquals(other.peaks)
+    }
+
+    override fun hashCode(): Int {
+        var result = bars.contentHashCode()
+        result = 31 * result + peaks.contentHashCode()
+        result = 31 * result + bassEnergy.hashCode()
+        result = 31 * result + beatPulse.hashCode()
+        result = 31 * result + timestampMs.hashCode()
+        return result
+    }
+
     companion object {
         fun empty(barCount: Int = 32): BeatSpectrumFrame = BeatSpectrumFrame(
             bars = FloatArray(barCount),
@@ -41,27 +57,8 @@ class BeatSpectrumAnalyzer(
         }
     }
 
-    private val hann = FloatArray(fftSize) { i ->
-        (0.5 - 0.5 * cos(2.0 * PI * i / (fftSize - 1))).toFloat()
-    }
-    private val bitRev = IntArray(fftSize).also { table ->
-        var j = 0
-        for (i in 1 until fftSize) {
-            var bit = fftSize shr 1
-            while (j and bit != 0) {
-                j = j xor bit
-                bit = bit shr 1
-            }
-            j = j xor bit
-            table[i] = j
-        }
-    }
-    private val twiddleRe = FloatArray(fftSize / 2) { k ->
-        cos(-2.0 * PI * k / fftSize).toFloat()
-    }
-    private val twiddleIm = FloatArray(fftSize / 2) { k ->
-        sin(-2.0 * PI * k / fftSize).toFloat()
-    }
+    private val fft = Radix2Fft(fftSize)
+    private val hann = Radix2Fft.hannWindow(fftSize, periodic = false)
     private val real = FloatArray(fftSize)
     private val imag = FloatArray(fftSize)
     private val magnitudes = FloatArray(fftSize / 2)
@@ -77,6 +74,7 @@ class BeatSpectrumAnalyzer(
         sampleRateHz: Int,
         timestampMs: Long = System.currentTimeMillis(),
     ): BeatSpectrumFrame {
+        val safeSampleRate = sampleRateHz.coerceAtLeast(8_000)
         val count = minOf(monoSamples.size, fftSize)
         for (i in 0 until count) {
             real[i] = monoSamples[i] * hann[i]
@@ -86,7 +84,7 @@ class BeatSpectrumAnalyzer(
         }
         imag.fill(0f)
 
-        fftInPlace(real, imag)
+        fft.transform(real, imag, inverse = false)
 
         val scale = 2f / fftSize
         for (i in magnitudes.indices) {
@@ -102,15 +100,15 @@ class BeatSpectrumAnalyzer(
         val peaks = FloatArray(barCount)
         barsDsp.processInto(
             magnitudes = magnitudes,
-            sampleRateHz = sampleRateHz,
+            sampleRateHz = safeSampleRate,
             fftSize = fftSize,
             dtMs = dtMs,
             outBars = bars,
             outPeaks = peaks,
         )
 
-        // Spectral-flux bass punch estimator (40–160 Hz).
-        val binHz = sampleRateHz.toFloat() / fftSize
+        // Spectral-flux bass punch estimator (40-160 Hz).
+        val binHz = safeSampleRate.toFloat() / fftSize
         val lo = (40f / binHz).toInt().coerceIn(1, magnitudes.lastIndex)
         val hi = (160f / binHz).toInt().coerceIn(lo, magnitudes.lastIndex)
         var bass = 0f
@@ -135,45 +133,5 @@ class BeatSpectrumAnalyzer(
         pulse = 0f
         lastFrameMs = 0L
         barsDsp.reset()
-    }
-
-    private fun fftInPlace(re: FloatArray, im: FloatArray) {
-        val n = re.size
-        val rev = bitRev
-        for (i in 1 until n) {
-            val j = rev[i]
-            if (i < j) {
-                val tr = re[i]; re[i] = re[j]; re[j] = tr
-                val ti = im[i]; im[i] = im[j]; im[j] = ti
-            }
-        }
-
-        val twRe = twiddleRe
-        val twIm = twiddleIm
-        var len = 2
-        while (len <= n) {
-            val half = len shr 1
-            val step = n / len
-
-            var start = 0
-            while (start < n) {
-                var twIdx = 0
-                for (k in 0 until half) {
-                    val uIdx = start + k
-                    val vIdx = uIdx + half
-                    val wRe = twRe[twIdx]
-                    val wIm = twIm[twIdx]
-                    val vRe = re[vIdx] * wRe - im[vIdx] * wIm
-                    val vIm = re[vIdx] * wIm + im[vIdx] * wRe
-                    re[vIdx] = re[uIdx] - vRe
-                    im[vIdx] = im[uIdx] - vIm
-                    re[uIdx] = re[uIdx] + vRe
-                    im[uIdx] = im[uIdx] + vIm
-                    twIdx += step
-                }
-                start += len
-            }
-            len = len shl 1
-        }
     }
 }

@@ -9,7 +9,6 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 /** The kinds of transition, best first: a lower one is only used when no candidate of a better one survives. */
 enum class OrpheonFamily(val wire: String) { LOCKED("locked"), SMOOTH("smooth"), SILENCE("silence"), FALLBACK("fallback") }
@@ -197,7 +196,7 @@ internal class OrpheonLanes(private val tuning: SegueTuning, private val ideas: 
         return base.lane(side, target, knots)
     }
 
-    private fun db(gain: Double) = 10.0.pow(gain / 20)
+    private fun db(gain: Double) = SegueMath.dbToGain(gain)
 
     /**
      * Both songs stay loud and the filters do the hand-over. The outgoing song's low-pass closes, slowly

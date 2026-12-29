@@ -2,7 +2,10 @@
 package app.myspoti.catalog
 
 import java.io.File
+import java.io.IOException
+import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.KeyFactory
@@ -11,13 +14,14 @@ import java.security.PublicKey
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
+import java.util.Locale
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.int
-import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
 
 // Metadata scripts that can be mended without a new version of the app. A set is a signed manifest and the scripts
 // it lists. Nothing is run unless the signature and every hash hold, and what a script may reach (its hosts, its time)
@@ -40,6 +44,8 @@ const val MAX_SCRIPT_BYTES = 256 * 1024
 const val MAX_SCRIPTS = 16
 
 private val SCRIPT_NAME = Regex("[a-z0-9_]{1,40}\\.js")
+private val SET_DIR_NAME = Regex("set-\\d{1,9}")
+private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "[::1]", "::1")
 
 /** A set that cannot be trusted. */
 class BadScripts(message: String) : Exception(message)
@@ -53,7 +59,8 @@ class ScriptSet(val version: Int, private val sources: Map<String, String>) {
 fun scriptsPublicKey(base64: String = SCRIPTS_PUBLIC_KEY): PublicKey =
     KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(base64)))
 
-private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+private fun sha256(bytes: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(Locale.ROOT, it) }
 
 /** Checks a signed set. The same check runs after a download and at every load from the cache. */
 class ScriptVerifier(private val key: PublicKey, private val apiVersion: Int = CATALOG_API_VERSION) {
@@ -70,21 +77,26 @@ class ScriptVerifier(private val key: PublicKey, private val apiVersion: Int = C
                 update(manifest)
                 verify(sig)
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             false
         }
         if (!ok) throw BadScripts("bad signature")
         try {
             val o = Json.parseToJsonElement(String(manifest, StandardCharsets.UTF_8)).jsonObject
-            if (o["manifest"]?.jsonPrimitive?.int != 1) throw BadScripts("unknown manifest format")
-            val version = o["version"]!!.jsonPrimitive.int
+            if (o.int("manifest") != 1) throw BadScripts("unknown manifest format")
+            val version = o.int("version") ?: throw BadScripts("unreadable manifest")
             if (version < 1) throw BadScripts("bad version")
-            if (o["minApi"]!!.jsonPrimitive.int > apiVersion) throw BadScripts("needs a newer app")
-            val list = o["scripts"]!!.jsonArray
+            val minApi = o.int("minApi") ?: throw BadScripts("unreadable manifest")
+            if (minApi > apiVersion) throw BadScripts("needs a newer app")
+            val list = o["scripts"] as? JsonArray ?: throw BadScripts("unreadable manifest")
             if (list.size > MAX_SCRIPTS) throw BadScripts("too many scripts")
-            val entries = list.map {
-                val e = it.jsonObject
-                val entry = Entry(e["name"]!!.jsonPrimitive.content, e["sha256"]!!.jsonPrimitive.content.lowercase(), e["size"]!!.jsonPrimitive.long)
+            val entries = list.map { element ->
+                val e = element as? JsonObject ?: throw BadScripts("unreadable manifest")
+                val name = (e["name"] as? JsonPrimitive)?.contentOrNull ?: throw BadScripts("unreadable manifest")
+                val hash = (e["sha256"] as? JsonPrimitive)?.contentOrNull?.lowercase(Locale.ROOT)
+                    ?: throw BadScripts("unreadable manifest")
+                val size = e.long("size") ?: throw BadScripts("unreadable manifest")
+                val entry = Entry(name, hash, size)
                 if (!SCRIPT_NAME.matches(entry.name)) throw BadScripts("bad file name")
                 if (entry.size !in 1..MAX_SCRIPT_BYTES) throw BadScripts("${entry.name}: bad size")
                 entry
@@ -93,7 +105,7 @@ class ScriptVerifier(private val key: PublicKey, private val apiVersion: Int = C
             return Manifest(version, entries)
         } catch (e: BadScripts) {
             throw e
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             throw BadScripts("unreadable manifest")
         }
     }
@@ -122,14 +134,14 @@ class ScriptStore(
     /** The cached set when it still verifies and is newer than the bundled one, else null: the bundled scripts then apply. */
     fun load(): ScriptSet? = try {
         val name = pointer.readText().trim()
-        if (!Regex("set-\\d{1,9}").matches(name)) null else {
+        if (!SET_DIR_NAME.matches(name)) null else {
             val d = File(dir, name)
             val manifest = File(d, "manifest.json").readBytes()
             val m = verifier.manifest(manifest, File(d, "manifest.sig").readText())
             val set = verifier.set(m, m.files.associate { it.name to File(d, it.name).readBytes() })
             set.takeIf { it.version > bundledVersion && name == "set-${it.version}" }
         }
-    } catch (e: Exception) {
+    } catch (_: Exception) {
         null
     }
 
@@ -147,11 +159,27 @@ class ScriptStore(
         for (e in m.files) File(tmp, e.name).writeBytes(files.getValue(e.name))
         val final = File(dir, name)
         final.deleteRecursively()
-        Files.move(tmp.toPath(), final.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        moveAtomically(tmp, final, replace = false)
         val ptmp = File(dir, "current.tmp")
         ptmp.writeText(name)
-        Files.move(ptmp.toPath(), pointer.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        moveAtomically(ptmp, pointer, replace = true)
         dir.listFiles()?.filter { it.name.startsWith("set-") && it.name != name }?.forEach { it.deleteRecursively() }
+    }
+
+    private fun moveAtomically(from: File, to: File, replace: Boolean) {
+        try {
+            if (replace) {
+                Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } else {
+                Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            }
+        } catch (_: AtomicMoveNotSupportedException) {
+            if (replace) {
+                Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } else {
+                Files.move(from.toPath(), to.toPath())
+            }
+        }
     }
 }
 
@@ -170,11 +198,11 @@ sealed interface UpdateResult {
  * the same either way.
  */
 fun scriptsUrlAllowed(url: String, allowLocalhost: Boolean = false): Boolean {
-    val u = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+    val u = runCatching { URI(url) }.getOrNull() ?: return false
     if (u.userInfo != null || u.host.isNullOrEmpty()) return false
     return when (u.scheme) {
         "https" -> true
-        "http" -> allowLocalhost && u.host.lowercase() in setOf("localhost", "127.0.0.1", "[::1]", "::1")
+        "http" -> allowLocalhost && u.host.lowercase(Locale.ROOT) in LOOPBACK_HOSTS
         else -> false
     }
 }
@@ -214,7 +242,7 @@ class ScriptUpdater(
             throw e
         } catch (e: ProviderDown) {
             return UpdateResult.Unreachable(e.message ?: "down")
-        } catch (e: java.io.IOException) {
+        } catch (e: IOException) {
             return UpdateResult.Unreachable(e.message ?: "network error")
         } catch (e: IllegalArgumentException) {
             return UpdateResult.Rejected(e.message ?: "bad address")
