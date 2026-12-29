@@ -39,7 +39,7 @@ import java.util.concurrent.TimeUnit
  * binding, and fails the requests [AdBlock] refuses with `BlockedByClient`, like the
  * Android host does in `shouldInterceptRequest`.
  */
-class CdpHost private constructor(private val socket: WebSocket, private val listener: Listener) : BridgeHost {
+class CdpHost private constructor(private val socket: WebSocket, private val listener: Listener) : BrowserControlHost {
 
     override val messages: SharedFlow<String> = listener.messages
 
@@ -65,7 +65,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         return remoteObject["value"]?.toString()
     }
 
-    suspend fun evaluateAsyncValue(script: String): String? {
+    override suspend fun evaluateAsyncValue(script: String): String? {
         val response = send(
             "Runtime.evaluate",
             buildJsonObject {
@@ -94,7 +94,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
      * `domain` parameter is passed, so they are scoped via `url` instead. Individual cookie
      * rejections do not abort valid sibling cookies (such as `sp_dc` and `sp_key`).
      */
-    suspend fun setCookies(cookies: List<Pair<String, String>>, domain: String) {
+    override suspend fun setCookies(cookies: List<Pair<String, String>>, domain: String) {
         if (cookies.isEmpty()) return
         val expires = System.currentTimeMillis() / 1000.0 + 365 * 24 * 3600
         val requests = cookies.mapNotNull { (name, value) ->
@@ -154,16 +154,16 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         return seen.entries.map { it.key to it.value }
     }
 
-    suspend fun clearBrowserCookies() {
+    override suspend fun clearBrowserCookies() {
         send("Network.clearBrowserCookies", EMPTY_CDP_OBJECT)
         sendBestEffort("Network.clearBrowserCache", EMPTY_CDP_OBJECT)
     }
 
-    suspend fun navigate(url: String) {
+    override suspend fun navigate(url: String) {
         send("Page.navigate", buildJsonObject { put("url", url) })
     }
 
-    suspend fun reload() {
+    override suspend fun reload() {
         send("Page.reload", EMPTY_CDP_OBJECT)
     }
 
@@ -178,14 +178,14 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
      * throttles invisible rAF/CSS animations, and runs V8 garbage collection when enabled.
      * Never blocks audio streams, EME/Widevine licenses, API/GraphQL, scripts, or auth.
      */
-    suspend fun setLowPowerMode(enabled: Boolean) {
+    override suspend fun setLowPowerMode(enabled: Boolean) {
         lowPowerEnabled = enabled
         applyBlockedUrls()
         evaluateBestEffort("window.__reveraSetLowPower && window.__reveraSetLowPower(${if (enabled) "true" else "false"})")
     }
 
     /** Enables or disables Spotify Web Player ad blocking (network + in-page state-machine rewrite). */
-    suspend fun setAdBlockEnabled(enabled: Boolean) {
+    override suspend fun setAdBlockEnabled(enabled: Boolean) {
         adBlockEnabled = enabled
         listener.adBlockEnabled = enabled
         applyBlockedUrls()
@@ -193,7 +193,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
     }
 
     /** Emergency mute guard for hidden Chromium media elements if an ad slips through server-side. */
-    suspend fun setAdMuted(muted: Boolean) {
+    override suspend fun setAdMuted(muted: Boolean) {
         evaluateBestEffort("window.__reveraSetAdMuted && window.__reveraSetAdMuted(${if (muted) "true" else "false"})")
     }
 
@@ -218,7 +218,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
     }
 
     /** Applies playback rate and pitch preservation directly to Chromium media elements (works on Widevine EME). */
-    suspend fun setPlaybackRate(speed: Float, preservesPitch: Boolean) {
+    override suspend fun setPlaybackRate(speed: Float, preservesPitch: Boolean) {
         val clamped = speed.takeIf { it.isFinite() }?.coerceIn(0.5f, 2.0f) ?: 1.0f
         val rateLiteral = String.format(Locale.ROOT, "%.3f", clamped)
         val pitchFlag = if (preservesPitch) "true" else "false"
@@ -234,7 +234,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
      * paused >60s. Never calls `Memory.forciblyPurgeJavaScriptMemory` (which broadcasts
      * `MEMORY_PRESSURE_LEVEL_CRITICAL` and purges MSE audio SourceBuffers) or freezes lifecycle.
      */
-    suspend fun trimIdleMemory() {
+    override suspend fun trimIdleMemory() {
         evaluateBestEffort(
             "if (window.__reveraTrimMemory) window.__reveraTrimMemory(); " +
                 "else if (typeof performance !== 'undefined' && performance.clearResourceTimings) " +
@@ -243,7 +243,9 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         sendBestEffort("HeapProfiler.collectGarbage", EMPTY_CDP_OBJECT)
     }
 
-    fun close() = socket.close(1000, null)
+    override fun close() {
+        socket.close(1000, null)
+    }
 
     private suspend fun send(method: String, params: JsonObject): JsonObject = listener.send(socket, method, params)
 

@@ -306,7 +306,30 @@ class DesktopAuthSessionManager internal constructor(
 
     override suspend fun startSpotifyTvPairing(): DesktopSlimChromiumStatus {
         val host = slimChromiumHost ?: return slimChromiumStatus.value
-        return host.startPairing(openBrowserUrl)
+        val cfg = settingsStore.current()
+        val cookies = withContext(Dispatchers.IO) { cookieVault.loadSpotifyCookies() }
+        val isPremium = (_state.value as? DesktopAuthState.Connected)?.isPremium == true
+        return host.startPairing(
+            openBrowserUrl = openBrowserUrl,
+            cookies = cookies,
+            browserOverride = cfg.browserExecutableOverride,
+            adBlockEnabled = cfg.adBlockEnabled,
+            isPremiumAccount = isPremium,
+        )
+    }
+
+    override suspend fun retrySpotifyTvAudio(): DesktopSlimChromiumStatus {
+        val host = slimChromiumHost ?: return slimChromiumStatus.value
+        val cfg = settingsStore.current()
+        val cookies = withContext(Dispatchers.IO) { cookieVault.loadSpotifyCookies() }
+        val isPremium = (_state.value as? DesktopAuthState.Connected)?.isPremium == true
+        host.start(
+            cookies = cookies,
+            browserOverride = cfg.browserExecutableOverride,
+            adBlockEnabled = cfg.adBlockEnabled,
+            isPremiumAccount = isPremium,
+        )
+        return host.status.value
     }
 
     override suspend fun cancelSpotifyTvPairing() {

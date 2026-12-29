@@ -89,12 +89,22 @@ internal object DesktopSlimBrowserDiscovery {
             env("LOCALAPPDATA")?.takeIf { it.isNotBlank() },
         ).distinct()
         val relPaths = listOf(
-            // Prefer Microsoft Edge first on Windows: preinstalled on Windows 10/11 (no Chrome needed)
-            // and runs leaner under --headless=new with full Widevine + AAC support.
+            // Prefer browsers that bundle Widevine CDM natively (Edge, Chrome) before Brave/Chromium,
+            // while still discovering Brave Origin and Beta/Nightly variants when Edge/Chrome are absent.
             DesktopBrowserKind.EDGE to """Microsoft\Edge\Application\msedge.exe""",
-            DesktopBrowserKind.BRAVE to """BraveSoftware\Brave-Browser\Application\brave.exe""",
             DesktopBrowserKind.CHROME to """Google\Chrome\Application\chrome.exe""",
+            DesktopBrowserKind.EDGE to """Microsoft\Edge Beta\Application\msedge.exe""",
+            DesktopBrowserKind.CHROME to """Google\Chrome Beta\Application\chrome.exe""",
+            DesktopBrowserKind.BRAVE to """BraveSoftware\Brave-Browser\Application\brave.exe""",
+            DesktopBrowserKind.BRAVE to """BraveSoftware\Brave-Origin\Application\brave.exe""",
+            DesktopBrowserKind.BRAVE to """BraveSoftware\Brave-Browser-Beta\Application\brave.exe""",
+            DesktopBrowserKind.BRAVE to """BraveSoftware\Brave-Browser-Nightly\Application\brave.exe""",
             DesktopBrowserKind.CHROMIUM to """Chromium\Application\chrome.exe""",
+            DesktopBrowserKind.FIREFOX to """Mozilla Firefox\firefox.exe""",
+            DesktopBrowserKind.FIREFOX to """Firefox Developer Edition\firefox.exe""",
+            DesktopBrowserKind.FIREFOX to """Firefox Nightly\firefox.exe""",
+            DesktopBrowserKind.FIREFOX to """Zen Browser\zen.exe""",
+            DesktopBrowserKind.FIREFOX to """LibreWolf\librewolf.exe""",
             DesktopBrowserKind.CUSTOM to """Vivaldi\Application\vivaldi.exe""",
         )
         val out = ArrayList<Candidate>(roots.size * relPaths.size)
@@ -113,10 +123,11 @@ internal object DesktopSlimBrowserDiscovery {
             .filter { it.isNotEmpty() }
             .ifEmpty { listOf("/usr/bin", "/usr/local/bin", "/snap/bin", "/var/lib/flatpak/exports/bin") }
         val bins = listOf(
-            DesktopBrowserKind.BRAVE to listOf("brave-browser", "brave-browser-stable", "brave"),
-            DesktopBrowserKind.EDGE to listOf("microsoft-edge-stable", "microsoft-edge"),
             DesktopBrowserKind.CHROME to listOf("google-chrome-stable", "google-chrome"),
+            DesktopBrowserKind.EDGE to listOf("microsoft-edge-stable", "microsoft-edge"),
+            DesktopBrowserKind.BRAVE to listOf("brave-browser", "brave-browser-stable", "brave-origin", "brave"),
             DesktopBrowserKind.CHROMIUM to listOf("chromium", "chromium-browser"),
+            DesktopBrowserKind.FIREFOX to listOf("firefox", "firefox-esr", "firefox-bin", "firefox-developer-edition", "zen-browser", "librewolf"),
             DesktopBrowserKind.CUSTOM to listOf("vivaldi-stable", "vivaldi"),
         )
         val out = ArrayList<Candidate>()
@@ -129,9 +140,13 @@ internal object DesktopSlimBrowserDiscovery {
         }
         val optFixed = listOf(
             DesktopBrowserKind.CHROME to "/opt/google/chrome/chrome",
-            DesktopBrowserKind.BRAVE to "/opt/brave.com/brave/brave",
             DesktopBrowserKind.EDGE to "/opt/microsoft/msedge/msedge",
+            DesktopBrowserKind.BRAVE to "/opt/brave.com/brave/brave",
+            DesktopBrowserKind.BRAVE to "/opt/brave.com/brave-origin/brave",
             DesktopBrowserKind.CHROMIUM to "/usr/lib/chromium/chromium",
+            DesktopBrowserKind.FIREFOX to "/usr/lib/firefox/firefox",
+            DesktopBrowserKind.FIREFOX to "/opt/firefox/firefox",
+            DesktopBrowserKind.FIREFOX to "/snap/bin/firefox",
         )
         optFixed.forEach { (kind, path) -> out += Candidate(kind, path) }
         if (!userHome.isNullOrBlank()) {
@@ -148,9 +163,14 @@ internal object DesktopSlimBrowserDiscovery {
         )
         val rels = listOf(
             DesktopBrowserKind.EDGE to "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            DesktopBrowserKind.BRAVE to "Brave Browser.app/Contents/MacOS/Brave Browser",
             DesktopBrowserKind.CHROME to "Google Chrome.app/Contents/MacOS/Google Chrome",
+            DesktopBrowserKind.BRAVE to "Brave Browser.app/Contents/MacOS/Brave Browser",
+            DesktopBrowserKind.BRAVE to "Brave Origin.app/Contents/MacOS/Brave Origin",
             DesktopBrowserKind.CHROMIUM to "Chromium.app/Contents/MacOS/Chromium",
+            DesktopBrowserKind.FIREFOX to "Firefox.app/Contents/MacOS/firefox",
+            DesktopBrowserKind.FIREFOX to "Firefox Developer Edition.app/Contents/MacOS/firefox",
+            DesktopBrowserKind.FIREFOX to "Zen Browser.app/Contents/MacOS/zen",
+            DesktopBrowserKind.FIREFOX to "LibreWolf.app/Contents/MacOS/librewolf",
         )
         return bases.flatMap { base -> rels.map { (kind, rel) -> Candidate(kind, "$base/$rel") } }
     }
@@ -160,6 +180,8 @@ internal object DesktopSlimBrowserDiscovery {
         return when {
             "brave" in low -> DesktopBrowserKind.BRAVE
             "edge" in low || "msedge" in low -> DesktopBrowserKind.EDGE
+            "firefox" in low || "librewolf" in low || "waterfox" in low || "floorp" in low ||
+                low.endsWith("zen.exe") || low.endsWith("/zen") || "zen-browser" in low -> DesktopBrowserKind.FIREFOX
             "chromium" in low -> DesktopBrowserKind.CHROMIUM
             "chrome" in low -> DesktopBrowserKind.CHROME
             else -> DesktopBrowserKind.CUSTOM

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.host
 
-import app.myspoti.host.cdp.CdpHost
+import app.myspoti.host.cdp.BrowserControlHost
 import app.myspoti.pass.PassCookie
 import app.myspoti.spotify.bridge.AdBlock
 import app.revera.desktop.contracts.DesktopBrowserInfo
@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +30,7 @@ import okhttp3.OkHttpClient
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Opt-in ultra-slim hidden Chromium worker running Spotify TV (`api-partner.spotify.com/tvapp?platform=vidaa`)
@@ -67,6 +69,7 @@ class DesktopSlimChromiumAudioHost internal constructor(
 
     private val lock = Mutex()
     private val closed = AtomicBoolean(false)
+    private val stopEpoch = AtomicLong(0L)
     private val hostJob = SupervisorJob(parentScope.coroutineContext[Job])
     private val hostScope = CoroutineScope(parentScope.coroutineContext + hostJob)
     private val launcher = DesktopSlimChromiumLauncher(
@@ -102,11 +105,15 @@ class DesktopSlimChromiumAudioHost internal constructor(
 
     private var activeProcess: Process? = null
     private var activeCdpUrl: String? = null
-    private var activeCdpHost: CdpHost? = null
+    private var activeCdpHost: BrowserControlHost? = null
+    private var activeIsFirefox: Boolean = false
     private var activeWorkerJob: Job? = null
     private var activePairingJob: Job? = null
     private var activeBrowserName: String = ""
     @Volatile private var latestCookies: List<PassCookie> = emptyList()
+    @Volatile private var lastBrowserOverride: String? = null
+    @Volatile private var lastAdBlockEnabled: Boolean = true
+    @Volatile private var lastIsPremiumAccount: Boolean = false
     private var activeProfileDir: File = File(paths.browserProfileDir, "slim-spotify-tv")
 
     suspend fun start(
@@ -117,9 +124,12 @@ class DesktopSlimChromiumAudioHost internal constructor(
     ): Boolean = lock.withLock {
         if (closed.get()) return@withLock false
         latestCookies = DesktopSessionCookieVault.sanitizeCookies(cookies)
+        lastBrowserOverride = browserOverride
+        lastAdBlockEnabled = adBlockEnabled
+        lastIsPremiumAccount = isPremiumAccount
         if (_tvPlayer.value?.ready?.value == true &&
             activeCdpHost != null &&
-            (activeProcess?.isAlive == true || launcher.isCdpEndpointAlive(activeCdpUrl))
+            (activeProcess?.isAlive == true || launcher.isCdpEndpointAlive(activeCdpUrl, activeIsFirefox))
         ) {
             setAdBlockEnabledInternal(adBlockEnabled && !isPremiumAccount)
             return@withLock true
@@ -158,7 +168,7 @@ class DesktopSlimChromiumAudioHost internal constructor(
         if (browser == null) {
             _status.value = DesktopSlimChromiumStatus(
                 enabled = true,
-                lastError = "Spotify TV audio engine could not be initialized. Check internet connection or install Microsoft Edge / Chromium.",
+                lastError = "Spotify TV audio engine could not be initialized. Check internet connection or install Microsoft Edge / Chrome / Firefox.",
             )
             return@withLock false
         }
@@ -187,6 +197,7 @@ class DesktopSlimChromiumAudioHost internal constructor(
             activeProcess = worker.process
             activeCdpUrl = worker.cdpUrl
             activeCdpHost = worker.cdpHost
+            activeIsFirefox = worker.isFirefox
             activeWorkerJob = worker.workerJob
             _tvPlayer.value = worker.player
 
@@ -209,7 +220,15 @@ class DesktopSlimChromiumAudioHost internal constructor(
                     }
                     val hasSavedTv = !withContext(Dispatchers.IO) { tvAuth.loadRefreshToken() }.isNullOrBlank()
                     if (hasSavedTv) {
+                        val diag = runCatching { worker.player.collectReadyDiagnostics() }
+                            .getOrElse { "diag_err=${it.message}" }
                         stopLocked(clearProfileCookies = false)
+                        val widevineFailed = diag.contains("widevine=err:", ignoreCase = true)
+                        val userError = if (widevineFailed) {
+                            "Widevine DRM is unavailable in ${browser.name}. Retry or install Microsoft Edge / Chrome."
+                        } else {
+                            "Spotify TV player did not become ready in time. Try again."
+                        }
                         _status.value = DesktopSlimChromiumStatus(
                             enabled = true,
                             running = false,
@@ -217,9 +236,9 @@ class DesktopSlimChromiumAudioHost internal constructor(
                             starting = false,
                             browserName = browser.name,
                             pairingRequired = false,
-                            lastError = "Spotify TV player did not become ready in time. Try again.",
+                            lastError = userError,
                         )
-                        logger.warn(TAG, "Spotify TV worker authenticated (${browser.name}) but Harmony did not become ready in time")
+                        logger.warn(TAG, "Spotify TV worker authenticated (${browser.name}) but Harmony did not become ready in time [$diag]")
                         return@withLock false
                     }
                 }
@@ -269,7 +288,17 @@ class DesktopSlimChromiumAudioHost internal constructor(
         }
     }
 
-    suspend fun startPairing(openBrowserUrl: (String) -> Boolean): DesktopSlimChromiumStatus {
+    suspend fun startPairing(
+        openBrowserUrl: (String) -> Boolean,
+        cookies: List<PassCookie>? = null,
+        browserOverride: String? = null,
+        adBlockEnabled: Boolean? = null,
+        isPremiumAccount: Boolean? = null,
+    ): DesktopSlimChromiumStatus {
+        if (cookies != null) latestCookies = DesktopSessionCookieVault.sanitizeCookies(cookies)
+        if (browserOverride != null) lastBrowserOverride = browserOverride
+        if (adBlockEnabled != null) lastAdBlockEnabled = adBlockEnabled
+        if (isPremiumAccount != null) lastIsPremiumAccount = isPremiumAccount
         val currentPlayer = _tvPlayer.value
         val prompt = try {
             tvAuth.requestDeviceAuthorization()
@@ -296,42 +325,70 @@ class DesktopSlimChromiumAudioHost internal constructor(
         )
         _status.value = pendingStatus
 
+        val pairingEpoch = stopEpoch.get()
         activePairingJob?.cancel()
         activePairingJob = hostScope.launch {
             try {
                 val tokens = tvAuth.pollDeviceAuthorization(prompt)
-                val targetPlayer = _tvPlayer.value ?: currentPlayer
-                if (targetPlayer != null) {
-                    // Keep refresh_token exclusively on the Java host so Chromium always refreshes
-                    // through requestHostToken without rotating/invalidating spotify-tv-session.json.
-                    targetPlayer.loginWithTokens(tokens.accessToken, tokens.expiresInSec, null)
-                    val readyOk = withTimeoutOrNull(HARMONY_READY_TIMEOUT_MS) {
-                        targetPlayer.awaitPlayerReady()
-                        true
-                    } == true
-                    if (readyOk) {
-                        _status.value = DesktopSlimChromiumStatus(
-                            enabled = true,
-                            running = true,
-                            ready = true,
-                            starting = false,
-                            browserName = activeBrowserName,
-                        )
-                        logger.info(TAG, "Spotify TV paired and ready ($activeBrowserName)")
-                        return@launch
-                    }
-                }
                 _status.value = _status.value.copy(
+                    enabled = true,
+                    starting = true,
                     pairingRequired = false,
                     pairingCode = null,
                     pairingUrl = null,
-                    lastError = "Spotify TV paired; toggle audio worker off and back on if playback does not start.",
+                    lastError = null,
                 )
+                val targetPlayer = _tvPlayer.value ?: currentPlayer
+                val workerAlive = targetPlayer != null &&
+                    activeCdpHost != null &&
+                    (activeProcess?.isAlive == true || launcher.isCdpEndpointAlive(activeCdpUrl, activeIsFirefox))
+                if (targetPlayer != null && workerAlive) {
+                    // Keep refresh_token exclusively on the Java host so Chromium always refreshes
+                    // through requestHostToken without rotating/invalidating spotify-tv-session.json.
+                    val loginOk = try {
+                        targetPlayer.loginWithTokens(tokens.accessToken, tokens.expiresInSec, null)
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        logger.warn(TAG, "Injecting paired Spotify TV token into running worker failed: ${e.message}")
+                        false
+                    }
+                    if (loginOk) {
+                        val readyOk = withTimeoutOrNull(HARMONY_READY_TIMEOUT_MS) {
+                            targetPlayer.awaitPlayerReady()
+                            true
+                        } == true
+                        if (readyOk) {
+                            _status.value = DesktopSlimChromiumStatus(
+                                enabled = true,
+                                running = true,
+                                ready = true,
+                                starting = false,
+                                browserName = activeBrowserName,
+                            )
+                            logger.info(TAG, "Spotify TV paired and ready ($activeBrowserName)")
+                            return@launch
+                        }
+                    }
+                }
+                // Worker was stopped, crashed, or stale after a previous failure: start a fresh
+                // worker using the newly persisted TV refresh token unless stop() was called meanwhile.
+                activePairingJob = null
+                if (!closed.get() && stopEpoch.get() == pairingEpoch) {
+                    start(
+                        cookies = latestCookies,
+                        browserOverride = lastBrowserOverride,
+                        adBlockEnabled = lastAdBlockEnabled,
+                        isPremiumAccount = lastIsPremiumAccount,
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 logger.warn(TAG, "Spotify TV pairing failed: ${e.message}")
                 _status.value = _status.value.copy(
+                    starting = false,
                     pairingRequired = true,
                     pairingCode = null,
                     pairingUrl = null,
@@ -352,6 +409,7 @@ class DesktopSlimChromiumAudioHost internal constructor(
     }
 
     suspend fun stop(clearProfileCookies: Boolean = false) = lock.withLock {
+        stopEpoch.incrementAndGet()
         stopLocked(clearProfileCookies)
         _status.value = DesktopSlimChromiumStatus(enabled = false)
     }
@@ -384,7 +442,9 @@ class DesktopSlimChromiumAudioHost internal constructor(
         activeCdpHost = null
         val cdpUrl = activeCdpUrl
         activeCdpUrl = null
-        DesktopSlimChromiumProcess.closeBrowserBlocking(cdpUrl, httpClient)
+        val isFirefox = activeIsFirefox
+        activeIsFirefox = false
+        DesktopSlimChromiumProcess.closeBrowserBlocking(cdpUrl, httpClient, isFirefox = isFirefox)
         DesktopSlimChromiumProcess.terminateProcess(activeProcess)
         activeProcess = null
         hostJob.cancel()
@@ -395,7 +455,7 @@ class DesktopSlimChromiumAudioHost internal constructor(
         invokeHostBestEffort { it.setAdBlockEnabled(enabled) }
     }
 
-    private suspend fun invokeHostBestEffort(action: suspend (CdpHost) -> Unit) {
+    private suspend fun invokeHostBestEffort(action: suspend (BrowserControlHost) -> Unit) {
         val host = activeCdpHost ?: return
         try {
             action(host)
@@ -407,8 +467,14 @@ class DesktopSlimChromiumAudioHost internal constructor(
     }
 
     private suspend fun stopLocked(clearProfileCookies: Boolean) {
-        activePairingJob?.cancel()
-        activePairingJob = null
+        val currentJob = currentCoroutineContext()[Job]
+        val pairingJob = activePairingJob
+        if (pairingJob != null && pairingJob !== currentJob) {
+            pairingJob.cancel()
+        }
+        if (pairingJob !== currentJob) {
+            activePairingJob = null
+        }
         val host = activeCdpHost
         activeCdpHost = null
         val workerJob = activeWorkerJob
@@ -418,6 +484,8 @@ class DesktopSlimChromiumAudioHost internal constructor(
         activeCdpUrl = null
         val proc = activeProcess
         activeProcess = null
+        val isFirefox = activeIsFirefox
+        activeIsFirefox = false
         launcher.teardownResources(
             cdpHost = host,
             workerJob = workerJob,
@@ -425,13 +493,14 @@ class DesktopSlimChromiumAudioHost internal constructor(
             process = proc,
             profileDir = activeProfileDir,
             clearProfileCookies = clearProfileCookies,
+            isFirefox = isFirefox,
         )
     }
 
     companion object {
         const val PROVIDER_ID: String = "revera.builtin.spotify.tv"
         private const val TAG = "SpotifyTvChromiumAudio"
-        private const val HARMONY_READY_TIMEOUT_MS = 15_000L
+        private const val HARMONY_READY_TIMEOUT_MS = 20_000L
 
         internal suspend fun awaitCdpEndpoint(
             probe: suspend () -> Boolean,

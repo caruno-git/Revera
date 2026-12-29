@@ -7,7 +7,7 @@ import app.myspoti.api.PlayerState
 import app.myspoti.api.Queue
 import app.myspoti.api.Repeat
 import app.myspoti.api.Uri
-import app.myspoti.host.cdp.CdpHost
+import app.myspoti.host.cdp.BrowserControlHost
 import app.revera.desktop.contracts.DesktopLogger
 import app.revera.desktop.host.DesktopSpotifyTvStateParser.boolField
 import app.revera.desktop.host.DesktopSpotifyTvStateParser.intField
@@ -41,13 +41,13 @@ data class SpotifyTvDrmError(
  * opt-in slim Chromium worker via [CdpHost].
  */
 class DesktopSpotifyTvPlayer internal constructor(
-    private val cdpHost: CdpHost,
+    private val cdpHost: BrowserControlHost,
     private val scope: CoroutineScope,
     private val logger: DesktopLogger,
     private val tokenProvider: suspend (forceRefresh: Boolean) -> Pair<String, Long>,
 ) : Player {
-    private val _booted = CompletableDeferred<Unit>()
-    private val _playerReadyDeferred = CompletableDeferred<Unit>()
+    @Volatile private var _booted = CompletableDeferred<Unit>()
+    @Volatile private var _playerReadyDeferred = CompletableDeferred<Unit>()
 
     private val _ready = MutableStateFlow(false)
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
@@ -86,6 +86,30 @@ class DesktopSpotifyTvPlayer internal constructor(
             return
         }
         _booted.await()
+    }
+
+    suspend fun reloadAndAwaitBooted() {
+        _ready.value = false
+        _booted = CompletableDeferred()
+        _playerReadyDeferred = CompletableDeferred()
+        cdpHost.reload()
+        _booted.await()
+    }
+
+    suspend fun probeWidevineStatus(): String = try {
+        cdpHost.evaluateAsyncValue(WIDEVINE_PROBE_SCRIPT).orEmpty().ifBlank { "err:empty" }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        "err:${e.message ?: e::class.simpleName}"
+    }
+
+    suspend fun collectReadyDiagnostics(): String = try {
+        cdpHost.evaluateAsyncValue(READY_DIAGNOSTICS_SCRIPT).orEmpty().ifBlank { "diag=empty" }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        "diag_err=${e.message ?: e::class.simpleName}"
     }
 
     suspend fun loginWithTokens(accessToken: String, expiresInSec: Int, refreshToken: String?): String {
@@ -149,7 +173,7 @@ class DesktopSpotifyTvPlayer internal constructor(
     }
 
     internal fun onNetworkResponse(url: String, status: Int) {
-        if (!CdpHost.isTrackedLicenseUrl(url)) return
+        if (!app.myspoti.host.cdp.CdpHost.isTrackedLicenseUrl(url)) return
         if (status != 429 && status != 403 && status != 0) return
         val effectiveStatus = if (status == 0) 429 else status
         val reason = if (status == 0) "cdp_license_net_error" else "cdp_license_http_$status"
@@ -335,6 +359,46 @@ class DesktopSpotifyTvPlayer internal constructor(
         private const val TAG = "SpotifyTvPlayer"
         private const val DRM_ERROR_DEDUP_MS = 2_500L
         private val json = Json { ignoreUnknownKeys = true }
+
+        private const val WIDEVINE_PROBE_SCRIPT = """
+(async () => {
+  try {
+    if (!navigator || typeof navigator.requestMediaKeySystemAccess !== 'function') return 'err:no_eme_api';
+    await navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{
+      initDataTypes: ['cenc'],
+      audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }]
+    }]);
+    return 'ok';
+  } catch (e) {
+    return 'err:' + ((e && e.name) || 'Error') + ':' + String((e && e.message) || e || '');
+  }
+})()
+"""
+
+        private const val READY_DIAGNOSTICS_SCRIPT = """
+(async () => {
+  let wv = 'unknown';
+  try {
+    if (!navigator || typeof navigator.requestMediaKeySystemAccess !== 'function') {
+      wv = 'err:no_eme_api';
+    } else {
+      await navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{
+        initDataTypes: ['cenc'],
+        audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }]
+      }]);
+      wv = 'ok';
+    }
+  } catch (e) {
+    wv = 'err:' + ((e && e.name) || 'Error') + ':' + String((e && e.message) || e || '');
+  }
+  const tv = window.__reveraTv;
+  const booted = Boolean(tv && typeof tv.isBooted === 'function' && tv.isBooted());
+  const ready = Boolean(tv && typeof tv.isPlayerReady === 'function' && tv.isPlayerReady());
+  const rs = (typeof document !== 'undefined' && document.readyState) ? document.readyState : 'none';
+  const href = (typeof location !== 'undefined' && location.href) ? String(location.href).slice(0, 80) : '';
+  return 'widevine=' + wv + ' booted=' + booted + ' playerReady=' + ready + ' doc=' + rs + ' url=' + href;
+})()
+"""
 
         internal fun parseHarmonyPlayerState(obj: JsonObject): PlayerState? =
             DesktopSpotifyTvStateParser.parseHarmonyPlayerState(obj)

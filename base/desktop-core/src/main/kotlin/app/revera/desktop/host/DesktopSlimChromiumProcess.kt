@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.host
 
+import app.myspoti.host.cdp.BiDiHost
 import app.revera.desktop.contracts.DesktopBrowserInfo
+import app.revera.desktop.contracts.DesktopBrowserKind
 import app.revera.desktop.contracts.DesktopPlatform
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -43,6 +45,8 @@ internal object DesktopSlimChromiumProcess {
         "GPUCache", "Default/GPUCache", "Default/Code Cache",
     )
     private val LOCK_FILES = listOf("SingletonLock", "SingletonSocket", "SingletonCookie", "lockfile")
+    private val FIREFOX_LOCK_FILES = listOf("parent.lock", ".parentlock", "lock")
+    private val FIREFOX_TRANSIENT_DIRS = listOf("cache2", "startupCache", "shader-cache", "crashes")
     private val json = Json { ignoreUnknownKeys = true }
 
     fun defaultUserAgent(platform: DesktopPlatform = DesktopSlimBrowserDiscovery.detectPlatform()): String =
@@ -61,7 +65,10 @@ internal object DesktopSlimChromiumProcess {
         port: Int,
         platform: DesktopPlatform = DesktopSlimBrowserDiscovery.detectPlatform(),
     ): List<String> {
-        val args = ArrayList<String>(36)
+        if (browser.kind == DesktopBrowserKind.FIREFOX) {
+            return buildFirefoxCommand(browser, profileDir, port)
+        }
+        val args = ArrayList<String>(38)
         args += browser.executablePath
         args += "--user-data-dir=${profileDir.absolutePath}"
         args += "--remote-debugging-port=$port"
@@ -99,18 +106,39 @@ internal object DesktopSlimChromiumProcess {
         args += "--disable-backgrounding-occluded-windows"
         args += "--disable-renderer-backgrounding"
         args += "--disable-blink-features=AutomationControlled"
+        if (DesktopSlimWidevineProvisioner.isBraveBased(browser)) {
+            args += "--disable-brave-extension"
+            args += "--disable-brave-update"
+        }
         // Never pass --mute-audio=false; Chromium treats presence of mute-audio as muted.
         args += "about:blank"
         return args
     }
 
-    fun prepareProfileDirectory(dir: File) {
+    fun buildFirefoxCommand(
+        browser: DesktopBrowserInfo,
+        profileDir: File,
+        port: Int,
+    ): List<String> = listOf(
+        browser.executablePath,
+        "--headless",
+        "--no-remote",
+        "--profile",
+        profileDir.absolutePath,
+        "--remote-debugging-port",
+        port.toString(),
+        "about:blank",
+    )
+
+    fun prepareProfileDirectory(dir: File, isFirefox: Boolean = false) {
         if (!dir.exists()) dir.mkdirs()
-        for (rel in TRANSIENT_CACHE_DIRS) {
+        val caches = if (isFirefox) FIREFOX_TRANSIENT_DIRS else TRANSIENT_CACHE_DIRS
+        for (rel in caches) {
             val target = File(dir, rel)
             if (target.exists()) runCatching { target.deleteRecursively() }
         }
-        for (lock in LOCK_FILES) {
+        val locks = if (isFirefox) FIREFOX_LOCK_FILES else LOCK_FILES
+        for (lock in locks) {
             runCatching { Files.deleteIfExists(File(dir, lock).toPath()) }
         }
     }
@@ -144,8 +172,12 @@ internal object DesktopSlimChromiumProcess {
      * Synchronous best-effort `Browser.close` over CDP for [java.io.Closeable.close], ensuring
      * de-elevated / relaunched Edge or Chrome workers exit cleanly when Revera quits.
      */
-    fun closeBrowserBlocking(cdpUrl: String?, httpClient: OkHttpClient) {
+    fun closeBrowserBlocking(cdpUrl: String?, httpClient: OkHttpClient, isFirefox: Boolean = false) {
         if (cdpUrl.isNullOrBlank()) return
+        if (isFirefox) {
+            BiDiHost.closeBrowserBlocking(cdpUrl, httpClient)
+            return
+        }
         runCatching {
             val verText = httpClient.newCall(Request.Builder().url("$cdpUrl/json/version").get().build()).execute().use {
                 if (!it.isSuccessful) return@runCatching

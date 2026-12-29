@@ -70,7 +70,9 @@ internal class CdpRpcPendingMap {
         val waiter = pending.remove(id) ?: return true
         val error = msg["error"]
         if (error != null) {
-            waiter.completeExceptionally(IllegalStateException(error.toString()))
+            val message = (msg["message"] as? JsonPrimitive)?.contentOrNull
+            val detail = if (!message.isNullOrBlank()) "$error: $message" else error.toString()
+            waiter.completeExceptionally(IllegalStateException(detail))
         } else {
             waiter.complete(msg["result"] as? JsonObject ?: EMPTY_CDP_OBJECT)
         }

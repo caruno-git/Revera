@@ -13,6 +13,7 @@ enum class DesktopBrowserKind(val displayName: String) {
     BRAVE("Brave"),
     CHROME("Google Chrome"),
     CHROMIUM("Chromium"),
+    FIREFOX("Mozilla Firefox"),
     CUSTOM("Custom Browser"),
 }
 
@@ -170,6 +171,8 @@ interface DesktopAuthSession : Closeable {
     suspend fun disconnectLibrespot(clearSaved: Boolean = true) {}
 
     suspend fun startSpotifyTvPairing(): DesktopSlimChromiumStatus = slimChromiumStatus.value
+
+    suspend fun retrySpotifyTvAudio(): DesktopSlimChromiumStatus = slimChromiumStatus.value
 
     suspend fun cancelSpotifyTvPairing() {}
 

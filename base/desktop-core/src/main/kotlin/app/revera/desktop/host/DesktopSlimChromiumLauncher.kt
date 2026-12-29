@@ -1,12 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 package app.revera.desktop.host
 
+import app.myspoti.host.cdp.BiDiHost
+import app.myspoti.host.cdp.BrowserControlHost
 import app.myspoti.host.cdp.CdpBrowser
 import app.myspoti.host.cdp.CdpHost
 import app.myspoti.pass.PassCookie
 import app.myspoti.spotify.AccountPlan
 import app.myspoti.spotify.bridge.AdBlock
 import app.revera.desktop.contracts.DesktopBrowserInfo
+import app.revera.desktop.contracts.DesktopBrowserKind
 import app.revera.desktop.contracts.DesktopDebugEventKind
 import app.revera.desktop.contracts.DesktopDebugEventStatus
 import app.revera.desktop.contracts.DesktopLogger
@@ -33,9 +36,10 @@ internal data class LaunchedTvWorker(
     val port: Int,
     val process: Process,
     val cdpUrl: String,
-    val cdpHost: CdpHost,
+    val cdpHost: BrowserControlHost,
     val workerJob: CompletableJob,
     val player: DesktopSpotifyTvPlayer,
+    val isFirefox: Boolean = false,
 )
 
 internal sealed interface TvAuthAttemptResult {
@@ -55,6 +59,11 @@ internal class DesktopSlimChromiumLauncher(
     private val debugMonitor: DesktopDebugMonitorImpl?,
     private val browserFinder: (String?) -> DesktopBrowserInfo?,
     private val runtimeProvisioner: DesktopSlimRuntimeProvisioner?,
+    private val widevineProvisioner: DesktopSlimWidevineProvisioner = DesktopSlimWidevineProvisioner(
+        httpClient = httpClient,
+        runtimeRoot = File(paths.dataDir, "runtime"),
+        logger = logger,
+    ),
     private val childLifecycleBinder: (Long) -> Boolean,
     private val tvAuth: DesktopSpotifyTvAuth,
     private val directTokenProvider: SpotifyDirectTokenProvider,
@@ -80,13 +89,18 @@ internal class DesktopSlimChromiumLauncher(
         hostJob: Job,
         tokenProvider: suspend (forceRefresh: Boolean) -> Pair<String, Long>,
     ): LaunchedTvWorker {
+        val isFirefox = browser.kind == DesktopBrowserKind.FIREFOX
         val targetProfileDir = File(
             paths.browserProfileDir,
             "slim-spotify-tv-${browser.kind.name.lowercase(Locale.ROOT)}",
         )
         val port = withContext(Dispatchers.IO) {
-            DesktopSlimChromiumProcess.prepareProfileDirectory(targetProfileDir)
+            DesktopSlimChromiumProcess.prepareProfileDirectory(targetProfileDir, isFirefox = isFirefox)
             DesktopSlimChromiumProcess.allocateLoopbackPort()
+        }
+        val widevineStaged = widevineProvisioner.ensureWidevineInProfile(targetProfileDir, browser)
+        if (!widevineStaged) {
+            logger.warn(TAG, "Widevine CDM could not be pre-staged for ${browser.name}; Harmony DRM may fail")
         }
         val args = DesktopSlimChromiumProcess.buildSlimCommand(
             browser = browser,
@@ -102,11 +116,12 @@ internal class DesktopSlimChromiumLauncher(
         }
         runCatching { childLifecycleBinder(proc.pid()) }
 
-        var cdpHost: CdpHost? = null
+        var cdpHost: BrowserControlHost? = null
         var workerJob: CompletableJob? = null
         try {
-            if (!waitForCdpEndpoint(port, proc)) {
-                throw IOException("${browser.name} did not expose CDP debugging port within ${CDP_READY_TIMEOUT_MS / 1000}s")
+            if (!waitForDebugEndpoint(port, proc, isFirefox)) {
+                val protoName = if (isFirefox) "WebDriver BiDi" else "CDP"
+                throw IOException("${browser.name} did not expose $protoName debugging port within ${CDP_READY_TIMEOUT_MS / 1000}s")
             }
 
             AccountPlan.set(isPremiumAccount)
@@ -114,24 +129,37 @@ internal class DesktopSlimChromiumLauncher(
             AdBlock.setActive(blockAds)
 
             var playerRef: DesktopSpotifyTvPlayer? = null
-            val connectedHost = CdpHost.connect(
-                cdpUrl = cdpUrl,
-                http = httpClient,
-                onAdBlocked = { url ->
-                    debugMonitor?.recordEvent(
-                        kind = DesktopDebugEventKind.ADBLOCK,
-                        status = DesktopDebugEventStatus.OK,
-                        source = "SpotifyTvAdBlock",
-                        summary = "Blocked ${DesktopDebugMonitorImpl.sanitizeUrl(url)}",
-                        detail = "BlockedByClient",
-                    )
-                },
-                initialUrl = DesktopSpotifyTvBridgeScript.SPOTIFY_TV_URL,
-                additionalDocumentStartScript = DesktopSpotifyTvBridgeScript.DOCUMENT_START_SCRIPT,
-                onNetworkResponse = { url, status ->
-                    playerRef?.onNetworkResponse(url, status)
-                },
-            )
+            val adBlockedCb: (String) -> Unit = { url ->
+                debugMonitor?.recordEvent(
+                    kind = DesktopDebugEventKind.ADBLOCK,
+                    status = DesktopDebugEventStatus.OK,
+                    source = "SpotifyTvAdBlock",
+                    summary = "Blocked ${DesktopDebugMonitorImpl.sanitizeUrl(url)}",
+                    detail = "BlockedByClient",
+                )
+            }
+            val netRespCb: (String, Int) -> Unit = { url, status ->
+                playerRef?.onNetworkResponse(url, status)
+            }
+            val connectedHost: BrowserControlHost = if (isFirefox) {
+                BiDiHost.connect(
+                    bidiBaseUrl = cdpUrl,
+                    http = httpClient,
+                    onAdBlocked = adBlockedCb,
+                    initialUrl = DesktopSpotifyTvBridgeScript.SPOTIFY_TV_URL,
+                    additionalDocumentStartScript = DesktopSpotifyTvBridgeScript.DOCUMENT_START_SCRIPT,
+                    onNetworkResponse = netRespCb,
+                )
+            } else {
+                CdpHost.connect(
+                    cdpUrl = cdpUrl,
+                    http = httpClient,
+                    onAdBlocked = adBlockedCb,
+                    initialUrl = DesktopSpotifyTvBridgeScript.SPOTIFY_TV_URL,
+                    additionalDocumentStartScript = DesktopSpotifyTvBridgeScript.DOCUMENT_START_SCRIPT,
+                    onNetworkResponse = netRespCb,
+                )
+            }
             cdpHost = connectedHost
             connectedHost.setLowPowerMode(true)
             connectedHost.setAdBlockEnabled(blockAds)
@@ -162,6 +190,9 @@ internal class DesktopSlimChromiumLauncher(
             if (!booted) {
                 throw IOException("Spotify TV app (${browser.name}) did not finish booting in time")
             }
+            if (DesktopSlimWidevineProvisioner.needsComponentWidevine(browser)) {
+                ensureComponentWidevineReady(player, browser)
+            }
             return LaunchedTvWorker(
                 browser = browser,
                 profileDir = targetProfileDir,
@@ -171,6 +202,7 @@ internal class DesktopSlimChromiumLauncher(
                 cdpHost = connectedHost,
                 workerJob = job,
                 player = player,
+                isFirefox = isFirefox,
             )
         } catch (e: CancellationException) {
             teardownResources(
@@ -180,6 +212,7 @@ internal class DesktopSlimChromiumLauncher(
                 process = proc,
                 profileDir = targetProfileDir,
                 clearProfileCookies = false,
+                isFirefox = isFirefox,
             )
             throw e
         } catch (e: Exception) {
@@ -190,6 +223,7 @@ internal class DesktopSlimChromiumLauncher(
                 process = proc,
                 profileDir = targetProfileDir,
                 clearProfileCookies = false,
+                isFirefox = isFirefox,
             )
             throw e
         }
@@ -321,12 +355,13 @@ internal class DesktopSlimChromiumLauncher(
     }
 
     suspend fun teardownResources(
-        cdpHost: CdpHost?,
+        cdpHost: BrowserControlHost?,
         workerJob: Job?,
         cdpUrl: String?,
         process: Process?,
         profileDir: File,
         clearProfileCookies: Boolean,
+        isFirefox: Boolean = false,
     ) {
         if (clearProfileCookies && cdpHost != null) {
             try {
@@ -344,7 +379,11 @@ internal class DesktopSlimChromiumLauncher(
         runCatching { cdpHost?.close() }
         if (!cdpUrl.isNullOrBlank()) {
             try {
-                CdpBrowser.closeBrowser(cdpUrl)
+                if (isFirefox) {
+                    withContext(Dispatchers.IO) { BiDiHost.closeBrowserBlocking(cdpUrl, httpClient) }
+                } else {
+                    CdpBrowser.closeBrowser(cdpUrl)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -362,12 +401,13 @@ internal class DesktopSlimChromiumLauncher(
         }
     }
 
-    suspend fun isCdpEndpointAlive(cdpUrl: String?): Boolean {
+    suspend fun isCdpEndpointAlive(cdpUrl: String?, isFirefox: Boolean = false): Boolean {
         if (cdpUrl.isNullOrBlank()) return false
+        val probeUrl = if (isFirefox) "$cdpUrl/" else "$cdpUrl/json/version"
         return withContext(Dispatchers.IO) {
             try {
-                httpClient.newCall(Request.Builder().url("$cdpUrl/json/version").get().build()).execute().use {
-                    it.isSuccessful
+                httpClient.newCall(Request.Builder().url(probeUrl).get().build()).execute().use {
+                    if (isFirefox) it.code in 100..599 else it.isSuccessful
                 }
             } catch (_: Exception) {
                 false
@@ -375,13 +415,42 @@ internal class DesktopSlimChromiumLauncher(
         }
     }
 
-    private suspend fun waitForCdpEndpoint(port: Int, proc: Process): Boolean {
-        val url = DesktopSlimChromiumProcess.loopbackUri(port, "/json/version").toString()
+    private suspend fun ensureComponentWidevineReady(
+        player: DesktopSpotifyTvPlayer,
+        browser: DesktopBrowserInfo,
+    ) {
+        val firstProbe = player.probeWidevineStatus()
+        if (firstProbe == "ok") return
+        val deadline = clockMs() + WIDEVINE_REGISTER_WAIT_MS
+        var lastProbe = firstProbe
+        while (clockMs() < deadline) {
+            delay(WIDEVINE_POLL_INTERVAL_MS)
+            lastProbe = player.probeWidevineStatus()
+            if (lastProbe == "ok") {
+                logger.info(TAG, "Widevine CDM registered after initial boot in ${browser.name}; reloading Spotify TV")
+                val rebooted = withTimeoutOrNull(TV_BOOT_TIMEOUT_MS) {
+                    player.reloadAndAwaitBooted()
+                    true
+                } == true
+                if (!rebooted) {
+                    logger.warn(TAG, "Spotify TV reload after Widevine registration timed out (${browser.name})")
+                }
+                return
+            }
+        }
+        logger.warn(TAG, "Widevine EME still unavailable in ${browser.name} after waiting: $lastProbe")
+    }
+
+    private suspend fun waitForDebugEndpoint(port: Int, proc: Process, isFirefox: Boolean): Boolean {
+        val path = if (isFirefox) "/" else "/json/version"
+        val url = DesktopSlimChromiumProcess.loopbackUri(port, path).toString()
         return awaitCdpEndpoint(
             probe = {
                 withContext(Dispatchers.IO) {
                     try {
-                        httpClient.newCall(Request.Builder().url(url).get().build()).execute().use { it.isSuccessful }
+                        httpClient.newCall(Request.Builder().url(url).get().build()).execute().use {
+                            if (isFirefox) it.code in 100..599 else it.isSuccessful
+                        }
                     } catch (_: Exception) {
                         false
                     }
@@ -400,6 +469,8 @@ internal class DesktopSlimChromiumLauncher(
         private const val PROVIDER_MIN_VALIDITY_MS = 300_000L
         internal const val CDP_READY_TIMEOUT_MS = 18_000L
         private const val TV_BOOT_TIMEOUT_MS = 18_000L
+        private const val WIDEVINE_REGISTER_WAIT_MS = 3_500L
+        private const val WIDEVINE_POLL_INTERVAL_MS = 200L
         internal const val CDP_POLL_INTERVAL_MS = 150L
         internal const val LAUNCHER_HANDOFF_GRACE_MS = 10_000L
         internal const val NONZERO_EXIT_GRACE_MS = 2_500L

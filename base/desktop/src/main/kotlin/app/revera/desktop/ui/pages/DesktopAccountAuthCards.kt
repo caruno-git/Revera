@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -251,7 +252,8 @@ internal fun SpotifyTvAudioSettingsRow(
             "Approve code ${slimChromium.pairingCode} at spotify.com/pair in your browser."
         }
         slimChromium.starting -> if (ru) "\u0417\u0430\u043F\u0443\u0441\u043A \u0444\u043E\u043D\u043E\u0432\u043E\u0433\u043E \u0434\u0432\u0438\u0436\u043A\u0430 Spotify TV\u2026" else "Starting headless Spotify TV engine\u2026"
-        !slimChromium.lastError.isNullOrBlank() -> if (ru) "\u041C\u043E\u0434\u0443\u043B\u044C Spotify TV \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D" else "Spotify TV engine unavailable"
+        slimChromium.pairingRequired -> if (ru) "\u0422\u0440\u0435\u0431\u0443\u0435\u0442\u0441\u044F \u043E\u0434\u043D\u043E\u043A\u0440\u0430\u0442\u043D\u0430\u044F \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0430 Spotify TV." else "One-time Spotify TV pairing is required."
+        !slimChromium.lastError.isNullOrBlank() -> if (ru) "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u044C \u0434\u0432\u0438\u0436\u043E\u043A Spotify TV. \u041F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u044C \u0438\u043B\u0438 \u043F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C \u0437\u0430\u043D\u043E\u0432\u043E." else "Spotify TV engine couldn't start. Try retrying or pairing again."
         else -> idleDescription
     }
     SettingsToggleRow(
@@ -295,10 +297,19 @@ internal fun SpotifyTvAudioSettingsRow(
                         }
                     }
                 }
+                val showRetry = !slimChromium.pairingRequired && !slimChromium.lastError.isNullOrBlank()
+                if (showRetry) {
+                    SettingsActionButton(
+                        label = if (ru) "\u041F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u044C" else "Retry",
+                        icon = Icons.Rounded.Refresh,
+                        primary = usePrimaryPairButton,
+                        onClick = { scope.launch { services.auth.retrySpotifyTvAudio() } },
+                    )
+                }
                 SettingsActionButton(
                     label = if (ru) "\u041F\u0440\u0438\u0432\u044F\u0437\u0430\u0442\u044C Spotify TV" else "Pair Spotify TV",
                     icon = icon,
-                    primary = usePrimaryPairButton,
+                    primary = usePrimaryPairButton && !showRetry,
                     onClick = startPairing,
                 )
             }
