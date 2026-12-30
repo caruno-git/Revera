@@ -546,11 +546,10 @@ class SessionTest {
 
         // Without Retry-After: 1 s, 2 s, 4 s, then the error reaches the caller.
         rig.http.failNext("/melody/v1/msg/batch", 429, times = 4)
-        var failure: Throwable? = null
-        val failing = launch { failure = runCatching { rig.engine.handlePlayerEvent(PlayerEvent.Ended(0)) }.exceptionOrNull() }
+        val failing = launch { rig.engine.handlePlayerEvent(PlayerEvent.Ended(0)) }
         advanceTimeBy(7_001); runCurrent()
         failing.join()
-        assertTrue(failure is EngineException.RateLimited, "$failure")
+        assertTrue(events.any { it is EngineEvent.Failure && "429" in it.message }, "$events")
         assertEquals(listOf(1_000L, 2_000L, 4_000L), events.filterIsInstance<EngineEvent.RateLimited>().drop(1).map { it.retryAfterMs })
     }
 

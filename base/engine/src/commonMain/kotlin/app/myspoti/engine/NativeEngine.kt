@@ -54,6 +54,8 @@ sealed class EngineEvent {
     data class Unauthorized(val url: String) : EngineEvent()
     data class RateLimited(val url: String, val retryAfterMs: Long, val attempt: Int) : EngineEvent()
     data class Failure(val message: String) : EngineEvent()
+    /** The song to play could not be read over the network: nothing plays, and no player event will follow. */
+    data class LoadFailed(val uri: String, val message: String) : EngineEvent()
     /** The dealer WebSocket closed: no command reaches this device until it is started again. */
     object Disconnected : EngineEvent()
 }
@@ -241,14 +243,6 @@ class NativeEngine(
         return null
     }
 
-    private class OutgoingPlayback(
-        val playback: Playback,
-        val machineId: String?,
-        val metrics: PlaybackMetrics,
-        val nowMs: Long,
-        val licenceLatencyMs: Long,
-    )
-
     private fun emit(e: EngineEvent) { _events.tryEmit(e) }
 
     // ---------------------------------------------------------------- start / stop
@@ -361,9 +355,10 @@ class NativeEngine(
             for (frame in commands) {
                 try {
                     handleDealerFrame(frame)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
                 } catch (e: Exception) {
+                    // A request that timed out is a CancellationException too: taken for the end of
+                    // this loop, no command was ever handled again on a connection that looked fine.
+                    currentCoroutineContext().ensureActive()
                     emit(EngineEvent.Failure("dealer: ${e.message}"))
                 }
             }
@@ -830,13 +825,17 @@ class NativeEngine(
         val p = try {
             val media = resolver.cached(file.fileId)
                 ?: pending?.await()?.takeIf(resolver::isFresh)?.also(resolver::remember)
-                ?: resolver.resolve(track, file)
+                ?: resolver.resolveAgain(track, file)
             val playback = Playback(state.id, track, file, media, position, paused, reasonStart, t0, env.nowMs() - t0)
             current = playback
             publishNow(playback, position, false, buffering = !paused)
             applySpeedFor(track.metadata.uri, track.contentType)
             player.load(media, position, !paused, licences.channel())
             playback
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (!paused && e.isConnectionLoss()) emit(EngineEvent.LoadFailed(track.metadata.uri, e.message.orEmpty()))
+            throw e
         } finally {
             pending?.cancel()
             if (acknowledgeAtMs != null) ackCommand(acknowledgeAtMs)
@@ -901,12 +900,12 @@ class NativeEngine(
         return true
     }
 
-    private suspend fun finalizeOutgoing(outgoing: OutgoingPlayback?, nextStateId: String) {
+    private suspend fun finalizeOutgoing(outgoing: OutgoingPlayback?, nextStateId: String?) {
         if (outgoing == null) return
         val p = outgoing.playback
         runCatching {
             finalize(
-                p, "remote", nextStateId, keepMachine = true, machineId = outgoing.machineId,
+                p, outgoing.reasonEnd, nextStateId, outgoing.putPosition, keepMachine = true, machineId = outgoing.machineId,
                 metrics = outgoing.metrics, now = outgoing.nowMs, licenceLatencyMs = outgoing.licenceLatencyMs,
             )
         }.onFailure { emit(EngineEvent.Failure("finalize of ${p.track.metadata.uri}: ${it.message}")) }
@@ -1081,7 +1080,11 @@ class NativeEngine(
         return adv ?: skip
     }
 
-    /** The natural end: finalize, then follow `advance` of the current state like the Web Player. */
+    /**
+     * The natural end: follow `advance` of the current state like the Web Player. The next song
+     * starts first and the ended one is reported behind it, as for a skip: a report that failed or
+     * hung in a moment without signal stopped the music, even with the next song ready to play.
+     */
     private suspend fun trackEnded(p: Playback, shownPosition: Long) {
         val sm = machine
         val state = sm?.let { stateFor(it, p.stateId) }
@@ -1089,11 +1092,12 @@ class NativeEngine(
         val next = resolved?.first
         val nextState = resolved?.second
         val nextTrack = resolved?.third
-        finalize(p, "trackdone", nextState?.id, shownPosition, keepMachine = true)
+        val ended = OutgoingPlayback(p, sm?.id, player.metrics(), env.nowMs(), licences.lastLicenceLatencyMs, "trackdone", shownPosition)
         current = null
         if (next == null || nextState == null || nextTrack == null) {
             takeLookahead()
             player.stop()
+            finalizeOutgoing(ended, nextState?.id)
             emit(EngineEvent.ContextEnded(p.track.metadata.uri, p.track.metadata.contextUri))
             return
         }
@@ -1103,6 +1107,7 @@ class NativeEngine(
         if (state?.options?.repeatingTrack != true && nextState.trackProvider != "queue" && isDuplicateRelease(p.track, nextTrack)) {
             takeLookahead()
             player.stop()
+            finalizeOutgoing(ended, nextState.id)
             duplicateSkipsInRow = 1
             lastSkippedFromTrack = p.track
             val file = Resolver.chooseFile(nextTrack, formatFilter, lowestQuality)
@@ -1117,7 +1122,7 @@ class NativeEngine(
             return
         }
         flushOnFirstPlay = true
-        load(nextState, nextTrack, nextState.initialPlaybackPosition ?: 0, next.paused, "trackdone", shownPosition)
+        load(nextState, nextTrack, nextState.initialPlaybackPosition ?: 0, next.paused, "trackdone", shownPosition, ended)
         if (next.paused && !p.wantPaused) {
             emit(EngineEvent.ContextEnded(p.track.metadata.uri, p.track.metadata.contextUri))
         }

@@ -375,3 +375,14 @@ internal class Timeline(private val env: Environment) {
         }
     }
 }
+
+/** A song that made way for the next one: what its report needs, as it was at that moment. */
+internal class OutgoingPlayback(
+    val playback: Playback,
+    val machineId: String?,
+    val metrics: PlaybackMetrics,
+    val nowMs: Long,
+    val licenceLatencyMs: Long,
+    val reasonEnd: String = "remote",
+    val putPosition: Long = playback.lastPosition,
+)

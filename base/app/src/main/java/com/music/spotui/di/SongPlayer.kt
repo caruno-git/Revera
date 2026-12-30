@@ -377,7 +377,7 @@ object SongPlayer {
                         wasOffline = false
                         if (!LocalPlayer.active.value && !YtmWebPlayback.active && (playing || isBuffering) && _nowPlaying.value.uri.isNotBlank()) {
                             kotlinx.coroutines.delay(500L)
-                            if (!LocalPlayer.active.value && !YtmWebPlayback.active && (playing || isBuffering)) {
+                            if (!LocalPlayer.active.value && !YtmWebPlayback.active && (playing || isBuffering) && !NativeAudio.recovering) {
                                 AppLog.d("network recovered: resuming stalled playback")
                                 refreshWake.trySend(Unit)
                                 play(by = "network recovery")

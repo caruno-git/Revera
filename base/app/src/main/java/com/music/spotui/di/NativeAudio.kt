@@ -8,9 +8,6 @@ import android.content.Context
 import android.content.Intent
 import app.myspoti.engine.DrmPlayer
 import app.myspoti.engine.EngineEvent
-import app.myspoti.engine.Http
-import app.myspoti.engine.HttpRequest
-import app.myspoti.engine.HttpResponse
 import app.myspoti.engine.NativeEngine
 import app.myspoti.engine.PlayerEvent
 import app.myspoti.engine.android.AndroidEnvironment
@@ -33,10 +30,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * The native engine (:engine-android) as the account's audio ([AccountAudio]): with its setting
@@ -92,6 +85,11 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     private data class LastPlay(val uri: String, val contextUri: String?, val positionMs: Long, val atMs: Long)
     @Volatile private var lastPlay: LastPlay? = null
     private var pausedSince = 0L
+    /** The last state of a song the engine published: a player that fails clears the engine's own. */
+    @Volatile private var heard: NativeEngine.Now? = null
+    /** The song last seen paused, not only waiting for its data (see [resumeTarget]). */
+    @Volatile private var pausedUri: String? = null
+    private var lostData: Pair<String, Long>? = null
     private val recoveryGeneration = java.util.concurrent.atomic.AtomicLong()
     internal fun invalidateRecovery() { recoveryGeneration.incrementAndGet(); invalidatePendingLoad() }
     private fun ownsRecovery(generation: Long): Boolean =
@@ -645,7 +643,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
             existingHttp?.close()
             ChromiumHttp(context).also { http = it }
         }
-        val logged = LoggedHttp(chromium)
+        val logged = LoggedHttp(chromium, ::log)
         // The native account renderer can be built before LocalPlayer has ever been used.
         withContext(Dispatchers.Main.immediate) { com.music.spotui.data.preferences.EqualizerPref.initialize() }
         val p = Media3DrmPlayer(context, chromium, log = ::log, forceL3 = forceL3,
@@ -674,13 +672,18 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         observerScope.launch {
             e.now.collect { n ->
                 if (engine !== e) return@collect
+                if (n != null) {
+                    heard = n
+                    if (n.playing) pausedUri = null else if (!n.buffering) pausedUri = n.uri
+                }
                 if (n != null && n.uri.startsWith("spotify:") && n.durationMs > 0) {
                     val at = System.currentTimeMillis()
                     if (n.playing) {
                         pausedSince = 0L
                         val pos = if (!n.buffering) n.positionMs + ((at - n.atMs) * n.speed).toLong() else n.positionMs
                         lastPlay = LastPlay(n.uri, n.contextUri, pos.coerceAtMost(n.durationMs), at)
-                    } else if (pausedSince == 0L) pausedSince = at
+                    } else if (n.buffering) Unit // Waiting for its data: still the song being played.
+                    else if (pausedSince == 0L) pausedSince = at
                     else if (at - pausedSince > 3_000) lastPlay = null
                 }
             }
@@ -692,8 +695,8 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                 lastEvent = description.take(120)
                 log("event $description")
                 if (ev is EngineEvent.Failure || ev is EngineEvent.Unauthorized) log("attention: $ev")
-                // The player itself failed (the licence refused, the file unreadable): the page takes over.
-                if (ev is EngineEvent.Failure && ev.message.startsWith("player:")) setAside(ev.message)
+                if (ev is EngineEvent.Failure && ev.message.startsWith("player:")) playerFailed(e, ev.message, lostItsData(ev.message))
+                if (ev is EngineEvent.LoadFailed) playerFailed(e, "${ev.uri} not read: ${ev.message}", lost = true)
                 // Reported (log seen): a skip put an ad next in the account's queue with no song after it
                 // the engine can reach ("ad stalled"). It stops there, shows the old song at 0:00 and
                 // every skip after that does nothing. The page plays Spotify's ad as it comes and the
@@ -710,36 +713,11 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                 // and resume the song from where it stopped; otherwise the app sat on the last
                 // song while Spotify reported "paused" (reported after 15 songs on 27/11).
                 if (ev is EngineEvent.Disconnected) {
-                    val snapshot = e.now.value
-                    val generation = recoveryGeneration.get()
                     // Do not turn a paused (or already replaced) session into a new play.
-                    val last = lastPlay?.takeIf { snapshot?.playing == true && snapshot.uri == it.uri && lastPauseAt < it.atMs }
+                    val target = resumeTarget(e.now.value, pausedUri, lastPauseAt, System.currentTimeMillis())
                     lastPlay = null
                     dropped(e)
-                    if (last != null) scope.launch {
-                        kotlinx.coroutines.delay(1_000)
-                        if (engine != null || !ownsRecovery(generation)) return@launch
-                        try {
-                            log("recovery #$generation: registering again and resuming ${last.uri}")
-                            val fresh = ready()
-                            if (!ownsRecovery(generation) || engine !== fresh) return@launch
-                            // Transfer may already restore the current song and its position. Never
-                            // send a second play plus a wall-clock extrapolated seek in that case.
-                            val since = fresh.clockMs()
-                            fresh.transfer("resume")
-                            if (!ownsRecovery(generation) || engine !== fresh) return@launch
-                            if (fresh.awaitLoaded(last.uri, since, 2_500L) || fresh.now.value?.uri == last.uri) return@launch
-                            if (!ownsRecovery(generation) || engine !== fresh || fresh.now.value != null) return@launch
-                            val context = last.contextUri?.takeIf { it.isNotBlank() && it != last.uri }
-                            val playSince = fresh.clockMs()
-                            if (context != null) fresh.play(context, last.uri) else fresh.play(last.uri)
-                            if (fresh.awaitLoaded(last.uri, playSince, LOAD_WAIT_MS) && ownsRecovery(generation) && engine === fresh) {
-                                val now = fresh.now.value
-                                if (now?.uri == last.uri && last.positionMs > 0 && last.positionMs < now.durationMs) fresh.seekTo(last.positionMs)
-                            }
-                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                        catch (e: Exception) { log("recovery #$generation failed: ${e.javaClass.simpleName}") }
-                    }
+                    if (target != null) recover(target)
                 }
                 // Another device (a Web Player or the desktop app) took playback: bring the song
                 // back to this phone unless the user picked that device here. Without this the
@@ -828,6 +806,53 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         e
     }
 
+    /**
+     * The player failed. Its audio did not come in ([lost]): a fresh engine goes on once there is a
+     * connection again. The licence refused, the file unreadable, or the same song lost again: the page
+     * takes over, and is told to play (it was not, and the music stopped until the user pressed play).
+     */
+    private fun playerFailed(e: NativeEngine, why: String, lost: Boolean) {
+        val at = System.currentTimeMillis()
+        val target = resumeTarget(heard, pausedUri, lastPauseAt, at)
+        val again = lostData?.let { it.first == target?.uri && at - it.second < LOST_AGAIN_MS } == true
+        if (lost && target != null && !again && !mirrors) {
+            lostData = target.uri to at
+            log("the song's data did not come in: $why")
+            dropped(e)
+            recover(target)
+            return
+        }
+        val generation = recoveryGeneration.get()
+        setAside(why)
+        if (target != null && adStallAdvances(mirrors, LocalPlayer.active.value)) scope.launch {
+            kotlinx.coroutines.delay(800)
+            if (recoveryGeneration.get() == generation) SongPlayer.playColdResumeFromNative()
+        }
+    }
+    private const val LOST_AGAIN_MS = 120_000L
+
+    /** The recovery on its way, -1 for none: the app's own network recovery would end it for a single try. */
+    @Volatile private var recoveringGeneration = -1L
+    internal val recovering: Boolean get() = recoveringGeneration == recoveryGeneration.get()
+
+    /** Registers a fresh engine and goes on with [target]; anything the user asks for meanwhile ends it. */
+    private fun recover(target: ResumeTarget) {
+        val generation = recoveryGeneration.get()
+        recoveringGeneration = generation
+        scope.launch {
+            var ours: NativeEngine? = null
+            val done = recoverRetrying(RECOVERY_WAITS_MS, com.music.spotui.data.NetworkStatus.available, still = { ownsRecovery(generation) && (engine == null || engine === ours) },
+                failed = { log("recovery #$generation failed: ${it.javaClass.simpleName}") }) { attempt ->
+                log("recovery #$generation, attempt $attempt: registering again and resuming ${target.uri}")
+                val fresh = ready()
+                ours = fresh
+                fresh.resumeWith(target, LOAD_WAIT_MS) { ownsRecovery(generation) && engine === fresh }
+            }
+            if (recoveringGeneration == generation) recoveringGeneration = -1L
+            if (!done) log("recovery #$generation ended without the song")
+        }
+    }
+
     private fun dropped(e: NativeEngine) {
         scope.launch {
             lock.withLock {
@@ -874,42 +899,6 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
             }
             if (ev is PlayerEvent.Error || ev is PlayerEvent.Ended || ev is PlayerEvent.Loaded || ev is PlayerEvent.Seeked) log("player $ev")
             listener(ev)
-        }
-    }
-
-    /** The engine's HTTP with one line per call: what was reported, never a token or a query string. */
-    private class LoggedHttp(private val inner: Http) : Http {
-        override suspend fun request(request: HttpRequest): HttpResponse {
-            val t0 = System.currentTimeMillis()
-            val what = describe(request)
-            return try {
-                inner.request(request).also { r ->
-                    log("${request.method} $what -> ${r.status} ${r.body.size} B in ${System.currentTimeMillis() - t0} ms")
-                    // What Spotify says of a request it refuses (an error text, never a token).
-                    if (r.status in 400..499 && r.status != 401) log("refused ${r.status}: ${r.text().take(300)}")
-                }
-            } catch (t: Throwable) {
-                log("${request.method} $what failed after ${System.currentTimeMillis() - t0} ms: ${t.message}")
-                throw t
-            }
-        }
-
-        private fun describe(r: HttpRequest): String {
-            val path = r.url.substringBefore("#").substringBefore("?").substringAfter("://")
-            val body = r.body ?: return path
-            val text = body.decodeToString()
-            return runCatching {
-                when {
-                    path.endsWith("/state") -> Json.parseToJsonElement(text).jsonObject.let { o ->
-                        val sub = o["sub_state"] as? kotlinx.serialization.json.JsonObject
-                        "state ${o["debug_source"]?.jsonPrimitive?.content} seq=${o["seq_num"]} pos=${sub?.get("position")} prev=${o["previous_position"]}"
-                    }
-                    "/melody/v1/msg/batch" in path -> "melody " + Json.parseToJsonElement(text).jsonObject["messages"]!!.jsonArray
-                        .joinToString(",") { it.jsonObject["type"]!!.jsonPrimitive.content }
-                    "/audio/license" in path -> "licence challenge ${body.size} B"
-                    else -> path
-                }
-            }.getOrDefault(path)
         }
     }
 }

@@ -5,6 +5,9 @@ package app.myspoti.engine
 
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.io.encoding.Base64
@@ -53,6 +56,20 @@ internal class Resolver(
     suspend fun resolve(track: SmTrack, file: ChosenFile): PlayableMedia =
         cached(file.fileId) ?: fetch(track, file).also(::remember)
 
+    /** [resolve], again after short pauses while the connection fails: the song it is for is waited for. */
+    suspend fun resolveAgain(track: SmTrack, file: ChosenFile): PlayableMedia {
+        for (pause in RESOLVE_PAUSES_MS) {
+            try {
+                return resolve(track, file)
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (!e.isConnectionLoss()) throw e
+                delay(pause)
+            }
+        }
+        return resolve(track, file)
+    }
+
     suspend fun fetch(track: SmTrack, file: ChosenFile): PlayableMedia {
         val (sr, st) = coroutineScope {
             val srDeferred = async {
@@ -81,6 +98,7 @@ internal class Resolver(
 
     companion object {
         private const val MAX_CACHE_ENTRIES = 64
+        private val RESOLVE_PAUSES_MS = longArrayOf(500, 1_500)
         /** Lists tried in order; the Web Player played `file_ids_mp4` when both lists were allowed. */
         private val LISTS = listOf("file_ids_mp4", "file_ids_mp4_dual")
         private val MANIFEST_FORMATS_QUERY = EngineConfig.MANIFEST_FORMATS.joinToString("&") { "manifestFileFormat=$it" }

@@ -11,7 +11,7 @@ import app.myspoti.engine.HttpRequest
 import app.myspoti.engine.HttpResponse
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.Locale
@@ -108,7 +108,9 @@ class ChromiumHttp(context: Context, private val timeoutMs: Long = 30_000) : Htt
 
     override suspend fun request(request: HttpRequest): HttpResponse {
         val b = backend.await()
-        return withTimeout(timeoutMs) {
+        // A failure like any other, not withTimeout's CancellationException: that one silently ended
+        // the loops of the engine that waited for the answer.
+        return withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine { cont ->
                 val collector = Collector(
                     onDone = { r -> if (cont.isActive) cont.resume(r) },
@@ -118,7 +120,7 @@ class ChromiumHttp(context: Context, private val timeoutMs: Long = 30_000) : Htt
                     .getOrElse { cont.resumeWithException(IOException("not sent: ${it.message}", it)); return@suspendCancellableCoroutine }
                 cont.invokeOnCancellation { cancel() }
             }
-        }
+        } ?: throw IOException("no answer within $timeoutMs ms")
     }
 
     /**

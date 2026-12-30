@@ -31,6 +31,13 @@ sealed class EngineException(message: String) : Exception(message) {
     class Protocol(message: String) : EngineException(message)
 }
 
+/** The network or Spotify's servers failed, not the request: the same one may well work a moment later. */
+internal fun Exception.isConnectionLoss(): Boolean = when (this) {
+    is EngineException.HttpStatus -> status >= 500
+    is EngineException, is kotlinx.serialization.SerializationException -> false
+    else -> true
+}
+
 /**
  * The one place requests are built and sent: browser headers per [HeaderProfile], the 401 refresh
  * (TokenSource) and the 429 back-off. Every Spotify call of the engine goes through [send].
