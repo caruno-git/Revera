@@ -2261,7 +2261,7 @@ object SongPlayer {
     }
 
     /** When the user last skipped, went back, paused, played or picked a song (elapsedRealtime). */
-    @Volatile private var userActedAt = 0L
+    @Volatile internal var userActedAt = 0L; private set
     private var waitingForNetwork: kotlinx.coroutines.Job? = null
     private fun userActed() {
         NativeAudio.invalidateRecovery()

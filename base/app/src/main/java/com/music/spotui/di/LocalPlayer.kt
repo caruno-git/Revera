@@ -48,7 +48,7 @@ object LocalPlayer {
     val contextName: String get() = if (current()?.let { it in radioSongs } == true) radioName else listName
     /** The Spotify list the queue was taken from ("" for Local Files and the Downloaded list, and in its song radio). */
     val contextUri: String get() = if (current()?.let { it in radioSongs } == true) "" else listUri
-    private var listUri: String = ""
+    internal var listUri: String = ""; private set
     private var exo: ExoPlayer? = null
     private val errors = StreamErrors()
 

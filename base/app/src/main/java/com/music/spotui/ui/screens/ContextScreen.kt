@@ -523,6 +523,7 @@ class ContextViewModel(
             return
         }
         playedSort = sort
+        listPicks++
         // Local files of the playlist (Spotify holds their tags only): one found on this device
         // plays from there, with the other such files of the list; one not found cannot play,
         // the next song that can does.
@@ -591,7 +592,7 @@ class ContextViewModel(
         playOnSpotify(p, song, sort, forceOrder)
     }
 
-    private fun playOnSpotify(p: ContextPageModel, song: SongsModel, sort: TrackOrder, forceOrder: Boolean) {
+    private fun playOnSpotify(p: ContextPageModel, song: SongsModel, sort: TrackOrder, forceOrder: Boolean, waited: Boolean = false) {
         state.updateQueue(p.tracks)
         // B26: keep the list's own name — the player header falls back to it when Spotify's
         // context label comes back blank (it then showed the album's name).
@@ -601,6 +602,8 @@ class ContextViewModel(
         // artist's liked songs are a part of Liked Songs: always given, so only they play.
         val order = if (sort.isCustom && p.type != "liked-artist" && !forceOrder) null
             else sort.apply(p.tracks).filter { it.spotifyTrackId.isNotBlank() }.map { "spotify:track:${it.spotifyTrackId}" }
+        if (order != null && !p.complete && !waited)
+            return withWholeList(p, page) { playOnSpotify(it, song, sort, forceOrder, waited = true) }
         // Myspoti's shuffle (an option): with shuffle on, every song of the list once, in an order of its own.
         if (com.music.spotui.di.AppShuffle.play(p, song, order)) {
             state.updateSongState(song.coverUri, song.title, song.singer, true, song.id, 0, song.album)
