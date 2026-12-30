@@ -277,12 +277,21 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         if (generation != explicitLoadGeneration.get() || engine !== e) return
         commandAtMs = System.currentTimeMillis()
         val since = e.clockMs()
-        if (trackUri != null && trackUri != contextUri) e.play(contextUri, trackUri, index, order = order?.takeIf { it.isNotEmpty() }, shuffle = shuffle)
-        else e.play(contextUri, shuffle = shuffle)
-        val expected = trackUri ?: contextUri.takeIf { it.startsWith("spotify:track:") || it.startsWith("spotify:episode:") }
+        val send: suspend () -> Unit = {
+            if (trackUri != null && trackUri != contextUri) e.play(contextUri, trackUri, index, order = order?.takeIf { it.isNotEmpty() }, shuffle = shuffle)
+            else e.play(contextUri, shuffle = shuffle)
+        }
+        val expected = trackUri ?: contextUri.takeIf { it.startsWith("spotify:track:") || it.startsWith("spotify:episode:") || it.startsWith("spotify:chapter:") }
+        if (!ChapterAudio.isBook(contextUri, trackUri)) send()
+        else chapterAudio.play(expected, since, { e.now.value }, { generation == explicitLoadGeneration.get() && engine === e }, send)
         if (positionMs != null && positionMs > 0 && expected != null && e.awaitLoaded(expected, since, LOAD_WAIT_MS) &&
             generation == explicitLoadGeneration.get() && engine === e && e.now.value?.uri == expected) e.seekTo(positionMs)
     }
+    private val chapterAudio = ChapterAudio { invalidateRecovery(); scope.launch { runCatching { stop() } } }
+    override val chapters: Boolean get() = chapterAudio.works
+    /** The sleep timer's end; bounded, so the pause after it always comes. */
+    override suspend fun fadeOut(ms: Long) { kotlinx.coroutines.withTimeoutOrNull(ms + 2_000L) { fader?.fadeOut(ms) } }
+    @Volatile private var fader: app.myspoti.engine.FadingPlayer? = null
     override suspend fun pause() { invalidateRecovery(); lastPauseAt = System.currentTimeMillis(); queuedSteps.set(0); engine?.pause() }
     override suspend fun resume() {
         invalidateRecovery()
@@ -657,10 +666,12 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
             it.refreshAudioFocus()
         }
         stage("audio player created")
-        val e = NativeEngine(logged, NativeTokens(spotify.http), OkHttpWebSockets(MyspotiRuntime.apiHttp), Observed(p), AndroidEnvironment, config, scope)
-        stage("engine created")
         val observers = SupervisorJob(scope.coroutineContext[Job])
         val observerScope = CoroutineScope(scope.coroutineContext + observers)
+        val fading = app.myspoti.engine.FadingPlayer(p, observerScope, android.os.SystemClock::elapsedRealtime, { spotify.player.crossfadeSeconds * 1_000L }).also { fader = it }
+        val e = NativeEngine(logged, NativeTokens(spotify.http), OkHttpWebSockets(MyspotiRuntime.apiHttp), Observed(fading), AndroidEnvironment, config, scope)
+        e.streamingLevel = { spotify.player.audioQuality }
+        stage("engine created")
         engine = e
         engineObservers = observers
         // A pause the player made itself (focus lost, headphones out) becomes a pause command, so
@@ -705,6 +716,10 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                     } else {
                         log("ad stalled on the unheard mirror: the local song goes on, the mirror moves to the page")
                     }
+                }
+                (ev as? EngineEvent.Failure)?.takeIf { !mirrors }?.let { chapterAudio.failed(it.message) }?.let { chapter ->
+                    val book = lastPlay?.contextUri
+                    scope.launch { runCatching { spotify.player.play(book ?: chapter, chapter.takeIf { book != null }) } }
                 }
                 // The dealer closed: no command reaches the engine any more. Register a fresh one
                 // and resume the song from where it stopped; otherwise the app sat on the last

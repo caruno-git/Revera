@@ -28,10 +28,17 @@ interface AccountAudio {
      * never repairs, pauses or follows it (a skip chain paused it, and the mirror's song with it).
      */
     val mirrors: Boolean get() = false
+    /** It plays audiobook chapters as well; false (one did not play on it): the page plays those. */
+    val chapters: Boolean get() = false
+    /** [uri] (what is asked for, or what is shown now) is one it plays. */
+    fun takes(uri: String?): Boolean =
+        chapters || uri == null || !(uri.startsWith("spotify:chapter:") || uri.startsWith("spotify:audiobook:"))
     /** [order]: the context's songs in an order of the app's (a sorted list, its own shuffle), null for the list's own. */
     /** [shuffle]: the shuffle the play starts with (the user's last choice); null leaves the account's. */
     suspend fun play(contextUri: String, trackUri: String?, index: Int?, positionMs: Long?, order: List<String>?, shuffle: Boolean? = null)
     suspend fun pause()
+    /** Down to silence over [ms], for the pause that follows (the sleep timer); cancelled, the level comes back. */
+    suspend fun fadeOut(ms: Long) {}
     suspend fun resume()
     suspend fun seek(positionMs: Long)
     suspend fun next()

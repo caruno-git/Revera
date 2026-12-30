@@ -1548,7 +1548,7 @@ object SongPlayer {
      * (busy, reloading) is sent once more instead of leaving the old song playing.
      */
     private suspend fun playChecked(itemUri: String, isLatest: () -> Boolean, play: suspend () -> Unit) {
-        if (NativeAudio.on && _activeDevice.value == null && !itemUri.startsWith("spotify:chapter:")) {
+        if (NativeAudio.on && _activeDevice.value == null && NativeAudio.takes(itemUri)) {
             play()
             return
         }

@@ -105,7 +105,7 @@ class NativeEngine(
     private var appliedPlayerSpeed: Double = 1.0
 
     private fun effectiveSpeed(uri: String?, contentType: String? = null): Double =
-        if (contentType == "EPISODE" || uri?.startsWith("spotify:episode:") == true) episodeSpeed else 1.0
+        if (contentType == "EPISODE" || isSpoken(uri)) episodeSpeed else 1.0
 
     private fun applySpeedFor(uri: String?, contentType: String? = null): Double {
         val target = effectiveSpeed(uri, contentType)
@@ -149,11 +149,10 @@ class NativeEngine(
     /** The account's devices and the active one's playback, as connect-state last told this device; null before. */
     val cluster: kotlinx.coroutines.flow.StateFlow<Cluster?> = _cluster
 
-    /**
-     * The smallest file the account may play instead of the best one (a listen mirror, never heard).
-     * Read at each load; the state reports name the file actually played.
-     */
+    /** The smallest file the account may play (a listen mirror, never heard); read at each load, reported as played. */
     var lowestQuality = false
+    /** The user's streaming quality ("auto", "low", "normal", "high", "very_high"), read at each load. */
+    var streamingLevel: () -> String = { "auto" }
 
     /** Silences the player without changing the volume the account sees (and, on Android, without the audio focus). */
     fun setMuted(muted: Boolean) { this.muted = muted; player.setMuted(muted) }
@@ -655,7 +654,7 @@ class NativeEngine(
                     ackCommand(env.nowMs())
                     finalizeOutgoing(outgoing, state.id)
                 }
-                val file = Resolver.chooseFile(track, formatFilter, lowestQuality)
+                val file = Resolver.chooseFile(track, formatFilter, lowestQuality, Resolver.maxBitrate(streamingLevel()))
                 if (file != null) {
                     val sub = Bodies.SubState(0, 0, track.metadata.duration, file.bitrate, file.format, file.audioQuality)
                     putState(machine?.id, state.id, paused, sub, cur?.lastPosition, "before_track_load")
@@ -807,7 +806,7 @@ class NativeEngine(
                     val sm = machine
                     val nextPair = sm?.states?.firstNotNullOfOrNull { st ->
                         val tr = sm.tracks.getOrNull(st.track)
-                        if (tr != null && tr.contentType != "AD" && (tr.metadata.uri.startsWith("spotify:track:") || tr.metadata.uri.startsWith("spotify:episode:"))) st to tr else null
+                        if (tr != null && tr.contentType != "AD" && (tr.metadata.uri.startsWith("spotify:track:") || isSpoken(tr.metadata.uri))) st to tr else null
                     }
                     if (nextPair != null) {
                         lock.withLock {
@@ -823,7 +822,7 @@ class NativeEngine(
         }
         blockedAdUri = null
         emit(EngineEvent.TrackLoading(track.metadata.uri, state.id))
-        val file = Resolver.chooseFile(track, formatFilter, lowestQuality) ?: throw EngineException.Protocol("no playable file for ${track.metadata.uri}")
+        val file = Resolver.chooseFile(track, formatFilter, lowestQuality, Resolver.maxBitrate(streamingLevel())) ?: throw EngineException.Protocol("no playable file for ${track.metadata.uri}")
         publishNowTrack(track, position, false, buffering = !paused)
         val t0 = env.nowMs()
         val pending = takeLookahead(file.fileId)
@@ -855,7 +854,7 @@ class NativeEngine(
      */
     private suspend fun loadMusicAfterAd(state: SmState, adUri: String, paused: Boolean, previousPosition: Long?): Boolean {
         val sm = machine ?: return false
-        fun music(t: SmTrack?): Boolean = t != null && t.contentType != "AD" && (t.metadata.uri.startsWith("spotify:track:") || t.metadata.uri.startsWith("spotify:episode:"))
+        fun music(t: SmTrack?): Boolean = t != null && t.contentType != "AD" && (t.metadata.uri.startsWith("spotify:track:") || isSpoken(t.metadata.uri))
         fun isAd(st: SmState, uri: String?): Boolean = sm.tracks.getOrNull(st.track)?.let { it.contentType == "AD" && (uri == null || it.metadata.uri == uri) } == true
 
         val start = sm.states.firstOrNull { it.id == state.id } ?: sm.states.firstOrNull { isAd(it, adUri) } ?: sm.states.firstOrNull { isAd(it, null) }
@@ -1105,7 +1104,7 @@ class NativeEngine(
             player.stop()
             duplicateSkipsInRow = 1
             lastSkippedFromTrack = p.track
-            val file = Resolver.chooseFile(nextTrack, formatFilter, lowestQuality)
+            val file = Resolver.chooseFile(nextTrack, formatFilter, lowestQuality, Resolver.maxBitrate(streamingLevel()))
             if (file != null) {
                 val sub = Bodies.SubState(0, 0, nextTrack.metadata.duration, file.bitrate, file.format, file.audioQuality)
                 putState(machine?.id, nextState.id, next.paused, sub, shownPosition, "before_track_load")
@@ -1133,7 +1132,7 @@ class NativeEngine(
         val track = resolved.third.takeIf {
             it.contentType != "AD" && (state.options?.repeatingTrack == true || resolved.second.trackProvider == "queue" || !isDuplicateRelease(p.track, it))
         } ?: return
-        val file = Resolver.chooseFile(track, formatFilter, lowestQuality) ?: return
+        val file = Resolver.chooseFile(track, formatFilter, lowestQuality, Resolver.maxBitrate(streamingLevel())) ?: return
         val cached = resolver.cached(file.fileId)
         val pending = Lookahead(file.fileId, scope.async {
             try {

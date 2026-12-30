@@ -40,6 +40,17 @@ class MirrorModeTest {
     }
 
     @Test
+    fun the_streaming_quality_chosen_limits_the_file() {
+        fun picked(level: String) = Resolver.chooseFile(track, 0, maxBitrate = Resolver.maxBitrate(level))!!.bitrate
+        assertEquals(256_000, picked("auto"))
+        assertEquals(256_000, picked("very_high"))
+        assertEquals(128_000, picked("high"))
+        assertEquals(64_000, picked("normal"))
+        // Nothing that small: the smallest there is, never silence.
+        assertEquals(64_000, picked("low"))
+    }
+
+    @Test
     fun now_follows_load_play_pause_and_seek() = runTest {
         val rig = Rig(backgroundScope)
         rig.start()

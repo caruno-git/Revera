@@ -92,20 +92,23 @@ internal class Resolver(
          * format bit is set in the register answer's `file_format_filter` (5160 on free: formats
          * 3, 5, 10, 12, so AAC 128 kbit/s although the manifest also lists 256 kbit/s files).
          */
-        /** The best file the account may play, or the smallest one when [lowest] (a listen mirror, never heard). */
-        fun chooseFile(track: SmTrack, filter: Long, lowest: Boolean = false): ChosenFile? {
+        /**
+         * The best file the account may play of at most [maxBitrate] (the smallest one when all are
+         * over it), or the smallest one when [lowest] (a listen mirror, never heard).
+         */
+        fun chooseFile(track: SmTrack, filter: Long, lowest: Boolean = false, maxBitrate: Int = Int.MAX_VALUE): ChosenFile? {
             for (list in LISTS) {
                 val files = track.manifest[list] ?: continue
                 var bestFile: ManifestFile? = null
                 var bestFormat = 0
-                var bestScore = if (lowest) Int.MAX_VALUE else Int.MIN_VALUE
+                var bestScore = Int.MIN_VALUE
                 for (i in files.indices) {
                     val f = files[i]
                     if (f.fileId == null || f.trackType == "VIDEO") continue
                     val fmt = f.format?.toIntOrNull() ?: continue
                     if (filter != 0L && (fmt !in 0..62 || ((filter shr fmt) and 1L) != 1L)) continue
-                    val score = if (lowest) f.bitrate?.takeIf { it > 0 } ?: Int.MAX_VALUE else f.bitrate ?: 0
-                    if (bestFile == null || (if (lowest) score < bestScore else score > bestScore)) {
+                    val score = if (lowest) -(f.bitrate?.takeIf { it > 0 } ?: Int.MAX_VALUE) else (f.bitrate ?: 0).let { if (it <= maxBitrate) it else -it }
+                    if (bestFile == null || score > bestScore) {
                         bestFile = f
                         bestFormat = fmt
                         bestScore = score
@@ -116,6 +119,14 @@ internal class Resolver(
                 }
             }
             return null
+        }
+
+        /** The bitrate of a "Streaming quality" level, as the page's own player takes them; no limit for "auto" and "very_high". */
+        fun maxBitrate(level: String): Int = when (level) {
+            "low" -> 24_000
+            "normal" -> 96_000
+            "high" -> 160_000
+            else -> Int.MAX_VALUE
         }
 
         /** Query string constants measured on every storage-resolve call (Firefox and Chrome). */

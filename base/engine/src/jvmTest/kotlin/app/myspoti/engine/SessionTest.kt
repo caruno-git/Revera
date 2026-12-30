@@ -777,7 +777,12 @@ class SessionTest {
     }
 
     @Test
-    fun set_speed_applies_to_episodes_and_resets_to_one_on_music_tracks() = runTest {
+    fun set_speed_applies_to_episodes_and_resets_to_one_on_music_tracks() = speechThenMusic("spotify:episode:ep123", "EPISODE")
+
+    @Test
+    fun set_speed_applies_to_audiobook_chapters_whatever_their_content_type() = speechThenMusic("spotify:chapter:ch123", "CHAPTER")
+
+    private fun speechThenMusic(uri: String, contentType: String) = runTest {
         val rig = Rig(backgroundScope)
         rig.start()
         val raw = Fixtures.json("dealer-replace-state.json")
@@ -788,10 +793,10 @@ class SessionTest {
             if (idx != epTrackIdx) t else {
                 val meta = t.jsonObject["metadata"]!!.jsonObject
                 val epMeta = kotlinx.serialization.json.JsonObject(
-                    meta + ("uri" to kotlinx.serialization.json.JsonPrimitive("spotify:episode:ep123")),
+                    meta + ("uri" to kotlinx.serialization.json.JsonPrimitive(uri)),
                 )
                 kotlinx.serialization.json.JsonObject(
-                    t.jsonObject + ("content_type" to kotlinx.serialization.json.JsonPrimitive("EPISODE")) + ("metadata" to epMeta),
+                    t.jsonObject + ("content_type" to kotlinx.serialization.json.JsonPrimitive(contentType)) + ("metadata" to epMeta),
                 )
             }
         }

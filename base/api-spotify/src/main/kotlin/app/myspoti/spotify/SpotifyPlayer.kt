@@ -1993,23 +1993,23 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** The native engine plays the account's songs now (not the page's element). */
     private fun engineHolds(): Boolean =
-        _state.value?.item?.uri?.startsWith("spotify:chapter:") != true &&
-            audio?.takeIf { it.on && !mirroring }?.holdsPlayback == true
+        audio?.takeIf { it.on && !mirroring && it.takes(_state.value?.item?.uri) }?.holdsPlayback == true
 
     /** [audio] when it plays the account's songs now: turned on, not mirrored, and not controlling a remote Connect device. */
     private fun outside(): AccountAudio? = audio?.takeIf {
         it.on && !mirroring && !remoteControl && !remoteActive &&
-            _state.value?.item?.uri?.startsWith("spotify:chapter:") != true
+            it.takes(_state.value?.item?.uri)
     }
 
     override suspend fun play(contextUri: Uri, trackUri: Uri?, index: Int?, positionMs: Long?, order: List<Uri>?) {
         userPlays()
-        outside()?.takeUnless { trackUri?.startsWith("spotify:chapter:") == true || contextUri.startsWith("spotify:audiobook:") }?.let { a ->
+        outside()?.takeIf { it.takes(trackUri) && it.takes(contextUri) }?.let { a ->
             pausedByUser = false
             userMoveAt = clock()
             // It could not play (it did not start, the licence was refused): the page plays, as before it existed.
             // The shuffle goes with the play: a set_shuffling sent just before was undone by it.
             val shuffle = shuffleChosen ?: _state.value?.shuffle
+            startsOnOwnOptions()
             val played = runCatching { a.play(contextUri, trackUri, index, positionMs, order, shuffle) }
                 .onFailure { bridge.logger?.invoke("play outside the page failed (${it.message}): the page plays") }
             if (played.isSuccess) return
@@ -2067,9 +2067,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         lastPlayRefusable = refusable
         refusalStep = 0
         pausedByUser = false
-        // The play starts the page on its own options: what it reports next is no answer to a set of ours.
-        repeatRestoreUntil = clock() + REPEAT_RESTORE_MS
-        repeatHeldUntil = 0L
+        startsOnOwnOptions()
         withFade {
             try {
                 command("player.play", timeoutMs = PLAY_TIMEOUT_MS, label = origin, args = buildJsonObject {
@@ -2128,7 +2126,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     override suspend fun pauseSlowly(fadeMs: Long) = pauseOver(fadeMs)
 
     private suspend fun pauseOver(fadeMs: Long) {
-        outside()?.takeIf { it.holdsPlayback }?.let { a -> pausedByUser = true; a.pause(); return }
+        outside()?.takeIf { it.holdsPlayback }?.let { a -> if (fadeMs > PAUSE_MS) a.fadeOut(fadeMs); pausedByUser = true; a.pause(); return }
         // A long fade is still playing: the song is only marked paused once it is.
         if (fadeMs <= PAUSE_MS) pausedByUser = true
         endCrossfade(restore = true)
@@ -2482,6 +2480,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         repeatRestoreUntil = maxOf(repeatRestoreUntil, clock() + REPEAT_RESTORE_MS)
     }
 
+    /** A play starts with repeat off: what the page reports next is no answer to a set of ours. */
+    private fun startsOnOwnOptions() { repeatRestoreUntil = clock() + REPEAT_RESTORE_MS; repeatHeldUntil = 0L }
+
     override suspend fun setRepeat(mode: Repeat) {
         wantedRepeat = mode
         repeatUnread = null
@@ -2518,6 +2519,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             val ctx = _shown.value?.contextUri ?: _state.value?.contextUri
             val order = ctx?.let { c -> lastOrder?.takeIf { it.first == c }?.second }
             val shuffle = shuffleChosen ?: _state.value?.shuffle
+            startsOnOwnOptions()
             val skipped = runCatching { a.skipTo(item, ctx, order, shuffle) }
                 .onFailure { bridge.logger?.invoke("skipTo outside the page failed (${it.message}): the page skips") }
             if (skipped.isSuccess) return
@@ -2823,8 +2825,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
          * failure a user cannot work around.
          */
         const val CROSSFADE_FAILSAFE_MS = 6_000L
-        /** The next song's ramp up: short, it is already playing. Ends on the own level. */
-        /** The song after a crossfade rises back to its level in this long. */
+        /** The song after a crossfade rises back to its level in this long: short, it is already playing. */
         const val CROSSFADE_IN_MS = 600L
         /** Play commands: the page answers within a few seconds or not at all. */
         const val PLAY_TIMEOUT_MS = 10_000L

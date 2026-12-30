@@ -45,6 +45,10 @@ internal fun NativeEngine.ForwardQueue.isUniqueUpcoming(uri: String): Boolean {
     return matches == 1
 }
 
+/** A podcast episode or an audiobook chapter: played at the speed chosen for speech. */
+internal fun isSpoken(uri: String?): Boolean =
+    uri != null && (uri.startsWith("spotify:episode:") || uri.startsWith("spotify:chapter:"))
+
 private fun authorKey(a: Named): String? =
     a.uri?.takeIf(String::isNotBlank) ?: a.name?.trim()?.lowercase()?.takeIf(String::isNotBlank)
 

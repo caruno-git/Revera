@@ -42,9 +42,12 @@ class EngineStateTest {
         override val now = MutableStateFlow<NativeEngine.Now?>(null)
         override val holdsPlayback get() = now.value != null
         override var mirrors = false
+        override var chapters = false
+        var fails = false
         val calls = mutableListOf<String>()
-        override suspend fun play(contextUri: String, trackUri: String?, index: Int?, positionMs: Long?, order: List<String>?, shuffle: Boolean?) { calls += "play $trackUri" }
+        override suspend fun play(contextUri: String, trackUri: String?, index: Int?, positionMs: Long?, order: List<String>?, shuffle: Boolean?) { calls += "play $trackUri"; if (fails) { chapters = false; error("not heard") } }
         override suspend fun pause() { calls += "pause" }
+        override suspend fun fadeOut(ms: Long) { calls += "fade $ms" }
         override suspend fun resume() { calls += "resume" }
         override suspend fun seek(positionMs: Long) { calls += "seek $positionMs" }
         override suspend fun next() { calls += "next" }
@@ -132,6 +135,31 @@ class EngineStateTest {
         assertFalse(player.state.value!!.isPaused)
     }
 
+    @Test fun `the repeat chosen is set again after a play on the engine`() = time.test {
+        host.post("""{"type":"ready"}""")
+        engine.now.value = now("A", playing = true, positionMs = 1_000)
+        host.post(pageState(track("A"), paused = false, positionMs = 1_000))
+        waitFor("page state") { player.pageState.value != null }
+        player.setRepeat(Repeat.CONTEXT)
+        delay(6_000)
+        val sets = host.calls.count { it == "player.setRepeat" }
+        player.play("spotify:playlist:C", "spotify:track:B")
+        engine.now.value = now("B", playing = true, positionMs = 0)
+        host.post(pageState(track("B"), paused = false, positionMs = 0).replace("\"repeat\":1", "\"repeat\":0"))
+        waitFor("repeat set again") { host.calls.count { it == "player.setRepeat" } > sets }
+        assertEquals(Repeat.CONTEXT, player.state.value?.repeat)
+    }
+
+    @Test fun `the sleep timer's end fades the engine out before its pause`() = time.test {
+        engine.now.value = now("A", playing = true, positionMs = 1_000)
+        waitFor("engine state") { player.state.value != null }
+        player.pauseSlowly(20_000)
+        assertEquals(listOf("fade 20000", "pause"), engine.calls)
+        engine.calls.clear()
+        player.pause()
+        assertEquals(listOf("pause"), engine.calls)
+    }
+
     @Test fun `the engine's song shows at once with no page up`() = time.test {
         engine.now.value = now("A", playing = true, positionMs = 1_000)
         waitFor("engine state") { player.state.value != null }
@@ -169,6 +197,32 @@ class EngineStateTest {
         waitFor("chapter state") { player.state.value?.item?.uri == "spotify:chapter:C" }
         assertEquals(app.myspoti.api.ItemKind.EPISODE, player.state.value?.item?.kind)
         assertEquals(5_000, player.state.value?.positionMs)
+    }
+
+    @Test fun `a chapter is played and controlled on the engine`() = time.test {
+        engine.chapters = true
+        player.play("spotify:audiobook:B", "spotify:chapter:C")
+        engine.now.value = now("A", playing = true, positionMs = 1_000).copy(uri = "spotify:chapter:C", contextUri = "spotify:audiobook:B")
+        waitFor("chapter state") { player.state.value?.item?.uri == "spotify:chapter:C" }
+        assertEquals(app.myspoti.api.ItemKind.EPISODE, player.state.value?.item?.kind)
+        player.setSpeed(1.5)
+        player.next()
+        player.pause()
+        assertEquals(listOf("play spotify:chapter:C", "speed 1.5", "next", "pause"), engine.calls)
+        assertFalse(host.calls.any { it == "player.play" }, host.calls.toString())
+    }
+
+    @Test fun `a chapter the engine cannot play is played and controlled on the page`() = time.test {
+        host.post("""{"type":"ready"}""")
+        engine.chapters = true
+        engine.fails = true
+        player.play("spotify:audiobook:B", "spotify:chapter:C")
+        waitFor("page play") { "player.play" in host.calls }
+        host.post(pageState("""{"kind":"chapter","uri":"spotify:chapter:C","name":"Chapter C","durationMs":300000}""", paused = false, positionMs = 0))
+        waitFor("chapter state") { player.state.value?.item?.uri == "spotify:chapter:C" }
+        player.pause()
+        player.play("spotify:audiobook:B", "spotify:chapter:D")
+        assertEquals(listOf("play spotify:chapter:C"), engine.calls)
     }
 
     @Test fun `the engine moved on to the page's next song, shown before the page says so`() = time.test {
