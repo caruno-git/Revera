@@ -173,11 +173,12 @@ object OfflineCollections {
 
     /**
      * The list's current songs (from a complete page): new ones are downloaded, those
-     * that left it are deleted unless something else keeps them.
+     * that left it are deleted unless something else keeps them. A list a page of which failed
+     * says nothing about the songs it misses: their downloads were deleted.
      */
     fun sync(page: ContextPageModel) {
         val c = collections[page.uri] ?: return
-        if (!page.complete) return
+        if (!page.whole) return
         // Episodes are never part of a downloaded list: they have their own queue and their
         // downloaded copies are kept by their own key, not by the list that shows them.
         val songs = page.tracks.filter { OfflineSongKey.of(it).isNotBlank() && !isEpisodeKey(OfflineSongKey.of(it)) }
@@ -197,7 +198,7 @@ object OfflineCollections {
 
     /** The list's page as it is now, for opening it offline ([offlinePage]). */
     private fun keepPage(page: ContextPageModel) {
-        if (page.complete) com.music.spotui.data.api.ScreenCache.offlinePage(page.uri.substringAfterLast(':')).write(page)
+        if (page.whole) com.music.spotui.data.api.ScreenCache.offlinePage(page.uri.substringAfterLast(':')).write(page)
     }
 
     /**
@@ -258,7 +259,7 @@ object OfflineCollections {
             else -> api.getPlaylistPage(id)
         }
         // A flow that ends without a complete page (the player never ready) is no page, not an error.
-        return (flow.firstOrNull { it is Response.Error || (it is Response.Success && it.data.complete) } as? Response.Success)?.data
+        return (flow.firstOrNull { it is Response.Error || (it is Response.Success && it.data.complete) } as? Response.Success)?.data?.takeIf { it.whole }
     }
 
     private fun save() {

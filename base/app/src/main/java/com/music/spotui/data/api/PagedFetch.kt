@@ -5,6 +5,9 @@ import app.myspoti.api.Page
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 
 /**
  * The pages of a list whose size the first page told: the rest asked [parallel] at a time and
@@ -15,6 +18,21 @@ import kotlinx.coroutines.coroutineScope
  * kind are dropped, and counting items stopped a 344-row library after its first page (reported).
  */
 internal object PagedFetch {
+    /**
+     * [fetch], again after each of [pauses] while it fails. One request lost (a moment without
+     * signal) cut a list short at that page, as if the songs after it were gone.
+     */
+    suspend fun <T> retried(pauses: List<Long> = listOf(500L, 2_000L), fetch: suspend () -> T): Result<T> {
+        var result = runCatching { fetch() }
+        for (pause in pauses) {
+            if (result.isSuccess) break
+            delay(pause) // Also ends here when the list is no longer asked for.
+            result = runCatching { fetch() }
+        }
+        currentCoroutineContext().ensureActive()
+        return result
+    }
+
     suspend fun <T> inOrder(
         first: Page<T>,
         total: Int,

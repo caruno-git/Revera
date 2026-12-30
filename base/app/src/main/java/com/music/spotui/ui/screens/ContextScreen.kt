@@ -331,9 +331,8 @@ class ContextViewModel(
                 // The fuller list on screen (a refresh, a page kept on storage, or one opened a moment
                 // ago and kept in memory) stays until the new one is complete: the first page alone
                 // cut a long playlist short and lost the place in it, the list then growing back page
-                // by page (reported: the playlist one is in reloads and changes).
-                if (r is Response.Success && !r.data.complete &&
-                    (_page.value as? Response.Success)?.data?.let { it.uri == r.data.uri && it.tracks.size > r.data.tracks.size } == true) return@collect
+                // by page (reported: the playlist one is in reloads and changes). It stays too when a page of the new one failed.
+                if (r is Response.Success && (_page.value as? Response.Success)?.data?.isFullerThan(r.data) == true) return@collect
                 _page.value = r
                 if (r is Response.Success) {
                     recent[key!!] = r

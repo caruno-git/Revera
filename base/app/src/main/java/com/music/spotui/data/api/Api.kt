@@ -1051,7 +1051,7 @@ class Api constructor(
         // The first songs are asked for together with the playlist's details, not after them.
         val flowScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.currentCoroutineContext())
         fun startFirstPage() = flowScope.async(Dispatchers.IO) {
-            runCatching { api.playlists.tracks(uri, 0, 100) }
+            PagedFetch.retried { api.playlists.tracks(uri, 0, 100) }
         }
         var firstPage = if (fresh == null) startFirstPage() else null
         val pl = runCatching { api.playlists.playlist(uri) }.getOrElse {
@@ -1095,7 +1095,7 @@ class Api constructor(
             val meta = listOf(saves, durationAndCount).filter { it.isNotBlank() }.joinToString(" • ")
             // A playlist without a cover of its own shows the mosaic of its songs' albums, as in the official app.
             val cover = header.coverUri.ifBlank { com.music.spotui.ui.components.mosaicCoverFor(songs.take(200).map { it.coverUri }) }
-            return Response.Success(header.copy(coverUri = cover, metaLine = meta, tracks = songs.toList(), complete = done))
+            return Response.Success(header.copy(coverUri = cover, metaLine = meta, tracks = songs.toList(), complete = done, partial = done && failed))
         }
         if (firstPage == null) {
             songs += fresh!!
@@ -1110,7 +1110,7 @@ class Api constructor(
             if (offsets.isNotEmpty()) {
                 val gate = kotlinx.coroutines.sync.Semaphore(PLAYLIST_PARALLEL)
                 coroutineScope {
-                    val jobs = offsets.map { o -> async(Dispatchers.IO) { gate.withPermit { runCatching { api.playlists.tracks(uri, o, PLAYLIST_PAGE) }.getOrNull() } } }
+                    val jobs = offsets.map { o -> async(Dispatchers.IO) { gate.withPermit { PagedFetch.retried { api.playlists.tracks(uri, o, PLAYLIST_PAGE) }.getOrNull() } } }
                     var lastEmit = System.currentTimeMillis()
                     for ((i, job) in jobs.withIndex()) {
                         val page = job.await()
@@ -1122,7 +1122,8 @@ class Api constructor(
                         }
                     }
                 }
-                // A page that failed: what came before it stays, marked complete so nothing waits.
+                // A page that kept failing: what came before it stays, marked complete so nothing waits,
+                // and partial so nothing takes the songs after it for removed.
                 if (failed && songs.isNotEmpty()) emit(publish(done = true))
             }
         }
