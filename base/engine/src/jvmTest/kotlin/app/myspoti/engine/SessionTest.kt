@@ -305,6 +305,26 @@ class SessionTest {
     }
 
     @Test
+    fun a_swipe_back_goes_to_the_song_before_past_three_seconds_too() = runTest {
+        val rig = playing(this)
+        rig.engine.previous(restart = false)
+        assertEquals("skip_prev", rig.http.json(rig.http.requests.last())["command"]!!.jsonObject.str("endpoint"))
+    }
+
+    @Test
+    fun now_names_the_songs_a_skip_goes_to() = runTest {
+        val rig = playing(this)
+        fun target(skip: String): String? = (rig.states[2].jsonObject["transitions"]!!.jsonObject[skip] as? kotlinx.serialization.json.JsonObject)
+            ?.get("state_index")?.jsonPrimitive?.content?.toInt()
+            ?.let { rig.states[it].jsonObject["track"]!!.jsonPrimitive.content }
+        val now = rig.engine.now.value!!
+        val next = now.next!!
+        assertTrue(target("skip_next") != null && next.uri != now.uri)
+        assertTrue(next.name.isNotEmpty() && next.imageUrl != null && next.durationMs > 0)
+        assertEquals(target("skip_prev") == null, now.previous == null)
+    }
+
+    @Test
     fun skip_to_the_preloaded_next_track() = runTest {
         val rig = playing(this)
         val resolves = rig.http.count("/storage-resolve/")
@@ -1030,6 +1050,52 @@ class SessionTest {
         val ended = seen.filterIsInstance<EngineEvent.ContextEnded>().single()
         assertEquals(rig.trackUriOf(2), ended.uri)
         collect.cancel()
+    }
+
+    private fun captured(name: String): StateMachine =
+        EngineJson.decodeFromJsonElement(StateMachine.serializer(), Fixtures.json(name)["state_machine"]!!)
+
+    /** As captured while paused: `advance` is paused in the middle of a list, `skip_next` is not. */
+    @Test
+    fun a_paused_advance_in_the_middle_of_a_list_is_not_its_end() {
+        val paused = captured("state-put-response-1.json")
+        assertTrue(paused.states[2].transitions.advance!!.paused)
+        assertEquals(false, paused.skipEndsList(paused.states[2], answered = true, paused = true))
+        assertEquals(false, paused.skipEndsList(paused.states[2], answered = false, paused = false))
+        val playing = captured("state-put-response-2.json")
+        assertEquals(false, playing.skipEndsList(playing.states[2], answered = true, paused = false))
+    }
+
+    @Test
+    fun a_paused_skip_says_nothing_while_playback_is_paused() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.start()
+        assertNull(rig.engine.skipEndsList(), "nothing loaded: not known")
+        rig.engine.handleDealerFrame(rig.replaceState(2, paused = true, seekTo = 0))
+        assertNull(rig.engine.skipEndsList())
+    }
+
+    @Test
+    fun no_song_to_skip_to_is_the_end_only_once_the_server_has_answered_for_the_song() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.start()
+        // State 6 of the capture has no transitions; the PUT answers keep it so.
+        rig.http.machine = rig.machine
+        rig.engine.handleDealerFrame(rig.replaceState(6, paused = false, seekTo = 0))
+        assertNull(rig.engine.skipEndsList())
+        rig.engine.handlePlayerEvent(PlayerEvent.Playing(0))
+        rig.playFor(0, 1_500)
+        assertEquals(true, rig.engine.skipEndsList())
+    }
+
+    @Test
+    fun a_skip_that_stops_or_leaves_the_context_is_the_end() {
+        fun machine(skip: StateIndexRef) = StateMachine("m", captured("state-put-response-2.json").tracks,
+            listOf(SmState("s", track = 0, transitions = Transitions(skipNext = skip))))
+        fun ends(skip: StateIndexRef) = machine(skip).let { it.skipEndsList(it.states[0], answered = true, paused = false) }
+        assertEquals(true, ends(StateIndexRef(0, paused = true)))
+        assertEquals(true, ends(StateIndexRef(0, endsContext = true)))
+        assertEquals(false, ends(StateIndexRef(0)))
     }
 
     /** A rig playing state 2 from 0, 10 s in (started_playing sent, next track preloaded). */

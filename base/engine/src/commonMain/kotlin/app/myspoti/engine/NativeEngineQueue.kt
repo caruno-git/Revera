@@ -79,3 +79,48 @@ internal fun isDuplicateRelease(a: SmTrack?, b: SmTrack?): Boolean {
     }
     return !bHasKey
 }
+
+/**
+ * Whether a skip from [state] leaves the list: true at its end, false when a song comes after it,
+ * null when the server has not said (an ad is next, or the song is not [answered] for yet). A
+ * transition is paused at the end, but also in the middle of a list while playback is [paused]
+ * (`advance` in state-put-response-1.json): taken for the end, it started a song radio there.
+ */
+internal fun StateMachine.skipEndsList(state: SmState, answered: Boolean, paused: Boolean): Boolean? {
+    if (state.options?.repeatingTrack == true) return false
+    fun trackOf(ref: StateIndexRef?) = ref?.stateIndex?.let(states::getOrNull)?.let { tracks.getOrNull(it.track) }
+    val skip = state.transitions.skipNext
+    val advance = state.transitions.advance
+    val skipTrack = trackOf(skip)
+    val advanceTrack = trackOf(advance)
+    return when {
+        (skipTrack ?: advanceTrack)?.contentType == "AD" -> null
+        skip != null && skipTrack != null -> if (skip.paused && !skip.endsContext && paused) null else skip.paused || skip.endsContext
+        advance != null && advanceTrack != null && !advance.paused && !advance.endsContext -> false
+        // Nothing to skip to: the end, once the server has answered for this song.
+        else -> true.takeIf { answered }
+    }
+}
+
+/** A song next to the one playing, as the account's state machine names it. */
+data class NearbySong(
+    val uri: String, val name: String, val authors: List<Pair<String, String>>,
+    val album: String, val albumUri: String?, val imageUrl: String?, val durationMs: Long,
+)
+
+/** This song with the ones a skip from its [state] leads to: null for an ad, the list's end, or what the server has not said. */
+internal fun NativeEngine.Now.beside(sm: StateMachine?, state: SmState?): NativeEngine.Now {
+    val playing = state?.let { sm?.tracks?.getOrNull(it.track) }
+    fun songAt(ref: StateIndexRef?): NearbySong? {
+        val target = ref?.takeIf { !it.endsContext }?.stateIndex?.let { sm?.states?.getOrNull(it) } ?: return null
+        val track = sm?.tracks?.getOrNull(target.track)?.takeIf { it.contentType != "AD" } ?: return null
+        // The same recording under another uri is skipped over (NativeEngine.replaceState): not where the skip ends.
+        if (target.trackProvider != "queue" && track.metadata.uri != playing?.metadata?.uri && isDuplicateRelease(playing, track)) return null
+        val m = track.metadata
+        return NearbySong(
+            m.uri, m.name.orEmpty(), m.authors.mapNotNull { a -> a.name?.let { (a.uri ?: "") to it } },
+            m.groupName.orEmpty(), m.groupUri, bestImageUrl(m.images), m.duration,
+        )
+    }
+    return copy(previous = songAt(state?.transitions?.skipPrev), next = songAt(state?.transitions?.skipNext))
+}

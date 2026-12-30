@@ -303,7 +303,7 @@ fun MiniPlayer() {
                 state = pager,
                 modifier = Modifier.weight(1f),
             ) { page ->
-                val s = when (page) { 0 -> np.prev; 2 -> np.next; else -> null }
+                val s = when (page) { 0 -> SongPlayer.around(songId).first; 2 -> SongPlayer.around(songId).second; else -> null }
                 // T4: during an ad break the page publishes no track, so the song before it
                 // would sit in the mini player; an explicit ad state is shown instead.
                 val adPlaying = com.music.spotui.di.SongPlayer.adPlaying

@@ -97,6 +97,9 @@ class NativeEngine(
         val speed: Double = 1.0,
         val bitrate: Int = 0,
         val codec: String = "",
+        /** Where a skip from this song goes, as far as the server has said: the page says it seconds late. */
+        val previous: NearbySong? = null,
+        val next: NearbySong? = null,
     )
 
     private val _now = kotlinx.coroutines.flow.MutableStateFlow<Now?>(null)
@@ -127,7 +130,7 @@ class NativeEngine(
             p.imageUrl, m.duration, playing, positionMs, env.nowMs(), m.contextUri, buffering,
             p.authors, m.groupUri, effectiveSpeed(m.uri, p.track.contentType),
             p.media.bitrate, p.media.codec,
-        )
+        ).beside(machine, machine?.let { stateFor(it, p.stateId) })
     }
 
     private fun publishNowTrack(track: SmTrack?, positionMs: Long, playing: Boolean, buffering: Boolean = false, bitrate: Int = 0, codec: String = "") {
@@ -138,7 +141,7 @@ class NativeEngine(
             m.duration, playing, positionMs, env.nowMs(), m.contextUri, buffering,
             m.authors.mapNotNull { a -> a.name?.let { (a.uri ?: "") to it } }, m.groupUri,
             effectiveSpeed(m.uri, track.contentType), bitrate, codec,
-        )
+        ).beside(machine, machine?.states?.getOrNull(stateIndex))
     }
 
     private val _playsElsewhere = kotlinx.coroutines.flow.MutableStateFlow(false)
@@ -423,14 +426,11 @@ class NativeEngine(
     suspend fun resume() { command("resume") }
     suspend fun skipNext() { command("skip_next") }
 
-    /** True when the state machine has no playing track after the current one (end of context). */
-    suspend fun hasNoPlayingNext(): Boolean = lock.withLock {
-        val p = current ?: return@withLock false
-        val sm = machine ?: return@withLock false
-        val state = stateFor(sm, p.stateId) ?: return@withLock false
-        if (state.options?.repeatingTrack == true) return@withLock false
-        val resolved = nextAfter(sm, state, p.track)
-        resolved == null || resolved.first.paused
+    /** Whether a skip from the current song leaves the list; null when that is not known (see [StateMachine.skipEndsList]). */
+    suspend fun skipEndsList(): Boolean? = lock.withLock {
+        val p = current ?: return@withLock null
+        val sm = machine ?: return@withLock null
+        stateFor(sm, p.stateId)?.let { sm.skipEndsList(it, answered = p.started, paused = p.wantPaused) }
     }
     suspend fun skipTo(uri: String, uid: String? = null) { command("skip_next", targetFields(uri, uid)) }
 
@@ -496,11 +496,11 @@ class NativeEngine(
         return true
     }
 
-    /** The Web Player's previous button: back to 0 past ~3 s, else the previous track (connect capture 2026-10-26). */
-    suspend fun previous() {
+    /** The Web Player's previous button: back to 0 past ~3 s (unless not to [restart]), else the previous track (connect capture 2026-10-26). */
+    suspend fun previous(restart: Boolean = true) {
         val now = env.nowMs()
         val pos = current?.lastPosition ?: 0
-        if (pos > 3_000 && now - lastRestartAtMs > 3_000) {
+        if (restart && pos > 3_000 && now - lastRestartAtMs > 3_000) {
             lastRestartAtMs = now
             seekTo(0)
         } else {
@@ -1196,6 +1196,9 @@ class NativeEngine(
         val sm = next.stateMachine ?: return
         machine = sm
         stateIndex = next.updatedStateRef?.stateIndex ?: sm.states.indexOfFirst { it.id == stateId }
+        // The songs around the one playing are often known from this answer on.
+        val state = sm.states.getOrNull(stateIndex) ?: return
+        _now.value?.takeIf { it.uri == sm.tracks.getOrNull(state.track)?.metadata?.uri }?.let { _now.value = it.beside(sm, state) }
     }
 
     private suspend fun melody(messages: List<JsonObject>, sdkId: String) {

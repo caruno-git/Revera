@@ -359,8 +359,10 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         drainSteps()
     }
 
-    fun skipPrevQueued() {
+    /** [restart]: past its first seconds the song starts again instead (the button; a swipe always goes back). */
+    fun skipPrevQueued(restart: Boolean = true) {
         invalidateRecovery()
+        previousRestarts = restart
         val cur = queuedSteps.get()
         if (cur > 0) {
             queuedSteps.decrementAndGet()
@@ -371,9 +373,13 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         drainSteps()
     }
 
+    @Volatile private var previousRestarts = true
+
     private fun drainSteps() {
         if (!drainingSteps.compareAndSet(false, true)) return
         scope.launch {
+            // The last steps were sent: their song comes. Not after a failure, or a radio in its place.
+            var sent = false
             try {
                 // Once a step had to be played cold, the engine has no song to skip from: further
                 // taps in the same burst would each ask for another transfer and wait for it,
@@ -382,9 +388,10 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                 while (on && !coldStep) {
                     val delta = collectSteps()
                     if (delta == 0) break
+                    sent = false
                     if (delta > 0) {
                         val from = engine?.now?.value?.uri
-                        if ((!SongPlayer.hasSongAfter() || engine?.hasNoPlayingNext() == true) && startNativeSongRadio(from, engine?.now?.value?.contextUri ?: lastPlay?.contextUri)) {
+                        if (skipStartsRadio(engine?.skipEndsList(), SongPlayer.hasSongAfter()) && startNativeSongRadio(from, engine?.now?.value?.contextUri ?: lastPlay?.contextUri)) {
                             continue
                         }
                         if (delta > 1) {
@@ -421,6 +428,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                                 true
                             }
                             if (jumped) {
+                                sent = true
                                 watchSkip(from, commandAtMs)
                                 continue
                             }
@@ -441,6 +449,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                                         coldStep = true
                                     }
                                 }
+                                sent = true
                             }.onFailure { log("skipNext failed or hung: ${it.message}") }
                         }
                         if (!coldStep) watchSkip(from, commandAtMs)
@@ -452,11 +461,12 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                                 withTimeout(STEP_TIMEOUT_MS) {
                                     foreground()
                                     val e = ready()
-                                    if (ensureActiveSession(e)) e.previous() else {
+                                    if (ensureActiveSession(e)) e.previous(previousRestarts) else {
                                         SongPlayer.playColdStepFromNative(forward = false)
                                         coldStep = true
                                     }
                                 }
+                                sent = true
                             }.onFailure { log("previous failed: ${it.message}") }
                         }
                     }
@@ -464,7 +474,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                 if (coldStep || !on) queuedSteps.set(0)
             } finally {
                 drainingSteps.set(false)
-                if (queuedSteps.get() != 0) drainSteps()
+                if (queuedSteps.get() != 0) drainSteps() else SongPlayer.nativeSkipsSent(sent)
             }
         }
     }
@@ -521,10 +531,9 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
 
     private fun watchSkip(from: String?, at: Long) {
         if (from == null) return
-        if (!SongPlayer.hasSongAfter()) {
-            startNativeSongRadio(from, engine?.now?.value?.contextUri ?: lastPlay?.contextUri)
-            return
-        }
+        // A radio is only started before a skip (see [drainSteps]): this one was sent, and a list just
+        // started shows no next song until the page has caught up.
+        if (!SongPlayer.hasSongAfter()) return
         skipWatch?.cancel()
         skipWatch = scope.launch {
             kotlinx.coroutines.delay(SKIP_WATCH_MS)

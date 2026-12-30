@@ -675,8 +675,7 @@ object SongPlayer {
         routeAsk.incrementAndGet(); routingState.value = null; routingSongs = null
         transportGen.incrementAndGet()
         runningTransport?.cancel()
-        pendingTrackId = null
-        pendingItemUri = null
+        dropPending()
         pendingUntil = 0L
         intentUri = ""; intentUntil = 0L
         wantPlayingUntil = 0L; wantPausedUntil = 0L
@@ -1132,6 +1131,7 @@ object SongPlayer {
         val liked = likedFor(uri, library[uri] ?: false)
         state.likeState.value = liked
         val song = songOf(item)
+        trail.learn(currentContextUri, state.shuffle.value, listOf(_nowPlaying.value.prev, song, _nowPlaying.value.next))
         state.updateSongState(
             coverUri = song.coverUri,
             title = song.title,
@@ -1306,6 +1306,7 @@ object SongPlayer {
             queued = queuedItems,
             nextUp = nextUpItems,
         )
+        trail.learn(currentContextUri, boundState?.shuffle?.value == true, _queue.value, nowPlayingId())
         saveSpotifyQueue()
     }
 
@@ -2079,7 +2080,7 @@ object SongPlayer {
             }
             val key = target.url.takeIf { it.startsWith("spotify:") || it.startsWith("episode:") || it.startsWith("chapter:") }
                 ?: (SPOTIFY_TRACK_PREFIX + target.spotifyTrackId)
-            playSong(key, contextUri = ctx, songs = nextSongs)
+            playSong(key, contextUri = ctx, order = keptOrder(key), songs = nextSongs)
             return true
         }
         if (wasRouting && forward && curId.isNotBlank()) {
@@ -2119,7 +2120,7 @@ object SongPlayer {
             val q = _queue.value
             val songs = (listOfNotNull(q.current) + (q.queued + q.nextUp).map { it.song }).takeIf { it.isNotEmpty() }
             val key = if (np.uri.startsWith("spotify:episode:") || np.uri.startsWith("spotify:chapter:")) np.uri.removePrefix("spotify:") else np.uri
-            playSong(key, contextUri = np.contextUri.ifBlank { null }, positionMs = getCurrentPosition().takeIf { it > 0L }, songs = songs, askExtensions = false)
+            playSong(key, contextUri = np.contextUri.ifBlank { null }, order = keptOrder(key), positionMs = getCurrentPosition().takeIf { it > 0L }, songs = songs, askExtensions = false)
         }
     }
 
@@ -2154,12 +2155,12 @@ object SongPlayer {
                     key.startsWith("spotify:") -> key
                     else -> "spotify:$key"
                 }
-                playSong(key, contextUri = np.contextUri.ifBlank { null }, songs = upcomingSongs(target), askExtensions = false)
+                playSong(key, contextUri = np.contextUri.ifBlank { null }, order = keptOrder(targetUri), songs = upcomingSongs(target), askExtensions = false)
                 if (forward)
                     restoreQueuedAfterColdStep(targetUri, queuedUris)
             } else if (np.uri.isNotBlank()) {
                 val key = if (np.uri.startsWith("spotify:episode:") || np.uri.startsWith("spotify:chapter:")) np.uri.removePrefix("spotify:") else np.uri
-                playSong(key, contextUri = np.contextUri.ifBlank { null }, askExtensions = false)
+                playSong(key, contextUri = np.contextUri.ifBlank { null }, order = keptOrder(np.uri), askExtensions = false)
                 if (forward)
                     restoreQueuedAfterColdStep(np.uri, queuedUris)
             }
@@ -2355,7 +2356,7 @@ object SongPlayer {
                 nativeSourceDue = original
             } else {
                 val np = _nowPlaying.value
-                playSong(original, songs = songs, contextUri = np.contextUri.ifBlank { null },
+                playSong(original, songs = songs, contextUri = np.contextUri.ifBlank { null }, order = keptOrder(np.uri),
                     positionMs = getCurrentPosition(), spotifyFirst = false)
             }
             done(SourceSwitch.PLAYING)
@@ -2412,7 +2413,7 @@ object SongPlayer {
                 val np = _nowPlaying.value
                 val at = getCurrentPosition()
                 YtmWebPlayback.stop()
-                playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, positionMs = at, askExtensions = false)
+                playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, order = keptOrder(np.uri), positionMs = at, askExtensions = false)
                 done(SourceSwitch.PLAYING)
             }
             return
@@ -2483,7 +2484,7 @@ object SongPlayer {
                 val q = _queue.value
                 val songs = (listOfNotNull(q.current) + (q.queued + q.nextUp).map { it.song }).takeIf { l -> l.any { it.spotifyTrackId == trackId } }
                 if (if (YtmWebPlayback.active) !YtmWebPlayback.playWhenReady else !isPlaying()) { putPausedOnExtension(trackId, songs ?: listOf(song), done); return@post }
-                playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, positionMs = getCurrentPosition(), songs = songs, spotifyFirst = false)
+                playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, order = keptOrder(np.uri), positionMs = getCurrentPosition(), songs = songs, spotifyFirst = false)
                 done(SourceSwitch.PLAYING)
             }
         }
@@ -2694,7 +2695,7 @@ object SongPlayer {
         val q = _queue.value
         val songs = (listOfNotNull(q.current) + (q.queued + q.nextUp).map { it.song }).takeIf { l -> l.any { it.spotifyTrackId == id } }
         AppLog.d("audio: resume of $id asked to the extensions")
-        playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, positionMs = getCurrentPosition(), songs = songs)
+        playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, order = keptOrder(np.uri), positionMs = getCurrentPosition(), songs = songs)
         return true
     }
 
@@ -2862,7 +2863,7 @@ object SongPlayer {
                 val np = _nowPlaying.value
                 val at = getCurrentPosition()
                 YtmWebPlayback.stop()
-                playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, positionMs = at, askExtensions = false)
+                playSong(np.uri, contextUri = np.contextUri.ifBlank { null }, order = keptOrder(np.uri), positionMs = at, askExtensions = false)
             } else YtmWebPlayback.resume()
             return
         }
@@ -3039,13 +3040,12 @@ object SongPlayer {
         val now = SystemClock.elapsedRealtime()
         if (NativeAudio.on && _activeDevice.value == null) {
             cancelBurst()
-            pendingSkip = 0
-            pendingTrackId = null
-            pendingItemUri = null
             bufferingState.value = true
             skipSentAt = now
             positionMs = 0L
             positionAt = now
+            // Shown at once, as on the page (reported: the cover slid out and the same one came back).
+            nativeSkips.token = showSkipTarget(nativeSkips.next(nativeSkipComing(), _nowPlaying.value, _queue.value))
             NativeAudio.skipNextQueued()
             return
         }
@@ -3113,19 +3113,14 @@ object SongPlayer {
      * playing at the first tap, or [burstTaps] songs after it. -> the token [skipDone] is told
      * with, 0 when the target is unknown (the page's own states then show where it lands).
      */
-    private fun showSkipTarget(): Int {
-        val token = ++skipShownSeq
+    private fun showSkipTarget(
         // Reported (beta.9): each fast tap showed `nowPlaying.next` — the same second song every
         // time, held as pending, so the screen stayed on it for seconds while the page went on to
         // the fifth. A burst shows the song its taps add up to.
-        val n = if (burstTaps <= 1) _nowPlaying.value.next
-            else burstUpcoming.getOrNull(burstTaps - 1)?.let(::songOf)
-        if (n == null) {
-            pendingTrackId = null
-            pendingItemUri = null
-            pendingSkip = 0
-            return 0
-        }
+        n: SongsModel? = if (burstTaps <= 1) _nowPlaying.value.next else burstUpcoming.getOrNull(burstTaps - 1)?.let(::songOf),
+    ): Int {
+        val token = ++skipShownSeq
+        if (n == null) { dropPending(); return 0 }
         markPending(n.spotifyTrackId, holdMs = SKIP_PENDING_MAX_MS)
         pendingSkip = token
         boundState?.updateSongState(n.coverUri, n.title, n.singer, true, n.id, 0, n.album)
@@ -3149,11 +3144,21 @@ object SongPlayer {
             return
         }
         Log.w(TAG, "skip not taken by the page: the screen shows what it plays")
-        pendingSkip = 0
-        pendingTrackId = null
-        pendingItemUri = null
+        dropPending()
         applyState(api.player.state.value)
     }
+
+    private fun dropPending() { pendingTrackId = null; pendingItemUri = null; pendingSkip = 0 }
+
+    private val trail = SongTrail()
+    private val nativeSkips = NativeSkips(trail)
+    private fun nowPlayingId() = _nowPlaying.value.uri.let { songIdFor(trackIdOf(it), it) }
+    /** The songs before and after [songId], the one on screen (see [SongTrail.around]). */
+    internal fun around(songId: Int) = trail.around(songId, _nowPlaying.value, nowPlayingId())
+    private fun nativeSkipComing() = NativeAudio.skipInFlight || (pendingTrackId != null && pendingSkip != 0 && pendingSkip == nativeSkips.token)
+
+    /** The native engine has no step left to send; [ok]: the last ones left, their song is on its way. */
+    internal fun nativeSkipsSent(ok: Boolean) = main.post { if (!NativeAudio.skipInFlight) skipDone(nativeSkips.token, ok) }
 
     /** When the last skip command left (see [next]). */
     private var skipSentAt = 0L
@@ -3240,19 +3245,21 @@ object SongPlayer {
         return "shuffle=${api.player.state.value?.shuffle} next=[$up]"
     }
 
-    fun previous(by: String = "user") {
+    /** [restart]: past its first seconds the song starts again instead (a button); a swipe always goes back. */
+    fun previous(by: String = "user", restart: Boolean = true) {
         AppLog.d("previous asked by $by")
         userActed()
         Haptics.click()
+        val at = if (restart) getCurrentPosition() else 0L
         if (MixedPlaylistQueue.active) {
-            if (getCurrentPosition() > 3_000L) seekTo(0L) else MixedPlaylistQueue.step(forward = false)
+            if (at > 3_000L) seekTo(0L) else MixedPlaylistQueue.step(forward = false)
             return
         }
-        if (YtmWebPlayback.active || (!LocalPlayer.active.value && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) { YtmWebPlayback.step(false); return }
-        if (stepWhileRoutingOrCold(forward = false)) return
-        if (LocalPlayer.active.value) { LocalPlayer.previous(); return }
+        if (YtmWebPlayback.active || (!LocalPlayer.active.value && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) { YtmWebPlayback.step(false, restart); return }
+        if (stepWhileRoutingOrCold(forward = false, restartAllowed = restart)) return
+        if (LocalPlayer.active.value) { if (restart) LocalPlayer.previous() else LocalPlayer.previousItem(); return }
         cancelRepeatOnce("previous")
-        if (getCurrentPosition() <= 3_000) com.music.spotui.extensions.Extensions.skipAsked("backward")
+        if (at <= 3_000) com.music.spotui.extensions.Extensions.skipAsked("backward")
         intendPlaying()
         // A previous counts as -1 in the burst. Skips still waiting to be sent (nexts tapped
         // within SKIP_BURST_MS) just lose one: next, next, previous is one next, and nothing
@@ -3267,22 +3274,25 @@ object SongPlayer {
             return
         }
         // Off a song Spotify played for want of an extension (a previous that goes back a song).
-        if (getCurrentPosition() <= 3_000) _nowPlaying.value.prev?.let { t ->
+        if (at <= 3_000) _nowPlaying.value.prev?.let { t ->
             val songs = listOf(t) + upcomingSongs(_queue.value.current ?: t).filter { it.spotifyTrackId != t.spotifyTrackId }
             if (backToExtensions(t, trackIdOf(_nowPlaying.value.uri), songs, forward = false) { intendPlaying(); transport(pullBack = false) { api.player.previous() } }) return
         }
         cancelBurst()
         val now = SystemClock.elapsedRealtime()
+        // The page starts a song past its first seconds again: a swipe back asks for the one before by name.
+        val byName = _nowPlaying.value.prev?.takeIf { !restart && getCurrentPosition() > 3_000L }
         skipSentAt = now
         positionMs = 0L
         positionAt = now
         if (NativeAudio.on && _activeDevice.value == null) {
-            pendingSkip = 0
-            pendingTrackId = null
-            pendingItemUri = null
-            NativeAudio.skipPrevQueued()
+            val coming = nativeSkipComing()
+            nativeSkips.token = showSkipTarget(nativeSkips.previous(coming, at, _nowPlaying.value, nowPlayingId()))
+            if (coming && nativeSkips.token == 0) applyState(api.player.state.value)
+            NativeAudio.skipPrevQueued(restart)
             return
         }
+        if (byName != null) return playSong(byName.playKey(), contextUri = _nowPlaying.value.contextUri.ifBlank { null }, order = keptOrder(byName.playKey()), songs = upcomingSongs(byName))
         transport(waitReady = !stateSeen, checkAfter = true, pullBack = false) { api.player.previous() }
     }
 
@@ -3357,6 +3367,8 @@ object SongPlayer {
 
     /** The list and order of the last play, kept for the replays that name a song only. */
     @Volatile private var playedOrder: Pair<String, List<String>?>? = null
+    /** That order, to play [uri] of the list on screen again: without it Spotify plays the list in its own (reported: the sorting lost). */
+    private fun keptOrder(uri: String) = playedOrder?.takeIf { isPlayingContext(it.first) }?.second?.takeIf { uri.substringBefore('|') in it }
 
     private fun endSmartShuffle(ctx: String) {
         if (smartPlayed != ctx) return
@@ -3619,21 +3631,7 @@ object SongPlayer {
     /** The in-app swipe and button: [next], which shows the song it lands on at once. */
     fun swipeNext() = next()
 
-    fun swipePrevious() {
-        userActed()
-        Haptics.click()
-        if (YtmWebPlayback.active || (!LocalPlayer.active.value && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) {
-            YtmWebPlayback.step(false, restartAllowed = false); return
-        }
-        if (stepWhileRoutingOrCold(forward = false, restartAllowed = false)) return
-        if (LocalPlayer.active.value) { LocalPlayer.previousItem(); return }
-        val np = _nowPlaying.value
-        val target = np.prev ?: return
-        val uri = target.url.takeIf { it.startsWith("spotify:") || it.startsWith("episode:") || it.startsWith("chapter:") }
-            ?: target.spotifyTrackId.takeIf { it.isNotBlank() }?.let { SPOTIFY_TRACK_PREFIX + it } ?: return
-        cancelBurst()
-        playSong(uri, contextUri = np.contextUri.ifBlank { null }, songs = upcomingSongs(target))
-    }
+    fun swipePrevious() = previous(by = "a swipe", restart = false)
 
     /**
      * A seek the page has not shown yet: the song, the position asked for, when it was asked and

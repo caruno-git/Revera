@@ -28,7 +28,6 @@ import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +44,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.heightIn
@@ -62,6 +62,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.music.spotui.ui.components.pressable
+import com.music.spotui.ui.components.swipeAnywhere
 import com.music.spotui.ui.components.titleMarquee
 import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.graphicsLayer
@@ -77,7 +78,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.layout.ContentScale
@@ -184,6 +184,15 @@ fun PlayerScreen(navController: NavController) {
     }
 
 
+    val np by SongPlayer.nowPlaying
+    // A swipe moves the whole card, [previous, current, next] from Spotify.
+    val around = remember(songId, np) { SongPlayer.around(songId) }
+    val cards = com.music.spotui.ui.components.rememberPlayerCards(songId, around.first, around.second)
+    val artworkPagerState = cards.pager
+    val cardArrived = cards.arrived(songId)
+    val cardShift: () -> Float = remember(cards, cardArrived) { { if (cardArrived) 0f else cards.position() } }
+    val cardArrivals = cards.arrivals
+
     // Known cover (warmed by the mini player): the colour is there from the first frame.
     var coverColor by remember {
         mutableStateOf(Palette.cachedSecond(songCoverUri) ?: AppBackground)
@@ -201,12 +210,15 @@ fun PlayerScreen(navController: NavController) {
     // The page's own gradient uses the mini player's colour (same cache entry, so no second
     // extraction when the mini player has already seen the cover); the muted colour above stays
     // for the lyrics and as a fallback for covers without a dark vibrant swatch.
-    var tintColor by remember { mutableStateOf(Palette.cachedFirst(songCoverUri)) }
+    var tintColor by remember(cardArrivals) { mutableStateOf(Palette.cachedFirst(songCoverUri)) }
     LaunchedEffect(songCoverUri) {
         Palette.cachedFirst(songCoverUri)?.let { tintColor = it; return@LaunchedEffect }
         if (songCoverUri.isNotBlank()) Palette().extractFirstColorFromImageUrl(context, songCoverUri) { tintColor = it }
     }
-    val backdropColor by androidx.compose.animation.animateColorAsState(tintColor ?: coverColor, androidx.compose.animation.core.tween(450), label = "backdrop")
+    // A card swiped in has its colour already: no fade from the song before.
+    val backdropColor by androidx.compose.runtime.key(cardArrivals) {
+        androidx.compose.animation.animateColorAsState(tintColor ?: coverColor, androidx.compose.animation.core.tween(450), label = "backdrop")
+    }
     // A real crossfade (see SongBlend): the cover and the backdrop go from the outgoing song to
     // this one with the fade's progress, the words and times switch once, half way.
     val blend = com.music.spotui.ui.components.rememberSongBlend()
@@ -220,7 +232,6 @@ fun PlayerScreen(navController: NavController) {
     val shuffle = playerViewModel.shuffleState.value
     val repeat = playerViewModel.repeatState.value
     val queueSongs = playerViewModel.queue.value
-    val np by SongPlayer.nowPlaying
     val currentTrack = remember(queueSongs, songId) { queueSongs.firstOrNull { it.id == songId } }
     val actualTrackId = confirmedTrackIdFromUri(np.uri)
     val displayedTrackId = confirmedTrackIdForDisplay(np.uri, songId)
@@ -238,8 +249,6 @@ fun PlayerScreen(navController: NavController) {
     }
     val frame = com.music.spotui.ui.components.rememberFrameClock(songPlayingState && !audioBuffering, fps = barFps)
 
-    // ── Swipe the artwork to change track: [previous, current, next] from Spotify ──
-    val artworkPagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
     val classicSlideX = remember { androidx.compose.animation.core.Animatable(0f) }
     val classicSlideAlpha = remember { androidx.compose.animation.core.Animatable(1f) }
     var classicLastRewindMs by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
@@ -273,18 +282,11 @@ fun PlayerScreen(navController: NavController) {
             }
         }
     }
-    LaunchedEffect(songId) {
-        if (artworkPagerState.currentPage != 1) artworkPagerState.scrollToPage(1)
-    }
     // Only a swipe changes track: the pager also lands on another page by itself when it is
     // laid out again at another size (the clip going full screen turns the phone landscape),
     // which skipped the song.
     var artworkSwiped by remember { mutableStateOf(false) }
-    LaunchedEffect(artworkPagerState) {
-        artworkPagerState.interactionSource.interactions.collect {
-            if (it is androidx.compose.foundation.interaction.DragInteraction.Start) artworkSwiped = true
-        }
-    }
+    val shownSongId by androidx.compose.runtime.rememberUpdatedState(songId)
     LaunchedEffect(artworkPagerState) {
         snapshotFlow { artworkPagerState.settledPage }
             .distinctUntilChanged()
@@ -292,6 +294,7 @@ fun PlayerScreen(navController: NavController) {
                 if (page == 1) return@collect
                 if (!artworkSwiped) { artworkPagerState.scrollToPage(1); return@collect }
                 artworkSwiped = false
+                cards.landed(shownSongId)
                 when (page) {
                     2 -> SongPlayer.swipeNext()
                     0 -> SongPlayer.swipePrevious()
@@ -336,10 +339,11 @@ fun PlayerScreen(navController: NavController) {
     }
     // Opening on a clip that is already showing starts at the end of the fade (the only
     // time it is not played); every later change animates, so a skip never cuts it short.
-    val canvasProgress = remember { androidx.compose.animation.core.Animatable(if (canvasOn) 1f else 0f) }
+    // A card swiped in shows its cover: its clip fades in over that, as any other.
+    val canvasProgress = remember(cardArrivals) { androidx.compose.animation.core.Animatable(if (canvasOn && cardArrivals == 0) 1f else 0f) }
     // Keyed on the target alone: a new song with the same target leaves the running fade
     // alone, and a real change continues from where it is, over the part still to travel.
-    LaunchedEffect(canvasOn) {
+    LaunchedEffect(canvasOn, cardArrivals) {
         val target = if (canvasOn) 1f else 0f
         val left = kotlin.math.abs(target - canvasProgress.value)
         if (left > 0f) canvasProgress.animateTo(
@@ -382,7 +386,7 @@ fun PlayerScreen(navController: NavController) {
     // Pulled down from the top, the player closes, like the back button (issue #4).
     val pullToClose = com.music.spotui.ui.components.rememberPullToDismiss(com.music.spotui.ui.navigation.PlayerSheet.open.value) { com.music.spotui.ui.navigation.PlayerSheet.close() }
     pullToClose.enabled = !showLyrics && !mv.fullscreen.value
-    val backdropBrushCache = remember { BackdropBrushCache() }
+    val backdrops = remember { com.music.spotui.ui.components.CardBackdrops() }
     androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = Modifier
             .graphicsLayer { translationY = pullToClose.offset }
@@ -396,12 +400,13 @@ fun PlayerScreen(navController: NavController) {
                 // Official look: the cover's colour at the top, fading to near-black by the
                 // bottom (still faintly tinted halfway), so white text stays readable.
                 val top = blend?.let { androidx.compose.ui.graphics.lerp(outgoingBackdrop, backdropColor, it.progress()) } ?: backdropColor
-                drawRect(backdropBrushCache.get(top))
+                with(backdrops) { draw(top, cardShift(), cards::tint) }
             }
     ) {
         // The window's height (the inner constraints below shadow `maxHeight`) and the status
         // bar's, to size the page item itself: a LazyColumn item cannot ask for "parent minus x".
         val pageHeight = maxHeight
+        val cardPx = constraints.maxWidth.toFloat()
         val statusTop = androidx.compose.foundation.layout.WindowInsets.Companion.statusBars.asPaddingValues().calculateTopPadding()
         // The strip the lyrics card peeks into under the buttons is kept whether the song has lyrics
         // or not, an ad plays or the words are still loading: the controls never move with them
@@ -425,7 +430,7 @@ fun PlayerScreen(navController: NavController) {
                 playing = songPlayingState && !showLyrics && !audioBuffering,
                 // Read in the layer: the fade then changes the alpha only, without recomposing
                 // the whole player for each of its frames.
-                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = canvasProgress.value },
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = canvasProgress.value; translationX = -cardShift() * cardPx },
             )
             // Darker than the clip itself while the player shows over it, so the text reads;
             // gone when the Canvas is shown alone.
@@ -434,7 +439,7 @@ fun PlayerScreen(navController: NavController) {
                     .fillMaxSize()
                     // Lighter dim in the immersive view: the clip is the page there, only the
                     // compact strip needs something to sit on.
-                    .graphicsLayer { alpha = canvasProgress.value * if (immersive) 0.35f else 1f }
+                    .graphicsLayer { alpha = canvasProgress.value * if (immersive) 0.35f else 1f; translationX = -cardShift() * cardPx }
                     .background(CANVAS_SCRIM_BRUSH)
             )
         }
@@ -461,7 +466,9 @@ fun PlayerScreen(navController: NavController) {
                 // the buttons, as in the official app (scroll to open it).
                 else Modifier.height(
                     (pageHeight - statusTop - lyricsPeek.dp).coerceAtLeast(300.dp)
-                )).fillMaxWidth(),
+                )).fillMaxWidth().swipeAnywhere(!radioActive, artworkPagerState, !showVideo, onSwiped = { artworkSwiped = true }, canGo = { it > 0 || cards.previous != null }) {
+                    if (it > 0) SongPlayer.swipeNext() else SongPlayer.swipePrevious()
+                },
             contentAlignment = Alignment.TopCenter,
         ) {
         // Large windows wider than tall (tablets, foldables, DeX) and large portrait tablets: the
@@ -470,6 +477,9 @@ fun PlayerScreen(navController: NavController) {
         // previous / next buttons were cut off (reported). Never a phone held upright, whatever
         // this box measures for a moment (WindowSize.portraitPhone).
         val twoPane = !immersive && com.music.spotui.ui.components.windowSize().playerSideBySide(maxWidth, maxHeight, minWidth = 600.dp)
+        // Side by side only the cover goes with the swipe, in its half.
+        val cardWidth = maxWidth
+        androidx.compose.runtime.SideEffect { cards.slides = !twoPane }
         // One column is capped too: on a foldable or a portrait tablet the cover grew to 750 dp
         // and shuffle and repeat sat 730 dp apart. Phones are narrower than the cap.
         val contentWidth = if (twoPane) ((maxWidth - 72.dp) / 2).coerceIn(0.dp, 560.dp)
@@ -560,24 +570,23 @@ fun PlayerScreen(navController: NavController) {
                 state = artworkPagerState,
                 // Immersive: the artwork fills the screen instead of sitting in a square.
                 modifier = if (immersive) Modifier.fillMaxSize()
-                    else Modifier.fillMaxWidth().aspectRatio(1f),
-                // A Live Radio station is a "queue" of one with nothing to swipe to: without this the
-                // artwork could be dragged onto a page falling back to the very same cover.
-                // (Read again each time np changes, which a station starting does.)
-                userScrollEnabled = com.music.spotui.radio.RadioPlayer.current() == null,
+                    // As wide as the card: the cover then keeps to its background.
+                    else Modifier.requiredWidth(if (twoPane) artSide else cardWidth).height(artSide),
+                // The swipe over the whole player moves it (swipeAnywhere), here too.
+                userScrollEnabled = false,
             ) { page ->
-                val cover = when (page) {
-                    0 -> np.prev?.coverUri
-                    2 -> np.next?.coverUri
-                    else -> null
-                } ?: songCoverUri
+                val isNeighbour = page != 1 && !cardArrived
+                // A neighbour not known yet: an empty card, never this song's cover again.
+                val cover = if (isNeighbour) cards.neighbour(page - 1)?.coverUri.orEmpty() else songCoverUri
+                val coverShape = if (immersive) Modifier.fillMaxSize()
+                    // Normal layout keeps the inset, rounded cover.
+                    else Modifier.size(artSide - coverInset * 2).clip(RoundedCornerShape(8.dp))
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                     GlideImage(
-                        modifier = (if (immersive) Modifier.fillMaxSize()
-                            // Normal layout keeps the inset, rounded cover.
-                            else Modifier.padding(horizontal = coverInset).aspectRatio(1f).clip(RoundedCornerShape(8.dp)))
+                        modifier = coverShape.background(if (cover.isBlank()) Color.White.copy(alpha = 0.08f) else Color.Transparent)
                             .graphicsLayer {
-                                val shown = 1f - canvasProgress.value
+                                // The neighbour's card comes in with its cover, over a Canvas too.
+                                val shown = if (isNeighbour) 1f else 1f - canvasProgress.value
                                 val slideFrac = if (page == 1) classicSlideX.value else 0f
                                 val slideAlpha = if (page == 1) classicSlideAlpha.value else 1f
                                 alpha = shown * slideAlpha
@@ -593,8 +602,7 @@ fun PlayerScreen(navController: NavController) {
                     // The song a crossfade fades out, dissolving into this one.
                     if (page == 1) com.music.spotui.ui.components.SongBlendCover(
                         blend,
-                        (if (immersive) Modifier.fillMaxSize()
-                            else Modifier.padding(horizontal = coverInset).aspectRatio(1f).clip(RoundedCornerShape(8.dp)))
+                        coverShape
                             .graphicsLayer { alpha = 1f - canvasProgress.value }
                             .mixBeat(mixPulse),
                     )
@@ -606,7 +614,7 @@ fun PlayerScreen(navController: NavController) {
             if (!immersive && (videoReady || videoOn) && !pillAboveTitle) {
                 com.music.spotui.ui.components.VideoSwitchPill(
                     on = videoOn,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 36.dp),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 36.dp).graphicsLayer { translationX = -cardShift() * cardPx },
                 )
             }
             }
@@ -617,18 +625,23 @@ fun PlayerScreen(navController: NavController) {
             // not, and before the clip is even known: the title, seek bar and buttons then sit at
             // the same height on every track, and a skip between the two kinds no longer moves
             // them. Only the Canvas layout draws the pill here, fading in inside the slot.
-            if (!immersive) {
+            if (!immersive) com.music.spotui.ui.components.OnPlayerCards(cards, cardShift, cardPx, neighbour = { song ->
+                PlayerInfo(
+                    songTitle = song?.title.orEmpty(),
+                    songSinger = song?.singer.orEmpty(),
+                    explicit = song?.explicit == true,
+                    liked = song != null && SongPlayer.library["spotify:track:${song.spotifyTrackId}"] == true,
+                    onLikeClick = {},
+                    likeSong = song?.let { { it } },
+                )
+            }) {
                 VideoSwitchPillSlot(
                     show = videoReady || videoOn,
                     pillAboveTitle = pillAboveTitle,
                     videoOn = videoOn,
                     shortWindow = shortWindow,
                 )
-            }
 
-            // Immersive mode keeps none of this: the compact strip at the bottom of
-            // the screen replaces the title block and every control.
-            if (!immersive) {
                 if (com.music.spotui.data.preferences.PlayerLyricsCardPref.shown && !adPlaying) {
                     CurrentLyricLine(
                         lyricsState = lyricsState,
@@ -639,7 +652,8 @@ fun PlayerScreen(navController: NavController) {
                         visible = !showLyrics,
                     )
                 }
-                PlayerInfo(
+                // A card swiped in has its title already: a new block, which fades nothing in.
+                androidx.compose.runtime.key(cardArrivals) { PlayerInfo(
                     songTitle = outgoing?.title ?: songTitle,
                     songSinger = outgoing?.artist ?: songSinger,
                     wordsAlpha = { blend?.wordsAlpha() ?: 1f },
@@ -660,8 +674,12 @@ fun PlayerScreen(navController: NavController) {
                     artistCredit = com.music.spotui.ui.components.rememberArtistCredit(displayedTrackId, outgoing?.artist ?: songSinger, Color.White.copy(alpha = 0.7f)) { a ->
                         navController.navigate(com.music.spotui.ui.components.ArtistChooser.routeOf(a))
                     },
-                )
+                ) }
+            }
 
+            // Immersive mode keeps none of this: the compact strip at the bottom of
+            // the screen replaces the title block and every control.
+            if (!immersive) {
                 // Seek bar: follows the finger while dragging, seeks once on release.
                 var isDragging by remember { mutableStateOf(false) }
                 var dragValue by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
@@ -1796,8 +1814,6 @@ private const val SHORT_PLAYER_PEEK_DP = 40
 
 /** Below this window height the player's fixed gaps shrink (small phones, phones on their side). */
 private const val SHORT_PLAYER_DP = 640
-/** The gradient's bottom: near-black with a hint of blue, like the official page. */
-private val PLAYER_BASE = Color(0xFF0F1114)
 
 private val CANVAS_SCRIM_BRUSH = Brush.verticalGradient(
     colors = listOf(
@@ -1811,26 +1827,6 @@ private val CANVAS_SCRIM_BRUSH = Brush.verticalGradient(
 private val IMMERSIVE_SCRIM_BRUSH = Brush.verticalGradient(
     listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
 )
-
-/** Caches the player backdrop gradient across draw frames when the top colour has not changed. */
-private class BackdropBrushCache {
-    private var lastTop: Color = Color.Unspecified
-    private var lastBrush: Brush? = null
-
-    fun get(top: Color): Brush {
-        val cached = lastBrush
-        if (cached != null && top == lastTop) return cached
-        val created = Brush.verticalGradient(
-            0f to top,
-            0.55f to androidx.compose.ui.graphics.lerp(top, PLAYER_BASE, 0.40f),
-            0.80f to androidx.compose.ui.graphics.lerp(top, PLAYER_BASE, 0.78f),
-            1f to PLAYER_BASE,
-        )
-        lastTop = top
-        lastBrush = created
-        return created
-    }
-}
 
 /**
  * Glyphs drawn to look like the official player's (outlined, round-capped strokes). Material's

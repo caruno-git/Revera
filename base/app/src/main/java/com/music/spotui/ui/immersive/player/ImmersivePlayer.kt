@@ -462,9 +462,10 @@ private fun rememberNeighborCovers(): Pair<String?, String?> {
     val np by com.music.spotui.di.SongPlayer.nowPlaying
     val queue by com.music.spotui.di.SongPlayer.engineQueue
     val prevRaw = np.prev?.coverUri?.takeIf { it.isNotBlank() }
-    val nextRaw = (queue.queued.firstOrNull()?.song?.coverUri?.takeIf { it.isNotBlank() }
-        ?: queue.nextUp.firstOrNull()?.song?.coverUri?.takeIf { it.isNotBlank() }
-        ?: np.next?.coverUri?.takeIf { it.isNotBlank() })
+    // The queue can still be on the song before this one: its first song is then the one playing.
+    val nextRaw = (np.next?.coverUri?.takeIf { it.isNotBlank() }
+        ?: queue.queued.firstOrNull()?.song?.coverUri?.takeIf { it.isNotBlank() }
+        ?: queue.nextUp.firstOrNull()?.song?.coverUri?.takeIf { it.isNotBlank() })
     val prev = prevRaw?.let(app.myspoti.host.android.Covers::large)
     val next = nextRaw?.let(app.myspoti.host.android.Covers::large)
     return prev to next
@@ -496,8 +497,9 @@ private fun Modifier.swipeToChangeTrack(
                 val moved = change.position - down.position
                 if (abs(moved.x) > abs(moved.y)) change.consume()
             } ?: return@awaitEachGesture
-            val sidePx = size.width.toFloat().coerceAtLeast(1f)
-            val spanPx = sidePx + gapPx
+            // The cover's width, not this element's: the whole player can be swiped.
+            val spanPx = swipe.spanPx.takeIf { it > 1f } ?: (size.width + gapPx)
+            val sidePx = (spanPx - gapPx).coerceAtLeast(1f)
             val threshold = maxOf(minThreshold, sidePx * 0.30f)
             val velocity = VelocityTracker()
             velocity.addPointerInputChange(down)
@@ -672,7 +674,9 @@ fun ImmersivePlayer(
     // the clip stays full screen, so the controls sprang about over it and the wave crossed the
     // video (reported as the end of the mix bugging on a Canvas).
     val mixMotion = state.mixPulse.takeIf { panel == Panel.NONE && !canvasOn }
-    BoxWithConstraints(modifier.fillMaxSize().background(Color.Black).mixWave(mixMotion, Color.White)) {
+    // A swipe anywhere changes the song, over a Canvas too; the sliders keep their own drags.
+    val swipes = Modifier.swipeToChangeTrack(panel == Panel.NONE, actions, coverSwipe, shownCoverUrl, prevCoverUrl, nextCoverUrl)
+    BoxWithConstraints(modifier.fillMaxSize().then(swipes).background(Color.Black).mixWave(mixMotion, Color.White)) {
         // Wider than tall (a phone on its side, a tablet), or a large portrait tablet: the cover
         // beside the controls. Very wide windows (DeX, large tablets): the lyrics and the queue
         // open in a third pane instead of over the cover.
@@ -826,14 +830,6 @@ fun ImmersivePlayer(
                                 }
                             }
                             .dragToClose()
-                            .swipeToChangeTrack(
-                                enabled = panel == Panel.NONE,
-                                actions = actions,
-                                swipe = coverSwipe,
-                                currentCoverUrl = shownCoverUrl,
-                                prevCoverUrl = prevCoverUrl,
-                                nextCoverUrl = nextCoverUrl,
-                            )
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                 if (panel != Panel.NONE) panel = Panel.NONE
                             },

@@ -12,6 +12,7 @@ import app.myspoti.api.PlayerState
 import app.myspoti.api.Repeat
 import app.myspoti.engine.Cluster
 import app.myspoti.engine.NativeEngine
+import app.myspoti.engine.NearbySong
 
 /**
  * The account's playback as the native engine knows it, in the app's terms ([PlayerState]): for a
@@ -69,6 +70,19 @@ object EngineStates {
         imageUrl = n.imageUrl, durationMs = n.durationMs,
     )
 
+    private fun item(s: NearbySong) = NowPlaying(
+        kind = kindOf(s.uri), uri = s.uri, uid = null, name = s.name,
+        artists = s.authors.map { (uri, name) -> ArtistRef(uri, name) },
+        album = s.album.takeIf { it.isNotEmpty() }?.let { AlbumRef(s.albumUri.orEmpty(), it) },
+        imageUrl = s.imageUrl, durationMs = s.durationMs,
+    )
+
+    /** The song a skip lands on: the engine's word, in the page's fuller form of it when that names the same song. */
+    private fun around(engine: NearbySong?, page: NowPlaying?): NowPlaying? = when {
+        engine == null || engine.uri == page?.uri -> page
+        else -> item(engine)
+    }
+
     /**
      * The state to show while the engine plays the account's songs: the engine's own playback ([n],
      * live, from its player) laid over what the page last said ([page], the account's as Spotify's
@@ -77,7 +91,8 @@ object EngineStates {
      * The same song on both: the page's item and options (its artists and album, the songs around
      * it, shuffle, repeat, restrictions) with the engine's play state, place and length. Another song
      * (the page has not caught up yet, or no page at all): the engine's song with the page's options,
-     * and the page's song as the one before when the engine moved on to the page's next.
+     * and the page's song as the one before when the engine moved on to the page's next. The songs
+     * before and after are the engine's where it knows them: its skips go there, whatever the page shows.
      * Null [n] (the engine holds nothing): the page's state as it is.
      */
     fun overlay(page: PlayerState?, n: NativeEngine.Now?): PlayerState? {
@@ -86,6 +101,7 @@ object EngineStates {
         val pageItem = page?.item
         if (page == null || pageItem == null) return own.copy(
             shuffle = page?.shuffle ?: own.shuffle, repeat = page?.repeat ?: own.repeat,
+            previous = around(n.previous, null), next = around(n.next, null),
         )
         if (pageItem.uri == n.uri) return page.copy(
             item = if (n.durationMs > 0) pageItem.copy(durationMs = n.durationMs) else pageItem,
@@ -95,13 +111,16 @@ object EngineStates {
             positionMs = own.positionMs,
             timestampMs = own.timestampMs,
             speed = n.speed,
+            previous = around(n.previous, page.previous),
+            next = around(n.next, page.next),
         )
         val movedOn = page.next?.uri == n.uri
         return own.copy(
             item = if (movedOn) own.item!!.copy(uid = page.next?.uid, explicit = page.next?.explicit ?: false) else own.item,
             contextUri = n.contextUri ?: page.contextUri.takeIf { movedOn },
             contextName = page.contextName.takeIf { movedOn || (n.contextUri != null && n.contextUri == page.contextUri) },
-            previous = pageItem.takeIf { movedOn },
+            previous = around(n.previous, pageItem.takeIf { movedOn }),
+            next = around(n.next, null),
             shuffle = page.shuffle,
             repeat = page.repeat,
             restrictions = page.restrictions,

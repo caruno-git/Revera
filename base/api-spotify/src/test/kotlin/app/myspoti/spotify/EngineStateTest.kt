@@ -2,6 +2,7 @@ package app.myspoti.spotify
 
 import app.myspoti.api.Repeat
 import app.myspoti.engine.NativeEngine
+import app.myspoti.engine.NearbySong
 import app.myspoti.spotify.bridge.AdSchedule
 import app.myspoti.spotify.bridge.Bridge
 import app.myspoti.spotify.bridge.BridgeHost
@@ -88,6 +89,22 @@ class EngineStateTest {
     )
 
     private suspend fun waitFor(what: String, cond: () -> Boolean) = time.waitFor(what, 4_000, cond)
+
+    private fun near(name: String) = NearbySong("spotify:track:$name", name, listOf("spotify:artist:X" to "Artist $name"), "Album", null, null, 200_000)
+
+    @Test fun `the songs around the one playing are the engine's while the page is behind`() {
+        fun item(name: String) = app.myspoti.api.NowPlaying(app.myspoti.api.ItemKind.TRACK, "spotify:track:$name", "u$name", name, emptyList(), null, null, 200_000)
+        val page = EngineStates.of(now("A", playing = true, positionMs = 0)).copy(item = item("A"), previous = item("Z"), next = item("B"))
+        // Two songs on, the page still on the first.
+        val ahead = EngineStates.overlay(page, now("C", playing = true, positionMs = 0).copy(previous = near("B"), next = near("D")))!!
+        assertEquals(listOf("B", "C", "D"), listOf(ahead.previous?.name, ahead.item?.name?.take(1), ahead.next?.name))
+        // The same song on both: the page's own item where it agrees, the engine's where it does not.
+        val same = EngineStates.overlay(page, now("A", playing = true, positionMs = 0).copy(previous = near("Z"), next = near("X")))!!
+        assertEquals("uZ", same.previous?.uid)
+        assertEquals("X", same.next?.name)
+        // The engine has not heard: the page's.
+        assertEquals("B", EngineStates.overlay(page, now("A", playing = true, positionMs = 0))!!.next?.name)
+    }
 
     @Test fun `provider reset forgets the old track and ignores late engine and page updates`() = time.test {
         host.post("""{"type":"ready"}""")
