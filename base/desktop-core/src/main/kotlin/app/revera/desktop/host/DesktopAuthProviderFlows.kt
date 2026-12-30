@@ -19,10 +19,13 @@ import java.util.Locale
 
 internal data class PreparedSpotifyCredentials(
     val cookies: List<PassCookie>,
+    val desktopRefreshToken: String?,
     val tvRefreshToken: String?,
 ) {
     val hasCredentials: Boolean
-        get() = cookies.any { it.name == "sp_dc" && it.value.isNotBlank() } || !tvRefreshToken.isNullOrBlank()
+        get() = cookies.any { it.name == "sp_dc" && it.value.isNotBlank() } ||
+            !desktopRefreshToken.isNullOrBlank() ||
+            !tvRefreshToken.isNullOrBlank()
 }
 
 /**
@@ -38,6 +41,7 @@ internal class DesktopAuthProviderFlows(
     private val openBrowserUrl: (String) -> Boolean,
     private val cookieVault: DesktopSessionCookieVault,
     private val spotifyTvAuth: DesktopSpotifyTvAuth,
+    private val spotifyDesktopAuth: DesktopSpotifyDesktopAuth? = null,
     private val browserLoginServer: DesktopBrowserLoginServer,
     private val listenSyncBridge: DesktopListenSyncBridge,
     private val librespotService: DesktopLibrespotService?,
@@ -47,11 +51,12 @@ internal class DesktopAuthProviderFlows(
     suspend fun prepareSpotifyCredentials(fresh: Boolean): PreparedSpotifyCredentials {
         if (fresh) {
             clearSpotifyCredentials(pruneOverrides = false)
-            return PreparedSpotifyCredentials(emptyList(), null)
+            return PreparedSpotifyCredentials(emptyList(), null, null)
         }
         val savedCookies = withContext(Dispatchers.IO) { cookieVault.loadSpotifyCookies() }
+        val savedDesktopRefresh = withContext(Dispatchers.IO) { spotifyDesktopAuth?.loadRefreshToken() }
         val savedTvRefresh = withContext(Dispatchers.IO) { spotifyTvAuth.loadRefreshToken() }
-        return PreparedSpotifyCredentials(savedCookies, savedTvRefresh)
+        return PreparedSpotifyCredentials(savedCookies, savedDesktopRefresh, savedTvRefresh)
     }
 
     suspend fun prepareYtmCredentials(fresh: Boolean): List<PassCookie> {
@@ -69,6 +74,7 @@ internal class DesktopAuthProviderFlows(
     suspend fun clearSpotifyCredentials(pruneOverrides: Boolean) {
         withContext(Dispatchers.IO) {
             cookieVault.clearSpotifyCookies()
+            spotifyDesktopAuth?.clearRefreshToken()
             spotifyTvAuth.clearRefreshToken()
         }
         librespotService?.disconnect(clearSaved = true)
@@ -85,6 +91,7 @@ internal class DesktopAuthProviderFlows(
         withContext(Dispatchers.IO) {
             cookieVault.clearSpotifyCookies()
             cookieVault.clearYtmCookies()
+            spotifyDesktopAuth?.clearRefreshToken()
             spotifyTvAuth.clearRefreshToken()
         }
         if (activeYtm != null) {
@@ -118,11 +125,13 @@ internal class DesktopAuthProviderFlows(
         onState: (DesktopAuthState) -> Unit,
     ): DesktopAuthState {
         val hasSpDc = hasSpDcCookie(cookies)
+        val hasDesktopRefresh = !withContext(Dispatchers.IO) { spotifyDesktopAuth?.loadRefreshToken() }.isNullOrBlank()
         val hasTvRefresh = !withContext(Dispatchers.IO) { spotifyTvAuth.loadRefreshToken() }.isNullOrBlank()
 
         var attempt = runSpotifyConnectAttempt(
             cookies = cookies,
             hasSpDc = hasSpDc,
+            hasDesktopRefresh = hasDesktopRefresh,
             hasTvRefresh = hasTvRefresh,
             onSessionCreated = onSessionCreated,
             onExpiredTeardown = onExpiredTeardown,
@@ -135,10 +144,12 @@ internal class DesktopAuthProviderFlows(
             logger.warn(TAG, "Transient Spotify connect failure (${attempt.reason}); retrying once")
             onExpiredTeardown("Retrying Spotify connect after transient error")
             if (transientRetryDelayMs > 0L) delay(transientRetryDelayMs)
+            val retryHasDesktop = !withContext(Dispatchers.IO) { spotifyDesktopAuth?.loadRefreshToken() }.isNullOrBlank()
             val retryHasTv = !withContext(Dispatchers.IO) { spotifyTvAuth.loadRefreshToken() }.isNullOrBlank()
             attempt = runSpotifyConnectAttempt(
                 cookies = cookies,
                 hasSpDc = hasSpDc,
+                hasDesktopRefresh = retryHasDesktop,
                 hasTvRefresh = retryHasTv,
                 onSessionCreated = onSessionCreated,
                 onExpiredTeardown = onExpiredTeardown,
@@ -272,35 +283,124 @@ internal class DesktopAuthProviderFlows(
         ).also(onState)
     }
 
+    suspend fun executeSpotifyDesktopSignIn(
+        currentState: () -> DesktopAuthState,
+        onState: (DesktopAuthState) -> Unit,
+        onSessionCreated: (DesktopSpotifySession) -> Unit,
+        onCompleteConnected: suspend (DesktopSpotifySession) -> DesktopAuthState.Connected,
+    ): DesktopAuthState = try {
+        val desktopAuth = spotifyDesktopAuth ?: throw IllegalStateException("Spotify Desktop OAuth unavailable")
+        val tokens = desktopAuth.authorizeInteractive { authUrl ->
+            openBrowserUrl(authUrl)
+            onState(DesktopAuthState.AwaitingSpotifyDesktopAuth(authUrl))
+        }
+        onState(DesktopAuthState.LaunchingBrowser(DesktopAccountMode.SPOTIFY, "Spotify Desktop", "Connecting Spotify account\u2026"))
+        val session = sessionConnector.connectSpotify(
+            cookies = emptyList(),
+            httpClient = httpClient,
+            parentScope = sessionScope,
+            tvAuth = spotifyTvAuth,
+            desktopAuth = desktopAuth,
+            initialDesktopToken = tokens,
+        )
+        onSessionCreated(session)
+        val connected = onCompleteConnected(session)
+        if (connected.isPremium && librespotService != null) {
+            sessionScope.launch {
+                try {
+                    librespotService.connectWithAccessToken(tokens.accessToken)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Best-effort Librespot handoff after Spotify Desktop OAuth sign-in.
+                }
+            }
+        }
+        connected
+    } catch (e: CancellationException) {
+        if (currentState() is DesktopAuthState.AwaitingSpotifyDesktopAuth) {
+            onState(DesktopAuthState.SignedOut)
+        }
+        throw e
+    } catch (e: Exception) {
+        logger.warn(TAG, "Spotify Desktop sign-in failed: ${e.message}", e)
+        DesktopAuthState.Error(
+            DesktopAccountMode.SPOTIFY,
+            e.message?.ifBlank { null } ?: "Spotify Desktop sign-in failed",
+            true,
+        ).also(onState)
+    }
+
     private suspend fun runSpotifyConnectAttempt(
         cookies: List<PassCookie>,
         hasSpDc: Boolean,
+        hasDesktopRefresh: Boolean,
         hasTvRefresh: Boolean,
         onSessionCreated: (DesktopSpotifySession) -> Unit,
         onExpiredTeardown: (String) -> Unit,
     ): SpotifyConnectAttempt {
+        var lastTransient: SpotifyConnectAttempt.TransientFailure? = null
+        var lastRejection: SpotifyConnectAttempt.AuthRejected? = null
         if (hasSpDc) {
-            val cookieAttempt = attemptSpotifyCookieConnect(cookies, onSessionCreated)
-            if (cookieAttempt is SpotifyConnectAttempt.Connected) return cookieAttempt
-            if (hasTvRefresh) {
-                val reason = when (cookieAttempt) {
-                    is SpotifyConnectAttempt.AuthRejected -> cookieAttempt.reason
-                    is SpotifyConnectAttempt.TransientFailure -> cookieAttempt.reason
-                    is SpotifyConnectAttempt.Connected -> ""
-                }
-                logger.warn(TAG, "Spotify sp_dc connect failed ($reason); falling back to saved Spotify TV credentials")
-                onExpiredTeardown("Spotify sp_dc failed; falling back to saved Spotify TV credentials")
-                val tvAttempt = attemptSpotifyTvConnect(onSessionCreated)
-                if (tvAttempt is SpotifyConnectAttempt.Connected) return tvAttempt
-                if (cookieAttempt is SpotifyConnectAttempt.TransientFailure) return cookieAttempt
-                return tvAttempt
+            when (val cookieAttempt = attemptSpotifyCookieConnect(cookies, onSessionCreated)) {
+                is SpotifyConnectAttempt.Connected -> return cookieAttempt
+                is SpotifyConnectAttempt.TransientFailure -> lastTransient = cookieAttempt
+                is SpotifyConnectAttempt.AuthRejected -> lastRejection = cookieAttempt
             }
-            return cookieAttempt
+            if (hasDesktopRefresh || hasTvRefresh) {
+                onExpiredTeardown("Spotify sp_dc failed; falling back to saved OAuth credentials")
+            }
+        }
+        if (hasDesktopRefresh) {
+            when (val desktopAttempt = attemptSpotifyDesktopConnect(onSessionCreated)) {
+                is SpotifyConnectAttempt.Connected -> return desktopAttempt
+                is SpotifyConnectAttempt.TransientFailure -> lastTransient = lastTransient ?: desktopAttempt
+                is SpotifyConnectAttempt.AuthRejected -> lastRejection = desktopAttempt
+            }
+            if (hasTvRefresh) {
+                onExpiredTeardown("Spotify Desktop OAuth failed; falling back to saved Spotify TV credentials")
+            }
         }
         if (hasTvRefresh) {
-            return attemptSpotifyTvConnect(onSessionCreated)
+            when (val tvAttempt = attemptSpotifyTvConnect(onSessionCreated)) {
+                is SpotifyConnectAttempt.Connected -> return tvAttempt
+                is SpotifyConnectAttempt.TransientFailure -> lastTransient = lastTransient ?: tvAttempt
+                is SpotifyConnectAttempt.AuthRejected -> lastRejection = tvAttempt
+            }
         }
-        return attemptSpotifyCookieConnect(cookies, onSessionCreated)
+        return lastTransient ?: lastRejection ?: attemptSpotifyCookieConnect(cookies, onSessionCreated)
+    }
+
+    private suspend fun attemptSpotifyDesktopConnect(
+        onSessionCreated: (DesktopSpotifySession) -> Unit,
+    ): SpotifyConnectAttempt {
+        val desktopAuth = spotifyDesktopAuth ?: return SpotifyConnectAttempt.AuthRejected("Spotify Desktop OAuth unavailable")
+        val desktopToken = try {
+            desktopAuth.getValidTokenSet(forceRefresh = false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn(TAG, "Spotify Desktop token lookup failed during connect: ${e.message}")
+            return classifySpotifyConnectError(e, "Spotify Desktop token refresh failed")
+        } ?: return SpotifyConnectAttempt.AuthRejected("No saved Spotify Desktop session")
+
+        val session = try {
+            sessionConnector.connectSpotify(
+                cookies = emptyList(),
+                httpClient = httpClient,
+                parentScope = sessionScope,
+                tvAuth = spotifyTvAuth,
+                desktopAuth = desktopAuth,
+                initialDesktopToken = desktopToken,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn(TAG, "Spotify Desktop session connect failed: ${e.message}")
+            return classifySpotifyConnectError(e, "Spotify Desktop session connect failed")
+        }
+        onSessionCreated(session)
+        return probeSpotifySession(session)
     }
 
     private suspend fun attemptSpotifyCookieConnect(
@@ -422,6 +522,9 @@ internal class DesktopAuthProviderFlows(
             val visited = HashSet<Throwable>()
             while (cur != null && visited.add(cur)) {
                 if (cur is SpotifyTvAuthException) {
+                    return cur.isInvalidGrant
+                }
+                if (cur is SpotifyDesktopAuthException) {
                     return cur.isInvalidGrant
                 }
                 if (cur is HttpException) {

@@ -44,6 +44,14 @@ internal class DesktopRemoteVolumeSync(
         lastLocalWriteMs.set(clockMs())
     }
 
+    fun recordDispatched(level: Double) {
+        if (!level.isFinite()) return
+        val clamped = level.coerceIn(0.0, 1.0)
+        lastLocalWriteMs.set(clockMs())
+        lastDispatchedTarget.set(clamped)
+        initialInboundSynced.set(true)
+    }
+
     fun nextPollIntervalMs(remoteState: PlayerState?): Long = when {
         remoteState?.item == null -> IDLE_POLL_INTERVAL_MS
         remoteState.isPaused -> PAUSED_POLL_INTERVAL_MS
@@ -61,6 +69,7 @@ internal class DesktopRemoteVolumeSync(
     }
 
     fun enqueueOutbound(level: Double) {
+        if (!level.isFinite()) return
         val clamped = level.coerceIn(0.0, 1.0)
         lastLocalWriteMs.set(clockMs())
         synchronized(dispatchLock) {
@@ -93,8 +102,12 @@ internal class DesktopRemoteVolumeSync(
                 if (remoteLevel > UNMUTE_THRESHOLD) remoteLevel to false else null
             }
             !currentMuted && remoteMuted -> {
-                val remembered = if (currentVolume > UNMUTE_THRESHOLD) currentVolume else 0f
-                remembered to true
+                if (currentVolume > MUTE_THRESHOLD) {
+                    val remembered = if (currentVolume > UNMUTE_THRESHOLD) currentVolume else 0f
+                    remembered to true
+                } else {
+                    null
+                }
             }
             else -> {
                 if (abs(currentVolume - remoteLevel) > epsilon) remoteLevel to false else null
@@ -120,6 +133,7 @@ internal class DesktopRemoteVolumeSync(
         val selfJob = currentCoroutineContext()[Job]
         try {
             outboundMutex.withLock {
+                var consecutiveFailures = 0
                 while (true) {
                     val next = synchronized(dispatchLock) {
                         val target = pendingTarget.getAndSet(null)
@@ -145,8 +159,17 @@ internal class DesktopRemoteVolumeSync(
                     val elapsedMs = (clockMs() - startedAtMs).coerceAtLeast(0L)
                     if (failed) {
                         lastDispatchedTarget.set(null)
+                        consecutiveFailures++
                         if (errorBackoffMs > 0L) delay(errorBackoffMs)
+                        if (consecutiveFailures <= MAX_CONSECUTIVE_RETRIES) {
+                            synchronized(dispatchLock) {
+                                if (pendingTarget.get() == null) {
+                                    pendingTarget.set(next)
+                                }
+                            }
+                        }
                     } else {
+                        consecutiveFailures = 0
                         lastDispatchedTarget.set(next)
                         val waitMs = if (elapsedMs >= SLOW_DISPATCH_THRESHOLD_MS) {
                             maxOf(throttleMs, errorBackoffMs)
@@ -180,6 +203,7 @@ internal class DesktopRemoteVolumeSync(
         const val DEFAULT_EPSILON: Float = 0.015f
         private const val SLOW_DISPATCH_THRESHOLD_MS: Long = 2_000L
         private const val OUTBOUND_DEDUP_EPSILON: Double = 0.0001
+        private const val MAX_CONSECUTIVE_RETRIES: Int = 2
         private const val MUTE_THRESHOLD: Float = 0.001f
         private const val UNMUTE_THRESHOLD: Float = 0.01f
     }

@@ -217,6 +217,14 @@ internal class SpotifyHttpTokens(
     }
 
     private suspend fun mintClientToken(w: SpotifyWebToken): SpotifyClientToken {
+        if (SpotifyDesktopClientToken.isDesktopClientId(w.clientId)) {
+            return SpotifyDesktopClientToken.mint(
+                http = http,
+                clientId = w.clientId,
+                appVersion = w.appVersion,
+                deviceId = deviceId,
+            )
+        }
         val body = buildJsonObject {
             putJsonObject("client_data") {
                 put("client_version", w.appVersion)

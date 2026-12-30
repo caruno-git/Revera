@@ -532,4 +532,33 @@ class DesktopLyricsQueuePretranslateTest {
         assertEquals(0, resolver.countOf("d_cancel"))
         controller.close()
     }
+
+    @Test
+    fun bufferingStateDefersUpcomingLyricsPrefetchUntilPlaybackIsReady() = withTestScope { scope ->
+        val current = track("b0")
+        val next1 = track("b1")
+        val lyricsMap = mapOf("b0" to lyricsFor("b0", "Current"), "b1" to lyricsFor("b1", "Next"))
+        val resolver = CountingResolver(lyricsMap)
+        val settingsStore = FakeSettingsStore(DesktopSettings(language = "ru", showLyricsTranslation = false))
+        val controller = DesktopLyricsStateController(
+            settingsStore = settingsStore,
+            lyricsResolver = resolver,
+            logger = NoopLogger(),
+            scope = scope,
+            translationDispatcher = Dispatchers.IO,
+            queuePrefetchDebounceMs = 0L,
+        )
+
+        controller.onPlaybackStateChanged(
+            DesktopPlaybackState(currentTrack = current, queue = listOf(current, next1), queueIndex = 0, isBuffering = true),
+        )
+        delay(100L)
+        assertEquals(0, resolver.countOf("b1"), "Upcoming lyrics must not prefetch while current track is buffering")
+
+        controller.onPlaybackStateChanged(
+            DesktopPlaybackState(currentTrack = current, queue = listOf(current, next1), queueIndex = 0, isPlaying = true, isBuffering = false),
+        )
+        waitUntil { resolver.countOf("b1") == 1 }
+        controller.close()
+    }
 }

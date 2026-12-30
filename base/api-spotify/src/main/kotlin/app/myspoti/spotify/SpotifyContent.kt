@@ -172,7 +172,7 @@ class SpotifyCatalog(private val gql: Gql, private val http: app.myspoti.spotify
             topTracks = a.list("discography.topTracks.items").mapNotNull { row ->
                 track(row.at("track"), row.str("uid"))?.let { app.myspoti.api.TopTrack(it, row.long("track.playcount")) }
             },
-            popularReleases = a.list("discography.popularReleasesAlbums.items").mapNotNull { album(it) },
+            popularReleases = a.list("discography.popularReleasesAlbums.items").mapNotNull { album(it) ?: release(it) },
             appearsOn = a.list("relatedContent.appearsOn.items").mapNotNull(::release),
             related = a.list("relatedContent.relatedArtists.items").mapNotNull(::artist),
         )

@@ -80,7 +80,9 @@ internal interface PlaybackLoopHost {
 
     suspend fun peekCrossfadeTarget(): QueuedTrackTarget?
 
-    suspend fun onCrossfadePromoted(deck: OpenPlaybackDeck)
+    suspend fun onCrossfadePromoted(deck: OpenPlaybackDeck, alreadyPlaying: Boolean = true)
+
+    fun onTrackPlaybackStarted(generation: Long, deck: OpenPlaybackDeck) {}
 
     suspend fun advanceToNextTrack(): QueuedTrackTarget?
 

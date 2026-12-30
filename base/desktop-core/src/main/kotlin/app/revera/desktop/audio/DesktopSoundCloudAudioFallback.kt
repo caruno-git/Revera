@@ -55,6 +55,14 @@ class DesktopSoundCloudAudioFallback(
         val artworkUrl: String? = null,
         val isrc: String? = null,
         val album: String = "",
+        val rawTitle: String = title,
+        val uploader: String = artist,
+        val verifiedUploader: Boolean = false,
+        val hasPublisherMetadata: Boolean = false,
+        val playbackCount: Long = 0L,
+        val likesCount: Long = 0L,
+        val tagList: String = "",
+        val genre: String = "",
     )
 
     private val clientIdLock = Any()
@@ -338,7 +346,7 @@ class DesktopSoundCloudAudioFallback(
         private const val MAX_CACHE_ENTRIES = 64
         private const val MAX_CANDIDATES_TO_TRY = 3
         private const val MAX_SCRIPTS_TO_SCAN = 16
-        private const val SEARCH_LIMIT = 10
+        private const val SEARCH_LIMIT = 25
         private const val USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
 

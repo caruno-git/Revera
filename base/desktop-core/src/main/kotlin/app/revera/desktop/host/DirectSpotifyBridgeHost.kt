@@ -37,10 +37,21 @@ internal class DirectSpotifyBridgeHost(
     private val opsProvider: () -> GqlOps = { GqlOps.bundled() },
     private val tvAuth: DesktopSpotifyTvAuth? = null,
     initialTvToken: SpotifyTvTokenSet? = null,
+    private val desktopAuth: DesktopSpotifyDesktopAuth? = null,
+    initialDesktopToken: SpotifyDesktopTokenSet? = null,
 ) : BridgeHost, Closeable {
 
     private val cookieLock = Any()
     private var cookies: List<PassCookie> = DesktopSessionCookieVault.sanitizeCookies(initialCookies)
+    private var cachedDesktopToken: DirectSpotifyWebToken? = initialDesktopToken?.let { tok ->
+        DirectSpotifyWebToken(
+            accessToken = tok.accessToken,
+            expiresAtMs = System.currentTimeMillis() + tok.expiresInSec * 1_000L,
+            clientId = DesktopSpotifyDesktopAuth.SPOTIFY_DESKTOP_CLIENT_ID,
+            appVersion = DesktopSpotifyDesktopAuth.SPOTIFY_DESKTOP_APP_VERSION,
+            isAnonymous = false,
+        )
+    }
     private var cachedTvToken: DirectSpotifyWebToken? = initialTvToken?.let { tok ->
         DirectSpotifyWebToken(
             accessToken = tok.accessToken,
@@ -79,6 +90,7 @@ internal class DirectSpotifyBridgeHost(
     fun clearCookies() {
         synchronized(cookieLock) {
             cookies = emptyList()
+            cachedDesktopToken = null
             cachedTvToken = null
         }
         router.forgetUser()
@@ -92,7 +104,8 @@ internal class DirectSpotifyBridgeHost(
 
     fun hasSessionCredentials(): Boolean =
         hasSessionCookie() ||
-            synchronized(cookieLock) { cachedTvToken != null } ||
+            synchronized(cookieLock) { cachedDesktopToken != null || cachedTvToken != null } ||
+            !desktopAuth?.loadRefreshToken().isNullOrBlank() ||
             !tvAuth?.loadRefreshToken().isNullOrBlank()
 
     override suspend fun evaluate(script: String) {
@@ -180,6 +193,22 @@ internal class DirectSpotifyBridgeHost(
             return tokenProvider.fetchToken(currentCookies)
         }
         val now = System.currentTimeMillis()
+        synchronized(cookieLock) { cachedDesktopToken }
+            ?.takeIf { it.expiresAtMs - now > 120_000L }
+            ?.let { return it }
+        val desktopRefresh = desktopAuth?.loadRefreshToken()?.takeIf { it.isNotBlank() }
+        if (desktopAuth != null && desktopRefresh != null) {
+            val refreshed = desktopAuth.refreshAccessToken(desktopRefresh)
+            val wrapped = DirectSpotifyWebToken(
+                accessToken = refreshed.accessToken,
+                expiresAtMs = System.currentTimeMillis() + refreshed.expiresInSec * 1_000L,
+                clientId = DesktopSpotifyDesktopAuth.SPOTIFY_DESKTOP_CLIENT_ID,
+                appVersion = DesktopSpotifyDesktopAuth.SPOTIFY_DESKTOP_APP_VERSION,
+                isAnonymous = false,
+            )
+            synchronized(cookieLock) { cachedDesktopToken = wrapped }
+            return wrapped
+        }
         synchronized(cookieLock) { cachedTvToken }
             ?.takeIf { it.expiresAtMs - now > 120_000L }
             ?.let { return it }

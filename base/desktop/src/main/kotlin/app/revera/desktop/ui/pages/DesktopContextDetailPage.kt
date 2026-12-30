@@ -513,13 +513,17 @@ fun DesktopContextDetailPage(
                     }
 
                     if (isArtist && currentPage.releases.isNotEmpty()) {
-                        item(key = "ctx-releases") { ContextCarouselBlock(strings.t("hero.discography"), currentPage.releases, services, navigator) }
+                        item(key = "ctx-releases") {
+                            ArtistDiscographySection(currentPage, services, navigator, rowStart, rowEnd)
+                        }
                     }
                     if (isArtist && currentPage.relatedArtists.isNotEmpty()) {
                         item(key = "ctx-fans-like") { ContextCarouselBlock(strings.t("hero.fans_also_like"), currentPage.relatedArtists, services, navigator) }
                     }
                     if (isArtist && currentPage.appearsOn.isNotEmpty()) {
-                        item(key = "ctx-appears-on") { ContextCarouselBlock(strings.t("hero.appears_on"), currentPage.appearsOn, services, navigator) }
+                        item(key = "ctx-appears-on") {
+                            ArtistAppearsOnSection(currentPage, services, navigator)
+                        }
                     }
                     if (isArtist && !currentPage.description.isNullOrBlank()) {
                         item(key = "ctx-about") { ArtistAboutCard(currentPage) }

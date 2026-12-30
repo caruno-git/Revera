@@ -67,6 +67,7 @@ internal fun WelcomeAuthPanels(
     tvCodeCopied: Boolean,
     onCopyTvCode: (String) -> Unit,
     onCancelTvSignIn: () -> Unit,
+    onCancelDesktopSignIn: () -> Unit = {},
     onCookieChange: (String) -> Unit,
     onSubmitCookies: () -> Unit,
     onOpenBrowserHelper: (DesktopAccountMode) -> Unit,
@@ -77,6 +78,7 @@ internal fun WelcomeAuthPanels(
 ) {
     val liteGpu = LocalReveraPalette.current.liteGpuMode
     val tvPairState = authState as? DesktopAuthState.AwaitingSpotifyTvPair
+    val desktopAuthState = authState as? DesktopAuthState.AwaitingSpotifyDesktopAuth
     val expandSpec = if (liteGpu) {
         EnterTransition.None
     } else {
@@ -107,7 +109,21 @@ internal fun WelcomeAuthPanels(
     }
 
     AnimatedVisibility(
-        visible = pasteMode != null && tvPairState == null && !qrExpanded,
+        visible = desktopAuthState != null && !qrExpanded,
+        enter = expandSpec,
+        exit = collapseSpec,
+    ) {
+        desktopAuthState?.let { pending ->
+            WelcomeSpotifyDesktopAuthCard(
+                authUrl = pending.authUrl,
+                onOpenAuthUrl = { DesktopBrowserSessionHelper.openSystemBrowser(pending.authUrl) },
+                onCancel = onCancelDesktopSignIn,
+            )
+        }
+    }
+
+    AnimatedVisibility(
+        visible = pasteMode != null && tvPairState == null && desktopAuthState == null && !qrExpanded,
         enter = expandSpec,
         exit = collapseSpec,
     ) {
@@ -147,7 +163,9 @@ internal fun WelcomeAuthPanels(
 internal fun DesktopAuthState.isSpotifyFlow(): Boolean = when (this) {
     is DesktopAuthState.LaunchingBrowser -> mode == DesktopAccountMode.SPOTIFY
     is DesktopAuthState.AwaitingLogin -> mode == DesktopAccountMode.SPOTIFY
-    is DesktopAuthState.AwaitingSpotifyTvPair -> true
+    is DesktopAuthState.AwaitingSpotifyTvPair,
+    is DesktopAuthState.AwaitingSpotifyDesktopAuth,
+    -> true
     else -> true
 }
 

@@ -287,6 +287,7 @@ internal object DesktopSlimWidevineArchive {
                     add(File(r, """Google\Chrome\Application"""))
                 }
                 if (localAppData != null) {
+                    add(File(localAppData, """Spotify\WidevineCdm"""))
                     add(File(localAppData, """BraveSoftware\Brave-Origin\User Data\WidevineCdm"""))
                     add(File(localAppData, """BraveSoftware\Brave-Browser\User Data\WidevineCdm"""))
                     add(File(localAppData, """Google\Chrome\User Data\WidevineCdm"""))
@@ -308,6 +309,7 @@ internal object DesktopSlimWidevineArchive {
         }
         DesktopPlatform.MACOS -> buildList {
             if (!userHome.isNullOrBlank()) {
+                add(File(userHome, "Library/Application Support/Spotify/WidevineCdm"))
                 add(File(userHome, "Library/Application Support/BraveSoftware/Brave-Browser/WidevineCdm"))
                 add(File(userHome, "Library/Application Support/BraveSoftware/Brave-Origin/WidevineCdm"))
                 add(File(userHome, "Library/Application Support/Google/Chrome/WidevineCdm"))

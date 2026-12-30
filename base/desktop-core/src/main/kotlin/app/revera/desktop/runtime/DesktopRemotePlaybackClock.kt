@@ -27,27 +27,66 @@ internal class DesktopRemotePlaybackClock(
 ) {
     private val seekHoldUntilMs = AtomicLong(0L)
     private val seekTargetMs = AtomicLong(-1L)
+    private val seekIssuedAtMs = AtomicLong(-1L)
+    private val seekOriginMs = AtomicLong(-1L)
 
-    fun onLocalSeek(targetMs: Long) {
+    fun onLocalSeek(targetMs: Long, fromMs: Long = -1L) {
+        val now = clockMs()
         seekTargetMs.set(targetMs.coerceAtLeast(0L))
-        seekHoldUntilMs.set(clockMs() + seekHoldMs)
+        seekOriginMs.set(fromMs)
+        seekIssuedAtMs.set(now)
+        seekHoldUntilMs.set(now + seekHoldMs)
     }
 
     fun onRemoteState(remote: PlayerState) {
         val target = seekTargetMs.get()
         if (target < 0L) return
-        val reported = remote.positionAt(clockMs())
-        if (abs(reported - target) <= SEEK_LANDED_TOLERANCE_MS || clockMs() >= seekHoldUntilMs.get()) {
+        val now = clockMs()
+        if (now >= seekHoldUntilMs.get()) {
+            clearSeekHold()
+            return
+        }
+        val issuedAt = seekIssuedAtMs.get()
+        if (remote.timestampMs > 0L && issuedAt >= 0L && remote.timestampMs < issuedAt) return
+        val reported = remote.positionAt(now)
+        val elapsedSinceSeek = (now - issuedAt).coerceAtLeast(0L)
+        val expectedTarget = if (remote.isPaused || remote.isBuffering) {
+            target
+        } else {
+            val rate = remote.speed.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+            val projected = target + (elapsedSinceSeek * rate).toLong()
+            val dur = remote.item?.durationMs ?: 0L
+            if (dur > 0L) projected.coerceIn(0L, dur) else projected.coerceAtLeast(0L)
+        }
+        val origin = seekOriginMs.get()
+        val tolerance = if (origin >= 0L) {
+            val delta = abs(target - origin)
+            if (delta <= SEEK_LANDED_TOLERANCE_MS) {
+                (delta / 2L).coerceIn(MIN_SHORT_SEEK_TOLERANCE_MS, SEEK_LANDED_TOLERANCE_MS)
+            } else {
+                SEEK_LANDED_TOLERANCE_MS
+            }
+        } else {
+            SEEK_LANDED_TOLERANCE_MS
+        }
+        if (abs(reported - target) <= tolerance || abs(reported - expectedTarget) <= tolerance) {
             clearSeekHold()
         }
     }
 
     fun clearSeekHold() {
         seekTargetMs.set(-1L)
+        seekOriginMs.set(-1L)
+        seekIssuedAtMs.set(-1L)
         seekHoldUntilMs.set(0L)
     }
 
-    fun isHoldingSeek(): Boolean = clockMs() < seekHoldUntilMs.get()
+    fun isHoldingSeek(): Boolean = seekTargetMs.get() >= 0L && clockMs() < seekHoldUntilMs.get()
+
+    fun heldTargetMs(): Long? {
+        val target = seekTargetMs.get()
+        return if (target >= 0L && clockMs() < seekHoldUntilMs.get()) target else null
+    }
 
     suspend fun runForState(
         remote: PlayerState,
@@ -78,6 +117,7 @@ internal class DesktopRemotePlaybackClock(
         var lastTickWallMs = lastOsSyncMs
         var lastPublishedPos = remote.positionAt(lastOsSyncMs)
         var lastSyncedOsPos = lastPublishedPos
+        var lastSeekRefreshAtMs = -1L
 
         while (isStillRemote()) {
             val visibleBeforeSleep = isWindowVisible()
@@ -86,6 +126,32 @@ internal class DesktopRemotePlaybackClock(
             if (!isStillRemote() || remote.isPaused || stalled) break
             val now = clockMs()
             val visibleNow = isWindowVisible()
+            val curSeekIssuedAt = seekIssuedAtMs.get()
+            if (isHoldingSeek()) {
+                lastTickWallMs = now
+                if (curSeekIssuedAt >= 0L &&
+                    lastSeekRefreshAtMs != curSeekIssuedAt &&
+                    (now - curSeekIssuedAt) >= SEEK_REFRESH_DELAY_MS
+                ) {
+                    lastSeekRefreshAtMs = curSeekIssuedAt
+                    lastResyncMs = now
+                    onRefreshState()
+                }
+                continue
+            }
+            if (curSeekIssuedAt >= 0L && curSeekIssuedAt > remote.timestampMs) {
+                // Seek hold expired while still on a pre-seek snapshot; pull fresh state instead of snapping backward.
+                lastTickWallMs = now
+                if ((now - lastResyncMs) >= SEEK_EXPIRED_RESYNC_GAP_MS) {
+                    lastResyncMs = now
+                    onRefreshState()
+                }
+                if (now >= seekHoldUntilMs.get() + SEEK_EXPIRED_FALLBACK_GRACE_MS) {
+                    clearSeekHold()
+                    lastPublishedPos = remote.positionAt(now)
+                }
+                continue
+            }
             val customSpeed = speedProvider().takeIf { it.isFinite() && it in 0.5f..2.0f } ?: 1.0f
             val livePos = if (abs(customSpeed - 1.0f) > 0.005f) {
                 val delta = ((now - lastTickWallMs).coerceAtLeast(0L) * customSpeed.toDouble()).toLong()
@@ -95,7 +161,7 @@ internal class DesktopRemotePlaybackClock(
                 remote.positionAt(now)
             }
             lastTickWallMs = now
-            if (!isHoldingSeek() && livePos != lastPublishedPos) {
+            if (livePos != lastPublishedPos) {
                 val effectiveOsSyncMs = if (visibleNow) {
                     osSyncIntervalMs
                 } else {
@@ -130,8 +196,12 @@ internal class DesktopRemotePlaybackClock(
         const val DEFAULT_RESYNC_INTERVAL_MS: Long = 15_000L
         const val DEFAULT_BUFFERING_INITIAL_DELAY_MS: Long = 500L
         const val DEFAULT_BUFFERING_RETRY_INTERVAL_MS: Long = 1_000L
-        const val DEFAULT_SEEK_HOLD_MS: Long = 1_200L
+        const val DEFAULT_SEEK_HOLD_MS: Long = 2_500L
         private const val SEEK_LANDED_TOLERANCE_MS: Long = 2_500L
+        private const val MIN_SHORT_SEEK_TOLERANCE_MS: Long = 150L
+        private const val SEEK_REFRESH_DELAY_MS: Long = 450L
+        private const val SEEK_EXPIRED_RESYNC_GAP_MS: Long = 1_000L
+        private const val SEEK_EXPIRED_FALLBACK_GRACE_MS: Long = 1_500L
         private const val OVERDUE_GRACE_MS: Long = 1_500L
         private const val OVERDUE_RESYNC_MIN_GAP_MS: Long = 2_000L
         private const val MAX_BUFFERING_REFRESH_ATTEMPTS: Int = 20

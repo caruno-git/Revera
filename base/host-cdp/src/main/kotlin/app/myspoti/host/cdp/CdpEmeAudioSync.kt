@@ -86,6 +86,11 @@ object CdpEmeAudioSync {
       }
     });
   };
+  window.__mspClearKeyHold = el => {
+    if (!el) return;
+    el.__mspUserPaused = false;
+    if (pendingKeys.size === 0) el.__mspKeyHold = false;
+  };
 
   const markKeyDone = (session, timedOut) => {
     if (pendingKeys.delete(session)) {
@@ -148,7 +153,9 @@ object CdpEmeAudioSync {
     if (!this.__mspWaitingKeyGuard) {
       this.__mspWaitingKeyGuard = true;
       this.addEventListener('waitingforkey', () => {
-        if (!this.__mspUserPaused && this.currentTime < 1.5) {
+        // Only hold when an EME key session is actually pending; otherwise Chromium resumes
+        // decoding automatically once the key attaches and pausing here would stall playback.
+        if (pendingKeys.size > 0 && !this.__mspUserPaused && !window.__reveraHostPaused && this.currentTime < 1.5) {
           this.__mspKeyHold = true;
           try { origPause.call(this); } catch (e) { void e; }
         }

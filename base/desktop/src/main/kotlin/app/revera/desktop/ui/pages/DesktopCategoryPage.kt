@@ -195,10 +195,12 @@ internal fun ContextCarouselBlock(
     items: List<DesktopMediaItem>,
     services: DesktopAppServices,
     navigator: DesktopNavigator,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     DesktopHorizontalShelf(
         title = title,
+        trailing = trailing,
         modifier = Modifier.padding(start = 26.dp, end = 32.dp, top = 26.dp),
     ) {
         lazyRowItems(items = items, key = { "$title:${it.uri}" }) { relItem ->

@@ -51,6 +51,10 @@ sealed interface DesktopAuthState {
         val forFreeTvPlayback: Boolean = true,
     ) : DesktopAuthState
 
+    data class AwaitingSpotifyDesktopAuth(
+        val authUrl: String,
+    ) : DesktopAuthState
+
     data class Connected(
         val mode: DesktopAccountMode,
         val accountName: String,
@@ -139,6 +143,11 @@ interface DesktopAuthSession : Closeable {
         signInSpotify(interactive = true, freshLogin = freshLogin)
 
     suspend fun cancelSpotifyTvSignIn() {}
+
+    suspend fun signInSpotifyDesktop(freshLogin: Boolean = false): DesktopAuthState =
+        signInSpotify(interactive = true, freshLogin = freshLogin)
+
+    suspend fun cancelSpotifyDesktopSignIn() {}
 
     suspend fun signInYouTubeMusic(interactive: Boolean = true, freshLogin: Boolean = false): DesktopAuthState
 

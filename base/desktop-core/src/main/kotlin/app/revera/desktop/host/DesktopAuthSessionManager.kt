@@ -52,6 +52,7 @@ class DesktopAuthSessionManager internal constructor(
     private val cookieVault: DesktopSessionCookieVault = DesktopSessionCookieVault(paths, logger),
     private val librespotService: DesktopLibrespotService? = null,
     private val slimChromiumHost: DesktopSlimChromiumAudioHost? = null,
+    private val spotifyDesktopAuth: DesktopSpotifyDesktopAuth = DesktopSpotifyDesktopAuth(httpClient, paths, logger),
 ) : DesktopAuthSession {
 
     constructor(
@@ -132,6 +133,7 @@ class DesktopAuthSessionManager internal constructor(
         openBrowserUrl = openBrowserUrl,
         cookieVault = cookieVault,
         spotifyTvAuth = spotifyTvAuth,
+        spotifyDesktopAuth = spotifyDesktopAuth,
         browserLoginServer = browserLoginServer,
         listenSyncBridge = listenSyncBridge,
         librespotService = librespotService,
@@ -207,6 +209,32 @@ class DesktopAuthSessionManager internal constructor(
     override suspend fun cancelSpotifyTvSignIn() {
         cancelSignIn()
         if (_state.value is DesktopAuthState.AwaitingSpotifyTvPair) _state.value = DesktopAuthState.SignedOut
+    }
+
+    override suspend fun signInSpotifyDesktop(freshLogin: Boolean): DesktopAuthState {
+        passReceiver.cancel()
+        browserLoginServer.stop()
+        cancelSignIn()
+        val job = sessionScope.async {
+            sessionLock.withLock {
+                if (freshLogin) providerFlows.clearSpotifyCredentials(pruneOverrides = true)
+                teardownActiveSessionLocked("starting Spotify Desktop OAuth sign-in")
+                providerFlows.executeSpotifyDesktopSignIn(
+                    currentState = { _state.value },
+                    onState = { _state.value = it },
+                    onSessionCreated = { activeSpotify = it },
+                    onCompleteConnected = { completeSpotifyConnectedLocked(it) },
+                )
+            }
+        }
+        activeSignInJob = job
+        return job.await()
+    }
+
+    override suspend fun cancelSpotifyDesktopSignIn() {
+        spotifyDesktopAuth.cancel()
+        cancelSignIn()
+        if (_state.value is DesktopAuthState.AwaitingSpotifyDesktopAuth) _state.value = DesktopAuthState.SignedOut
     }
 
     override suspend fun signInYouTubeMusic(interactive: Boolean, freshLogin: Boolean): DesktopAuthState {
@@ -496,6 +524,7 @@ class DesktopAuthSessionManager internal constructor(
     }
 
     private fun cancelSignIn() {
+        spotifyDesktopAuth.cancel()
         activeSignInJob?.cancel()
         activeSignInJob = null
     }

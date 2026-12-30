@@ -18,4 +18,38 @@ class ReleasesTest {
         val shown = Releases.newestFirst(listOf(a("x", "2021"), a("y", "2025"), a("z", null)), emptyList())
         assertEquals(listOf("y", "x", "z"), shown.map { it.name })
     }
+
+    @Test fun `merging overview and discography keeps full date artists track count and label`() {
+        val popular = Album(
+            uri = "spotify:album:a1",
+            name = "Midnight",
+            artists = listOf(ArtistRef("spotify:artist:1", "Kino Synth")),
+            images = listOf(Image("https://img.example/1.jpg", 640, 640)),
+            type = "ALBUM",
+            releaseDate = "2024",
+            trackCount = 0,
+            label = null,
+        )
+        val discography = Album(
+            uri = "spotify:album:a1",
+            name = "Midnight",
+            artists = emptyList(),
+            images = emptyList(),
+            type = "EP",
+            releaseDate = "2024-05-17",
+            trackCount = 6,
+            label = "Revera Records",
+            copyrights = listOf("℗ 2024 Revera Records"),
+        )
+        val shown = Releases.newestFirst(listOf(popular), listOf(discography))
+        assertEquals(1, shown.size)
+        val merged = shown.single()
+        assertEquals("2024-05-17", merged.releaseDate)
+        assertEquals("EP", merged.type)
+        assertEquals(6, merged.trackCount)
+        assertEquals("Revera Records", merged.label)
+        assertEquals(listOf("Kino Synth"), merged.artists.map { it.name })
+        assertEquals(1, merged.images.size)
+        assertEquals(listOf("℗ 2024 Revera Records"), merged.copyrights)
+    }
 }

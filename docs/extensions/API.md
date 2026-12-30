@@ -400,12 +400,12 @@ asked in the user's order, streaming service included; the ones under streaming 
 base64 (1 MB at most), of FLAC in fragmented MP4 with a `SegmentTemplate` + `SegmentTimeline` and
 absolute https addresses (as a `dash-flac` download). Myspoti plays its segments in order as one
 file, seekable. Check `myspoti.features.indexOf('audio.manifest') >= 0` first: an older Myspoti has
-no `features` and needs a `url`. The song is asked for 10 s after the one before starts, so it starts
-at once.
+no `features` and needs a `url`. Lookahead prefetching starts only after the current song begins
+playing (after a short settle delay), so upcoming tracks never compete with initial playback.
 
 The song comes with its `isrc` when streaming service knows it (asked from its catalogue if the list lacked it),
-and `ahead`: `true` when the app asks before the song plays (the next song of the queue, 10 s after
-the one before starts), `false` when it is about to play. An answer given ahead is kept and played as
+and `ahead`: `true` when the app asks before the song plays (upcoming queue tracks, scheduled only after
+the current track is actively playing), `false` when it is about to play. An answer given ahead is kept and played as
 it is when the song comes (it is not asked again), so it must be just as playable; only the urgency
 differs: you may take more of the time, and leave out side work that only matters once the song
 plays. Check `myspoti.features.indexOf('audio.ahead') >= 0`: an older Myspoti does not send it.

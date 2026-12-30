@@ -28,6 +28,10 @@ data class DesktopMediaItem(
     val imageUrl: String? = null,
     val durationMs: Long = 0L,
     val source: DesktopTrackSource = DesktopTrackSource.SPOTIFY_WEB,
+    val releaseDate: String? = null,
+    val releaseType: String? = null,
+    val trackCount: Int = 0,
+    val label: String? = null,
 )
 
 data class DesktopHomeShelf(
@@ -68,6 +72,7 @@ data class DesktopContextPage(
     val trackUids: List<String?> = emptyList(),
     val relatedItems: List<DesktopMediaItem> = emptyList(),
     val releases: List<DesktopMediaItem> = emptyList(),
+    val popularReleases: List<DesktopMediaItem> = emptyList(),
     val relatedArtists: List<DesktopMediaItem> = emptyList(),
     val appearsOn: List<DesktopMediaItem> = emptyList(),
     val monthlyListeners: Long? = null,
@@ -77,6 +82,17 @@ data class DesktopContextPage(
     val playlistAccess: PlaylistAccess? = null,
     val playlistPublished: Boolean? = null,
     val loading: Boolean = false,
+    val error: String? = null,
+)
+
+data class DesktopArtistDiscographyPage(
+    val artistUri: Uri,
+    val artistName: String,
+    val artistImageUrl: String? = null,
+    val releases: List<DesktopMediaItem> = emptyList(),
+    val popularReleases: List<DesktopMediaItem> = emptyList(),
+    val appearsOn: List<DesktopMediaItem> = emptyList(),
+    val totalCount: Int = releases.size,
     val error: String? = null,
 )
 
@@ -120,6 +136,20 @@ interface DesktopLibraryStore {
     suspend fun clearRecentSearches() = Unit
 
     suspend fun loadContext(uri: Uri): DesktopContextPage
+
+    suspend fun loadArtistDiscography(artistUri: Uri): DesktopArtistDiscographyPage {
+        val page = loadContext(artistUri)
+        return DesktopArtistDiscographyPage(
+            artistUri = page.uri,
+            artistName = page.title,
+            artistImageUrl = page.imageUrl,
+            releases = page.releases,
+            popularReleases = page.popularReleases.ifEmpty { page.releases },
+            appearsOn = page.appearsOn,
+            totalCount = page.releases.size,
+            error = page.error,
+        )
+    }
 
     suspend fun toggleLike(track: DesktopAudioTrack): Boolean
 

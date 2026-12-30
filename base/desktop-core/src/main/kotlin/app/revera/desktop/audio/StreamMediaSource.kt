@@ -80,8 +80,15 @@ class StreamMediaSource(
             )
             return AudioDecoderFactory.openFile(downloaded)
         }
-        val call = httpClient.newCall(StreamMediaHttpTransport.buildRequest(streamUrl, cleanHeaders, addRange = true))
-        val bytes = StreamMediaHttpTransport.readStreamBytes(call, executeCall(call), effectiveTransform, canceller)
+        val bytes = StreamMediaHttpTransport.downloadStreamToBytes(
+            httpClient = httpClient,
+            url = streamUrl,
+            headers = cleanHeaders,
+            addRange = true,
+            transform = effectiveTransform,
+            canceller = canceller,
+            executeCall = executeCall,
+        )
         return AudioDecoderFactory.openBytes(bytes, hintExt = extHint, containerHint = extHint)
     }
 
@@ -245,8 +252,16 @@ class StreamMediaSource(
         activeCache.get(cacheKey, extHint)?.let { return it }
         val temp = activeCache.allocateTemp(cacheKey, extHint)
         return try {
-            val call = httpClient.newCall(StreamMediaHttpTransport.buildRequest(url, headers, addRange = true))
-            StreamMediaHttpTransport.writeStreamToFile(call, executeCall(call), temp, transform, canceller)
+            StreamMediaHttpTransport.downloadStreamToFile(
+                httpClient = httpClient,
+                url = url,
+                headers = headers,
+                addRange = true,
+                destination = temp,
+                transform = transform,
+                canceller = canceller,
+                executeCall = executeCall,
+            )
             activeCache.commitTemp(cacheKey, temp, extHint)
         } catch (e: CancellationException) {
             temp.delete()

@@ -243,6 +243,8 @@ internal class FakeDirectSessionConnector(
         parentScope: CoroutineScope,
         tvAuth: DesktopSpotifyTvAuth?,
         initialTvToken: SpotifyTvTokenSet?,
+        desktopAuth: DesktopSpotifyDesktopAuth?,
+        initialDesktopToken: SpotifyDesktopTokenSet?,
     ): DesktopSpotifySession {
         spotifyConnectCalls += cookies
         return spotifyFactory(cookies)

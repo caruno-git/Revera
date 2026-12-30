@@ -211,7 +211,12 @@ object NativeDesktopDecoder {
             if (closed.get()) return false
             synchronized(lock) {
                 if (closed.get()) return false
-                return seekMsInternal(handle, positionMs.coerceAtLeast(0L))
+                val targetMs = if (info.durationMs > 0L && positionMs >= info.durationMs) {
+                    (info.durationMs - 1L).coerceAtLeast(0L)
+                } else {
+                    positionMs.coerceAtLeast(0L)
+                }
+                return seekMsInternal(handle, targetMs)
             }
         }
 

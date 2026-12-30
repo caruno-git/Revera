@@ -13,7 +13,7 @@ object Releases {
         val best = LinkedHashMap<Uri, Album>(discography.size + popular.size)
         fun keepBest(a: Album) {
             val known = best[a.uri]
-            if (known == null || a.releaseDate.orEmpty().length > known.releaseDate.orEmpty().length) best[a.uri] = a
+            best[a.uri] = if (known == null) a else mergeAlbum(known, a)
         }
         discography.forEach(::keepBest)
         popular.forEach(::keepBest)
@@ -25,6 +25,33 @@ object Releases {
             compareByDescending<Album> { years[it.uri] ?: 0 }
                 .thenBy { rank[it.uri] ?: Int.MAX_VALUE }
                 .thenByDescending { it.releaseDate.orEmpty() },
+        )
+    }
+
+    /**
+     * Merges two copies of the same [Album] (e.g. overview + discography), keeping the most
+     * precise release date while preserving non-empty artists, track count, label, copyrights,
+     * and artwork from whichever copy provided them.
+     */
+    fun mergeAlbum(first: Album, second: Album): Album {
+        val preferSecondDate = second.releaseDate.orEmpty().length > first.releaseDate.orEmpty().length
+        val primary = if (preferSecondDate) second else first
+        val fallback = if (preferSecondDate) first else second
+        val mergedType = when {
+            primary.type.isNotBlank() && !primary.type.equals("ALBUM", ignoreCase = true) -> primary.type
+            fallback.type.isNotBlank() && !fallback.type.equals("ALBUM", ignoreCase = true) -> fallback.type
+            primary.type.isNotBlank() -> primary.type
+            else -> fallback.type
+        }
+        return primary.copy(
+            name = primary.name.ifBlank { fallback.name },
+            artists = primary.artists.ifEmpty { fallback.artists },
+            images = primary.images.ifEmpty { fallback.images },
+            type = mergedType,
+            releaseDate = primary.releaseDate?.takeIf { it.isNotBlank() } ?: fallback.releaseDate,
+            trackCount = maxOf(primary.trackCount, fallback.trackCount),
+            label = primary.label?.takeIf { it.isNotBlank() } ?: fallback.label,
+            copyrights = primary.copyrights.ifEmpty { fallback.copyrights },
         )
     }
 

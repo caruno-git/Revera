@@ -68,6 +68,7 @@ internal fun DesktopHorizontalShelf(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     trailing: (@Composable () -> Unit)? = null,
+    showHeader: Boolean = true,
     contentSpacing: Dp = 14.dp,
     content: LazyListScope.() -> Unit,
 ) {
@@ -99,7 +100,9 @@ internal fun DesktopHorizontalShelf(
     val arrowExit = if (palette.liteGpuMode) ExitTransition.None else fadeOut(tween(120, easing = ReveraStandardEasing))
 
     Column(modifier = modifier.fillMaxWidth().hoverable(hoverInteraction), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        DesktopSectionHeader(title = title, subtitle = subtitle, trailing = trailing)
+        if (showHeader && (title.isNotBlank() || !subtitle.isNullOrBlank() || trailing != null)) {
+            DesktopSectionHeader(title = title, subtitle = subtitle, trailing = trailing)
+        }
         Box(modifier = Modifier.fillMaxWidth()) {
             LazyRow(
                 state = rowState,

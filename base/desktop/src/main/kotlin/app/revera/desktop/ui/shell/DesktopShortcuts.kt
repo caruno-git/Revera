@@ -166,8 +166,9 @@ fun handleDesktopKeyEvent(
 
             Key.M -> {
                 launchShortcutAction(scope, services, "toggleMute") {
-                    val currentlyMuted = services.playback.playback.value.muted
-                    services.playback.setMuted(!currentlyMuted)
+                    val cur = services.playback.playback.value
+                    val effectivelyMuted = cur.muted || cur.volume <= 0.001f
+                    services.playback.setMuted(!effectivelyMuted)
                 }
                 return true
             }

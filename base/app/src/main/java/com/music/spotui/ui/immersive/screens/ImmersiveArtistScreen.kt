@@ -111,9 +111,9 @@ private fun grouped(n: Long): String = "%,d".format(n)
 /** "2024" or "2024-05-17" -> "2024". */
 private fun releaseYear(album: AlbumsModel): String = album.year
 
-/** "2024 · Single": what a release card says under its name. */
+/** "2024 · Single" (or "17 May 2024 · Single" when [fullDate] is true): what a release shows under its name. */
 @Composable
-internal fun releaseDetail(album: AlbumsModel): String {
+internal fun releaseDetail(album: AlbumsModel, fullDate: Boolean = false): String {
     val kind = when (album.type.uppercase()) {
         "SINGLE" -> stringResource(R.string.album_type_single)
         "EP" -> stringResource(R.string.album_type_ep)
@@ -121,7 +121,8 @@ internal fun releaseDetail(album: AlbumsModel): String {
         "" -> ""
         else -> stringResource(R.string.album_type_album)
     }
-    return listOf(releaseYear(album), kind).filter { it.isNotBlank() }.joinToString(" · ")
+    val dateLabel = if (fullDate) album.formattedReleaseDate() else releaseYear(album)
+    return listOf(dateLabel, kind).filter { it.isNotBlank() }.joinToString(" · ")
 }
 
 /**

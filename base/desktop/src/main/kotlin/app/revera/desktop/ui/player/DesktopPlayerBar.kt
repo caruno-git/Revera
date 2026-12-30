@@ -213,7 +213,13 @@ fun DesktopPlayerBar(
                     isWide = isWide,
                     isCompact = isCompact,
                     navigator = navigator,
-                    onToggleMute = { scope.launch { services.playback.setMuted(!state.muted) } },
+                    onToggleMute = {
+                        scope.launch {
+                            val cur = services.playback.playback.value
+                            val effectivelyMuted = cur.muted || cur.volume <= 0.001f
+                            services.playback.setMuted(!effectivelyMuted)
+                        }
+                    },
                     onVolumeChange = { level -> scope.launch { services.playback.setVolume(level) } },
                     modifier = Modifier.weight(rightWeight),
                 )

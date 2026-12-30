@@ -110,6 +110,10 @@ internal class DesktopLyricsStateController(
         onTrackChanged(state.currentTrack)
         val current = state.currentTrack
         if (current == null || isLiveTrack(current)) return
+        if (state.isBuffering) {
+            cancelQueuePrefetch()
+            return
+        }
         updateUpcomingQueue(state)
     }
 

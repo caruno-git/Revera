@@ -15,6 +15,7 @@ import app.myspoti.catalog.ProviderChain
 import app.myspoti.spotify.SpotifyApi
 import app.myspoti.ytmusic.YtmAccount
 import app.myspoti.ytmusic.YtmActions
+import app.revera.desktop.contracts.DesktopArtistDiscographyPage
 import app.revera.desktop.contracts.DesktopAudioTrack
 import app.revera.desktop.contracts.DesktopAuthSession
 import app.revera.desktop.contracts.DesktopAuthState
@@ -85,6 +86,7 @@ class DesktopLibraryStoreImpl(
     private val playHistoryStore = DesktopLocalPlayHistoryStore(File(paths.dataDir, "play-history.json"), json, logger)
     private val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val contextCache = TimedLruFlightCache<DesktopContextPage>(MAX_CACHED_CONTEXTS, CACHE_TTL_MS, clockMs, cacheScope)
+    private val discographyCache = TimedLruFlightCache<DesktopArtistDiscographyPage>(MAX_CACHED_CONTEXTS, CACHE_TTL_MS, clockMs, cacheScope)
     private val likedCache = TimedLruFlightCache<Boolean>(MAX_CACHED_LIKES, CACHE_TTL_MS, clockMs, cacheScope)
     private val sessionLock = Any()
     private val searchGeneration = AtomicLong(0L)
@@ -181,6 +183,7 @@ class DesktopLibraryStoreImpl(
         ensureSessionCoherence()
         if (force) {
             contextCache.clear()
+            discographyCache.clear()
             likedCache.clear()
         }
         _libraryLoading.value = true
@@ -288,6 +291,22 @@ class DesktopLibraryStoreImpl(
         }
     }
 
+    override suspend fun loadArtistDiscography(artistUri: Uri): DesktopArtistDiscographyPage {
+        ensureSessionCoherence()
+        DesktopArtistDiscographyLoader.loadLocalDiscography(localLibrary.value, artistUri)?.let { return it }
+        val key = normalizeContextUri(artistUri)
+        return discographyCache.getOrLoad(key = key, shouldCache = { it.error == null }) {
+            try {
+                DesktopArtistDiscographyLoader.resolveDiscography(readySpotify(), auth.ytmAccount.value, catalogChain, key)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn(TAG, "loadArtistDiscography failed for $key: ${e.message}", e)
+                DesktopArtistDiscographyPage(key, "", error = e.message ?: "Failed to load discography")
+            }
+        }
+    }
+
     override suspend fun toggleLike(track: DesktopAudioTrack): Boolean {
         ensureSessionCoherence()
         val key = canonicalUri(track.uri)
@@ -389,6 +408,7 @@ class DesktopLibraryStoreImpl(
     override fun close() {
         likedTracksController.cancelBackfill()
         contextCache.clear()
+        discographyCache.clear()
         likedCache.clear()
         cacheScope.cancel()
     }
@@ -527,6 +547,7 @@ class DesktopLibraryStoreImpl(
                 lastSessionToken = current
                 likedTracksController.resetMutationsAndCancel()
                 contextCache.clear()
+                discographyCache.clear()
                 likedCache.clear()
                 if (prev?.spotify != null && prev.spotify !== current.spotify) {
                     DesktopLibraryMappers.clearArtistAvatarCache()

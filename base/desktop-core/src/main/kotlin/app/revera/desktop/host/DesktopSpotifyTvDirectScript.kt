@@ -26,8 +26,8 @@ internal object DesktopSpotifyTvDirectScript {
     let active = false, tpDisconnected = false, contextUri = null;
     let baseOrder = [], contextOrder = [], contextIndex = -1, userQueue = [], history = [];
     let currentUri = null, currentIsQueued = false, shuffleOn = false, repeatMode = 'OFF';
-    let pausedState = false, userPaused = false, switchingTrack = false, bufferingState = false, speedState = 1.0;
-    let playSeq = 0, mseLoadSeq = 0, boundMse = null;
+    let pausedState = false, userPaused = false, switchingTrack = false, loadingMse = false, bufferingState = false, speedState = 1.0;
+    let playSeq = 0, mseLoadSeq = 0, seekSeq = 0, autoKickSeq = -1, pendingSeekMs = -1, pendingSeekUntil = 0, boundMse = null;
     let preloadedUri = null, preloadingUri = null, drmErrorOnTrack = false, lastDrmSeq = -1, lastDrmAt = 0, lastPosEmitAt = 0;
     let freezeSeq = -1, freezeBaseTime = -1, freezeSinceMs = 0, freezeTimer = null;
 
@@ -60,14 +60,16 @@ internal object DesktopSpotifyTvDirectScript {
 
     const abortPlaybackOnDrm = () => {
       drmErrorOnTrack = true; userPaused = true; switchingTrack = false; pausedState = true; bufferingState = false;
-      window.__reveraHostPaused = true; playSeq++; preloadedUri = null; preloadingUri = null; stopMonitorTimer();
+      window.__reveraHostPaused = true; playSeq++; seekSeq++; pendingSeekMs = -1; pendingSeekUntil = 0; preloadedUri = null; preloadingUri = null; stopMonitorTimer();
       pauseMseNow(boundMse);
     };
 
     const isPlayableUri = u => typeof u === 'string' && (u.startsWith('spotify:track:') || u.startsWith('spotify:episode:'));
     const currentPosMs = () => {
       const el = boundMse && boundMse._player;
-      return (el && Number.isFinite(el.currentTime)) ? Math.max(0, Math.round(el.currentTime * 1000)) : 0;
+      const raw = (el && Number.isFinite(el.currentTime)) ? Math.max(0, Math.round(el.currentTime * 1000)) : 0;
+      if (pendingSeekMs >= 0 && Date.now() < pendingSeekUntil) return pendingSeekMs;
+      return raw;
     };
 
     const reportDrmError = (status, reason, overridePosMs) => {
@@ -111,7 +113,13 @@ internal object DesktopSpotifyTvDirectScript {
     };
 
     const bindPlayerElement = el => {
-      if (!el || el.__reveraWaitingKeyBound) return;
+      if (!el) return;
+      try {
+        const set = window.__mspMedia || (window.__mspMedia = new Set());
+        set.add(el);
+      } catch (e) { void e; }
+      applyElementVolume(getVolume());
+      if (el.__reveraWaitingKeyBound) return;
       el.__reveraWaitingKeyBound = true;
       try {
         el.addEventListener('waitingforkey', () => {
@@ -124,17 +132,46 @@ internal object DesktopSpotifyTvDirectScript {
             if (Math.abs(t1 - t0) < 0.15) reportDrmError(429, 'waitingforkey_stall', Math.round(t1 * 1000));
           }, 450);
         });
+        el.addEventListener('seeked', () => {
+          if (!active) return;
+          pendingSeekMs = -1; pendingSeekUntil = 0; freezeBaseTime = -1; freezeSinceMs = 0; lastPosEmitAt = Date.now();
+          emitState();
+        });
       } catch (e) { void e; }
+    };
+
+    const ensurePlayingEl = async (mse, seq) => {
+      if (seq !== playSeq || !active || userPaused || window.__reveraHostPaused) return;
+      const el = mse && mse._player;
+      if (el && typeof window.__mspClearKeyHold === 'function') window.__mspClearKeyHold(el);
+      applyElementVolume(getVolume());
+      if (!el || !el.paused || el.ended || el.__mspKeyHold) return;
+      try { if (mse && typeof mse.resume === 'function') await withTimeout(Promise.resolve(mse.resume()), 2500, 'resume').catch(() => {}); } catch (e) { void e; }
+      if (seq !== playSeq || !active || userPaused || window.__reveraHostPaused) return;
+      const curEl = mse && mse._player;
+      if (curEl && curEl.paused && !curEl.ended && !curEl.__mspKeyHold) {
+        if (typeof window.__mspClearKeyHold === 'function') window.__mspClearKeyHold(curEl);
+        try { Promise.resolve(curEl.play()).catch(() => {}); } catch (e) { void e; }
+      }
+      applyElementVolume(getVolume());
     };
 
     const ensureMonitorTimer = () => {
       if (freezeTimer !== null) return;
       freezeTimer = setInterval(() => {
-        if (!active || pausedState || window.__reveraHostPaused) { stopMonitorTimer(); return; }
+        if (!active || userPaused || window.__reveraHostPaused) { stopMonitorTimer(); return; }
         const el = boundMse && boundMse._player;
         if (el) bindPlayerElement(el);
         maybePreloadNext();
-        if (!el || el.paused || el.ended || !Number.isFinite(el.currentTime)) {
+        if (el && el.paused && !el.ended && !switchingTrack && !loadingMse && !el.__mspKeyHold && el.readyState >= 2 && autoKickSeq !== playSeq) {
+          autoKickSeq = playSeq;
+          ensurePlayingEl(boundMse, playSeq).then(() => {
+            const cur = boundMse && boundMse._player;
+            if (active && cur && !cur.paused && pausedState) { pausedState = false; bufferingState = false; emitState(); }
+          }).catch(() => {});
+          return;
+        }
+        if (pausedState || !el || el.paused || el.ended || el.seeking || (pendingSeekMs >= 0 && Date.now() < pendingSeekUntil) || !Number.isFinite(el.currentTime)) {
           freezeBaseTime = -1; freezeSinceMs = 0; return;
         }
         const t = el.currentTime;
@@ -163,11 +200,7 @@ internal object DesktopSpotifyTvDirectScript {
       const artists = Array.isArray(meta.authors)
         ? meta.authors.map(a => ({ uri: String(a.uri || ''), name: String(a.name || '') })).filter(a => a.name) : [];
       const images = Array.isArray(meta.images)
-        ? meta.images.map(img => ({
-            url: String(img.url || ''),
-            width: typeof img.width === 'number' ? img.width : null,
-            height: typeof img.height === 'number' ? img.height : null,
-          })).filter(i => i.url) : [];
+        ? meta.images.map(img => ({ url: String(img.url || ''), width: typeof img.width === 'number' ? img.width : null, height: typeof img.height === 'number' ? img.height : null })).filter(i => i.url) : [];
       return {
         kind: isEp ? 'EPISODE' : 'TRACK', uri, uid, name: String(meta.name || ''), artists,
         album: meta.group_name ? { uri: String(meta.group_uri || ''), name: String(meta.group_name || ''), images } : null,
@@ -193,10 +226,11 @@ internal object DesktopSpotifyTvDirectScript {
         if (!mse.__reveraDirectListeners) {
           mse.__reveraDirectListeners = true;
           mse.on('playing', () => {
-            if (!active || userPaused || switchingTrack || window.__reveraHostPaused) { pauseMseNow(mse); return; }
-            pausedState = false; bufferingState = false; emitState();
+            if (!active || userPaused || window.__reveraHostPaused) { pauseMseNow(mse); return; }
+            if (switchingTrack) { pauseMediaElements(); return; }
+            pausedState = false; bufferingState = false; applyElementVolume(getVolume()); emitState();
           });
-          mse.on('paused', () => { if (!active || switchingTrack) return; pausedState = true; emitState(); });
+          mse.on('paused', () => { if (!active || switchingTrack || loadingMse) return; pausedState = true; emitState(); });
           mse.on('rebuffering_start', () => { if (!active) return; bufferingState = true; emitState(); });
           mse.on('rebuffering_end', () => {
             if (!active) return;
@@ -207,7 +241,7 @@ internal object DesktopSpotifyTvDirectScript {
           mse.on('position_changed', () => {
             if (!active) return;
             const now = Date.now();
-            if (now - lastPosEmitAt >= 2000) { lastPosEmitAt = now; emitState(); }
+            if (now - lastPosEmitAt >= 1000) { lastPosEmitAt = now; emitState(); }
             maybePreloadNext();
           });
           mse.on('duration_changed', () => { if (active) emitState(); });
@@ -222,11 +256,7 @@ internal object DesktopSpotifyTvDirectScript {
     const fetchMediaEntry = async (mse, uri) => {
       if (metaCache.has(uri)) return metaCache.get(uri);
       const q = 'manifestFileFormat=file_ids_mp4&manifestFileFormat=file_ids_mp4_dual&manifestFileFormat=file_urls_mp3&manifestFileFormat=file_urls_external';
-      const resp = await withTimeout(
-        mse._transport.request('@webgate/track-playback/v1/media/' + uri + '?' + q, { method: 'GET', responseType: 'json' }),
-        10000,
-        'Spotify media request timed out (network)'
-      );
+      const resp = await withTimeout(mse._transport.request('@webgate/track-playback/v1/media/' + uri + '?' + q, { method: 'GET', responseType: 'json' }), 10000, 'Spotify media request timed out (network)');
       const item = resp && resp.status === 200 && resp.body && resp.body.media && resp.body.media[uri] && resp.body.media[uri].item;
       if (!item) throw new Error('Spotify track media unavailable for ' + uri);
       if (metaCache.size >= 256) { const oldest = metaCache.keys().next().value; if (oldest) metaCache.delete(oldest); }
@@ -283,10 +313,7 @@ internal object DesktopSpotifyTvDirectScript {
         isPaused: Boolean(pausedState), isBuffering: Boolean(bufferingState),
         positionMs: posMs, timestampMs: Date.now(), speed: speedState,
         shuffle: shuffleOn, repeat: repeatMode,
-        restrictions: {
-          canPause: true, canResume: true, canSeek: true,
-          canSkipNext: true, canSkipPrevious: true, canAddToQueue: true, canSetQueue: true,
-        },
+        restrictions: { canPause: true, canResume: true, canSeek: true, canSkipNext: true, canSkipPrevious: true, canAddToQueue: true, canSetQueue: true },
       };
     };
 
@@ -299,38 +326,7 @@ internal object DesktopSpotifyTvDirectScript {
       return null;
     };
 
-    const pickWarmFileId = rawItem => {
-      const m = rawItem && rawItem.manifest;
-      if (!m) return null;
-      const list = Array.isArray(m.file_ids_mp4) && m.file_ids_mp4.length > 0
-        ? m.file_ids_mp4 : (Array.isArray(m.file_ids_mp4_dual) ? m.file_ids_mp4_dual : []);
-      if (list.length === 0) return null;
-      const eligible = list.filter(f => f && (!f.bitrate || f.bitrate <= 160000));
-      const pool = eligible.length > 0 ? eligible : list;
-      let best = pool[0];
-      for (let i = 1; i < pool.length; i++) { if ((pool[i].bitrate || 0) > (best.bitrate || 0)) best = pool[i]; }
-      const fid = best && (best.file_id || best.fileId);
-      return fid ? String(fid) : null;
-    };
-
-    const warmFileAssets = async (mse, rawItem) => {
-      const fileId = pickWarmFileId(rawItem);
-      if (!fileId || warmedFiles.has(fileId)) return;
-      if (warmedFiles.size >= 64) { const oldest = warmedFiles.keys().next().value; if (oldest) warmedFiles.delete(oldest); }
-      warmedFiles.set(fileId, Date.now());
-      const encId = encodeURIComponent(fileId);
-      fetch('https://seektables.spotifycdn.com/v1/seektable/' + encId, { mode: 'cors', credentials: 'omit' })
-        .then(r => (r && r.ok && typeof r.arrayBuffer === 'function') ? r.arrayBuffer() : null).catch(() => {});
-      try {
-        const sr = await mse._transport.request('@webgate/storage-resolve/v2/files/audio/interactive/10/' + encId + '?version=10000000&product=9&platform=39&alt=json', { method: 'GET', responseType: 'json' });
-        const urls = sr && sr.status === 200 && sr.body && Array.isArray(sr.body.cdnurl) ? sr.body.cdnurl : [];
-        const cdnUrl = urls.find(u => typeof u === 'string' && u.startsWith('http'));
-        if (cdnUrl) {
-          const res = await fetch(cdnUrl, { method: 'GET', mode: 'cors', credentials: 'omit', headers: { Range: 'bytes=0-262143' } });
-          if (res && res.ok) await res.arrayBuffer();
-        }
-      } catch (e) { void e; }
-    };
+    const warmFileAssets = (mse, rawItem) => (typeof window.__reveraTvWarmFileAssets === 'function' ? window.__reveraTvWarmFileAssets(mse, rawItem, warmedFiles) : Promise.resolve());
 
     let metaWarmGen = 0;
     const warmQueueMeta = async (mse, uris, gen) => {
@@ -412,9 +408,9 @@ internal object DesktopSpotifyTvDirectScript {
       active = true; currentUri = uri; currentIsQueued = Boolean(isQueued);
       userPaused = false; switchingTrack = true; pausedState = false; bufferingState = true; drmErrorOnTrack = false;
       window.__reveraHostPaused = false;
-      preloadedUri = null; preloadingUri = null; freezeBaseTime = -1; freezeSinceMs = 0; lastPosEmitAt = Date.now();
-      // Silence previous track while switchingTrack guards against stale async 'paused' events cancelling this load.
-      pauseMseNow(boundMse);
+      preloadedUri = null; preloadingUri = null; seekSeq++; pendingSeekMs = -1; pendingSeekUntil = 0; freezeBaseTime = -1; freezeSinceMs = 0; lastPosEmitAt = Date.now();
+      // Silence previous track synchronously (never fire an unawaited async mse.pause() that races with mse.load()).
+      pauseMediaElements();
       ensureMonitorTimer();
       if (window.__reveraSetAdMuted) window.__reveraSetAdMuted(false);
       emitState();
@@ -424,25 +420,26 @@ internal object DesktopSpotifyTvDirectScript {
         if (seq !== playSeq || !active || userPaused || window.__reveraHostPaused) return;
         const loadTrack = await buildLoadTrack(tp, uri, rawItem, startPosMs, seq, allowLogging);
         if (seq !== playSeq || !active || userPaused || window.__reveraHostPaused) return;
-        switchingTrack = false;
+        if (mse._player && typeof window.__mspClearKeyHold === 'function') window.__mspClearKeyHold(mse._player);
+        switchingTrack = false; loadingMse = true;
         mseLoadSeq = seq;
-        await withTimeout(
-          mse.load(loadTrack, { position: startPosMs, autoplay: true, muted: Boolean(window.__reveraMirrorMuted) }),
-          12000,
-          'Spotify audio load timed out (network)'
-        );
+        try {
+          await withTimeout(mse.load(loadTrack, { position: startPosMs, autoplay: true, muted: Boolean(window.__reveraMirrorMuted) }), 12000, 'Spotify audio load timed out (network)');
+        } finally { if (seq === playSeq) loadingMse = false; }
         if (seq !== playSeq || !active || userPaused || window.__reveraHostPaused) {
           if (mseLoadSeq === seq || !active || userPaused || window.__reveraHostPaused) pauseMseNow(mse);
           return;
         }
         if (mse._player) bindPlayerElement(mse._player);
-        applyElementVolume(getVolume());
-        pausedState = Boolean(mse._player && mse._player.paused);
+        await ensurePlayingEl(mse, seq);
+        if (seq !== playSeq || !active || userPaused || window.__reveraHostPaused) return;
+        pausedState = Boolean(mse._player && mse._player.paused && !mse._player.__mspKeyHold);
         bufferingState = Boolean(mse._rebuffering);
         emitState();
+        setTimeout(() => { ensurePlayingEl(mse, seq).catch(() => {}); }, 250);
         if (!window.__reveraMirrorMuted) warmUpcoming(mse);
       } catch (err) {
-        if (seq === playSeq) switchingTrack = false;
+        if (seq === playSeq) { switchingTrack = false; loadingMse = false; }
         if (seq !== playSeq || !active || userPaused || window.__reveraHostPaused) return;
         const errMsg = String((err && err.message) || err || '');
         const isUnplayable = errMsg.includes('Unplayable Spotify item');
@@ -482,14 +479,33 @@ internal object DesktopSpotifyTvDirectScript {
       return [anchorUri, ...rest];
     };
 
+    const seekToMs = async ms => {
+      const { mse } = await ensureMseAndTp();
+      const el = mse._player;
+      const curMeta = currentUri && metaCache.get(currentUri);
+      const durMs = (el && Number.isFinite(el.duration) && el.duration > 0) ? Math.round(el.duration * 1000) : ((curMeta && curMeta.metadata && Number(curMeta.metadata.duration)) || 0);
+      let target = Math.max(0, Math.round(Number(ms || 0)));
+      if (durMs > 0) target = Math.min(target, durMs);
+      const seq = ++seekSeq; pendingSeekMs = target; pendingSeekUntil = Date.now() + 4000; freezeBaseTime = -1; freezeSinceMs = 0;
+      await withTimeout(Promise.resolve(mse.seek(target)), 8000, 'Spotify TV seek timed out').catch(() => {});
+      if (seq !== seekSeq || !active) return false;
+      const curEl = boundMse && boundMse._player;
+      const raw = (curEl && Number.isFinite(curEl.currentTime)) ? Math.round(curEl.currentTime * 1000) : -1;
+      if (!curEl || (!curEl.seeking && (raw < 0 || Math.abs(raw - target) <= 500))) { pendingSeekMs = -1; pendingSeekUntil = 0; }
+      pausedState = Boolean(curEl && curEl.paused); bufferingState = Boolean(mse._rebuffering); lastPosEmitAt = Date.now();
+      emitState(); maybePreloadNext(); return true;
+    };
+
     return {
       isActive: () => active,
       isTpDisconnected: () => tpDisconnected,
+      getMediaElement: () => (boundMse && boundMse._player) || null,
+      getMse: () => boundMse,
       onDrmHttpError: (status, reason) => reportDrmError(status, reason),
       abortOnDrmError: () => abortPlaybackOnDrm(),
       deactivate: () => {
-        active = false; userPaused = true; switchingTrack = false; pausedState = true; bufferingState = false;
-        window.__reveraHostPaused = true; playSeq++; preloadedUri = null; preloadingUri = null; stopMonitorTimer();
+        active = false; userPaused = true; switchingTrack = false; loadingMse = false; pausedState = true; bufferingState = false;
+        window.__reveraHostPaused = true; playSeq++; seekSeq++; pendingSeekMs = -1; pendingSeekUntil = 0; preloadedUri = null; preloadingUri = null; stopMonitorTimer();
         pauseMseNow(boundMse);
       },
       canHandlePlay: (uri, trackUri, order) => {
@@ -532,20 +548,16 @@ internal object DesktopSpotifyTvDirectScript {
         const { mse } = await ensureMseAndTp(); pausedState = false; await mse.resume();
         ensureMonitorTimer(); applyElementVolume(getVolume()); emitState(); return true;
       },
-      seek: async ms => {
-        const { mse } = await ensureMseAndTp();
-        mse.seek(Math.max(0, Math.round(Number(ms || 0))));
-        emitState(); maybePreloadNext(); return true;
-      },
+      seek: ms => seekToMs(ms),
       next: async () => { userPaused = false; window.__reveraHostPaused = false; return advanceTrack(true); },
       previous: async () => {
         userPaused = false; window.__reveraHostPaused = false;
         const { mse } = await ensureMseAndTp();
         const el = mse._player;
-        if (el && el.currentTime > 3.5) { mse.seek(0); emitState(); return true; }
+        if (el && el.currentTime > 3.5) return seekToMs(0);
         if (contextIndex > 0) { contextIndex--; await loadAndPlay(contextOrder[contextIndex], false, 0); return true; }
         if (history.length > 0) { await loadAndPlay(history.pop(), false, 0); return true; }
-        mse.seek(0); emitState(); return true;
+        return seekToMs(0);
       },
       setShuffle: async on => {
         shuffleOn = Boolean(on);
@@ -574,11 +586,8 @@ internal object DesktopSpotifyTvDirectScript {
       setSpeed: async speed => {
         speedState = Math.max(0.5, Math.min(2.0, Number(speed || 1.0)));
         if (window.__reveraSetPlaybackRate) window.__reveraSetPlaybackRate(speedState, true);
-        if (boundMse && typeof boundMse.setPlaybackSpeed === 'function') {
-          try { boundMse.setPlaybackSpeed(speedState); } catch (e) { void e; }
-        }
-        if (active) emitState();
-        return speedState;
+        if (boundMse && typeof boundMse.setPlaybackSpeed === 'function') { try { boundMse.setPlaybackSpeed(speedState); } catch (e) { void e; } }
+        if (active) emitState(); return speedState;
       },
     };
   };

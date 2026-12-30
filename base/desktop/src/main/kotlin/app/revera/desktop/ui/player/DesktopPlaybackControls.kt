@@ -22,10 +22,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -273,6 +275,17 @@ internal fun DesktopPlaybackTransport(
     }
 }
 
+private const val PENDING_VOLUME_TIMEOUT_MS = 1_500L
+private const val VOLUME_SETTLE_EPSILON = 0.015f
+
+internal fun sanitizeVolumeFraction(raw: Float, fallback: Float = 0f): Float =
+    if (raw.isFinite()) raw.coerceIn(0f, 1f) else fallback.coerceIn(0f, 1f)
+
+private data class PendingVolumeState(
+    val target: Float,
+    val token: Long,
+)
+
 @Composable
 internal fun DesktopVolumeControl(
     volume: Float,
@@ -288,36 +301,46 @@ internal fun DesktopVolumeControl(
 ) {
     val palette = LocalReveraPalette.current
     val s = LocalReveraStrings.current
+    val safeVolume = sanitizeVolumeFraction(volume)
     var dragging by remember { mutableStateOf(false) }
-    var localVolume by remember { mutableFloatStateOf(volume.coerceIn(0f, 1f)) }
-    var pendingVolume by remember { mutableStateOf<Float?>(null) }
+    var localVolume by remember { mutableFloatStateOf(safeVolume) }
+    var pendingVolume by remember { mutableStateOf<PendingVolumeState?>(null) }
+    var pendingVolumeToken by remember { mutableLongStateOf(0L) }
+    var lastObservedMuted by remember { mutableStateOf(muted) }
 
-    LaunchedEffect(volume, muted) {
+    SideEffect {
+        val muteFlipped = muted != lastObservedMuted
+        lastObservedMuted = muted
         if (!dragging) {
-            val target = volume.coerceIn(0f, 1f)
-            localVolume = target
+            localVolume = safeVolume
             val pending = pendingVolume
-            if (pending != null && (muted || abs(target - pending) <= 0.015f)) {
-                pendingVolume = null
+            if (pending != null) {
+                val settledUnmuted = pending.target <= 0.001f || !muted
+                if ((muteFlipped && muted) || (settledUnmuted && abs(safeVolume - pending.target) <= VOLUME_SETTLE_EPSILON)) {
+                    pendingVolume = null
+                }
             }
         }
     }
-    LaunchedEffect(pendingVolume) {
-        if (pendingVolume != null) {
-            delay(300L)
+    LaunchedEffect(pendingVolume?.token) {
+        val activeToken = pendingVolume?.token ?: return@LaunchedEffect
+        delay(PENDING_VOLUME_TIMEOUT_MS)
+        if (pendingVolume?.token == activeToken) {
             pendingVolume = null
         }
     }
 
+    val activePending = pendingVolume
+    val visuallyMuted = muted && !dragging && activePending == null
     val effectiveVolume = when {
         dragging -> localVolume
-        pendingVolume != null -> pendingVolume ?: 0f
+        activePending != null -> activePending.target
         muted -> 0f
-        else -> volume.coerceIn(0f, 1f)
+        else -> safeVolume
     }
 
     val volumeIcon = when {
-        muted || effectiveVolume <= 0.001f -> DesktopReveraIcons.VolumeMute
+        visuallyMuted || effectiveVolume <= 0.001f -> DesktopReveraIcons.VolumeMute
         effectiveVolume < 0.50f -> DesktopReveraIcons.VolumeLow
         else -> DesktopReveraIcons.VolumeHigh
     }
@@ -326,7 +349,7 @@ internal fun DesktopVolumeControl(
     val sliderHovered by sliderInteraction.collectIsHoveredAsState()
     val resolvedActive by animateColorAsState(
         targetValue = when {
-            muted -> palette.textMuted
+            visuallyMuted -> palette.textMuted
             activeColor != null -> activeColor
             dragging || sliderHovered -> palette.accent
             else -> Color.White
@@ -343,9 +366,13 @@ internal fun DesktopVolumeControl(
     ) {
         DesktopIconButton(
             icon = volumeIcon,
-            contentDescription = if (muted) s.t("player.unmute") else s.t("player.mute"),
-            onClick = onToggleMute,
-            active = muted,
+            contentDescription = if (visuallyMuted || effectiveVolume <= 0.001f) s.t("player.unmute") else s.t("player.mute"),
+            onClick = {
+                dragging = false
+                pendingVolume = null
+                onToggleMute()
+            },
+            active = visuallyMuted,
             activeTint = palette.textPrimary,
             activeFill = false,
             tint = iconTint,
@@ -355,13 +382,17 @@ internal fun DesktopVolumeControl(
         DesktopThinSlider(
             value = effectiveVolume,
             onValueChange = { v ->
-                val clamped = v.coerceIn(0f, 1f)
+                val clamped = sanitizeVolumeFraction(v, localVolume)
                 dragging = true
                 localVolume = clamped
-                pendingVolume = clamped
+                pendingVolumeToken += 1L
+                pendingVolume = PendingVolumeState(target = clamped, token = pendingVolumeToken)
                 onVolumeChange(clamped)
             },
             onValueChangeFinished = {
+                dragging = false
+            },
+            onValueChangeCancelled = {
                 dragging = false
             },
             idleHeight = 4.dp,

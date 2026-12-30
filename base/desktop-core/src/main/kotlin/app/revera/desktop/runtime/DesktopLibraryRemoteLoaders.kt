@@ -269,7 +269,7 @@ internal object DesktopLibraryRemoteLoaders {
             MediaKind.PLAYLIST -> loadSpotifyPlaylist(spotify, resolvedUri, checkSaved)
             MediaKind.ARTIST -> coroutineScope {
                 val pageD = async { spotify.catalog.artistPage(resolvedUri) }
-                val discographyD = async { safeCall(emptyList()) { spotify.catalog.discography(resolvedUri, 0, 40).items } }
+                val discographyD = async { safeCall(emptyList()) { spotify.catalog.discography(resolvedUri, 0, 50).items } }
                 val appearsOnD = async { safeCall(emptyList()) { spotify.catalog.appearsOn(resolvedUri) } }
                 val savedD = async { checkSaved(resolvedUri) }
                 val page = pageD.await()
@@ -414,9 +414,9 @@ internal object DesktopLibraryRemoteLoaders {
         extraAppearsOn: List<Album> = emptyList(),
         saved: Boolean = false,
     ): DesktopContextPage {
-        val releases = (page.popularReleases + extraReleases).distinctBy { it.uri }.map { it.toMediaItem(source) }
+        val mergedReleases = DesktopArtistDiscographyLoader.mergeArtistReleases(page.popularReleases, extraReleases, source)
         val relatedArtists = page.related.distinctBy { it.uri }.map { it.toMediaItem(source) }
-        val appearsOn = (page.appearsOn + extraAppearsOn).distinctBy { it.uri }.map { it.toMediaItem(source) }
+        val appearsOn = DesktopArtistDiscographyLoader.mergeAppearsOn(page.appearsOn, extraAppearsOn, source)
         return DesktopContextPage(
             uri = uri,
             kind = MediaKind.ARTIST,
@@ -427,8 +427,9 @@ internal object DesktopLibraryRemoteLoaders {
             headerImageUrl = page.headerImages.best(960)?.url ?: page.artist.images.best(640)?.url,
             tracks = page.topTracks.map { it.track.toAudioTrack(source) },
             trackUids = page.topTracks.map { it.track.uid },
-            relatedItems = (releases + relatedArtists).distinctBy { it.uri },
-            releases = releases,
+            relatedItems = (mergedReleases.newestFirst + relatedArtists).distinctBy { it.uri },
+            releases = mergedReleases.newestFirst,
+            popularReleases = mergedReleases.popularOrder,
             relatedArtists = relatedArtists,
             appearsOn = appearsOn,
             monthlyListeners = page.artist.monthlyListeners,

@@ -152,7 +152,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.releaseRows(
 private fun ReleaseRow(album: AlbumsModel, onClick: () -> Unit) {
     ImmersiveListRow(
         title = album.name,
-        subtitle = releaseDetail(album).ifBlank { album.artists },
+        subtitle = releaseDetail(album, fullDate = true).ifBlank { album.artists },
         imageUrl = album.coverUri,
         round = false,
         onClick = onClick,

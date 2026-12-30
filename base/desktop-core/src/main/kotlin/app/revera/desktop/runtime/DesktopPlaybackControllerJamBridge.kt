@@ -74,17 +74,10 @@ internal class DesktopDirectPlaybackTransport(
         local = { audioEngine.resume() },
     )
 
-    suspend fun seekTo(positionMs: Long) = routePlayer(
-        remote = { p ->
-            if (p.state.value?.item == null) return@routePlayer
-            val dur = playbackProvider().durationMs
-            val clamped = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
-            slimBridge.markLocalSeek(clamped)
-            updatePlaybackPosition(clamped)
-            p.seek(clamped)
-        },
-        local = { audioEngine.seekTo(positionMs) },
-    )
+    suspend fun seekTo(positionMs: Long) {
+        if (slimBridge.seekRemote(positionMs, updatePlaybackPosition)) return
+        audioEngine.seekTo(positionMs)
+    }
 
     suspend fun next() {
         autoplaySession?.onManualSkip(playbackProvider())
@@ -135,16 +128,16 @@ internal class DesktopDirectPlaybackTransport(
         remote: suspend (Player) -> Unit,
         local: suspend () -> Unit,
     ) {
-        val remotePlayer = slimBridge.readyRemotePlayer()
-        if (remotePlayer != null) {
+        if (slimBridge.isUsingRemote) {
+            val remotePlayer = slimBridge.readyRemotePlayer() ?: return
             try {
                 remote(remotePlayer)
-                return
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 logger.debug(TAG, "Slim Chromium command failed: ${e.message}")
             }
+            return
         }
         local()
     }

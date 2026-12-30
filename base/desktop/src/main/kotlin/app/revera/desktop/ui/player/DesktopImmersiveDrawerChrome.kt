@@ -154,11 +154,45 @@ internal fun ImmersiveBackdropAtmosphere(
     }
 }
 
+internal class DesktopKeyboardSeekAccumulator(
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val windowMs: Long = 600L,
+) {
+    private var lastTrackId: String? = null
+    private var lastTargetMs: Long = -1L
+    private var lastSeekAtMs: Long = 0L
+
+    fun nextTargetMs(
+        trackId: String?,
+        currentPositionMs: Long,
+        durationMs: Long,
+        deltaMs: Long,
+    ): Long {
+        val now = clockMs()
+        val base = if (
+            trackId != null &&
+            trackId == lastTrackId &&
+            lastTargetMs >= 0L &&
+            (now - lastSeekAtMs) <= windowMs
+        ) {
+            lastTargetMs
+        } else {
+            currentPositionMs
+        }
+        val target = (base + deltaMs).coerceIn(0L, durationMs.coerceAtLeast(0L))
+        lastTrackId = trackId
+        lastTargetMs = target
+        lastSeekAtMs = now
+        return target
+    }
+}
+
 internal fun Modifier.immersiveKeyboardShortcuts(
     services: DesktopAppServices,
     navigator: DesktopNavigator,
     scope: CoroutineScope,
     onToggleView: (ImmersiveRightView) -> Unit,
+    seekAccumulator: DesktopKeyboardSeekAccumulator = DesktopKeyboardSeekAccumulator(),
 ): Modifier {
     fun isModalBlocking(): Boolean =
         navigator.createPlaylistDialogOpen.value ||
@@ -177,7 +211,12 @@ internal fun Modifier.immersiveKeyboardShortcuts(
         val activeTrack = cur.currentTrack ?: return
         val duration = cur.durationMs.takeIf { it > 0L } ?: activeTrack.durationMs
         if (activeTrack.isLive || duration <= 0L) return
-        val target = (cur.positionMs + deltaMs).coerceIn(0L, duration)
+        val target = seekAccumulator.nextTargetMs(
+            trackId = activeTrack.id,
+            currentPositionMs = cur.positionMs,
+            durationMs = duration,
+            deltaMs = deltaMs,
+        )
         scope.launch { services.playback.seekTo(target) }
     }
 
@@ -226,7 +265,11 @@ internal fun Modifier.immersiveKeyboardShortcuts(
                     true
                 }
                 Key.M -> {
-                    scope.launch { services.playback.setMuted(!services.playback.playback.value.muted) }
+                    scope.launch {
+                        val cur = services.playback.playback.value
+                        val effectivelyMuted = cur.muted || cur.volume <= 0.001f
+                        services.playback.setMuted(!effectivelyMuted)
+                    }
                     true
                 }
                 Key.DirectionLeft -> {

@@ -43,6 +43,54 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlin.math.abs
+import kotlin.math.roundToLong
+
+private const val PENDING_SEEK_TIMEOUT_MS = 2_500L
+private const val SHORT_SEEK_THRESHOLD_MS = 2_500L
+private const val MAX_SETTLE_TOLERANCE_MS = 1_500L
+private const val MIN_SETTLE_TOLERANCE_MS = 120L
+private const val LIVE_SEEK_JUMP_PASS_MS = 500L
+
+internal fun normalizeSeekFraction(positionMs: Long, durationMs: Long): Float {
+    if (durationMs <= 0L) return 0f
+    val clamped = positionMs.coerceIn(0L, durationMs)
+    return (clamped.toDouble() / durationMs.toDouble()).toFloat().coerceIn(0f, 1f)
+}
+
+internal fun fractionToSeekPositionMs(fraction: Float, durationMs: Long): Long {
+    if (durationMs <= 0L || !fraction.isFinite()) return 0L
+    val clamped = fraction.coerceIn(0f, 1f).toDouble()
+    return (clamped * durationMs.toDouble()).roundToLong().coerceIn(0L, durationMs)
+}
+
+internal fun computeSeekSettleToleranceMs(seekTargetMs: Long, seekOriginMs: Long): Long {
+    val delta = abs(seekTargetMs - seekOriginMs)
+    return if (delta <= SHORT_SEEK_THRESHOLD_MS) {
+        (delta / 2L).coerceIn(MIN_SETTLE_TOLERANCE_MS, MAX_SETTLE_TOLERANCE_MS)
+    } else {
+        MAX_SETTLE_TOLERANCE_MS
+    }
+}
+
+internal fun isPendingSeekSettled(
+    reportedPosMs: Long,
+    pendingTargetMs: Long,
+    pendingOriginMs: Long,
+    elapsedSinceSeekMs: Long,
+    isPlaying: Boolean,
+    speedFactor: Float,
+    durationMs: Long,
+): Boolean {
+    val safeSpeed = if (speedFactor.isFinite() && speedFactor > 0.05f) speedFactor else 1.0f
+    val projected = if (isPlaying && elapsedSinceSeekMs > 0L) {
+        val raw = pendingTargetMs + (elapsedSinceSeekMs * safeSpeed).toLong()
+        if (durationMs > 0L) raw.coerceAtMost(durationMs) else raw
+    } else {
+        pendingTargetMs
+    }
+    val tolerance = computeSeekSettleToleranceMs(pendingTargetMs, pendingOriginMs)
+    return abs(reportedPosMs - projected) <= tolerance || abs(reportedPosMs - pendingTargetMs) <= tolerance
+}
 
 private val LiveTimestampRed = Color(0xFFFF6675)
 private val SeekTimestampStyle = TextStyle(fontSize = 11.sp, fontFeatureSettings = DesktopTabularNumsFeature)
@@ -84,7 +132,7 @@ internal fun DesktopLiveSeekBar(
             .distinctUntilChanged()
             .collect { pos ->
                 val nowWallMs = System.nanoTime() / 1_000_000L
-                val jumped = abs(pos - throttledPosMs) >= 1_000L
+                val jumped = pos < throttledPosMs || abs(pos - throttledPosMs) >= LIVE_SEEK_JUMP_PASS_MS
                 if (!isPlaying || jumped || lastEmitWallMs == 0L || (nowWallMs - lastEmitWallMs) >= minEmitGapMs) {
                     throttledPosMs = pos
                     lastEmitWallMs = nowWallMs
@@ -117,6 +165,13 @@ private class SeekPositionAnchor(
     var wallMs: Long,
 )
 
+private data class PendingSeekState(
+    val targetMs: Long,
+    val originMs: Long,
+    val issuedWallMs: Long,
+    val token: Long,
+)
+
 @Composable
 internal fun DesktopSeekBar(
     trackKey: String?,
@@ -138,44 +193,61 @@ internal fun DesktopSeekBar(
 ) {
     val palette = LocalReveraPalette.current
     val safeDuration = durationMs.coerceAtLeast(0L)
+    val safeSpeed = speedFactor.takeIf { it.isFinite() && it > 0.05f } ?: 1.0f
     var isDragging by remember(trackKey) { mutableStateOf(false) }
     var dragMs by remember(trackKey) { mutableLongStateOf(positionMs) }
-    var pendingSeekMs by remember(trackKey) { mutableStateOf<Long?>(null) }
+    var pendingSeek by remember(trackKey) { mutableStateOf<PendingSeekState?>(null) }
+    var pendingSeekToken by remember(trackKey) { mutableLongStateOf(0L) }
     var displayPosMs by remember(trackKey) { mutableLongStateOf(positionMs) }
 
     val anchor = remember(trackKey) {
         SeekPositionAnchor(posMs = positionMs, wallMs = System.nanoTime() / 1_000_000L)
     }
 
-    // Sync anchor and clear settled seeks without cancelling/relaunching coroutines every 200ms.
+    // Sync anchor and clear pending seeks only when a fresh position update arrives near target.
     SideEffect {
-        if (anchor.posMs != positionMs) {
+        val nowWallMs = System.nanoTime() / 1_000_000L
+        val positionChanged = anchor.posMs != positionMs
+        if (positionChanged) {
             anchor.posMs = positionMs
-            anchor.wallMs = System.nanoTime() / 1_000_000L
+            anchor.wallMs = nowWallMs
             displayPosMs = positionMs
         }
-        val pending = pendingSeekMs
-        if (pending != null && abs(positionMs - pending) < 1_500L) {
-            pendingSeekMs = null
+        val pending = pendingSeek
+        if (pending != null && positionChanged) {
+            val elapsedMs = (nowWallMs - pending.issuedWallMs).coerceAtLeast(0L)
+            if (isPendingSeekSettled(
+                    reportedPosMs = positionMs,
+                    pendingTargetMs = pending.targetMs,
+                    pendingOriginMs = pending.originMs,
+                    elapsedSinceSeekMs = elapsedMs,
+                    isPlaying = isPlaying,
+                    speedFactor = safeSpeed,
+                    durationMs = safeDuration,
+                )
+            ) {
+                pendingSeek = null
+            }
         }
     }
-    LaunchedEffect(pendingSeekMs) {
-        if (pendingSeekMs != null) {
-            delay(1_200L)
-            pendingSeekMs = null
+    LaunchedEffect(pendingSeek?.token) {
+        val activeToken = pendingSeek?.token ?: return@LaunchedEffect
+        delay(PENDING_SEEK_TIMEOUT_MS)
+        if (pendingSeek?.token == activeToken) {
+            pendingSeek = null
         }
     }
 
     // Interpolate playback position at a calm cadence so idle/background windows don't churn Direct3D swaps.
     val windowVisible = LocalDesktopWindowVisible.current
     val windowFocused = LocalDesktopWindowFocused.current
-    val safeSpeed = speedFactor.takeIf { it.isFinite() && it > 0.05f } ?: 1.0f
     val tickStepMs = when {
         !windowFocused -> 1_000L
         palette.liteGpuMode -> 500L
         else -> 250L
     }
-    val hasPendingSeek = pendingSeekMs != null
+    val activePendingSeek = pendingSeek
+    val hasPendingSeek = activePendingSeek != null
     LaunchedEffect(
         trackKey,
         safeDuration,
@@ -189,7 +261,9 @@ internal fun DesktopSeekBar(
         windowVisible,
         windowFocused,
     ) {
-        displayPosMs = anchor.posMs
+        if (!hasPendingSeek) {
+            displayPosMs = anchor.posMs
+        }
         if (!windowVisible || !isPlaying || isBuffering || isLive || isDragging || hasPendingSeek || safeDuration <= 0L) {
             return@LaunchedEffect
         }
@@ -204,20 +278,20 @@ internal fun DesktopSeekBar(
         }
     }
 
-    val activePendingSeek = pendingSeekMs
     val rawPos = when {
         isDragging -> dragMs
-        activePendingSeek != null -> activePendingSeek
+        activePendingSeek != null -> activePendingSeek.targetMs
         else -> displayPosMs
     }.coerceAtLeast(0L)
     val effectivePos = if (safeDuration > 0L) rawPos.coerceAtMost(safeDuration) else rawPos
 
     val canSeek = enabled && !isLive && safeDuration > 0L
-    val displayFraction = if (safeDuration > 0L) {
-        (effectivePos.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
+    LaunchedEffect(canSeek) {
+        if (!canSeek) {
+            isDragging = false
+        }
     }
+    val displayFraction = normalizeSeekFraction(effectivePos, safeDuration)
 
     val sliderInteraction = remember { MutableInteractionSource() }
     val sliderHovered by sliderInteraction.collectIsHoveredAsState()
@@ -231,6 +305,7 @@ internal fun DesktopSeekBar(
     val resolvedShowThumb = showThumbOnHover ?: true
     val elapsedColor = if (isDragging) palette.textPrimary else palette.textSecondary
     val endTimeStyle = if (isLive) SeekLiveTimestampStyle else SeekTimestampStyle
+    val showLoadingSheen = isBuffering && !isDragging && activePendingSeek == null && effectivePos == 0L
 
     val sliderContent: @Composable (Modifier) -> Unit = { sliderModifier ->
         DesktopThinSlider(
@@ -238,17 +313,31 @@ internal fun DesktopSeekBar(
             onValueChange = { fraction ->
                 if (!canSeek) return@DesktopThinSlider
                 isDragging = true
-                dragMs = (fraction.coerceIn(0f, 1f) * safeDuration.toFloat()).toLong()
+                dragMs = fractionToSeekPositionMs(fraction, safeDuration)
             },
             onValueChangeFinished = {
-                if (!canSeek) return@DesktopThinSlider
+                if (!canSeek) {
+                    isDragging = false
+                    return@DesktopThinSlider
+                }
+                val nowWallMs = System.nanoTime() / 1_000_000L
                 val target = dragMs.coerceIn(0L, safeDuration)
-                pendingSeekMs = target
+                pendingSeekToken += 1L
+                pendingSeek = PendingSeekState(
+                    targetMs = target,
+                    originMs = anchor.posMs,
+                    issuedWallMs = nowWallMs,
+                    token = pendingSeekToken,
+                )
+                displayPosMs = target
                 isDragging = false
                 onSeek(target)
             },
+            onValueChangeCancelled = {
+                isDragging = false
+            },
             enabled = canSeek,
-            loading = isBuffering,
+            loading = showLoadingSheen,
             idleHeight = idleHeight,
             activeHeight = activeHeight,
             activeColor = resolvedActiveColor,

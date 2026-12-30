@@ -387,7 +387,11 @@ internal object CdpAdBlockScript {
           setNativeRate(el, Math.max(0.5, Math.min(2.0, Number(window.__reveraPlaybackRate) || 1.0)));
         }
         if (typeof el.__reveraPreAdVolume === 'number') {
-          el.muted = Boolean(el.__reveraPreAdMuted); el.volume = el.__reveraPreAdVolume;
+          const hasDesired = typeof window.__reveraDesiredVolume === 'number' && Number.isFinite(window.__reveraDesiredVolume);
+          const restoreVol = hasDesired ? Math.max(0, Math.min(1, window.__reveraDesiredVolume)) : el.__reveraPreAdVolume;
+          const restoreMuted = hasDesired ? restoreVol <= 0.0005 : Boolean(el.__reveraPreAdMuted);
+          el.muted = Boolean(window.__reveraMirrorMuted) || restoreMuted;
+          el.volume = Boolean(window.__reveraMirrorMuted) ? 0 : restoreVol;
           delete el.__reveraPreAdVolume; delete el.__reveraPreAdMuted;
         }
       }
@@ -413,6 +417,9 @@ internal object CdpAdBlockScript {
     window.__reveraAdMuted = next;
     if (!next) { window.__reveraAdHasNext = false; lastAdEndKickUri = ''; }
     syncAllMedia();
+    if (!next && typeof window.__reveraReapplyVolume === 'function') {
+      try { window.__reveraReapplyVolume(); } catch (e) { void e; }
+    }
   };
   window.__reveraOnTvAdState = (isAd, hasNext, adUri) => {
     const adOn = Boolean(isAd) && Boolean(window.__reveraAdBlockEnabled);

@@ -30,6 +30,15 @@ enum class DesktopRightPanel(val label: String) {
     DEBUG("Debug Inspector"),
 }
 
+enum class DesktopDiscographyFilter {
+    ALL,
+    POPULAR,
+    ALBUMS,
+    SINGLES,
+    COMPILATIONS,
+    APPEARS_ON,
+}
+
 sealed interface DesktopRoute {
     data object Home : DesktopRoute
     data class Search(val initialQuery: String = "") : DesktopRoute
@@ -44,6 +53,11 @@ sealed interface DesktopRoute {
     data object Settings : DesktopRoute
     data class Category(val uri: String, val title: String) : DesktopRoute
     data class ContextDetail(val uri: String, val kind: MediaKind, val titleHint: String = "") : DesktopRoute
+    data class ArtistDiscography(
+        val artistUri: String,
+        val artistName: String = "",
+        val initialFilter: DesktopDiscographyFilter = DesktopDiscographyFilter.ALL,
+    ) : DesktopRoute
 }
 
 @Immutable

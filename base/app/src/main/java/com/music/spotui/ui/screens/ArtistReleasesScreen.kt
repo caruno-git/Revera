@@ -138,27 +138,27 @@ fun ArtistReleasesScreen(navController: NavController, artistName: String, artis
                 item(key = "releases_loader", contentType = "loader") { Loader() }
             }
             when (filter) {
-                "albums" -> items(albums.size, key = { albumKeys[it] }, contentType = { "release_row" }) { i -> ArtistReleaseRow(albums[i]) { openAlbum(albums[i]) } }
-                "singles" -> items(singles.size, key = { singleKeys[it] }, contentType = { "release_row" }) { i -> ArtistReleaseRow(singles[i]) { openAlbum(singles[i]) } }
-                "featured" -> items(featuredOn.size, key = { featuredKeys[it] }, contentType = { "release_row" }) { i -> ArtistReleaseRow(featuredOn[i]) { openAlbum(featuredOn[i]) } }
+                "albums" -> items(albums.size, key = { albumKeys[it] }, contentType = { "release_row" }) { i -> ArtistReleaseRow(albums[i], showFullDate = true) { openAlbum(albums[i]) } }
+                "singles" -> items(singles.size, key = { singleKeys[it] }, contentType = { "release_row" }) { i -> ArtistReleaseRow(singles[i], showFullDate = true) { openAlbum(singles[i]) } }
+                "featured" -> items(featuredOn.size, key = { featuredKeys[it] }, contentType = { "release_row" }) { i -> ArtistReleaseRow(featuredOn[i], showFullDate = true) { openAlbum(featuredOn[i]) } }
                 else -> {
                     latest?.let {
                         item(key = "latest_header", contentType = "section_header") { ReleaseSectionHeader(stringResource(R.string.latest_release_title)) }
-                        item(key = "latest", contentType = "release_row") { ArtistReleaseRow(it) { openAlbum(it) } }
+                        item(key = "latest", contentType = "release_row") { ArtistReleaseRow(it, showFullDate = true) { openAlbum(it) } }
                     }
                     if (albums.isNotEmpty()) {
                         item(key = "albums_header", contentType = "section_header") { ReleaseSectionHeader(stringResource(R.string.artist_releases_albums)) }
-                        items(albums.size, key = { albumKeys[it] }, contentType = { "release_row" }) { i -> ArtistReleaseRow(albums[i]) { openAlbum(albums[i]) } }
+                        items(albums.size, key = { albumKeys[it] }, contentType = { "release_row" }) { i -> ArtistReleaseRow(albums[i], showFullDate = true) { openAlbum(albums[i]) } }
                     }
                     if (singles.isNotEmpty()) {
                         item(key = "singles_header", contentType = "section_header") { ReleaseSectionHeader(stringResource(R.string.artist_releases_singles)) }
-                        items(singles.size, key = { singleKeys[it] }, contentType = { "release_row" }) { i -> ArtistReleaseRow(singles[i]) { openAlbum(singles[i]) } }
+                        items(singles.size, key = { singleKeys[it] }, contentType = { "release_row" }) { i -> ArtistReleaseRow(singles[i], showFullDate = true) { openAlbum(singles[i]) } }
                     }
                     if (untyped.isNotEmpty()) {
                         if (albums.isEmpty() && singles.isEmpty()) {
                             item(key = "untyped_header", contentType = "section_header") { ReleaseSectionHeader(stringResource(R.string.popular_releases_section_title)) }
                         }
-                        items(untyped.size, key = { untypedKeys[it] }, contentType = { "release_row" }) { i -> ArtistReleaseRow(untyped[i]) { openAlbum(untyped[i]) } }
+                        items(untyped.size, key = { untypedKeys[it] }, contentType = { "release_row" }) { i -> ArtistReleaseRow(untyped[i], showFullDate = true) { openAlbum(untyped[i]) } }
                     }
                 }
             }

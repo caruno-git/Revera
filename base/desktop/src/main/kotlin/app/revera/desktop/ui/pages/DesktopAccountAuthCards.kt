@@ -517,11 +517,20 @@ internal fun AuthStatusBlock(
                 textColor = palette.textPrimary,
             )
             Text(
-                text = if (ru) {
-                    "\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0443 \u043D\u0430 ${authState.verificationUrl} \u0432 \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0435."
-                } else {
-                    "Approve pairing at ${authState.verificationUrl} in your browser."
-                },
+                text = if (ru) "\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u043F\u0440\u0438\u0432\u044F\u0437\u043A\u0443 \u043D\u0430 ${authState.verificationUrl} \u0432 \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0435." else "Approve pairing at ${authState.verificationUrl} in your browser.",
+                color = palette.textSecondary,
+                fontSize = 12.sp,
+            )
+        }
+
+        is DesktopAuthState.AwaitingSpotifyDesktopAuth -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            SettingsStatusIndicator(
+                label = if (ru) "\u0412\u0445\u043E\u0434 \u0447\u0435\u0440\u0435\u0437 Spotify Desktop" else "Spotify Desktop sign-in",
+                dotColor = palette.accent,
+                textColor = palette.textPrimary,
+            )
+            Text(
+                text = if (ru) "\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0435 \u0432\u0445\u043E\u0434 \u0432 \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u0435." else "Approve sign-in in your browser.",
                 color = palette.textSecondary,
                 fontSize = 12.sp,
             )

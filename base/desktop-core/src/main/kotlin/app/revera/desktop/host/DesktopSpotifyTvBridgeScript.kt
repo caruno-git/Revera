@@ -23,37 +23,17 @@ internal object DesktopSpotifyTvBridgeScript {
     try { if (typeof window.__mspHostPost === 'function') window.__mspHostPost(JSON.stringify(payload)); } catch (e) { void e; }
   };
 
-  let tvStore = null, tvPlatform = null, activePlayer = null, stateSub = null, desiredVolume = 1.0, tokenReqSeq = 0, bridgePlaySeq = 0;
+  let tvStore = null, tvPlatform = null, activePlayer = null, stateSub = null, tokenReqSeq = 0, bridgePlaySeq = 0;
+  let directEngine = null;
   const pendingTokenReqs = new Map();
+  const mediaControls = window.__reveraTvCreateMediaControls({
+    getDirectElement: () => (directEngine && typeof directEngine.getMediaElement === 'function' ? directEngine.getMediaElement() : null),
+  });
+  const { pauseAllMedia, applyToElement, applyElementVolume, clearAllKeyHolds, nudgePausedMedia } = mediaControls;
+  const getDesiredVolume = () => mediaControls.getVolume();
 
-  const pauseAllMedia = () => {
-    try { if (window.__mspMedia) window.__mspMedia.forEach(el => { try { el.pause(); } catch (e) { void e; } }); } catch (e) { void e; }
-    try { document.querySelectorAll('audio,video').forEach(el => { try { el.pause(); } catch (e) { void e; } }); } catch (e) { void e; }
-  };
-
-  const applyElementVolume = level => {
-    const clamped = Math.max(0, Math.min(1, Number(level)));
-    if (!Number.isFinite(clamped)) return;
-    desiredVolume = clamped;
-    const mirrorMuted = Boolean(window.__reveraMirrorMuted);
-    const applyOne = el => {
-      if (!el || window.__reveraAdMuted || el.__reveraAdFastForward) return;
-      try {
-        el.muted = mirrorMuted ? true : clamped <= 0.0005;
-        el.volume = mirrorMuted ? 0 : clamped;
-      } catch (e) { void e; }
-    };
-    if (window.__mspMedia && typeof window.__mspMedia.forEach === 'function') window.__mspMedia.forEach(applyOne);
-    try { document.querySelectorAll('audio,video').forEach(applyOne); } catch (e) { void e; }
-  };
-
-  const directEngine = typeof window.__reveraTvCreateDirectEngine === 'function'
-    ? window.__reveraTvCreateDirectEngine({
-        post,
-        getPlayer: () => activePlayer,
-        getVolume: () => desiredVolume,
-        applyElementVolume,
-      })
+  directEngine = typeof window.__reveraTvCreateDirectEngine === 'function'
+    ? window.__reveraTvCreateDirectEngine({ post, getPlayer: () => activePlayer, getVolume: getDesiredVolume, applyElementVolume })
     : null;
 
   const isLicenseUrl = url => typeof url === 'string' &&
@@ -111,14 +91,7 @@ internal object DesktopSpotifyTvBridgeScript {
         try { this.pause(); } catch (e) { void e; }
         return Promise.resolve();
       }
-      if (window.__reveraMirrorMuted) {
-        try { this.muted = true; this.volume = 0; } catch (e) { void e; }
-      } else if (!window.__reveraAdMuted && !this.__reveraAdFastForward) {
-        try {
-          this.muted = desiredVolume <= 0.0005;
-          this.volume = desiredVolume;
-        } catch (e) { void e; }
-      }
+      applyToElement(this);
       return origMediaPlay.apply(this, arguments);
     };
   } catch (e) { void e; }
@@ -238,7 +211,7 @@ internal object DesktopSpotifyTvBridgeScript {
         emitState(activePlayer.state.getState ? activePlayer.state.getState() : null);
       }
     } catch (e) { void e; }
-    applyElementVolume(desiredVolume);
+    applyElementVolume(getDesiredVolume());
     post({ type: 'tv_player_ready' });
   };
 
@@ -320,7 +293,7 @@ internal object DesktopSpotifyTvBridgeScript {
     },
     setLocalMute: async on => {
       window.__reveraMirrorMuted = Boolean(on);
-      applyElementVolume(desiredVolume);
+      applyElementVolume(getDesiredVolume());
       return window.__reveraMirrorMuted;
     },
     setMirroring: async on => {
@@ -332,7 +305,7 @@ internal object DesktopSpotifyTvBridgeScript {
       window.__reveraHostPaused = false;
       window.__reveraMirrorMuted = true;
       window.__reveraMirrorActive = true;
-      applyElementVolume(desiredVolume);
+      applyElementVolume(getDesiredVolume());
       const h = await ensureHarmony();
       if (seq !== bridgePlaySeq || window.__reveraHostPaused) return false;
       const target = (typeof trackUri === 'string' && trackUri.startsWith('spotify:track:'))
@@ -364,7 +337,7 @@ internal object DesktopSpotifyTvBridgeScript {
         pauseAllMedia();
         return false;
       }
-      applyElementVolume(desiredVolume);
+      applyElementVolume(getDesiredVolume());
       if (pos > 1500) { try { await h.seek(pos); } catch (e) { void e; } }
       return true;
     },
@@ -432,12 +405,13 @@ internal object DesktopSpotifyTvBridgeScript {
           }
           window.__reveraMirrorMuted = false;
           window.__reveraMirrorActive = false;
-          applyElementVolume(desiredVolume);
+          applyElementVolume(getDesiredVolume());
           return true;
         }
       }
       if (directEngine) directEngine.deactivate();
       window.__reveraHostPaused = false;
+      clearAllKeyHolds();
       const h = await ensureHarmony();
       if (seq !== bridgePlaySeq || window.__reveraHostPaused) return false;
       const list = Array.isArray(order) ? order.filter(u => typeof u === 'string' && u.startsWith('spotify:')) : [];
@@ -467,7 +441,10 @@ internal object DesktopSpotifyTvBridgeScript {
       }
       window.__reveraMirrorMuted = false;
       window.__reveraMirrorActive = false;
-      applyElementVolume(desiredVolume);
+      if (typeof window.__reveraSetAdMuted === 'function' && !(typeof uri === 'string' && uri.startsWith('spotify:ad:'))) window.__reveraSetAdMuted(false);
+      clearAllKeyHolds();
+      applyElementVolume(getDesiredVolume());
+      setTimeout(() => { if (seq === bridgePlaySeq && !window.__reveraHostPaused) nudgePausedMedia(); }, 250);
       return true;
     },
     pause: async () => {
@@ -481,30 +458,40 @@ internal object DesktopSpotifyTvBridgeScript {
     },
     resume: async () => {
       window.__reveraHostPaused = false;
+      clearAllKeyHolds();
       if (directEngine && directEngine.isActive()) return directEngine.resume();
       const h = await ensureHarmony();
       await h.resume();
       window.__reveraMirrorMuted = false;
       window.__reveraMirrorActive = false;
-      applyElementVolume(desiredVolume);
+      applyElementVolume(getDesiredVolume());
+      nudgePausedMedia();
       return true;
     },
     seek: async ms => {
       if (directEngine && directEngine.isActive()) return directEngine.seek(ms);
       const h = await ensureHarmony();
       await h.seek(Math.max(0, Math.round(Number(ms || 0))));
+      try { const st = await h.getCurrentState(); if (st) emitState(st); } catch (e) { void e; }
       return true;
     },
     next: async () => {
       window.__reveraHostPaused = false;
+      clearAllKeyHolds();
       if (directEngine && directEngine.isActive()) return directEngine.next();
-      const h = await ensureHarmony(); await h.nextTrack(); return true;
+      const h = await ensureHarmony(); await h.nextTrack();
+      applyElementVolume(getDesiredVolume());
+      setTimeout(() => { if (!window.__reveraHostPaused) nudgePausedMedia(); }, 250);
+      return true;
     },
     previous: async () => {
       window.__reveraHostPaused = false;
+      clearAllKeyHolds();
       if (directEngine && directEngine.isActive()) return directEngine.previous();
       const h = await ensureHarmony();
       if (typeof h.smartPreviousTrack === 'function') await h.smartPreviousTrack(); else await h.previousTrack();
+      applyElementVolume(getDesiredVolume());
+      setTimeout(() => { if (!window.__reveraHostPaused) nudgePausedMedia(); }, 250);
       return true;
     },
     setShuffle: async on => {
@@ -526,12 +513,18 @@ internal object DesktopSpotifyTvBridgeScript {
       }
       return true;
     },
-    getVolume: () => desiredVolume,
+    getVolume: () => getDesiredVolume(),
     setVolume: async level => {
-      const clamped = Math.max(0, Math.min(1, Number(level)));
+      const raw = Number(level);
+      const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : getDesiredVolume();
       applyElementVolume(clamped);
       if (!window.__reveraMirrorMuted) {
-        ensureHarmony().then(h => { if (h && typeof h.setVolume === 'function') Promise.resolve(h.setVolume(clamped)).catch(() => {}); }).catch(() => {});
+        if (directEngine && directEngine.isActive()) {
+          const mse = typeof directEngine.getMse === 'function' ? directEngine.getMse() : null;
+          if (mse && typeof mse.setVolume === 'function') { try { Promise.resolve(mse.setVolume(clamped)).catch(() => {}); } catch (e) { void e; } }
+        } else {
+          ensureHarmony().then(h => { if (h && typeof h.setVolume === 'function') Promise.resolve(h.setVolume(clamped)).catch(() => {}); }).catch(() => {});
+        }
       }
       return clamped;
     },
@@ -570,6 +563,7 @@ internal object DesktopSpotifyTvBridgeScript {
 
     val DOCUMENT_START_SCRIPT: String =
         DesktopSpotifyTvHarmonyCacheScript.CACHE_GUARD_SCRIPT + "\n" +
+            DesktopSpotifyTvMediaHelpersScript.MEDIA_HELPERS_SCRIPT + "\n" +
             DesktopSpotifyTvDirectScript.DIRECT_ENGINE_SCRIPT + "\n" +
             BRIDGE_BODY_SCRIPT
 }

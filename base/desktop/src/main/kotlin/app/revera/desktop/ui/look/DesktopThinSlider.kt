@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +57,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -73,6 +76,7 @@ private const val MORPH_MS = 220
 private const val LOADING_MIN_MS = 600L
 private const val DISABLED_ALPHA = 0.42f
 private const val KEYBOARD_STEP = 0.05f
+private const val KEY_REPEAT_ACCUM_NS = 250_000_000L
 private val ThumbDiameter = 12.dp
 
 @Composable
@@ -81,6 +85,7 @@ fun DesktopThinSlider(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     onValueChangeFinished: (() -> Unit)? = null,
+    onValueChangeCancelled: (() -> Unit)? = null,
     enabled: Boolean = true,
     loading: Boolean = false,
     idleHeight: Dp = 4.dp,
@@ -97,11 +102,14 @@ fun DesktopThinSlider(
     var focused by remember { mutableStateOf(false) }
     val showFocus = isKeyboardFocusVisible(focused)
 
-    val clampedValue = value.coerceIn(0f, 1f)
+    val clampedValue = if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
     val latestValue by rememberUpdatedState(clampedValue)
     val latestOnChange by rememberUpdatedState(onValueChange)
     val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val latestOnCancelled by rememberUpdatedState(onValueChangeCancelled)
     val latestEnabled by rememberUpdatedState(enabled)
+    var lastKeySeekNs by remember { mutableLongStateOf(0L) }
+    var lastKeySeekValue by remember { mutableFloatStateOf(clampedValue) }
 
     val expanded = enabled && (hovered || dragging || showFocus)
     val barHeight by animateDpAsState(
@@ -149,7 +157,7 @@ fun DesktopThinSlider(
                 progressBarRangeInfo = ProgressBarRangeInfo(clampedValue, 0f..1f)
                 if (enabled) {
                     setProgress { target ->
-                        val next = target.coerceIn(0f, 1f)
+                        val next = if (target.isFinite()) target.coerceIn(0f, 1f) else 0f
                         latestOnChange(next)
                         latestOnFinished?.invoke()
                         true
@@ -160,16 +168,20 @@ fun DesktopThinSlider(
             .onFocusChanged { focused = it.isFocused }
             .focusable(enabled = enabled, interactionSource = interactionSource)
             .onKeyEvent { event ->
-                if (!latestEnabled || shownLoading || event.type != KeyEventType.KeyDown) {
+                if (!latestEnabled || event.type != KeyEventType.KeyDown) {
                     return@onKeyEvent false
                 }
+                val nowNs = System.nanoTime()
+                val base = if ((nowNs - lastKeySeekNs) < KEY_REPEAT_ACCUM_NS) lastKeySeekValue else latestValue
                 val next = when (event.key) {
-                    Key.DirectionLeft -> (latestValue - KEYBOARD_STEP).coerceIn(0f, 1f)
-                    Key.DirectionRight -> (latestValue + KEYBOARD_STEP).coerceIn(0f, 1f)
+                    Key.DirectionLeft -> (base - KEYBOARD_STEP).coerceIn(0f, 1f)
+                    Key.DirectionRight -> (base + KEYBOARD_STEP).coerceIn(0f, 1f)
                     Key.MoveHome -> 0f
                     Key.MoveEnd -> 1f
                     else -> return@onKeyEvent false
                 }
+                lastKeySeekNs = nowNs
+                lastKeySeekValue = next
                 latestOnChange(next)
                 latestOnFinished?.invoke()
                 true
@@ -180,27 +192,46 @@ fun DesktopThinSlider(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (!latestEnabled || size.width <= 0) return@awaitEachGesture
+                    if (currentEvent.buttons.isSecondaryPressed || currentEvent.buttons.isTertiaryPressed) {
+                        return@awaitEachGesture
+                    }
                     dragging = true
                     down.consume()
-                    latestOnChange((down.position.x / size.width.toFloat()).coerceIn(0f, 1f))
+                    var lastEmitted = (down.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    latestOnChange(lastEmitted)
 
+                    var finishedNormally = false
                     try {
                         while (true) {
                             val event = awaitPointerEvent()
                             val pointer = event.changes.firstOrNull { it.id == down.id } ?: break
+                            val next = (pointer.position.x / size.width.toFloat()).coerceIn(0f, 1f)
                             if (!pointer.pressed) {
+                                if (next != lastEmitted) {
+                                    lastEmitted = next
+                                    latestOnChange(next)
+                                }
                                 pointer.consume()
+                                finishedNormally = true
                                 break
                             }
                             if (pointer.positionChanged()) {
-                                latestOnChange((pointer.position.x / size.width.toFloat()).coerceIn(0f, 1f))
+                                if (next != lastEmitted) {
+                                    lastEmitted = next
+                                    latestOnChange(next)
+                                }
                                 pointer.consume()
                             }
                         }
                     } finally {
                         dragging = false
+                        if (!finishedNormally) {
+                            latestOnCancelled?.invoke()
+                        }
                     }
-                    latestOnFinished?.invoke()
+                    if (finishedNormally) {
+                        latestOnFinished?.invoke()
+                    }
                 }
             },
         contentAlignment = Alignment.Center,

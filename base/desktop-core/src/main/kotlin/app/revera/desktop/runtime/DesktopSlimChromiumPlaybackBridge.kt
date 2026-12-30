@@ -61,19 +61,17 @@ internal class DesktopSlimChromiumPlaybackBridge(
     private val active = AtomicBoolean(false)
     private val sessionGen = AtomicLong(0L)
     private val activeCommandGen = AtomicLong(0L)
-    private val remoteClock = DesktopRemotePlaybackClock()
-    private val remoteVolumeSync = DesktopRemoteVolumeSync(scope = scope) { level ->
-        transport?.player?.value?.setVolume(level)
+    private val remoteClock = DesktopRemotePlaybackClock(clockMs = clockMs)
+    private val seekCoalescer = DesktopRemoteSeekCoalescer()
+    private val remoteVolumeSync = DesktopRemoteVolumeSync(scope = scope, clockMs = clockMs) { level ->
+        val t = transport ?: throw IllegalStateException("Spotify TV transport unavailable")
+        val p = t.player.value?.takeIf { t.isPlayerReady(it).value } ?: throw IllegalStateException("Spotify TV player not ready")
+        p.setVolume(level)
     }
     private val autoplayDriver: DesktopSpotifyTvAutoplayDriver? = createSpotifyTvAutoplayDriver(
-        scope = scope,
-        settingsStore = settingsStore,
-        autoplaySession = autoplaySession,
-        autoplayRecommender = autoplayRecommender,
-        recommendOverride = recommendOverride,
-        logger = logger,
-        activeProvider = { active.get() },
-        autoplaySuppressedProvider = autoplaySuppressedProvider,
+        scope = scope, settingsStore = settingsStore, autoplaySession = autoplaySession,
+        autoplayRecommender = autoplayRecommender, recommendOverride = recommendOverride,
+        logger = logger, activeProvider = { active.get() }, autoplaySuppressedProvider = autoplaySuppressedProvider,
     )
     @Volatile private var syncRateMultiplier: Float = 1.0f
     @Volatile private var lastMusicContextUri: Uri? = null
@@ -167,7 +165,7 @@ internal class DesktopSlimChromiumPlaybackBridge(
                 if (!active.get()) silenceRemoteSpotifyTvPlayer(player)
                 return false
             }
-            remoteClock.clearSeekHold()
+            seekCoalescer.cancelPending(); remoteClock.clearSeekHold()
             if (player is DesktopSpotifyTvPlayer && (player.localMute || player.mirroring)) {
                 runRemoteSafely("clear mirror mode") { player.setLocalMute(false); player.setMirroring(false) }
             }
@@ -185,8 +183,7 @@ internal class DesktopSlimChromiumPlaybackBridge(
                         ?: autoplaySession?.resetForContext(uri, seedTracks, startIndex)
                 }
             }
-            val cur = playbackProvider()
-            runRemoteSafely("set initial volume") { player.setVolume(if (cur.muted) 0.0 else cur.volume.toDouble()) }
+            syncVolumeToRemotePlayer(player, playbackProvider())
             player.play(uri, startTrackUri, positionMs = positionMs.takeIf { it > 0L }, order = order)
             if (!isCurrentCommand() || sessionGen.get() != mySession) {
                 if (!active.get()) silenceRemoteSpotifyTvPlayer(player)
@@ -221,6 +218,7 @@ internal class DesktopSlimChromiumPlaybackBridge(
     suspend fun deactivateAndPause(force: Boolean = false) { deactivateAndPauseInternal(force) }
 
     private suspend fun deactivateAndPauseInternal(force: Boolean = false): Boolean {
+        seekCoalescer.cancelPending(); remoteClock.clearSeekHold()
         sessionGen.incrementAndGet()
         val wasActive = active.getAndSet(false)
         midTrackWatchdogJob?.cancel()
@@ -251,6 +249,7 @@ internal class DesktopSlimChromiumPlaybackBridge(
     }
 
     suspend fun nextOrAutoplay(): Boolean {
+        seekCoalescer.cancelPending(); remoteClock.clearSeekHold()
         val player = readyRemotePlayer() ?: return false
         val driver = autoplayDriver
         if (driver != null) {
@@ -274,23 +273,30 @@ internal class DesktopSlimChromiumPlaybackBridge(
         }
     }
 
-    fun markLocalSeek(clampedMs: Long) {
-        remoteClock.onLocalSeek(clampedMs)
+    fun markLocalSeek(clampedMs: Long, fromMs: Long = -1L) {
+        remoteClock.onLocalSeek(clampedMs, fromMs)
+        if (midTrackAnchorUri != null) midTrackAnchorSinceMs = clockMs()
     }
 
-    fun onLocalVolumeChanged(clamped: Float) {
+    suspend fun seekRemote(positionMs: Long, onOptimisticPosition: (Long) -> Unit): Boolean =
+        executeCoalescedSpotifyTvSeek(
+            isActive = { active.get() }, readyPlayer = ::readyRemotePlayer, playbackProvider = playbackProvider,
+            markLocalSeek = ::markLocalSeek, clearSeekHold = remoteClock::clearSeekHold,
+            refreshRemote = { p -> runRemoteSafely("refresh after failed seek") { transport?.refreshState(p) } },
+            seekCoalescer = seekCoalescer, logger = logger, tag = TAG,
+            positionMs = positionMs, onOptimisticPosition = onOptimisticPosition,
+        )
+
+    fun onLocalVolumeChanged(clamped: Float, muted: Boolean = false) {
         remoteVolumeSync.markLocalWrite()
-        if (!active.get()) return
-        onApplyRemoteVolumeUi(clamped, if (clamped > 0f) false else playbackProvider().muted)
-        remoteVolumeSync.enqueueOutbound(clamped.toDouble())
+        if (!active.get() && transport?.isReady != true) return
+        remoteVolumeSync.enqueueOutbound(if (muted) 0.0 else clamped.toDouble())
     }
 
-    fun onLocalMutedChanged(muted: Boolean) {
+    fun onLocalMutedChanged(volume: Float, muted: Boolean) {
         remoteVolumeSync.markLocalWrite()
-        if (!active.get()) return
-        val cur = playbackProvider()
-        onApplyRemoteVolumeUi(cur.volume, muted)
-        remoteVolumeSync.enqueueOutbound(if (muted) 0.0 else cur.volume.toDouble())
+        if (!active.get() && transport?.isReady != true) return
+        remoteVolumeSync.enqueueOutbound(if (muted) 0.0 else volume.toDouble())
     }
 
     suspend fun onDspChanged(config: DesktopDspConfig) {
@@ -300,6 +306,7 @@ internal class DesktopSlimChromiumPlaybackBridge(
     }
 
     fun close() {
+        seekCoalescer.cancelPending()
         midTrackWatchdogJob?.cancel(); midTrackWatchdogJob = null
         observeJob?.cancel(); observeJob = null
         autoplayDriver?.onDeactivated()
@@ -322,11 +329,7 @@ internal class DesktopSlimChromiumPlaybackBridge(
                 ?: return@collect
             val resumePosMs = resolveDrmFallbackResumePosMs(err, cur, fallbackTrack)
             val upcoming = resolveSpotifyTvUpcomingQueue(cur, player, fallbackTrack, lastSeedTracks)
-            logger.warn(
-                TAG,
-                "Spotify TV DRM error (${err.status}/${err.reason}) at ${resumePosMs}ms for ${fallbackTrack.uri}; " +
-                    "switching to native engine (${upcoming.size + 1} track(s))",
-            )
+            logger.warn(TAG, "Spotify TV DRM error (${err.status}/${err.reason}) at ${resumePosMs}ms for ${fallbackTrack.uri}; switching to native engine (${upcoming.size + 1} track(s))")
             triggerNativeFallback(fallbackTrack, resumePosMs, upcoming)
         }
     }
@@ -339,13 +342,14 @@ internal class DesktopSlimChromiumPlaybackBridge(
             }
             val (effectiveSpeed, preservesPitch) = computeSpotifyTvEffectiveRate(audioEngine.dspConfig.value, syncRateMultiplier, SYNC_RATE_EPSILON)
             transport.setPlaybackRate(effectiveSpeed, preservesPitch)
+            syncVolumeToRemotePlayer(player, playbackProvider())
             while (true) {
+                delay(remoteVolumeSync.nextPollIntervalMs(player.state.value))
                 val cur = playbackProvider()
                 if (active.get() && remoteVolumeSync.shouldPollInbound(player.state.value)) {
                     remoteVolumeSync.pollInbound(player, cur.volume, cur.muted)
                         ?.let { (v, m) -> onApplyRemoteVolumeUi(v, m) }
                 }
-                delay(remoteVolumeSync.nextPollIntervalMs(player.state.value))
             }
         }
     }
@@ -376,7 +380,7 @@ internal class DesktopSlimChromiumPlaybackBridge(
                 val cur = playbackProvider()
                 val effectiveQueue = queue ?: player.queue.value
                 val mapped = buildSpotifyTvPlaybackState(remote, effectiveQueue, cur, audioEngine.dspConfig.value, lastSeedTracks)
-                val eff = if (remoteClock.isHoldingSeek()) mapped.copy(positionMs = cur.positionMs) else mapped
+                val eff = remoteClock.heldTargetMs()?.let { mapped.copy(positionMs = it) } ?: mapped
                 onPublishRemoteState(eff, true)
                 if (active.get()) autoplayDriver?.onRemoteState(player, remote, effectiveQueue, mapped)
                 val currentTrackUri = remote.item?.uri?.takeIf { it.startsWith("spotify:track:") }
@@ -483,12 +487,9 @@ internal class DesktopSlimChromiumPlaybackBridge(
                 stalledTrackPosMs = anchorPosMs
             }
             val retried = handleConfirmedTrackStall(
-                transport = transport,
-                player = player,
-                trackUri = trackUri,
+                transport = transport, player = player, trackUri = trackUri,
                 positionMs = maxOf(latest.positionMs, stalledTrackPosMs),
-                snapshotState = snapshotState,
-                fallbackTrackHint = snapshotState.currentTrack,
+                snapshotState = snapshotState, fallbackTrackHint = snapshotState.currentTrack,
             )
             if (!retried) return
         }
@@ -547,6 +548,14 @@ internal class DesktopSlimChromiumPlaybackBridge(
                 logger.warn(TAG, "Native fallback failed for ${fallbackTrack.uri}: ${e.message}")
             }
         }
+    }
+
+    private suspend fun syncVolumeToRemotePlayer(player: Player, cur: DesktopPlaybackState) {
+        val target = if (cur.muted) 0.0 else cur.volume.coerceIn(0f, 1f).toDouble()
+        remoteVolumeSync.markLocalWrite()
+        try { player.setVolume(target); remoteVolumeSync.recordDispatched(target) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { logger.debug(TAG, "Spotify TV initial volume sync failed: ${e.message}"); remoteVolumeSync.enqueueOutbound(target) }
     }
 
     private fun resetMidTrackAnchor() {

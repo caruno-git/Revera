@@ -525,6 +525,8 @@ class DesktopSpotifyTvAuthPersistenceTest {
             parentScope: CoroutineScope,
             tvAuth: DesktopSpotifyTvAuth?,
             initialTvToken: SpotifyTvTokenSet?,
+            desktopAuth: DesktopSpotifyDesktopAuth?,
+            initialDesktopToken: SpotifyDesktopTokenSet?,
         ): DesktopSpotifySession {
             val delegate = FakeDirectSpotifySession(
                 scope = scope,

@@ -105,5 +105,12 @@ fun DesktopPageContent(
             navigator = navigator,
             modifier = modifier,
         )
+
+        is DesktopRoute.ArtistDiscography -> DesktopArtistDiscographyPage(
+            route = route,
+            services = services,
+            navigator = navigator,
+            modifier = modifier,
+        )
     }
 }

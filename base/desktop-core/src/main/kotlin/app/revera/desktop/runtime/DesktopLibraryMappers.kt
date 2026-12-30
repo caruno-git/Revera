@@ -83,9 +83,13 @@ internal object DesktopLibraryMappers {
         uri = uri,
         kind = MediaKind.ALBUM,
         title = name,
-        subtitle = artists.joinToString(", ") { it.name },
+        subtitle = artists.joinToString(", ") { it.name }.ifBlank { null },
         imageUrl = images.best(640)?.url,
         source = source,
+        releaseDate = sanitizeReleaseDate(releaseDate),
+        releaseType = type.trim().uppercase(Locale.ROOT).takeIf { it.isNotEmpty() },
+        trackCount = trackCount.coerceAtLeast(0),
+        label = label?.trim()?.takeIf { it.isNotEmpty() },
     )
 
     fun Artist.toMediaItem(source: DesktopTrackSource): DesktopMediaItem = DesktopMediaItem(
@@ -287,16 +291,21 @@ internal object DesktopLibraryMappers {
             val artistName = uri.removePrefix("local:artist:")
             val artist = localLibrary.artists.firstOrNull { it.name == artistName }
                 ?: return DesktopContextPage(uri, MediaKind.ARTIST, artistName, error = "Local artist not found")
-            val albums = artist.albums.map { al ->
-                DesktopMediaItem(
-                    uri = "local:album:${al.id}",
-                    kind = MediaKind.ALBUM,
-                    title = al.name,
-                    subtitle = al.year?.toString() ?: al.artist,
-                    imageUrl = al.coverTrackPath,
-                    source = DesktopTrackSource.LOCAL_FILE,
-                )
-            }
+            val albums = artist.albums
+                .sortedWith(compareByDescending<app.revera.desktop.contracts.DesktopLocalAlbum> { it.year ?: 0 }.thenBy { it.name.lowercase(Locale.ROOT) })
+                .map { al ->
+                    DesktopMediaItem(
+                        uri = "local:album:${al.id}",
+                        kind = MediaKind.ALBUM,
+                        title = al.name,
+                        subtitle = al.artist.ifBlank { artist.name },
+                        imageUrl = al.coverTrackPath,
+                        source = DesktopTrackSource.LOCAL_FILE,
+                        releaseDate = al.year?.toString(),
+                        releaseType = "ALBUM",
+                        trackCount = al.tracks.size,
+                    )
+                }
             return DesktopContextPage(
                 uri = uri,
                 kind = MediaKind.ARTIST,
@@ -305,6 +314,7 @@ internal object DesktopLibraryMappers {
                 tracks = artist.albums.flatMap { it.tracks }.map { it.toAudioTrack() },
                 relatedItems = albums,
                 releases = albums,
+                popularReleases = albums,
             )
         }
         return null

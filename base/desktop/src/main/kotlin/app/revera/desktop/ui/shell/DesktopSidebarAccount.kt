@@ -269,6 +269,7 @@ internal fun resolveAccountSummary(
     is DesktopAuthState.AwaitingLogin -> AccountSummaryUi(strings.t("nav.account_awaiting"), providerLabel(authState.mode, strings), null, null, palette.warning)
     is DesktopAuthState.AwaitingPassQr -> AccountSummaryUi(strings.t("nav.account_qr_title"), strings.t("nav.account_qr_sub"), null, "Q", palette.warning)
     is DesktopAuthState.AwaitingSpotifyTvPair -> AccountSummaryUi("Spotify TV", authState.userCode, null, "T", palette.warning)
+    is DesktopAuthState.AwaitingSpotifyDesktopAuth -> AccountSummaryUi("Spotify Desktop", strings.t("nav.account_signing_in"), null, "S", palette.warning)
     is DesktopAuthState.Error -> AccountSummaryUi(strings.t("nav.account_issue"), strings.t("nav.account_switch"), null, "!", palette.destructive)
     DesktopAuthState.SignedOut -> if (accountMode == DesktopAccountMode.NONE && onboardingCompleted) {
         AccountSummaryUi(strings.t("nav.account_local"), strings.t("nav.account_switch"), null, "L", palette.surfaceRaised)

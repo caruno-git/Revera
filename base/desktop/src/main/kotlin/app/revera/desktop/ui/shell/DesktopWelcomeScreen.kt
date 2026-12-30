@@ -182,7 +182,11 @@ fun DesktopWelcomeScreen(
         cookieError = null
         val chosenTv = useSpotifyTv
         launchSignIn("Spotify") {
-            services.auth.signInSpotifyTv(freshLogin = true, enableTvPlayback = chosenTv)
+            if (chosenTv) {
+                services.auth.signInSpotifyTv(freshLogin = true, enableTvPlayback = true)
+            } else {
+                services.auth.signInSpotifyDesktop(freshLogin = true)
+            }
         }
     }
     val toggleSpotifyManualCookie: () -> Unit = {
@@ -290,7 +294,8 @@ fun DesktopWelcomeScreen(
     val waitingForWindow = signInStarted &&
         (authState is DesktopAuthState.LaunchingBrowser ||
             authState is DesktopAuthState.AwaitingLogin ||
-            authState is DesktopAuthState.AwaitingSpotifyTvPair)
+            authState is DesktopAuthState.AwaitingSpotifyTvPair ||
+            authState is DesktopAuthState.AwaitingSpotifyDesktopAuth)
     val browserOptionLabel = if (strings.isRussian) {
         "\u0427\u0435\u0440\u0435\u0437 \u0431\u0440\u0430\u0443\u0437\u0435\u0440"
     } else {
@@ -418,6 +423,10 @@ fun DesktopWelcomeScreen(
                                 onCancelTvSignIn = {
                                     signInStarted = false
                                     scope.launch { services.auth.cancelSpotifyTvSignIn() }
+                                },
+                                onCancelDesktopSignIn = {
+                                    signInStarted = false
+                                    scope.launch { services.auth.cancelSpotifyDesktopSignIn() }
                                 },
                                 onCookieChange = { cookieInput = it; cookieError = null },
                                 onSubmitCookies = submitPastedCookies,

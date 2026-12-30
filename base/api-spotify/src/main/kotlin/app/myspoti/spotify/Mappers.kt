@@ -99,8 +99,8 @@ internal fun album(d: JsonElement?): Album? {
         name = d.str("name") ?: "",
         artists = artistRefs(d.obj("artists")),
         images = images(d.list("coverArt.sources")),
-        type = d.str("type") ?: "ALBUM",
-        releaseDate = d.str("date.isoString") ?: d.long("date.year")?.toString(),
+        type = d.str("type")?.takeIf { it.isNotBlank() } ?: d.str("albumType")?.takeIf { it.isNotBlank() } ?: "ALBUM",
+        releaseDate = albumReleaseDate(d),
         trackCount = d.int("tracksV2.totalCount") ?: d.int("tracks.totalCount") ?: 0,
         label = d.str("label"),
         copyrights = d.list("copyright.items").mapNotNull { c ->
@@ -110,6 +110,25 @@ internal fun album(d: JsonElement?): Album? {
             if (sign == null || text.startsWith("©") || text.startsWith("℗") || text.startsWith("(C)") || text.startsWith("(P)")) text else "$sign $text"
         }.distinct(),
     )
+}
+
+/**
+ * Extracts an album release date from Spotify GraphQL `date` nodes, supporting both `isoString`
+ * and structured `{ year, month, day, precision }` payloads returned by discography queries.
+ */
+internal fun albumReleaseDate(d: JsonElement?): String? {
+    d.str("date.isoString")?.takeIf { it.isNotBlank() }?.let { return it }
+    val year = d.int("date.year")?.takeIf { it > 0 } ?: return null
+    val precision = d.str("date.precision")?.uppercase(java.util.Locale.ROOT)
+    val month = d.int("date.month")?.takeIf { it in 1..12 }
+    val day = d.int("date.day")?.takeIf { it in 1..31 }
+    return when {
+        precision == "YEAR" -> String.format(java.util.Locale.ROOT, "%04d", year)
+        month != null && day != null && precision != "MONTH" ->
+            String.format(java.util.Locale.ROOT, "%04d-%02d-%02d", year, month, day)
+        month != null -> String.format(java.util.Locale.ROOT, "%04d-%02d", year, month)
+        else -> String.format(java.util.Locale.ROOT, "%04d", year)
+    }
 }
 
 internal fun playlist(d: JsonElement?): Playlist? {

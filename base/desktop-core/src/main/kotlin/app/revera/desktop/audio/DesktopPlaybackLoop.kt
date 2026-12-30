@@ -40,11 +40,11 @@ internal class DesktopPlaybackLoop(
             }
             state.deckA = initialDeck
             host.onActiveDecodersChanged(initialDeck.decoder, null)
-            if (initialPositionMs > 0L) {
-                initialDeck.decoder.seekMs(initialPositionMs)
-            }
-            state.initializeFromDeck(initialDeck, initialPositionMs)
-            publishSnapshot(state, initialDeck, initialPositionMs, automixActive = false, automixNote = null)
+            val queuedInitialSeek = host.pendingSeekMs.getAndSet(NO_SEEK)
+            val requestedInitialMs = if (queuedInitialSeek >= 0L) queuedInitialSeek else initialPositionMs
+            val startPosMs = applyInitialSeek(state, initialDeck, requestedInitialMs)
+            state.initializeFromDeck(initialDeck, startPosMs)
+            publishSnapshot(state, initialDeck, startPosMs, automixActive = false, automixNote = null)
 
             while (!host.isClosed && host.isGenerationActive(generation)) {
                 val currentDeckA = state.deckA ?: break
@@ -63,12 +63,21 @@ internal class DesktopPlaybackLoop(
                     state.sink?.start()
                     state.sinkPaused = false
                 }
+                if (state.eofAfterSeek) {
+                    state.eofAfterSeek = false
+                    if (advanceToNextDeck(state, currentDeckA)) {
+                        yield()
+                        continue
+                    }
+                    break
+                }
 
                 maybeStartCrossfade(state, currentDeckA)
                 pollPendingCrossfade(state, currentDeckA)
 
                 val framesA = currentDeckA.decoder.readFrames(state.readBufA, CHUNK_FRAMES)
                 if (!host.isGenerationActive(generation)) break
+                if (host.pendingSeekMs.get() >= 0L) continue
                 val currentDeckB = state.deckB
                 if (currentDeckB != null) {
                     if (stepCrossfade(state, currentDeckA, currentDeckB, framesA)) {
@@ -83,8 +92,13 @@ internal class DesktopPlaybackLoop(
                     break
                 } else {
                     processSingleDeckFrames(state, framesA)
+                    if (state.playbackStartedNotifiedForDeck !== currentDeckA) {
+                        state.playbackStartedNotifiedForDeck = currentDeckA
+                        host.onTrackPlaybackStarted(state.generation, currentDeckA)
+                    }
                 }
 
+                if (host.pendingSeekMs.get() >= 0L) continue
                 maybePublishStats(state, currentDeckA)
                 yield()
             }
@@ -124,6 +138,8 @@ internal class DesktopPlaybackLoop(
         var mixBuf: FloatArray = FloatArray(0)
         var lastUiPublishMs: Long = 0L
         var sinkPaused: Boolean = false
+        var eofAfterSeek: Boolean = false
+        var playbackStartedNotifiedForDeck: OpenPlaybackDeck? = null
 
         fun initializeFromDeck(initialDeck: OpenPlaybackDeck, initialPositionMs: Long) {
             sampleRate = initialDeck.decoder.info.sampleRateHz
@@ -180,18 +196,73 @@ internal class DesktopPlaybackLoop(
         }
     }
 
+    private fun applyInitialSeek(state: LoopState, deck: OpenPlaybackDeck, requestedMs: Long): Long {
+        if (requestedMs <= 0L) return 0L
+        val clamped = clampPositionForDeck(requestedMs, deck)
+        if (clamped <= 0L) return 0L
+        val decoderTarget = toDecoderSeekTarget(clamped, deck)
+        val ok = deck.decoder.seekMs(decoderTarget)
+        if (ok) {
+            state.eofAfterSeek = false
+            return clamped
+        }
+        if (isNearDeckEnd(clamped, deck)) {
+            state.eofAfterSeek = true
+            return clamped
+        }
+        return 0L
+    }
+
     private fun handlePendingSeek(state: LoopState, currentDeckA: OpenPlaybackDeck) {
-        val requestedSeek = host.pendingSeekMs.getAndSet(NO_SEEK)
-        if (requestedSeek < 0L) return
-        closeQuietly(state.deckB?.decoder)
-        state.deckB = null
-        host.onActiveDecodersChanged(currentDeckA.decoder, null)
-        state.resetCrossfadeState()
-        currentDeckA.decoder.seekMs(requestedSeek)
-        dspChain.flush()
-        state.sink?.flush()
-        state.sourceFramesA = (requestedSeek * state.sampleRate) / 1000L
-        publishSnapshot(state, currentDeckA, requestedSeek, automixActive = false, automixNote = null)
+        while (host.isGenerationActive(state.generation)) {
+            val requestedSeek = host.pendingSeekMs.getAndSet(NO_SEEK)
+            if (requestedSeek < 0L) return
+            closeQuietly(state.deckB?.decoder)
+            state.deckB = null
+            host.onActiveDecodersChanged(currentDeckA.decoder, null)
+            state.resetCrossfadeState()
+
+            val clamped = clampPositionForDeck(requestedSeek, currentDeckA)
+            val decoderTarget = toDecoderSeekTarget(clamped, currentDeckA)
+            val seekOk = currentDeckA.decoder.seekMs(decoderTarget)
+            // Coalesce rapid seeks: if a newer target arrived during decoder.seekMs(), apply it immediately.
+            if (host.pendingSeekMs.get() >= 0L) continue
+
+            val publishedPos = when {
+                seekOk -> {
+                    state.eofAfterSeek = false
+                    dspChain.flush()
+                    state.sink?.flush()
+                    state.sourceFramesA = (clamped * state.sampleRate) / 1000L
+                    clamped
+                }
+                isNearDeckEnd(clamped, currentDeckA) -> {
+                    state.eofAfterSeek = true
+                    dspChain.flush()
+                    state.sink?.flush()
+                    state.sourceFramesA = (clamped * state.sampleRate) / 1000L
+                    clamped
+                }
+                else -> (state.sourceFramesA * 1000L) / state.sampleRate
+            }
+            publishSnapshot(state, currentDeckA, publishedPos, automixActive = false, automixNote = null)
+            if (host.pendingSeekMs.get() < 0L) return
+        }
+    }
+
+    private fun clampPositionForDeck(requestedMs: Long, deck: OpenPlaybackDeck): Long {
+        val trackDur = deck.track.durationMs.takeIf { it > 0L } ?: deck.decoder.info.durationMs
+        return if (trackDur > 0L) requestedMs.coerceIn(0L, trackDur) else requestedMs.coerceAtLeast(0L)
+    }
+
+    private fun toDecoderSeekTarget(clampedMs: Long, deck: OpenPlaybackDeck): Long {
+        val decoderDur = deck.decoder.info.durationMs
+        return if (decoderDur > 0L && clampedMs >= decoderDur) (decoderDur - 1L).coerceAtLeast(0L) else clampedMs
+    }
+
+    private fun isNearDeckEnd(clampedMs: Long, deck: OpenPlaybackDeck): Boolean {
+        val knownDur = deck.decoder.info.durationMs.takeIf { it > 0L } ?: deck.track.durationMs
+        return knownDur > 0L && clampedMs >= (knownDur - EOF_SEEK_MARGIN_MS).coerceAtLeast(0L)
     }
 
     private suspend fun maybeStartCrossfade(state: LoopState, currentDeckA: OpenPlaybackDeck) {
@@ -290,7 +361,8 @@ internal class DesktopPlaybackLoop(
             host.onActiveDecodersChanged(currentDeckB.decoder, null)
             state.sourceFramesA = state.crossfadeFramesElapsed
             state.resetCrossfadeState()
-            host.onCrossfadePromoted(currentDeckB)
+            state.playbackStartedNotifiedForDeck = currentDeckB
+            host.onCrossfadePromoted(currentDeckB, alreadyPlaying = true)
             dspChain.updateTrackMetadata(currentDeckB.track.replayGainDb, currentDeckB.track.isSpeech)
             publishSnapshot(
                 state = state,
@@ -325,8 +397,9 @@ internal class DesktopPlaybackLoop(
             return false
         }
         state.deckA = nextDeck
+        state.playbackStartedNotifiedForDeck = null
         host.onActiveDecodersChanged(nextDeck.decoder, null)
-        host.onCrossfadePromoted(nextDeck)
+        host.onCrossfadePromoted(nextDeck, alreadyPlaying = false)
         val nextRate = nextDeck.decoder.info.sampleRateHz
         val nextCh = nextDeck.decoder.info.channels
         if (nextRate != state.sampleRate || nextCh != state.channels) {
@@ -337,10 +410,18 @@ internal class DesktopPlaybackLoop(
             state.sink = openConfiguredSink(nextRate, nextCh)
             state.reallocateBuffers(nextCh)
             dspChain.configure(nextRate, nextCh)
+        } else {
+            state.sink?.setVolume(host.currentVolume(), host.isMuted())
+            if (host.isPlayingWanted.get()) {
+                state.sink?.start()
+                state.sinkPaused = false
+            }
         }
         dspChain.updateTrackMetadata(nextDeck.track.replayGainDb, nextDeck.track.isSpeech)
         dspChain.flush()
+        host.pendingSeekMs.set(NO_SEEK)
         state.sourceFramesA = 0L
+        state.eofAfterSeek = false
         state.crossfadeTried = false
         publishSnapshot(state, nextDeck, 0L, automixActive = false, automixNote = null)
         return true
@@ -357,8 +438,9 @@ internal class DesktopPlaybackLoop(
     private fun maybePublishStats(state: LoopState, currentDeckA: OpenPlaybackDeck) {
         val now = System.currentTimeMillis()
         if (now - state.lastUiPublishMs >= UI_STATS_INTERVAL_MS) {
-            state.lastUiPublishMs = now
-            val updatedPosMs = (state.sourceFramesA * 1000L) / state.sampleRate
+            val rawPosMs = (state.sourceFramesA * 1000L) / state.sampleRate
+            val trackDur = currentDeckA.track.durationMs
+            val updatedPosMs = if (trackDur > 0L) rawPosMs.coerceAtMost(trackDur) else rawPosMs
             publishSnapshot(
                 state = state,
                 deck = currentDeckA,
@@ -376,6 +458,8 @@ internal class DesktopPlaybackLoop(
             created.start()
         }
         host.onActiveSinkChanged(created)
+        // Re-apply after publishing activeSink to catch any volume change racing with create/start.
+        created.setVolume(host.currentVolume(), host.isMuted())
         return created
     }
 
@@ -387,6 +471,7 @@ internal class DesktopPlaybackLoop(
         automixNote: String?,
     ) {
         val sink = state.sink ?: return
+        state.lastUiPublishMs = System.currentTimeMillis()
         val stats = DesktopPlaybackStatsBuilder.buildStats(
             deck = deck,
             sink = sink,
@@ -422,6 +507,7 @@ internal class DesktopPlaybackLoop(
     companion object {
         private const val TAG = "DesktopPlaybackLoop"
         const val NO_SEEK: Long = -1L
+        private const val EOF_SEEK_MARGIN_MS: Long = 1_500L
         private const val CHUNK_FRAMES: Int = 2048
         private const val UI_STATS_INTERVAL_MS: Long = 200L
         private const val MIN_SYNC_MULTIPLIER: Float = 0.95f

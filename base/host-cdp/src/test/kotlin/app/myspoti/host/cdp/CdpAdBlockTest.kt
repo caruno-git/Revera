@@ -93,9 +93,12 @@ class CdpAdBlockTest {
         assertTrue(script.contains("window.__reveraOnTvAdState"))
         assertTrue(script.contains("window.__reveraSetAdBlockEnabled"))
         assertTrue(script.contains("window.__reveraSetAdMuted"))
+        assertTrue(script.contains("window.__reveraDesiredVolume"))
 
         val emeScript = CdpEmeAudioSync.DOCUMENT_START_SCRIPT
         assertTrue(emeScript.contains("el.playbackRate > 0 && Math.abs(el.playbackRate - rate) > 0.001"))
+        assertTrue(emeScript.contains("pendingKeys.size > 0 && !this.__mspUserPaused"))
+        assertTrue(emeScript.contains("window.__mspClearKeyHold"))
     }
 
     @Test

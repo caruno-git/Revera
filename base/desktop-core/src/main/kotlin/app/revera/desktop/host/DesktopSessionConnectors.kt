@@ -71,6 +71,8 @@ internal interface DesktopDirectSessionConnector {
         parentScope: CoroutineScope,
         tvAuth: DesktopSpotifyTvAuth? = null,
         initialTvToken: SpotifyTvTokenSet? = null,
+        desktopAuth: DesktopSpotifyDesktopAuth? = null,
+        initialDesktopToken: SpotifyDesktopTokenSet? = null,
     ): DesktopSpotifySession
 
     suspend fun connectYouTubeMusic(
@@ -94,6 +96,8 @@ internal class DefaultDesktopDirectSessionConnector(
         parentScope: CoroutineScope,
         tvAuth: DesktopSpotifyTvAuth?,
         initialTvToken: SpotifyTvTokenSet?,
+        desktopAuth: DesktopSpotifyDesktopAuth?,
+        initialDesktopToken: SpotifyDesktopTokenSet?,
     ): DesktopSpotifySession {
         val apiJob = SupervisorJob(parentScope.coroutineContext[Job])
         val apiScope = CoroutineScope(parentScope.coroutineContext + apiJob)
@@ -109,6 +113,8 @@ internal class DefaultDesktopDirectSessionConnector(
             initialCookies = cookies,
             tvAuth = tvAuth,
             initialTvToken = initialTvToken,
+            desktopAuth = desktopAuth,
+            initialDesktopToken = initialDesktopToken,
         )
         val api = SpotifyApi(
             host = host,

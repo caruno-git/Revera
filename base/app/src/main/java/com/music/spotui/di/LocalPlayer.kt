@@ -493,7 +493,11 @@ object LocalPlayer {
                 p.stop()
                 return
             }
-            if (state == Player.STATE_READY) sourceRouter.checkLength(p, current())
+            if (state == Player.STATE_BUFFERING) LocalQueuePrefetch.cancel()
+            if (state == Player.STATE_READY) {
+                sourceRouter.checkLength(p, current())
+                if (p.isPlaying) sourceRouter.prefetchNext(p)
+            }
             val station = current()?.takeIf { it.isRadio }
             if (state == Player.STATE_ENDED && station != null) {
                 sourceRouter.reconnectRadio(p, station)
@@ -533,6 +537,7 @@ object LocalPlayer {
             if (isPlaying) {
                 sourceRouter.notePlayed()
                 decks.runTick()
+                sourceRouter.prefetchNext(p)
             }
             sourceRouter.onPlayingChanged(isPlaying, current()?.isRadio == true)
         }

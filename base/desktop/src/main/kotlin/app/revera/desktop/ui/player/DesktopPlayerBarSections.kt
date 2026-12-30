@@ -348,11 +348,13 @@ internal fun PlayerBarUtilityControlsSection(
         val buttonSize = if (availableWidth >= 460.dp) 36.dp else 34.dp
         val iconGap = if (availableWidth >= 445.dp) 2.dp else 1.dp
         val sliderWidth = when {
-            isCompact || availableWidth < 290.dp -> 46.dp
-            availableWidth < 390.dp -> 54.dp
-            availableWidth < 460.dp -> 60.dp
-            else -> 72.dp
+            isCompact || availableWidth < 290.dp -> 56.dp
+            availableWidth < 360.dp -> 60.dp
+            availableWidth < 440.dp -> 70.dp
+            else -> 84.dp
         }
+        val showNowPlaying = !isCompact && settings.showPlayerNowPlayingButton && availableWidth >= 324.dp
+        val showDevices = !isCompact && settings.showPlayerDevicesButton && availableWidth >= 292.dp
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -381,7 +383,7 @@ internal fun PlayerBarUtilityControlsSection(
                 Spacer(Modifier.width(3.dp))
             }
 
-            if (!isCompact && settings.showPlayerNowPlayingButton) {
+            if (showNowPlaying) {
                 DesktopIconButton(
                     icon = DesktopReveraIcons.NowPlaying,
                     contentDescription = s.t("player.now_playing_view"),
@@ -438,7 +440,7 @@ internal fun PlayerBarUtilityControlsSection(
                 Spacer(Modifier.width(iconGap))
             }
 
-            if (!isCompact && settings.showPlayerDevicesButton) {
+            if (showDevices) {
                 DesktopIconButton(
                     icon = DesktopReveraIcons.Devices,
                     contentDescription = s.t("player.devices"),

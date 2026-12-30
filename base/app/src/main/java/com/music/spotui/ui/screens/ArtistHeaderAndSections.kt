@@ -463,7 +463,7 @@ internal fun ArtistReleaseCard(album: AlbumsModel, onClick: () -> Unit) {
 
 @OptIn(ExperimentalGlideComposeApi::class)
 @Composable
-internal fun ArtistReleaseRow(album: AlbumsModel, onClick: () -> Unit) {
+internal fun ArtistReleaseRow(album: AlbumsModel, showFullDate: Boolean = false, onClick: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.pressable(0.96f) { onClick() }.fillMaxWidth().padding(16.dp, 6.dp),
@@ -486,8 +486,9 @@ internal fun ArtistReleaseRow(album: AlbumsModel, onClick: () -> Unit) {
                 "" -> ""
                 else -> stringResource(R.string.album_type_album)
             }
+            val dateText = if (showFullDate) album.formattedReleaseDate() else album.year
             Text(
-                text = listOf(album.year, kind).filter { it.isNotBlank() }.joinToString(" • "),
+                text = listOf(dateText, kind).filter { it.isNotBlank() }.joinToString(" • "),
                 color = AppMuted,
                 fontSize = 13.sp,
                 maxLines = 1,

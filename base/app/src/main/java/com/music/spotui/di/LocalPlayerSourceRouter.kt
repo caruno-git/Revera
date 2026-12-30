@@ -8,6 +8,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -133,15 +134,18 @@ internal class LocalPlayerSourceRouter(
 
     fun onPlayingChanged(isPlaying: Boolean, isRadio: Boolean) {
         mainHandler.removeCallbacks(radioSteady)
+        if (!isPlaying) LocalQueuePrefetch.cancel()
         if (isPlaying && isRadio) {
             mainHandler.postDelayed(radioSteady, RADIO_STEADY_MS)
         }
     }
 
-    /** Resolves and warms upcoming extension tracks through [LocalQueuePrefetch]. */
+    /** Resolves and warms upcoming extension tracks through [LocalQueuePrefetch] only while actively playing. */
     fun prefetchNext(player: ExoPlayer, forceRestart: Boolean = false) {
         val tracks = trackSnapshot()
-        if (!isActive() || CastPlayback.active || tracks.isEmpty()) {
+        if (!isActive() || CastPlayback.active || tracks.isEmpty() ||
+            player.playbackState != Player.STATE_READY || !player.isPlaying
+        ) {
             LocalQueuePrefetch.cancel()
             return
         }

@@ -120,6 +120,7 @@ fun DesktopImmersivePlayer(
 
     val fullscreenBackdrop = rememberDesktopLayerBackdrop()
     val focusRequester = remember { FocusRequester() }
+    val keyboardSeekAccumulator = remember { DesktopKeyboardSeekAccumulator() }
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
 
     Box(
@@ -132,6 +133,7 @@ fun DesktopImmersivePlayer(
                 navigator = navigator,
                 scope = scope,
                 onToggleView = toggleRightView,
+                seekAccumulator = keyboardSeekAccumulator,
             ),
     ) {
         ImmersiveBackdropAtmosphere(
@@ -312,7 +314,13 @@ fun DesktopImmersivePlayer(
                                         compact = isCompact,
                                         onToggleDsp = { toggleRightView(ImmersiveRightView.DSP) },
                                         onToggleDevices = { toggleRightView(ImmersiveRightView.DEVICES) },
-                                        onToggleMute = { scope.launch { services.playback.setMuted(!state.muted) } },
+                                        onToggleMute = {
+                                            scope.launch {
+                                                val cur = services.playback.playback.value
+                                                val effectivelyMuted = cur.muted || cur.volume <= 0.001f
+                                                services.playback.setMuted(!effectivelyMuted)
+                                            }
+                                        },
                                         onVolumeChange = { level -> scope.launch { services.playback.setVolume(level) } },
                                     )
                                 }

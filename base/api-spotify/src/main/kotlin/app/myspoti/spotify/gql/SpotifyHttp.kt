@@ -80,13 +80,18 @@ class SpotifyHttp(
     /** Whether a request can go out now without the page (a token in hand or kept from the last launch). */
     fun hasToken(): Boolean = tokenManager.hasToken()
 
-    private fun Request.Builder.applyAccountHeaders(w: SpotifyWebToken, c: SpotifyClientToken): Request.Builder =
+    private fun Request.Builder.applyAccountHeaders(w: SpotifyWebToken, c: SpotifyClientToken): Request.Builder {
         header("authorization", "Bearer ${w.access}")
             .header("client-token", c.value)
-            .header("app-platform", "WebPlayer")
             .header("spotify-app-version", w.appVersion)
-            .header("origin", "https://open.spotify.com")
-            .header("referer", "https://open.spotify.com/")
+        return if (SpotifyDesktopClientToken.isDesktopClientId(w.clientId)) {
+            header("app-platform", SpotifyDesktopClientToken.desktopAppPlatform())
+        } else {
+            header("app-platform", "WebPlayer")
+                .header("origin", "https://open.spotify.com")
+                .header("referer", "https://open.spotify.com/")
+        }
+    }
 
     /** Sends a request with browser headers. Returns the status and body text. */
     suspend fun send(

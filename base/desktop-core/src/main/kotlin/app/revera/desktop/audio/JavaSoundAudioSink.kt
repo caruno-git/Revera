@@ -39,6 +39,7 @@ class JavaSoundAudioSink(
     private val lineBufferBytes: Int
     private val closed = AtomicBoolean(false)
     private val underruns = AtomicLong(0L)
+    private val controlLock = Any()
 
     @Volatile
     private var targetGain: Float = 0.85f
@@ -73,43 +74,56 @@ class JavaSoundAudioSink(
     }
 
     override fun start() {
-        if (closed.get()) return
-        playing = true
-        hasWrittenSinceStart = false
-        try {
-            line.start()
-        } catch (_: IllegalStateException) {
-            // Line may have closed concurrently during rapid skip.
-        } catch (_: SecurityException) {
-            // Best-effort start.
+        synchronized(controlLock) {
+            if (closed.get()) return
+            playing = true
+            hasWrittenSinceStart = false
+            try {
+                line.start()
+            } catch (_: IllegalStateException) {
+                // Line may have closed concurrently during rapid skip.
+            } catch (_: SecurityException) {
+                // Best-effort start.
+            }
         }
     }
 
     override fun pause() {
-        if (closed.get()) return
-        playing = false
-        try {
-            line.stop()
-        } catch (_: IllegalStateException) {
-            // Line may have closed concurrently during rapid skip.
-        } catch (_: SecurityException) {
-            // Best-effort pause.
+        synchronized(controlLock) {
+            if (closed.get()) return
+            playing = false
+            try {
+                line.stop()
+            } catch (_: IllegalStateException) {
+                // Line may have closed concurrently during rapid skip.
+            } catch (_: SecurityException) {
+                // Best-effort pause.
+            }
         }
     }
 
     override fun flush() {
-        if (closed.get()) return
-        hasWrittenSinceStart = false
-        try {
-            line.flush()
-        } catch (_: IllegalStateException) {
-            // Line may have closed concurrently during rapid skip.
-        } catch (_: SecurityException) {
-            // Best-effort flush.
+        synchronized(controlLock) {
+            if (closed.get()) return
+            val wasPlaying = playing
+            hasWrittenSinceStart = false
+            try {
+                // Stop before flushing so OS mixers drop buffered PCM immediately and unblock line.write().
+                line.stop()
+                line.flush()
+                if (wasPlaying && !closed.get()) {
+                    line.start()
+                }
+            } catch (_: IllegalStateException) {
+                // Line may have closed concurrently during rapid skip.
+            } catch (_: SecurityException) {
+                // Best-effort flush.
+            }
         }
     }
 
     override fun setVolume(volume: Float, muted: Boolean) {
+        if (!volume.isFinite()) return
         val clamped = volume.coerceIn(0f, 1f)
         targetGain = if (muted) 0f else clamped
     }
@@ -130,7 +144,7 @@ class JavaSoundAudioSink(
         }
 
         val goal = targetGain
-        val startGain = currentGain
+        val startGain = if (hasWrittenSinceStart) currentGain else goal
         JavaSoundPcmQuantizer.quantizeFloatToPcmLe(
             samples = samples,
             validFrames = validFrames,
@@ -142,6 +156,19 @@ class JavaSoundAudioSink(
         )
         currentGain = goal
 
+        if (playing && !line.isRunning) {
+            synchronized(controlLock) {
+                if (playing && !closed.get() && !line.isRunning) {
+                    try {
+                        line.start()
+                    } catch (_: IllegalStateException) {
+                        // Line may have closed concurrently during rapid skip.
+                    } catch (_: SecurityException) {
+                        // Best-effort restart after underrun.
+                    }
+                }
+            }
+        }
         val writtenBytes = line.write(pcmBuffer, 0, byteCount)
         if (writtenBytes > 0) {
             hasWrittenSinceStart = true
@@ -151,15 +178,17 @@ class JavaSoundAudioSink(
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
-            playing = false
-            try {
-                line.stop()
-                line.flush()
-                line.close()
-            } catch (_: IllegalStateException) {
-                // Best-effort close.
-            } catch (_: SecurityException) {
-                // Best-effort close.
+            synchronized(controlLock) {
+                playing = false
+                try {
+                    line.stop()
+                    line.flush()
+                    line.close()
+                } catch (_: IllegalStateException) {
+                    // Best-effort close.
+                } catch (_: SecurityException) {
+                    // Best-effort close.
+                }
             }
         }
     }

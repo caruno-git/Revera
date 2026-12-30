@@ -197,6 +197,18 @@ internal class DesktopAbLoopController(
         _state.value = DesktopAbLoopState()
     }
 
+    fun onManualSeek(positionMs: Long) = synchronized(this) {
+        val current = _state.value
+        val pointB = current.pointBMs
+        if (pointB != null && positionMs >= pointB) {
+            boundTrackUri = null
+            lastSeekAtMs = null
+            _state.value = DesktopAbLoopState()
+        } else {
+            lastSeekAtMs = null
+        }
+    }
+
     fun onPlaybackObserved(trackUri: String?, positionMs: Long, isPlaying: Boolean): Long? = synchronized(this) {
         val current = _state.value
         if (current.pointAMs == null && current.pointBMs == null) return@synchronized null
@@ -391,4 +403,66 @@ internal fun mapRemoteSpotifyPlaybackState(
         positionMs = remote.positionAt(nowMs), durationMs = item?.durationMs ?: 0L,
         volume = volume, muted = muted, shuffle = remote.shuffle, repeat = remote.repeat, stats = stats,
     )
+}
+
+/**
+ * Authoritative thread-safe volume/mute state holder shared across local playback,
+ * buffering transitions, and remote Spotify TV sync so stale state snapshots can never
+ * overwrite user volume adjustments.
+ */
+internal class DesktopPlaybackVolumeState(
+    initialVolume: Float = DEFAULT_VOLUME,
+    initialMuted: Boolean = false,
+) {
+    private val lock = Any()
+    private var volume: Float = sanitize(initialVolume, DEFAULT_VOLUME)
+    private var muted: Boolean = initialMuted
+    private var lastNonZeroVolume: Float = if (volume > AUDIBLE_EPSILON) volume else DEFAULT_VOLUME
+
+    fun snapshot(): Pair<Float, Boolean> = synchronized(lock) { volume to muted }
+
+    fun setVolume(raw: Float): Pair<Float, Boolean> = synchronized(lock) {
+        if (!raw.isFinite()) return@synchronized volume to muted
+        val clamped = raw.coerceIn(0f, 1f)
+        volume = clamped
+        if (clamped > AUDIBLE_EPSILON) {
+            lastNonZeroVolume = clamped
+            muted = false
+        }
+        volume to muted
+    }
+
+    fun setMuted(nextMuted: Boolean): Pair<Float, Boolean> = synchronized(lock) {
+        if (!nextMuted && volume <= AUDIBLE_EPSILON) {
+            volume = lastNonZeroVolume.coerceIn(MIN_RESTORE_VOLUME, 1f)
+        }
+        muted = nextMuted
+        volume to muted
+    }
+
+    fun applyRemote(rawVolume: Float, remoteMuted: Boolean): Pair<Float, Boolean> = synchronized(lock) {
+        val clamped = sanitize(rawVolume, volume)
+        if (clamped > AUDIBLE_EPSILON) {
+            volume = clamped
+            lastNonZeroVolume = clamped
+        } else if (!remoteMuted) {
+            volume = 0f
+        }
+        muted = remoteMuted
+        volume to muted
+    }
+
+    fun applyTo(state: DesktopPlaybackState): DesktopPlaybackState = synchronized(lock) {
+        if (state.volume == volume && state.muted == muted) state
+        else state.copy(volume = volume, muted = muted)
+    }
+
+    companion object {
+        private const val DEFAULT_VOLUME = 0.85f
+        private const val AUDIBLE_EPSILON = 0.001f
+        private const val MIN_RESTORE_VOLUME = 0.05f
+
+        private fun sanitize(raw: Float, fallback: Float): Float =
+            if (raw.isFinite()) raw.coerceIn(0f, 1f) else fallback.coerceIn(0f, 1f)
+    }
 }
