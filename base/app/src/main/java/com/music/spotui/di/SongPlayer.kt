@@ -3574,10 +3574,12 @@ object SongPlayer {
     @Volatile private var intentUntil = 0L
 
     private fun likedFor(uri: String, reported: Boolean): Boolean =
-        if (uri == intentUri && SystemClock.elapsedRealtime() < intentUntil) intentValue else reported
+        com.music.spotui.data.LibraryOutbox.kept(uri) ?: if (uri == intentUri && SystemClock.elapsedRealtime() < intentUntil) intentValue else reported
 
     private fun onLibraryItem(uri: String, saved: Boolean) {
         if (uri == intentUri && SystemClock.elapsedRealtime() < intentUntil && saved != intentValue) return
+        // Spotify does not know of a change that still waits to be sent: the screen keeps it.
+        if (com.music.spotui.data.LibraryOutbox.kept(uri)?.let { it != saved } == true) return
         library[uri] = saved
         savedAt[uri] = SystemClock.elapsedRealtime()
         if (uri == currentLikeUri()) {
@@ -3731,7 +3733,7 @@ object SongPlayer {
         val saved = unknown.filterIndexed { i, _ -> flags.getOrNull(i) == true }.toSet()
         main.post {
             for (u in unknown) {
-                if (u == intentUri && SystemClock.elapsedRealtime() < intentUntil) continue
+                if ((u == intentUri && SystemClock.elapsedRealtime() < intentUntil) || com.music.spotui.data.LibraryOutbox.kept(u) != null) continue
                 library[u] = u in saved
                 savedAt[u] = now
             }
@@ -3794,17 +3796,18 @@ object SongPlayer {
             }
             return
         }
+        // Before the screen follows: a kept change holds the item on its own value (see onLibraryItem).
+        val online = com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)
+        val tap = libraryTaps.tapped(uri, on, online)
         intentUri = uri
         intentValue = on
         intentUntil = SystemClock.elapsedRealtime() + 3000
         onLibraryItem(uri, on)
         val track = uri.startsWith(SPOTIFY_TRACK_PREFIX)
         if (track) likedTaps.tryEmit(trackIdOf(uri) to on)
-        val write = libraryWrites.incrementAndGet()
-        // No connection: the change stays on screen and is sent when the network is back.
-        if (!com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) {
-            com.music.spotui.data.LibraryOutbox.put(uri, on)
-            AppLog.d("library: $uri ${if (on) "saved" else "removed"} kept for later (offline${if (com.music.spotui.data.DataSaver.active) ", data saver" else ""})")
+        // No connection, or an earlier change of it still waits: this one stays on screen and is sent after it.
+        if (tap == null) {
+            AppLog.d("library: $uri ${if (on) "saved" else "removed"} kept for later (${if (online) "after an earlier change" else "offline"}${if (com.music.spotui.data.DataSaver.active) ", data saver" else ""})")
             // Sent as soon as Spotify answers (put asks for it), not only when Android reports a
             // network coming up: a network already there (or the data saver turned off) never reports one.
             return
@@ -3818,6 +3821,7 @@ object SongPlayer {
             // One write at a time; a refused one is undone on screen if no newer tap replaced it.
             libraryLock.withLock {
                 runCatching { writeLibrary(uri, on) }.onSuccess {
+                    libraryTaps.sent(uri, tap)
                     AppLog.d("library: $uri ${if (on) "saved" else "removed"} on Spotify")
                     if (track) likedChanges.value++
                     listEdit?.let(com.music.spotui.data.api.LibraryEdits::confirm)
@@ -3827,13 +3831,9 @@ object SongPlayer {
                     listEdit?.let(com.music.spotui.data.api.LibraryEdits::cancel)
                     Log.w(TAG, "library change failed: ${it.message}")
                     AppLog.d("library: $uri change failed: ${it.javaClass.simpleName} ${it.message}")
-                    // The connection went while it was sent: kept for later, like an offline tap.
-                    if (it is java.io.IOException && !com.music.spotui.data.offline.OfflineStore.isOnline(Graph.app)) {
-                        com.music.spotui.data.LibraryOutbox.put(uri, on)
-                        return@withLock
-                    }
-                    if (write == libraryWrites.get()) {
-                        intentUntil = 0
+                    // Spotify did not answer (a bad connection, the page starting or reloading): kept for later, like an offline tap.
+                    if (libraryTaps.failed(uri, tap, on, it) == com.music.spotui.data.LibraryTaps.Failed.UNDO) {
+                        if (uri == intentUri) intentUntil = 0
                         onLibraryItem(uri, !on)
                         if (track) likedTaps.tryEmit(trackIdOf(uri) to !on)
                         android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.library_change_failed, android.widget.Toast.LENGTH_SHORT).show()
@@ -3843,7 +3843,7 @@ object SongPlayer {
         }
     }
     private val libraryLock = kotlinx.coroutines.sync.Mutex()
-    private val libraryWrites = java.util.concurrent.atomic.AtomicInteger()
+    private val libraryTaps = com.music.spotui.data.LibraryTaps(com.music.spotui.data.LibraryOutbox::kept, com.music.spotui.data.LibraryOutbox::put)
 
     private suspend fun writeLibrary(uri: String, on: Boolean) {
         if (uri.startsWith("spotify:playlist:")) {

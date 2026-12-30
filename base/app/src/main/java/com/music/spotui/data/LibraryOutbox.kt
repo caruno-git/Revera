@@ -12,7 +12,8 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /**
- * Likes, unlikes, saves and follows made without a connection: shown at once, kept here (the last
+ * Likes, unlikes, saves and follows Spotify did not answer (no connection, a timeout, the page
+ * starting; see [LibraryTaps]): shown at once, kept here (the last
  * tap on an item wins) and sent to Spotify when it answers again, in the order they were made.
  * Each change is kept under the account that made it: another account signed in on the phone
  * never receives it, and it waits for its own account to come back.
@@ -187,6 +188,9 @@ object LibraryOutbox {
 
         fun signedOut() = synchronized(book) { book.signedOut(); save(book.text()) }
 
+        /** What waits for [uri], null when nothing does. */
+        fun kept(uri: String): Boolean? = synchronized(book) { book.due(book.key)[uri] }
+
         val waiting: Int get() = synchronized(book) { claim(); book.due(book.key).size }
 
         private fun claim() {
@@ -243,6 +247,8 @@ object LibraryOutbox {
     @Volatile private var sync: Sync? = null
 
     fun put(uri: String, saved: Boolean) { sync?.put(uri, saved) }
+    /** The change of [uri] that still waits to be sent, null when none does. */
+    fun kept(uri: String): Boolean? = sync?.kept(uri)
     /** Sends what waits (one worker: see [Sync]). */
     fun request() { sync?.request() }
     /** At sign-out: the account's changes stay its own, the next account starts with none. */
